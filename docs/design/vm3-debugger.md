@@ -246,17 +246,23 @@ variables and Statics keep their values by name, wherever the new compilation
 places them. A `Dim` added to a procedure paused in a call goes on too (Q8e):
 `calcvba_ir::align::added_variables` pairs the old code with the new when the
 edit only declares variables, and the frame moves to the same place in the same
-statement with its temporaries, `GoSub` returns and error handling. A frame
+statement with its temporaries, `GoSub` returns and error handling. There the
+variable exists at once, 0 for a `Long`, and the Locals window lists it last
+(J11; `Vm3::debug_added`). A frame
 whose callee runs in a nested dispatch loop (a call through a COM object, a
 callback) is not moved, and the edit needs a reset. Refused as
 needing a reset, as the VBE asks for one: new or removed procedures (Q8i),
 changed parameters (Q8f), a Static's or module variable's layout (Q8k), and any
 other edit to a caller's procedure on the stack (Q8l).
-Also refused, until the VBE answers (RUN-ON-WINDOWS J10): the stop inside a
-`For`, `For Each` or `With`, whose state the frame holds in compiler
-temporaries (`SourceStatement::held`); a `GoSub` return or an `On Error GoTo`
-handler in the frame; a new array, record, fixed-length string or `As New`
-variable. A refused edit leaves the run resumable. Break watches stay set
+The stop may be inside a `For`, `For Each` or `With` (J10: no prompt, the loop
+and the receiver go on). The frame holds their state in compiler temporaries;
+the source map records each such block's statements and temporaries
+(`FuncSource::held_blocks`), and the edit moves them to the same blocks in the
+new code, with a `For Each`'s lock. An edit that changes which blocks the stop
+is inside, or the temporaries one holds its state in, needs a reset (J10f asks
+the VBE), as do a `GoSub` return or an `On Error GoTo` handler in the frame and
+a new array, record, fixed-length string or `As New` variable. A refused edit
+leaves the run resumable. Break watches stay set
 across an edit: the VM drops the watches of a unit it replaces (their code
 holds the old program), and the agent compiles them again under the ids the
 adapter has, with a `breakpoint` event for one that no longer binds. The run goes on without the

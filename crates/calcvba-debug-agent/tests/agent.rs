@@ -1756,6 +1756,81 @@ fn edits_to_the_stopped_procedure_go_on_as_the_vbe_does() {
     );
 }
 
+/// J11: a `Dim` added to a paused caller (Q8e). Back in the caller the variable exists: 0,
+/// assignable, and Locals lists it last.
+#[test]
+fn a_dim_added_to_a_paused_caller_exists_back_in_it() {
+    let modules: Modules = Box::leak(Box::new([(
+        "DbgLocals",
+        ModuleKind::Procedural,
+        DBG_LOCALS,
+    )]));
+    let projects: Projects = Box::leak(Box::new([("VBAProject", modules)]));
+    let (log, outcome) = debug_closure(projects, |adapter| {
+        let mut log = Vec::new();
+        let Ok(Reply::Breakpoints { .. }) =
+            adapter.call(breakpoints(1, &[23], revision_text(DBG_LOCALS)))
+        else {
+            panic!("breakpoints")
+        };
+        assert_eq!(adapter.call(Command::ConfigurationDone), Ok(Reply::Done));
+        let Event::Stopped(_) = adapter.event() else {
+            panic!("stopped")
+        };
+        let text = insert_line(6, "    Dim extra2 As Long");
+        let Ok(Reply::Edited { .. }) = adapter.call(Command::ApplyEdits {
+            edits: vec![ModuleEdit { module: 1, text }],
+        }) else {
+            panic!("edit")
+        };
+        let mut line = 0;
+        for _ in 0..3 {
+            assert_eq!(adapter.call(Command::StepOver), Ok(Reply::Done));
+            let Event::Stopped(stopped) = adapter.event() else {
+                panic!("stopped")
+            };
+            line = stopped.location.unwrap().line;
+        }
+        log.push(format!("line {line}"));
+        // This harness has no output tap: `? x` is read as a watch.
+        for (input, context) in [
+            ("extra2", EvaluateContext::Watch),
+            ("extra2 = 5", EvaluateContext::Repl),
+            ("extra2", EvaluateContext::Watch),
+            ("VarType(extra2)", EvaluateContext::Watch),
+        ] {
+            let reply = adapter.call(Command::Evaluate {
+                expression: input.into(),
+                frame: None,
+                context,
+            });
+            log.push(match reply {
+                Ok(Reply::Evaluate { value }) => format!("{input}: {}", value.value),
+                other => format!("{input}: {other:?}"),
+            });
+        }
+        let Ok(Reply::StackTrace { frames }) = adapter.call(Command::StackTrace) else {
+            panic!("stack")
+        };
+        let locals = variables(adapter, frames[0].id);
+        log.push(format!("last local {:?}", locals.last().unwrap()));
+        assert_eq!(adapter.call(Command::Continue), Ok(Reply::Done));
+        log
+    });
+    assert_eq!(outcome, RunOutcome::Completed);
+    assert_eq!(
+        log,
+        [
+            "line 18",
+            "extra2: 0",
+            "extra2 = 5: ",
+            "extra2: 5",
+            "VarType(extra2): 3",
+            "last local (\"extra2\", \"5\", \"Long\")",
+        ]
+    );
+}
+
 /// Q8m: Set Next Statement moves the stop to a line of the stopped procedure and the next F8
 /// runs that line, again if it had run; a line of another procedure gets the VBE's message and
 /// the stop stays.
@@ -2059,41 +2134,51 @@ fn break_watches_bind_again_after_an_edit() {
     );
 }
 
-const HELD: &str = "Sub Main()\r\n    Dim i As Long, s As String\r\n    s = \"a\"\r\n    For i = 1 To 3\r\n        s = s & i\r\n    Next\r\n    Do While Len(s) < 5\r\n        s = s & \"x\"\r\n    Loop\r\n    With New Collection\r\n        .Add s\r\n    End With\r\nEnd Sub\r\n";
+/// RUN-ON-WINDOWS J10's module DbgHeld, its `HeldMain` as `Main`, lines as there.
+const HELD: &str = "Option Explicit\r\nSub Main()\r\n    Dim i As Long, s As String\r\n    s = \"a\"\r\n    For i = 1 To 3\r\n        s = s & i\r\n    Next\r\n    With New Collection\r\n        .Add s\r\n        Debug.Print .Count; s\r\n    End With\r\nEnd Sub\r\n";
 
-/// A stop inside a `For`, `For Each` or `With` holds the loop's or receiver's state where only
-/// the old code finds it: an edit of the procedure there needs a reset (the VBE's answer is
-/// RUN-ON-WINDOWS J10). Inside a `Do` loop the edit goes on.
-#[test]
-fn an_edit_inside_a_for_or_with_needs_a_reset() {
-    let (log, outcome) = debug(HELD, |adapter| {
+/// Run `source` with a breakpoint on `line`; at the `stop`th stop there apply `edited`, then
+/// step to the end: the edit's reply, and each line a step stops on with `s` there.
+fn edit_then_step(source: &'static str, line: u32, stop: usize, edited: String) -> Vec<String> {
+    let (log, outcome) = debug(source, move |adapter| {
         let mut log = Vec::new();
         let Ok(Reply::Breakpoints { .. }) =
-            adapter.call(breakpoints(1, &[5, 6, 8], revision_text(HELD)))
+            adapter.call(breakpoints(1, &[line], revision_text(source)))
         else {
             panic!("breakpoints")
         };
         assert_eq!(adapter.call(Command::ConfigurationDone), Ok(Reply::Done));
-        let edited = HELD.replace("s = \"a\"", "s = \"b\"");
-        let mut text = edited.clone();
-        loop {
-            let Event::Stopped(stopped) = adapter.event() else {
+        for _ in 1..stop {
+            let Event::Stopped(_) = adapter.event() else {
                 panic!("stopped")
             };
-            let line = stopped.location.unwrap().line;
-            let reply = adapter.call(Command::ApplyEdits {
-                edits: vec![ModuleEdit {
-                    module: 1,
-                    text: text.clone(),
-                }],
-            });
-            match reply {
-                Ok(Reply::Edited { changed, .. }) => {
-                    log.push(format!("line {line}: edited {changed:?}"));
-                    assert_eq!(adapter.call(Command::StepOver), Ok(Reply::Done));
-                    let Event::Stopped(stopped) = adapter.event() else {
-                        panic!("stopped")
-                    };
+            assert_eq!(adapter.call(Command::Continue), Ok(Reply::Done));
+        }
+        let Event::Stopped(_) = adapter.event() else {
+            panic!("stopped")
+        };
+        match adapter.call(Command::ApplyEdits {
+            edits: vec![ModuleEdit {
+                module: 1,
+                text: edited,
+            }],
+        }) {
+            Ok(Reply::Edited { changed, .. }) => log.push(format!("edited {changed:?}")),
+            other => {
+                log.push(format!("{other:?}"));
+                let Ok(Reply::Breakpoints { .. }) =
+                    adapter.call(breakpoints(1, &[], revision_text(source)))
+                else {
+                    panic!("breakpoints")
+                };
+                assert_eq!(adapter.call(Command::Continue), Ok(Reply::Done));
+                return log;
+            }
+        }
+        loop {
+            assert_eq!(adapter.call(Command::StepOver), Ok(Reply::Done));
+            match adapter.event() {
+                Event::Stopped(stopped) => {
                     let Ok(Reply::Evaluate { value }) = adapter.call(Command::Evaluate {
                         expression: "s".into(),
                         frame: None,
@@ -2102,42 +2187,138 @@ fn an_edit_inside_a_for_or_with_needs_a_reset() {
                         panic!("evaluate")
                     };
                     log.push(format!(
-                        "line {}: s = {}",
+                        "{} {}",
                         stopped.location.unwrap().line,
                         value.value
                     ));
-                    // The edit dropped the procedure's breakpoints; one in the With.
-                    let Ok(Reply::Breakpoints { .. }) =
-                        adapter.call(breakpoints(1, &[11], revision_text(&edited)))
-                    else {
-                        panic!("breakpoints")
-                    };
-                    text = HELD.into();
                 }
-                Err(error) => {
-                    log.push(format!("line {line}: {:?}", error.code));
-                    if line == 11 {
-                        break;
-                    }
+                Event::Exited { outcome } => {
+                    adapter.events.insert(0, Event::Exited { outcome });
+                    break;
                 }
-                Ok(other) => panic!("unexpected {other:?}"),
+                _ => {}
             }
-            assert_eq!(adapter.call(Command::Continue), Ok(Reply::Done));
         }
-        assert_eq!(adapter.call(Command::Continue), Ok(Reply::Done));
         log
     });
-    assert_eq!(outcome, RunOutcome::Completed);
-    let mut expected = Vec::new();
-    for _ in 0..3 {
-        expected.extend(["line 5: NeedsReset", "line 6: NeedsReset"]);
-    }
-    expected.extend([
-        "line 8: edited [\"Mod1.Main\"]",
-        "line 9: s = \"a123x\"",
-        "line 11: NeedsReset",
-    ]);
-    assert_eq!(log, expected);
+    assert_eq!(outcome, RunOutcome::Completed, "{log:?}");
+    log
+}
+
+/// An edit while VBA is stopped inside a `For` or a `With` goes on as in the VBE, with no
+/// reset prompt (RUN-ON-WINDOWS J10): the loop's and the receiver's state survive it.
+#[test]
+fn an_edit_inside_a_for_or_with_goes_on() {
+    let edited = |from: &str, to: &str| {
+        assert!(HELD.contains(from));
+        HELD.replace(from, to)
+    };
+    // a) A line that already ran changes: no effect; the loop runs on.
+    assert_eq!(
+        edit_then_step(HELD, 6, 1, edited("s = \"a\"", "s = \"b\"")),
+        [
+            "edited [\"Mod1.Main\"]",
+            "7 \"a1\"",
+            "6 \"a1\"",
+            "7 \"a12\"",
+            "6 \"a12\"",
+            "7 \"a123\"",
+            "8 \"a123\"",
+            "9 \"a123\"",
+            "10 \"a123\"",
+            "11 \"a123\"",
+            "12 \"a123\"",
+        ]
+    );
+    // b) The stopped line itself, at the second stop: the edited line runs.
+    assert_eq!(
+        edit_then_step(HELD, 6, 2, edited("s = s & i\r\n", "s = s & i & \"-\"\r\n")),
+        [
+            "edited [\"Mod1.Main\"]",
+            "7 \"a12-\"",
+            "6 \"a12-\"",
+            "7 \"a12-3-\"",
+            "8 \"a12-3-\"",
+            "9 \"a12-3-\"",
+            "10 \"a12-3-\"",
+            "11 \"a12-3-\"",
+            "12 \"a12-3-\"",
+        ]
+    );
+    // c) Stopped in the With: its object is still the receiver (`.Count` runs).
+    assert_eq!(
+        edit_then_step(HELD, 9, 1, edited("s = \"a\"", "s = \"c\"")),
+        [
+            "edited [\"Mod1.Main\"]",
+            "10 \"a123\"",
+            "11 \"a123\"",
+            "12 \"a123\"",
+        ]
+    );
+    // d) A new Dim above: the stop moves with its line.
+    assert_eq!(
+        edit_then_step(
+            HELD,
+            6,
+            1,
+            edited(
+                "    Dim i As Long, s As String\r\n",
+                "    Dim i As Long, s As String\r\n    Dim extra As Long\r\n"
+            )
+        ),
+        [
+            "edited [\"Mod1.Main\"]",
+            "8 \"a1\"",
+            "7 \"a1\"",
+            "8 \"a12\"",
+            "7 \"a12\"",
+            "8 \"a123\"",
+            "9 \"a123\"",
+            "10 \"a123\"",
+            "11 \"a123\"",
+            "12 \"a123\"",
+            "13 \"a123\"",
+        ]
+    );
+}
+
+const HELD_EACH: &str = "Option Explicit\r\nSub Main()\r\n    Dim v As Variant, s As String\r\n    s = \"a\"\r\n    For Each v In Array(1, 2, 3)\r\n        s = s & v\r\n    Next\r\nEnd Sub\r\n";
+
+/// A `For Each` goes on after an edit as J10's `For` does, its enumerator and lock moved to
+/// the new code (RUN-ON-WINDOWS J10e asks the VBE). An edit that takes the stop out of the
+/// `For` it is in needs a reset (J10f asks the VBE).
+#[test]
+fn an_edit_inside_a_for_each_goes_on() {
+    assert_eq!(
+        edit_then_step(
+            HELD_EACH,
+            6,
+            1,
+            HELD_EACH.replace(
+                "    s = \"a\"\r\n",
+                "    s = \"a\"\r\n    s = s & \"!\"\r\n"
+            )
+        ),
+        [
+            "edited [\"Mod1.Main\"]",
+            "8 \"a1\"",
+            "7 \"a1\"",
+            "8 \"a12\"",
+            "7 \"a12\"",
+            "8 \"a123\"",
+            "9 \"a123\"",
+        ]
+    );
+    let unlooped = HELD
+        .replace("    For i = 1 To 3\r\n", "")
+        .replace("    Next\r\n", "");
+    let refused = edit_then_step(HELD, 6, 1, unlooped);
+    assert_eq!(refused.len(), 1);
+    assert!(
+        refused[0].contains("NeedsReset")
+            && refused[0].contains("the For, For Each or With block it is stopped in changes"),
+        "{refused:?}"
+    );
 }
 
 const APP_STOPS: &str =

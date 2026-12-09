@@ -57,6 +57,36 @@ pub struct SourceStatement {
     pub held: bool,
 }
 
+/// What holds state for the statements inside it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum HeldKind {
+    For,
+    ForEach,
+    With,
+}
+
+/// A `For`, `For Each` or `With` statement: while its body runs, the frame holds the loop's
+/// or the receiver's state in compiler temporaries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HeldBlock {
+    pub kind: HeldKind,
+    /// The statement that starts it (an index into [`FuncSource::statements`]).
+    pub statement: u32,
+    /// The statements inside it, its `Next` or `End With` line included, are
+    /// `statement + 1 .. end`.
+    pub end: u32,
+    /// The temporaries holding its state: `temps.0 .. temps.1`, given values before its
+    /// body runs.
+    pub temps: (u32, u32),
+}
+
+impl HeldBlock {
+    /// Whether statement `statement` is inside the block.
+    pub fn holds(&self, statement: u32) -> bool {
+        statement > self.statement && statement < self.end
+    }
+}
+
 /// A function's source facts.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FuncSource {
@@ -65,6 +95,9 @@ pub struct FuncSource {
     pub statements: Vec<SourceStatement>,
     /// Parallel to the function's blocks: the statement whose code the block holds.
     pub block_statement: Vec<Option<u32>>,
+    /// The `For`, `For Each` and `With` statements, each before those inside it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub held_blocks: Vec<HeldBlock>,
 }
 
 impl FuncSource {
@@ -81,6 +114,16 @@ impl FuncSource {
     /// The statement whose code `block` holds.
     pub fn statement_of_block(&self, block: BlockId) -> Option<u32> {
         self.block_statement.get(block.0).copied().flatten()
+    }
+
+    /// The `For`, `For Each` and `With` blocks statement `statement` is inside, the outermost
+    /// first.
+    pub fn held_around(&self, statement: u32) -> Vec<HeldBlock> {
+        self.held_blocks
+            .iter()
+            .filter(|block| block.holds(statement))
+            .copied()
+            .collect()
     }
 }
 

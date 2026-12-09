@@ -68,7 +68,7 @@ use crate::program::{
     CalcClass, CalcClassAsNewField, CalcClassField, CalcClassMethod, CalcFunc, CalcGlobal,
     CalcLocal, CalcParamInfo, CalcProgram,
 };
-use crate::source_map::{FuncSource, SourceMap, SourceStatement};
+use crate::source_map::{FuncSource, HeldBlock, HeldKind, SourceMap, SourceStatement};
 use crate::ty::{ArrayShape, CalcTy, ClassId, IfaceId, ObjClass, RecordLayoutId};
 use crate::value::{
     ArithOp, CalcAddrBase, CalcAddrStep, CalcArg, CalcCallArg, CalcCoerceTarget, CalcConst,
@@ -276,11 +276,12 @@ pub fn elaborate_with_source_map_keeping_interfaces(
             .procs
             .iter()
             .zip(func_sources)
-            .map(|(proc, (statements, block_statement))| {
+            .map(|(proc, (statements, block_statement, held_blocks))| {
                 proc.clone().map(|proc| FuncSource {
                     proc,
                     statements,
                     block_statement,
+                    held_blocks,
                 })
             })
             .collect(),
@@ -290,8 +291,9 @@ pub fn elaborate_with_source_map_keeping_interfaces(
     Ok((ox_program, source_map))
 }
 
-/// A function's source statements and the statement of each block.
-type FuncStatements = (Vec<SourceStatement>, Vec<Option<u32>>);
+/// A function's source statements, the statement of each block, and its `For`, `For Each`
+/// and `With` blocks.
+type FuncStatements = (Vec<SourceStatement>, Vec<Option<u32>>, Vec<HeldBlock>);
 
 /// A compound ByRef argument (`vs(i).Z`, `t.N`) is copied into a temp typed `Variant` (a record
 /// field has no static scalar type at that point). When the callee declares the parameter with a
@@ -879,9 +881,10 @@ fn elaborate_proc(
     lo.lower_block(&proc.body)?;
     let mut block_statement = std::mem::take(&mut lo.block_statement);
     let statements = std::mem::take(&mut lo.source_statements);
+    let held_blocks = std::mem::take(&mut lo.held_blocks);
     let func = lo.finish_proc(proc)?;
     block_statement.resize(func.blocks.len(), None);
-    Ok((func, (statements, block_statement)))
+    Ok((func, (statements, block_statement, held_blocks)))
 }
 
 /// Loop context for `Exit Do`/`Exit For` targeting (the break block of the enclosing
@@ -931,6 +934,11 @@ struct Lowerer<'a> {
     next_temp: usize,
     /// How many `For`, `For Each` and `With` statements enclose the code being lowered.
     held_depth: usize,
+    /// The `For`, `For Each` and `With` statements lowered so far.
+    held_blocks: Vec<HeldBlock>,
+    /// Those being lowered whose body has no statement yet: their state's temporaries end at
+    /// the body's first statement.
+    open_held: Vec<usize>,
     loops: Vec<LoopCtx>,
     /// Pre-assigned block per source label, so forward `GoTo` / `On Error GoTo` /
     /// `Resume <label>` / `GoSub` references resolve.
@@ -1000,6 +1008,8 @@ impl<'a> Lowerer<'a> {
             param_count: inputs.param_count,
             next_temp: 0,
             held_depth: 0,
+            held_blocks: Vec::new(),
+            open_held: Vec::new(),
             loops: Vec::new(),
             labels: HashMap::new(),
             has_error_handler: false,
@@ -1390,6 +1400,11 @@ impl<'a> Lowerer<'a> {
         let mut prev_stmt_temp_floor = None;
         for (i, &stmt) in stmts.iter().enumerate() {
             if let Some(mark) = spans[i] {
+                // The first statement inside a `For`, `For Each` or `With`: its state's
+                // temporaries have their values.
+                for open in self.open_held.drain(..) {
+                    self.held_blocks[open].temps.1 = self.next_temp as u32;
+                }
                 self.cur_statement = Some(self.source_statements.len() as u32);
                 self.source_statements.push(SourceStatement {
                     span: mark.span,
@@ -1422,13 +1437,41 @@ impl<'a> Lowerer<'a> {
     /// Lower one statement so that control ends at `s_next` (the following statement's
     /// start block, or the enclosing continuation).
     fn lower_stmt(&mut self, stmt: &CoreStmt, s_next: BlockId) -> Result<()> {
-        let held = matches!(
-            stmt,
-            CoreStmt::ForRange { .. } | CoreStmt::ForEach { .. } | CoreStmt::With { .. }
-        );
-        self.held_depth += usize::from(held);
+        let held = match stmt {
+            CoreStmt::ForRange { .. } => Some(HeldKind::For),
+            CoreStmt::ForEach { .. } => Some(HeldKind::ForEach),
+            CoreStmt::With { .. } => Some(HeldKind::With),
+            _ => None,
+        };
+        let Some(kind) = held else {
+            return self.lower_stmt_inner(stmt, s_next);
+        };
+        let index = self.held_blocks.len();
+        let floor = self.next_temp as u32;
+        // The statement's own entry is the one just recorded.
+        if let Some(statement) = self
+            .cur_statement
+            .filter(|&statement| statement as usize + 1 == self.source_statements.len())
+        {
+            self.held_blocks.push(HeldBlock {
+                kind,
+                statement,
+                end: statement + 1,
+                temps: (floor, floor),
+            });
+            self.open_held.push(index);
+        }
+        self.held_depth += 1;
         let lowered = self.lower_stmt_inner(stmt, s_next);
-        self.held_depth -= usize::from(held);
+        self.held_depth -= 1;
+        if let Some(block) = self.held_blocks.get_mut(index) {
+            block.end = self.source_statements.len() as u32;
+            if let Some(open) = self.open_held.iter().position(|&open| open == index) {
+                // No statement inside: its temporaries are all it made.
+                self.open_held.remove(open);
+                block.temps.1 = self.next_temp as u32;
+            }
+        }
         lowered
     }
 

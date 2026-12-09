@@ -51,8 +51,10 @@ struct FuncSites {
     /// Statement entries that share their source span with another entry (a pre-test loop's
     /// repeated test): a breakpoint on one is a breakpoint on all of them.
     same_line: Vec<Vec<BlockId>>,
-    /// Statement entries inside a `For`, `For Each` or `With` ([`SourceStatement::held`](calcvba_ir::source_map::SourceStatement::held)).
-    held: Vec<BlockId>,
+    /// Each statement's entry, by statement index.
+    entries: Vec<BlockId>,
+    /// The `For`, `For Each` and `With` blocks, whose state the frame holds in temporaries.
+    held_blocks: Vec<calcvba_ir::source_map::HeldBlock>,
 }
 
 impl FuncSites {
@@ -63,6 +65,19 @@ impl FuncSites {
             .find(|group| group.contains(&block))
             .cloned()
             .unwrap_or_else(|| vec![block])
+    }
+
+    /// The `For`, `For Each` and `With` blocks the statement entered at `entry` is inside, the
+    /// outermost first; `None` for a block that enters no statement.
+    fn held_around(&self, entry: BlockId) -> Option<Vec<calcvba_ir::source_map::HeldBlock>> {
+        let statement = self.entries.iter().position(|&at| at == entry)? as u32;
+        Some(
+            self.held_blocks
+                .iter()
+                .filter(|block| block.holds(statement))
+                .copied()
+                .collect(),
+        )
     }
 }
 
@@ -330,6 +345,9 @@ struct FrameRemap {
     entry: BlockId,
     /// Each old local's new index.
     locals: Vec<(usize, usize)>,
+    /// Each old temporary's new one: the state of the `For`, `For Each` and `With` blocks the
+    /// stop is inside.
+    temps: Vec<Option<calcvba_ir::TempId>>,
     return_local: Option<calcvba_ir::LocalId>,
 }
 
@@ -385,6 +403,9 @@ pub(crate) struct Debugger<'h> {
     /// Locals an edit declared in a running activation: `(activation, local)`. The run goes
     /// on without them (the VBE: "Variable not yet created in this context").
     uncreated: Vec<(u64, usize)>,
+    /// Locals an edit declared in an activation paused in a call, which has them at once
+    /// (RUN-ON-WINDOWS J11): `(activation, local)`, in the order the edits declared them.
+    added: Vec<(u64, usize)>,
     /// Immediate lines that may break are running ([`Vm3::debug_execute_nested`]): their
     /// units link a copy of the program with the line appended.
     immediate: usize,
@@ -475,7 +496,8 @@ fn unit_sites(program: &CalcProgram, map: Option<&SourceMap>) -> Vec<FuncSites> 
             sites: vec![Site::None; blocks],
             statements: vec![None; blocks],
             same_line: Vec::new(),
-            held: Vec::new(),
+            entries: Vec::new(),
+            held_blocks: Vec::new(),
         };
         if let Some(map) = map
             && let Some(source) = map.func(FuncId(index))
@@ -484,12 +506,12 @@ fn unit_sites(program: &CalcProgram, map: Option<&SourceMap>) -> Vec<FuncSites> 
                 .modules
                 .get(source.module() as usize)
                 .is_some_and(|module| module.class_module);
-            sites.held = source
+            sites.entries = source
                 .statements
                 .iter()
-                .filter(|statement| statement.held)
                 .map(|statement| statement.entry)
                 .collect();
+            sites.held_blocks.clone_from(&source.held_blocks);
             for statement in &source.statements {
                 if let Some(site) = sites.sites.get_mut(statement.entry.0) {
                     *site = match statement.kind {
@@ -657,6 +679,36 @@ fn variable_pairs(
     Ok(locals)
 }
 
+/// Each of `before`'s temporaries' place in `after` for the state of the `For`, `For Each` and
+/// `With` blocks a stop is inside (`old` in `before`, `new` in `after`, the outermost first):
+/// the same blocks, each holding its state in temporaries of the same types. `None` when the
+/// edit changes them.
+fn held_temps(
+    before: &calcvba_ir::CalcFunc,
+    after: &calcvba_ir::CalcFunc,
+    old: &[calcvba_ir::source_map::HeldBlock],
+    new: &[calcvba_ir::source_map::HeldBlock],
+) -> Option<Vec<Option<calcvba_ir::TempId>>> {
+    if old.len() != new.len() {
+        return None;
+    }
+    let mut temps = vec![None; before.temps.len()];
+    for (old, new) in old.iter().zip(new) {
+        let from = old.temps.0 as usize..old.temps.1 as usize;
+        let to = new.temps.0 as usize..new.temps.1 as usize;
+        if old.kind != new.kind || from.len() != to.len() {
+            return None;
+        }
+        for (from, to) in from.zip(to) {
+            if before.temps.get(from)? != after.temps.get(to)? {
+                return None;
+            }
+            *temps.get_mut(from)? = Some(calcvba_ir::TempId(to));
+        }
+    }
+    Some(temps)
+}
+
 /// Where each of `new`'s module variables and Statics was in `old` (`None` for one the edit
 /// declares), when the edit keeps every old one by name and type and declares only ones that
 /// start Empty or Nothing (RUN-ON-WINDOWS Q8g). A new variable shifts the later ones: Statics
@@ -769,6 +821,7 @@ impl<'h> Vm3<'h> {
             terminated: false,
             ended: false,
             uncreated: Vec::new(),
+            added: Vec::new(),
             immediate: 0,
             loop_bases: Vec::new(),
             drain_ended: false,
@@ -820,6 +873,20 @@ impl<'h> Vm3<'h> {
         };
         debugger
             .uncreated
+            .iter()
+            .filter(|(activation, _)| *activation == frame.activation)
+            .map(|&(_, local)| local)
+            .collect()
+    }
+
+    /// The locals of `frame` an edit declared while it was paused in a call (RUN-ON-WINDOWS
+    /// J11), in the order the edits declared them: the VBE's Locals window lists them last.
+    pub fn debug_added(&self, frame: &DebugFrame) -> Vec<usize> {
+        let Some(debugger) = self.debugger.as_ref() else {
+            return Vec::new();
+        };
+        debugger
+            .added
             .iter()
             .filter(|(activation, _)| *activation == frame.activation)
             .map(|&(_, local)| local)
@@ -2127,7 +2194,16 @@ impl<'h> Vm3<'h> {
     /// Move the stopped top frame onto its procedure's new code (checked by `edit_plan`).
     fn remap_stopped_frame(&mut self, remap: FrameRemap) {
         let top = self.frames.len() - 1;
-        self.relocate_frame(top, &remap.locals, &[], remap.return_local);
+        let temps = &remap.temps;
+        let temp = |at: usize| temps.get(at).copied().flatten().map(|to| to.0);
+        let frame = &mut self.frames[top];
+        for locks in [&mut frame.ref_locks, &mut frame.loop_locks] {
+            *locks = std::mem::take(locks)
+                .into_iter()
+                .filter_map(|(at, lock)| temp(at).map(|to| (to, lock)))
+                .collect();
+        }
+        self.relocate_frame(top, &remap.locals, temps, remap.return_local, false);
         self.move_stop(remap.entry);
     }
 
@@ -2166,13 +2242,14 @@ impl<'h> Vm3<'h> {
                 .filter_map(|(at, lock)| temp(at).map(|to| (to, lock)))
                 .collect();
         }
-        self.relocate_frame(index, &remap.locals, temps, remap.return_local);
+        self.relocate_frame(index, &remap.locals, temps, remap.return_local, true);
     }
 
     /// Move frame `index`'s variables to the places its procedure's new code gives them
     /// (`locals`: old index, new index), and every reference the run holds to them. A variable
     /// the edit declares starts as it would in a fresh frame (0 for a `Long`, `Nothing` for an
-    /// object) and is not yet created for the Immediate window. The compiler temporaries the
+    /// object) and is not yet created for the Immediate window, but in a frame paused in a call
+    /// (`created`), which has it at once (RUN-ON-WINDOWS J11). The compiler temporaries the
     /// frame keeps move as `temps` gives (each old one's new one); the others are dropped.
     fn relocate_frame(
         &mut self,
@@ -2180,6 +2257,7 @@ impl<'h> Vm3<'h> {
         locals: &[(usize, usize)],
         temps: &[Option<calcvba_ir::TempId>],
         return_local: Option<calcvba_ir::LocalId>,
+        created: bool,
     ) {
         let (prog, func) = (self.frames[index].prog, self.frames[index].func);
         self.ensure_compiled(prog, func);
@@ -2234,30 +2312,39 @@ impl<'h> Vm3<'h> {
             other => other,
         };
         self.fix_locs(fix);
-        // Variables the edit declared stay not yet created, in this edit and the next.
+        // Variables the edit declared in the stopped procedure stay not yet created, in this
+        // edit and the next (Q8d); in a procedure paused in a call they exist (J11).
         let live: HashSet<u64> = self.frames.iter().map(|frame| frame.activation).collect();
         let debugger = self.debugger.as_mut().expect("an edit has a debugger");
-        let still: Vec<usize> = debugger
-            .uncreated
-            .iter()
-            .filter(|(owner, _)| *owner == activation)
-            .filter_map(|&(_, old)| {
-                locals
-                    .iter()
-                    .find(|&&(from, _)| from == old)
-                    .map(|&(_, new)| new)
-            })
-            .collect();
+        let carried = |list: &[(u64, usize)]| -> Vec<usize> {
+            list.iter()
+                .filter(|(owner, _)| *owner == activation)
+                .filter_map(|&(_, old)| {
+                    locals
+                        .iter()
+                        .find(|&&(from, _)| from == old)
+                        .map(|&(_, new)| new)
+                })
+                .collect()
+        };
+        let mut uncreated = carried(&debugger.uncreated);
+        let mut added = carried(&debugger.added);
+        let declared =
+            (0..code.num_locals).filter(|local| !locals.iter().any(|&(_, new)| new == *local));
+        if created {
+            added.extend(declared);
+        } else {
+            uncreated.extend(declared);
+        }
+        for list in [&mut debugger.uncreated, &mut debugger.added] {
+            list.retain(|(owner, _)| live.contains(owner) && *owner != activation);
+        }
         debugger
             .uncreated
-            .retain(|(owner, _)| live.contains(owner) && *owner != activation);
-        debugger.uncreated.extend(
-            (0..code.num_locals)
-                .filter(|local| {
-                    still.contains(local) || !locals.iter().any(|&(_, new)| new == *local)
-                })
-                .map(|local| (activation, local)),
-        );
+            .extend(uncreated.into_iter().map(|local| (activation, local)));
+        debugger
+            .added
+            .extend(added.into_iter().map(|local| (activation, local)));
     }
 
     /// Rewrite every storage location the run holds outside frame slots with `fix`: ByRef
@@ -2483,8 +2570,9 @@ impl<'h> Vm3<'h> {
         {
             return refuse("it has another activation on the call stack".into());
         }
-        // Neither the statement the stop is at nor the one it moves to runs inside a `For`,
-        // `For Each` or `With`, whose state the new code would not find.
+        // The stop goes on inside the same `For`, `For Each` and `With` blocks, whose state the
+        // frame holds in compiler temporaries: each block's move to the new code (RUN-ON-WINDOWS
+        // J10).
         let debugger = self.debugger.as_ref().expect("an edit has a debugger");
         let stopped_at = debugger
             .error
@@ -2492,29 +2580,36 @@ impl<'h> Vm3<'h> {
             .map_or(frame.block, |error| error.statement);
         let held_before = debugger
             .func_sites(frame.prog, frame.func)
-            .is_none_or(|sites| {
-                sites
-                    .statements
-                    .get(stopped_at.0)
-                    .copied()
-                    .flatten()
-                    .is_none_or(|statement| sites.held.contains(&statement))
+            .and_then(|sites| {
+                sites.held_around(sites.statements.get(stopped_at.0).copied().flatten()?)
             });
-        let held_after = map.func(frame.func).is_none_or(|source| {
-            source
+        let held_after = map.func(frame.func).and_then(|source| {
+            let statement = source
                 .statements
                 .iter()
-                .find(|statement| statement.entry == entry)
-                .is_none_or(|statement| statement.held)
+                .position(|statement| statement.entry == entry)?;
+            Some(source.held_around(statement as u32))
         });
-        if held_before || held_after {
-            return refuse("a For, For Each or With block is in progress".into());
+        let temps = match (held_before, held_after) {
+            (Some(before_blocks), Some(after_blocks)) => {
+                held_temps(before, after, &before_blocks, &after_blocks)
+            }
+            _ => None,
+        };
+        let Some(temps) = temps else {
+            return refuse("the For, For Each or With block it is stopped in changes".into());
+        };
+        if !frame.gosub_stack.is_empty() {
+            return refuse("a GoSub is in progress".into());
         }
-        if !frame.gosub_stack.is_empty()
-            || !frame.loop_locks.is_empty()
-            || !frame.ref_locks.is_empty()
+        // A For Each's lock on what it walks goes with its temporaries.
+        if frame
+            .ref_locks
+            .iter()
+            .chain(&frame.loop_locks)
+            .any(|(at, _)| temps.get(*at).copied().flatten().is_none())
         {
-            return refuse("a GoSub or For Each is in progress".into());
+            return refuse("a reference it holds does not move to the new code".into());
         }
         if !matches!(
             self.exec.err_engine.error_mode,
@@ -2530,6 +2625,7 @@ impl<'h> Vm3<'h> {
         Ok(FrameRemap {
             entry,
             locals,
+            temps,
             return_local: after.return_local,
         })
     }

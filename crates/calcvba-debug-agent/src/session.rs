@@ -1531,12 +1531,20 @@ impl<'p> Session<'p> {
 
     /// The VBE's Locals window for `frame` (RUN-ON-WINDOWS Q6b-c): the Statics, a standard
     /// module's row, then the parameters and variables in declaration order, the function
-    /// result last.
+    /// result last, then the variables an edit declared while the frame was paused in a call
+    /// (J11).
     fn locals(&mut self, vm: &Vm3<'_>, frame: DebugFrame) -> Vec<Variable> {
-        let (statics, rest): (Vec<_>, Vec<_>) = self
+        let (statics, mut rest): (Vec<_>, Vec<_>) = self
             .frame_variables(&frame)
             .into_iter()
             .partition(|variable| variable.kind == SourceVariableKind::Static);
+        let added = vm.debug_added(&frame);
+        let position = |variable: &SourceVariable| match variable.slot {
+            SourceSlot::Local(local) => added.iter().position(|&at| at == local),
+            SourceSlot::Global(_) => None,
+        };
+        // A stable sort: the declared ones keep their order, the added ones follow.
+        rest.sort_by_key(|variable| position(variable).map_or(0, |at| at + 1));
         let mut rows: Vec<Variable> = statics
             .iter()
             .map(|variable| self.read(vm, &frame, variable, Some(variable.name.clone())))

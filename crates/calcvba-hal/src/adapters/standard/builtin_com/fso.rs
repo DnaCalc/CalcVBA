@@ -192,8 +192,20 @@ pub(super) fn file_operation(
             let from = com_file_path(host, source, op, copy)?;
             let mut to = com_file_path(host, destination, op, true)?;
             let dest_text = text(host, destination)?;
-            if dest_text.last().copied().is_some_and(is_separator) || to.is_dir() {
+            // A destination ending in a separator is the folder that receives the file;
+            // otherwise it names the file, and "if destination is a directory, an error
+            // occurs" (VBA reference, CopyFile and MoveFile). The error's number is not yet
+            // observed (shm1 fso4 probe).
+            if dest_text.last().copied().is_some_and(is_separator) {
                 to.push(from.file_name().ok_or_else(|| fault(host, 53))?);
+            }
+            if to.is_dir() {
+                return Err(com_file_error(
+                    host,
+                    op,
+                    &to,
+                    io::ErrorKind::PermissionDenied.into(),
+                ));
             }
             if !from.is_file() {
                 return Err(com_file_error(
@@ -502,9 +514,9 @@ pub(super) fn entry_method(
             let from = com_file_path(host, Some(&current), op, true)?;
             let mut to = com_file_path(host, Some(destination), op, true)?;
             let mut shown = text(host, Some(destination))?;
-            // A folder moves into an existing folder only when named with a trailing
-            // separator (MoveFolder); a file also moves into an existing folder (MoveFile).
-            let into = shown.last().copied().is_some_and(is_separator) || (!folder && to.is_dir());
+            // Either moves into an existing folder only when it is named with a trailing
+            // separator (MoveFile, MoveFolder).
+            let into = shown.last().copied().is_some_and(is_separator);
             let name = windows_file_name(&path.borrow()).to_vec();
             if into {
                 to.push(from.file_name().ok_or_else(|| fault(host, 53))?);

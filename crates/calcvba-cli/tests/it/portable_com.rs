@@ -225,6 +225,18 @@ fn faithful_mode_file_and_folder_objects_copy_move_rename_and_delete() {
 }
 
 #[test]
+fn faithful_mode_will_not_copy_or_move_a_file_onto_a_folder() {
+    // CopyFile and MoveFile (and File.Copy/Move) take a destination without a trailing
+    // separator as the file to create; "If destination is a directory, an error occurs" (VBA
+    // reference). Only a trailing separator copies into the folder (dc-8svfs.8).
+    assert_probe(
+        "fso-file-onto-folder",
+        include_str!("../fixtures/portable-fso-file-onto-folder.bas"),
+        "True:False|True:True|True:True|True:False|True",
+    );
+}
+
+#[test]
 fn faithful_mode_copies_and_moves_folders() {
     // CopyFolder, MoveFolder and Folder.Copy (dc-8svfs.8), as the VBA language reference
     // describes them: a destination ending in a separator receives the folder by name; one

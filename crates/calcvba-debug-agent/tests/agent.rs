@@ -3,8 +3,10 @@
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use calcvba_bind::frame_code::{FrameCompileError, FrameInput, compile_in_frame};
 use calcvba_bind::{bind_program_with_source_map_keeping_imports, bind_projects_with_source_map};
@@ -778,9 +780,19 @@ fn the_call_stack_and_locals_show_the_rows_the_vbe_shows() {
             ));
             tree(adapter, scopes[0].reference, 0, &mut log);
         }
+        // This system's short date.
+        let Ok(Reply::Evaluate { value: date }) = adapter.call(Command::Evaluate {
+            expression: "CStr(dt)".into(),
+            frame: Some(frames[2].id),
+            context: EvaluateContext::Watch,
+        }) else {
+            panic!("evaluate")
+        };
         assert_eq!(adapter.call(Command::Continue), Ok(Reply::Done));
-        log
+        (log, date.value.trim_matches('"').to_string())
     });
+    let (log, date) = log;
+    let date = format!("dt | #{date}# | Date");
     assert_eq!(outcome, RunOutcome::Completed);
     let module = [
         "DbgLocals |  | DbgLocals/DbgLocals +",
@@ -821,7 +833,7 @@ fn the_call_stack_and_locals_show_the_rows_the_vbe_shows() {
         "  Item 2 | \"two\" | Variant/String",
         "e | Empty | Variant/Empty",
         // The VBE writes a date in the PC's short-date order, as `Debug.Print` does.
-        "dt | #1/2/2003# | Date",
+        date.as_str(),
         "cur | 1.2345 | Currency",
         "b | True | Boolean",
         "o | Nothing | Object",
@@ -2620,16 +2632,24 @@ fn an_unhandled_error_stops_at_its_statement_when_error_trapping_asks() {
     assert_eq!(outcome, RunOutcome::Terminated);
 }
 
+/// Stay stopped until the host's pump has run a few times: how often it runs in a given time
+/// depends on the system's timer.
+fn wait_for_pumps(pumped: &AtomicU32) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while pumped.load(Ordering::Relaxed) < 5 && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
 #[test]
 fn an_adapter_attaches_to_a_running_loop_and_the_host_pumps_while_stopped() {
-    use std::cell::Cell;
     let modules: Modules = &[("Mod1", ModuleKind::Procedural, LOOP)];
     let (program, map) = compile(modules);
     let services = NullHostServices::new(HostPolicy::default());
     let mut vm = Vm3::link(&[&program], &services).unwrap();
     let pause = vm.enable_debugging(&[Some(&map)]).unwrap();
     let (links, incoming) = std::sync::mpsc::channel();
-    let pumped = Rc::new(Cell::new(0u32));
+    let pumped = Arc::new(AtomicU32::new(0));
     let mut session = Session::new(
         None,
         vec![&program],
@@ -2639,13 +2659,16 @@ fn an_adapter_attaches_to_a_running_loop_and_the_host_pumps_while_stopped() {
     );
     session.adopt_from(incoming);
     {
-        let pumped = Rc::clone(&pumped);
+        let pumped = Arc::clone(&pumped);
         session.set_pump(
-            Box::new(move || pumped.set(pumped.get() + 1)),
+            Box::new(move || {
+                pumped.fetch_add(1, Ordering::Relaxed);
+            }),
             Duration::from_millis(2),
         );
     }
     let session = Rc::new(RefCell::new(session));
+    let stopped_pumps = Arc::clone(&pumped);
     let driver = std::thread::spawn(move || {
         // The loop runs with no adapter; then one attaches, as the listener thread would.
         std::thread::sleep(Duration::from_millis(20));
@@ -2664,8 +2687,7 @@ fn an_adapter_attaches_to_a_running_loop_and_the_host_pumps_while_stopped() {
             panic!("stopped")
         };
         assert_eq!(stopped.reason, StopReason::Pause);
-        // Stay stopped long enough for the host's pump to run.
-        std::thread::sleep(Duration::from_millis(50));
+        wait_for_pumps(&stopped_pumps);
         let Ok(Reply::Evaluate { value }) = adapter.call(Command::Evaluate {
             expression: "i".into(),
             frame: None,
@@ -2688,7 +2710,8 @@ fn an_adapter_attaches_to_a_running_loop_and_the_host_pumps_while_stopped() {
     let _ = vm.invoke_function_values(main, Vec::new());
     assert!(vm.debug_take_terminated());
     driver.join().unwrap();
-    assert!(pumped.get() >= 5, "pumped {} times", pumped.get());
+    let pumped = pumped.load(Ordering::Relaxed);
+    assert!(pumped >= 5, "pumped {pumped} times");
 }
 
 #[test]
@@ -2859,8 +2882,6 @@ fn an_ide_attaches_by_process_id_to_an_idle_host_and_a_later_call_stops() {
     use calcvba_debug_agent::{AttachPoint, Waker, module_infos};
     use calcvba_debug_wire::{Hello, PROTOCOL, RunState, rendezvous_path};
     use serde_json::json;
-    use std::cell::Cell;
-    use std::sync::Arc;
 
     enum Task {
         Attention,
@@ -2903,11 +2924,13 @@ fn an_ide_attaches_by_process_id_to_an_idle_host_and_a_later_call_stops() {
     assert!(rendezvous_path(std::process::id()).exists());
     let mut session = Session::new(None, vec![&program], vec![Some(&map)], sources, pause);
     session.adopt_from(incoming);
-    let pumped = Rc::new(Cell::new(0u32));
+    let pumped = Arc::new(AtomicU32::new(0));
     {
-        let pumped = Rc::clone(&pumped);
+        let pumped = Arc::clone(&pumped);
         session.set_pump(
-            Box::new(move || pumped.set(pumped.get() + 1)),
+            Box::new(move || {
+                pumped.fetch_add(1, Ordering::Relaxed);
+            }),
             Duration::from_millis(2),
         );
     }
@@ -2915,6 +2938,7 @@ fn an_ide_attaches_by_process_id_to_an_idle_host_and_a_later_call_stops() {
     vm.set_debug_host(Some(Box::new(AgentHost(Rc::clone(&session)))))
         .unwrap();
     let (ran, runs) = std::sync::mpsc::channel::<()>();
+    let stopped_pumps = Arc::clone(&pumped);
     let ide = std::thread::spawn(move || {
         let mut ide = Ide::start();
         let capabilities = ide.request("initialize", json!({"adapterID": "calcvba"}));
@@ -2948,7 +2972,7 @@ fn an_ide_attaches_by_process_id_to_an_idle_host_and_a_later_call_stops() {
         );
         let text = ide.request("source", json!({"sourceReference": 1}));
         assert_eq!(text["content"], CALLS);
-        std::thread::sleep(Duration::from_millis(30));
+        wait_for_pumps(&stopped_pumps);
         ide.request("continue", json!({"threadId": 1}));
         runs.recv_timeout(Duration::from_secs(20)).unwrap();
         // Detached, the next call runs through without stopping.
@@ -2986,7 +3010,8 @@ fn an_ide_attaches_by_process_id_to_an_idle_host_and_a_later_call_stops() {
     }
     ide.join().unwrap();
     assert_eq!(runs_done, 2);
-    assert!(pumped.get() >= 5, "pumped {} times", pumped.get());
+    let pumped = pumped.load(Ordering::Relaxed);
+    assert!(pumped >= 5, "pumped {pumped} times");
     drop(point);
     assert!(!rendezvous_path(std::process::id()).exists());
 }
@@ -3141,7 +3166,6 @@ fn terminate_resets_a_host_that_stays_loaded_and_the_session_goes_on() {
     use calcvba_debug_agent::{Listener, Waker, module_infos};
     use calcvba_debug_wire::{Hello, PROTOCOL, RunState};
     use serde_json::json;
-    use std::sync::Arc;
 
     enum Task {
         Attention,

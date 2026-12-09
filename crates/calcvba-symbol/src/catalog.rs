@@ -5,6 +5,8 @@
 //! a variant to `calcvba-bundle` fails to compile here until it is classified. That
 //! is the no-partial guarantee.
 
+use std::{collections::HashMap, sync::LazyLock};
+
 use calcvba_bundle::NativeImplId;
 
 use crate::signature::CallShape;
@@ -790,12 +792,16 @@ pub const ALL_INTRINSICS: &[NativeImplId] = NativeImplId::ALL;
 
 /// Resolve a bare intrinsic name (case-insensitive) to its `NativeImplId`.
 pub fn name_to_intrinsic(name: &str) -> Option<NativeImplId> {
-    ALL_INTRINSICS.iter().copied().find(|id| {
-        intrinsic_entry(*id)
-            .names
-            .iter()
-            .any(|candidate| candidate.eq_ignore_ascii_case(name))
-    })
+    static BY_NAME: LazyLock<HashMap<String, NativeImplId>> = LazyLock::new(|| {
+        let mut names = HashMap::new();
+        for &id in ALL_INTRINSICS {
+            for name in intrinsic_entry(id).names {
+                names.entry(name.to_ascii_lowercase()).or_insert(id);
+            }
+        }
+        names
+    });
+    BY_NAME.get(&name.to_ascii_lowercase()).copied()
 }
 
 #[cfg(test)]
@@ -807,8 +813,8 @@ mod tests {
         // `intrinsic_entry` is a wildcard-free match, so name/signature/kind
         // coverage is enforced at compile time and there is no count to maintain.
         // This guards the one property the compiler can't: no callable name is
-        // claimed by two variants, which would make `name_to_intrinsic` (a
-        // first-match lookup) silently shadow one of them. Statement/assignment
+        // claimed by two variants, which would make `name_to_intrinsic`
+        // silently shadow one of them. Statement/assignment
         // forms such as `MidStmt` carry no name and are dispatched structurally.
         let mut seen: Vec<String> = Vec::new();
         for id in ALL_INTRINSICS.iter().copied() {
@@ -821,6 +827,19 @@ mod tests {
                 seen.push(lower);
             }
         }
+    }
+
+    #[test]
+    fn frequent_intrinsic_name_lookups_use_the_catalog_index() {
+        use std::{hint::black_box, time::Duration, time::Instant};
+
+        assert_eq!(name_to_intrinsic("lEfT$"), Some(NativeImplId::Left));
+        let start = Instant::now();
+        for _ in 0..4_000_000 {
+            assert_eq!(name_to_intrinsic(black_box("not_a_library_member")), None);
+        }
+        let elapsed = start.elapsed();
+        assert!(elapsed < Duration::from_millis(2500), "{elapsed:?}");
     }
 
     #[test]

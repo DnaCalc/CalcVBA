@@ -166,12 +166,12 @@ impl WorksheetFunction {
 }
 
 /// Registers worksheet functions with as many arguments as `xlfRegister` takes: Excel's 255
-/// when it takes them, else fewer. Excel documents no limit on the type text, and a build that
-/// registered 255 arguments (a type text of 256 characters) registered no function in Excel
-/// 16.0.20625 (xll1 X6 rerun), so a refused registration is tried again with 254 arguments, then
-/// about half as many each time, down to the function's own parameters. The width Excel took
-/// is where the next function starts. A function refused at every width is not registered and
-/// leaves that width as it was.
+/// when it takes them, else the widest registration it takes. Excel documents no limit on the
+/// type text, and a build that registered 255 arguments (a type text of 256 characters)
+/// registered no function in Excel 16.0.20625 (xll1 X6 rerun), so [`Registrar::negotiate`]
+/// asks Excel first, through a probe registration, for the widest it takes. A narrower search
+/// that halved after 254 could settle below a width Excel takes and cut a `ParamArray`
+/// function's last arguments (cvr1 finding 14).
 #[derive(Debug, Clone)]
 pub struct Registrar {
     arguments: usize,
@@ -186,37 +186,49 @@ impl Default for Registrar {
 }
 
 impl Registrar {
-    /// The arguments the last registration Excel took had, [`MAX_ARGUMENTS`] before any.
+    /// The registrar for the widest registration Excel takes: `takes` registers a probe
+    /// function with a type text and takes it back, saying whether Excel registered it. It
+    /// tries 255 arguments, then 254 (a type text of 255 characters), then searches between
+    /// for the widest Excel takes, taking that a width Excel takes means it takes every
+    /// narrower one; 0 when Excel takes none.
+    pub fn negotiate(mut takes: impl FnMut(&str) -> bool) -> Self {
+        let mut try_width = |arguments| takes(&WorksheetFunction::type_text(arguments));
+        let arguments = if try_width(MAX_ARGUMENTS) {
+            MAX_ARGUMENTS
+        } else if try_width(MAX_ARGUMENTS - 1) {
+            MAX_ARGUMENTS - 1
+        } else {
+            // Excel takes `taken` (0: none known) and refuses `refused`.
+            let (mut taken, mut refused) = (0, MAX_ARGUMENTS - 1);
+            while refused - taken > 1 {
+                let middle = (taken + refused) / 2;
+                if try_width(middle) {
+                    taken = middle;
+                } else {
+                    refused = middle;
+                }
+            }
+            taken
+        };
+        Self { arguments }
+    }
+
+    /// The arguments every function is registered with: the negotiated width, [`MAX_ARGUMENTS`]
+    /// before any.
     pub fn arguments(&self) -> usize {
         self.arguments
     }
 
     /// Registers `function` through `register` (`xlfRegister` of the type text: the register
-    /// id when Excel takes it): its register id and the arguments it was registered with.
+    /// id when Excel takes it) with the registrar's arguments, or with its parameters before a
+    /// `ParamArray` when it has more: its register id and the arguments it was registered with.
     pub fn register(
         &mut self,
         function: &WorksheetFunction,
-        mut register: impl FnMut(&str) -> Option<f64>,
+        register: impl FnOnce(&str) -> Option<f64>,
     ) -> Option<(f64, usize)> {
-        let least = function.least_arguments();
-        let mut arguments = self.arguments.max(least);
-        loop {
-            if let Some(id) = register(&WorksheetFunction::type_text(arguments)) {
-                if arguments < self.arguments {
-                    self.arguments = arguments;
-                }
-                return Some((id, arguments));
-            }
-            if arguments <= least {
-                return None;
-            }
-            arguments = if arguments == MAX_ARGUMENTS {
-                MAX_ARGUMENTS - 1
-            } else {
-                arguments / 2
-            }
-            .max(least);
-        }
+        let arguments = self.arguments.max(function.least_arguments());
+        register(&WorksheetFunction::type_text(arguments)).map(|id| (id, arguments))
     }
 }
 

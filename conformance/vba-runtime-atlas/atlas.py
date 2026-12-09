@@ -1462,7 +1462,9 @@ def cmd_judge(report_dir, *opts):
                                              "capture_date": meta.get("capture_date")}}],
                 "witnesses": list(entry["rows"].values()),
             }
-            safe = "".join(c if c.isalnum() else "_" for c in fn)
+            # Operators and `$` forms keep files of their own: "<Text" and "=Text", "^" and "+",
+            # "Mid" and "Mid$" (each other character as _<hex>).
+            safe = "".join(c if c.isascii() and c.isalnum() else f"_{ord(c):02x}" for c in fn)
             path = os.path.join(bank_dir, f"vba-atlas-{name}-{safe}.json")
             with open(path, "w", encoding="utf-8", newline="\n") as f:
                 json.dump(witness, f, indent=1)

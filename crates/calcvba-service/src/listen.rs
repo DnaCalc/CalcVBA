@@ -27,8 +27,14 @@ use crate::server::{Client, Server};
 type Reader = Box<dyn Read + Send>;
 type Writer = Box<dyn Write + Send>;
 
-#[cfg(windows)]
-pub(crate) use platform::client;
+/// Connect to a service listening at `endpoint` (`--listen`): the reader
+/// and the writer of one connection. A thread may wait in a read while
+/// another writes: on Windows the pipe is opened for overlapped I/O, as the
+/// service's own end is (a synchronous pipe handle serialises the two, so a
+/// pending read holds up every write), and it must be served by this user.
+pub fn connect(endpoint: &str) -> io::Result<(Box<dyn Read + Send>, Box<dyn Write + Send>)> {
+    platform::client(endpoint)
+}
 
 /// The lines a connection's output queue holds. A client that lets this
 /// many responses and events wait unread has stopped reading, and the
@@ -309,6 +315,13 @@ mod platform {
             Ok((Box::new(stream), Box::new(writer), closer))
         }
     }
+
+    /// A client's connection to the socket `endpoint`; reads and writes on
+    /// a socket do not wait for each other.
+    pub(super) fn client(endpoint: &str) -> io::Result<(Reader, Writer)> {
+        let stream = UnixStream::connect(endpoint)?;
+        Ok((Box::new(stream.try_clone()?), Box::new(stream)))
+    }
 }
 
 #[cfg(windows)]
@@ -570,7 +583,7 @@ mod platform {
     /// this user (`calcvba-service --shared`). It is opened for overlapped
     /// I/O, as the service's own end is, so a read waiting for the service's
     /// next line does not hold up the client's next write.
-    pub(crate) fn client(endpoint: &str) -> io::Result<(Reader, Writer)> {
+    pub(super) fn client(endpoint: &str) -> io::Result<(Reader, Writer)> {
         use std::os::windows::fs::OpenOptionsExt;
         use std::os::windows::io::IntoRawHandle;
         use windows_sys::Win32::Foundation::ERROR_PIPE_BUSY;

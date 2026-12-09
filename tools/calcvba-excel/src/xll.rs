@@ -9,12 +9,14 @@
 //! environment, `xlAutoOpen` also loads that project and registers its public functions as
 //! worksheet functions ([`crate::udf`]), not thread-safe, so Excel's recalculation calls them
 //! on its calculation (main) thread. Each is registered with as many arguments as
-//! `xlfRegister` takes, up to 255, Excel's limit for a function call
-//! ([`crate::udf::Registrar`]; `CALCVBA.STATUS()` says when Excel took fewer); the XLL exports
-//! 1024 of them (build.rs), and `CALCVBA.STATUS()` names any function past those as not
-//! registered. `xlAutoClose` unregisters every function it registered and deletes the hidden
-//! name `xlfRegister` defined for it ([`crate::udf::Registrations`]), so an unloaded project
-//! leaves no names behind. `CALCVBA_XLL_BACKEND=jit` runs them on the JIT; the default is VM3.
+//! `xlfRegister` takes, up to 255, Excel's limit for a function call: the registrar
+//! ([`crate::udf::Registrar`]) asks Excel first through a probe, `CALCVBA.PROBE`, registered and
+//! taken back at once, and `CALCVBA.STATUS()` says when Excel took fewer. The XLL exports 1024
+//! of them, each reading only the arguments Excel passed it ([`crate::slots`]), and
+//! `CALCVBA.STATUS()` names any function past those as not registered. `xlAutoClose`
+//! unregisters every function it registered and deletes the hidden name `xlfRegister` defined
+//! for it ([`crate::udf::Registrations`]), so an unloaded project leaves no names behind.
+//! `CALCVBA_XLL_BACKEND=jit` runs them on the JIT; the default is VM3.
 //! `CALCVBA_XLL_DEBUG=1` puts the project under the debugger
 //! (docs/design/vm3-debugger.md, Hosts): the XLL listens for an IDE, which attaches to Excel's
 //! process id (`calcvba-cli dap`, `attach {processId}`).
@@ -24,9 +26,11 @@
 //! command loop runs there and pumps Excel's messages every 10 ms, so Excel keeps painting.
 //! Keyboard and mouse wheel input is dropped meanwhile, as Excel ignores it with the VBE
 //! stopped there ([`crate::stopped`]). While stopped the XLL answers incoming COM calls on this
-//! thread through its own message filter: calls on accessibility interfaces run, so UI
-//! Automation reads Excel as with the VBE stopped, and every other call, the object model's
-//! among them, is answered `SERVERCALL_RETRYLATER`, as the VBE stopped in a recalculation does
+//! thread through its own message filter: calls on accessibility interfaces that read or
+//! select run, so UI Automation reads Excel as with the VBE stopped, and every other call, the
+//! object model's and the accessibility methods that act (setting a value, invoking, toggling,
+//! scrolling, ...) among them, is answered `SERVERCALL_RETRYLATER`, as the VBE stopped in a
+//! recalculation does
 //! (xll1 X4: reject type 2; a caller without a filter of its own gets `RPC_E_CALL_REJECTED`).
 //! `CALCVBA_XLL_FILTER_LOG` naming a file appends one line per incoming call while stopped:
 //! the call type, interface, method and the answer. A call into the stopped project from the
@@ -40,6 +44,7 @@
 //! Running Object Table.
 
 use crate::abi::{Dispatch, Entry, failure, register, run};
+use crate::slots::{PROBE, SLOTS, set_handler};
 use crate::stopped::{Incoming, Pumped, iid_text, incoming_call, interface_name, while_stopped};
 use crate::udf::{DebugOptions, MAX_ARGUMENTS, Registrar, Registrations, Run, UdfHost, Unregister};
 use crate::xloper::{
@@ -79,6 +84,9 @@ const OBJID_NATIVEOM: i32 = 0xFFFF_FFF0_u32 as i32;
 const EXCEL_GLOBAL: &str = "{00020812-0000-0000-C000-000000000046}";
 const EXCEL_LIBID: &str = "{00020813-0000-0000-C000-000000000046}";
 const IID_IDISPATCH: GUID = GUID::from_u128(0x0002_0400_0000_0000_c000_0000_0000_0046);
+
+/// The worksheet function name the width probe is registered under, and taken back.
+const PROBE_NAME: &str = "CALCVBA.PROBE";
 
 /// The environment variables that choose the project and how it runs.
 const PROJECT_VARIABLE: &str = "CALCVBA_XLL_PROJECT";
@@ -249,6 +257,7 @@ pub extern "system" fn xlAutoOpen() -> i32 {
         "source,module,entry,backend",
     );
     let status = register_function(&mut name, "calcvba_xll_status", "Q", "CALCVBA.STATUS", "");
+    set_handler(call_slot);
     let mut registered = Registrations::default();
     for (id, text) in [(run, "CALCVBA.RUN"), (status, "CALCVBA.STATUS")] {
         if let Some(id) = id {
@@ -272,7 +281,18 @@ pub extern "system" fn xlAutoOpen() -> i32 {
 #[unsafe(no_mangle)]
 pub extern "system" fn xlAutoClose() -> i32 {
     let loaded = LOADED.with(|loaded| std::mem::take(&mut *loaded.borrow_mut()));
-    loaded.registered.unregister(|call| {
+    unregister(&loaded.registered);
+    if let Some(host) = &loaded.host {
+        let _ = host.stop_debugging();
+    }
+    drop(loaded);
+    1
+}
+
+/// Takes `registrations` back: `xlfUnregister` of each register id and `xlfSetName` deleting
+/// its name.
+fn unregister(registrations: &Registrations) {
+    registrations.unregister(|call| {
         let result = match call {
             Unregister::Id(id) => excel(XLF_UNREGISTER, &mut [&mut Xloper12::number(id)]),
             Unregister::Name(text) => {
@@ -284,11 +304,18 @@ pub extern "system" fn xlAutoClose() -> i32 {
             let _ = excel(XL_FREE, &mut [&mut result]);
         }
     });
-    if let Some(host) = &loaded.host {
-        let _ = host.stop_debugging();
-    }
-    drop(loaded);
-    1
+}
+
+/// Whether Excel registers the probe export ([`PROBE`]) with type text `types`, as
+/// [`PROBE_NAME`]; a probe Excel registers is taken back at once.
+fn probe(dll: &mut Xloper12, types: &str) -> bool {
+    let Some(id) = register_function(dll, PROBE, types, PROBE_NAME, "") else {
+        return false;
+    };
+    let mut probe = Registrations::default();
+    probe.push(id, PROBE_NAME);
+    unregister(&probe);
+    true
 }
 
 /// Gives back a result the XLL made (`xlbitDLLFree`).
@@ -342,7 +369,11 @@ fn open_project(
     let slots = SLOTS.len();
     let mut count = 0;
     let mut skipped = Vec::new();
-    let mut registrar = Registrar::default();
+    let mut registrar = if host.functions().is_empty() {
+        Registrar::default()
+    } else {
+        Registrar::negotiate(|types| probe(dll, types))
+    };
     for (index, function) in host.functions().iter().enumerate() {
         if index >= slots {
             skipped.push(function.name.clone());
@@ -428,16 +459,12 @@ fn register_application(services: &dyn HostServices) -> bool {
     .is_ok()
 }
 
-// The worksheet function slots `calcvba_udf_0` ... and `SLOTS`, their names (build.rs): each
-// takes `MAX_ARGUMENTS` arguments and calls `call_slot` with its index.
-include!(concat!(env!("OUT_DIR"), "/udf_slots.rs"));
-
-/// Worksheet function `index` called by Excel with its arguments.
+/// Worksheet function `index` called by Excel through its slot export ([`crate::slots`]).
 ///
 /// # Safety
-/// The first arguments, as many as the slot's function was registered with, are live
-/// XLOPER12s from Excel; the rest are not arguments Excel passed and are not read.
-unsafe fn call_slot(index: usize, args: &[*const Xloper12; MAX_ARGUMENTS]) -> *mut Xloper12 {
+/// `args` holds the live XLOPER12s Excel passed, as many as the slot's function was
+/// registered with; no more are read.
+unsafe fn call_slot(index: usize, args: *const *const Xloper12) -> *mut Xloper12 {
     // The project is taken out of the thread's state first: a call Excel makes while this
     // one is stopped reads it again.
     let (host, pending, width) = LOADED.with(|loaded| {
@@ -456,10 +483,9 @@ unsafe fn call_slot(index: usize, args: &[*const Xloper12; MAX_ARGUMENTS]) -> *m
     {
         LOADED.with(|loaded| loaded.borrow_mut().pending_application = None);
     }
-    // SAFETY: Excel's live arguments, per the caller.
-    let values: Vec<XlValue> = args[..width.min(MAX_ARGUMENTS)]
-        .iter()
-        .map(|&arg| unsafe { XlValue::read(arg) })
+    // SAFETY: Excel's live arguments, as many as the function was registered with.
+    let values: Vec<XlValue> = (0..width.min(MAX_ARGUMENTS))
+        .map(|i| unsafe { XlValue::read(*args.add(i)) })
         .collect();
     let call = Call::enter();
     let value = host.call(index, &values);
@@ -667,9 +693,9 @@ struct InterfaceInfo {
     method: u16,
 }
 
-/// An incoming call runs when it is on an accessibility interface, and otherwise waits until
-/// the stop ends: the caller gets `RPC_E_CALL_REJECTED` unless its own filter retries
-/// ([`incoming_call`]). COM delivers asynchronous calls whatever the answer.
+/// An incoming call runs when it reads or selects through an accessibility interface, and
+/// otherwise waits until the stop ends: the caller gets `RPC_E_CALL_REJECTED` unless its own
+/// filter retries ([`incoming_call`]). COM delivers asynchronous calls whatever the answer.
 unsafe extern "system" fn filter_handle_in_coming_call(
     _this: *mut core::ffi::c_void,
     call_type: u32,
@@ -685,13 +711,13 @@ unsafe extern "system" fn filter_handle_in_coming_call(
             | (u128::from(info.iid.data3) << 64)
             | u128::from(u64::from_be_bytes(info.iid.data4))
     });
-    let answer = incoming_call(iid);
+    let method = info.map(|info| info.method).unwrap_or(0);
+    let answer = incoming_call(iid, method);
     if let Some(path) = std::env::var_os(FILTER_LOG_VARIABLE) {
         let line = format!(
-            "{tick_count}\tcall type {call_type}\t{}\t{}\tmethod {}\t{answer:?}\n",
+            "{tick_count}\tcall type {call_type}\t{}\t{}\tmethod {method}\t{answer:?}\n",
             iid.map(iid_text).unwrap_or_else(|| "(no interface)".into()),
             iid.and_then(interface_name).unwrap_or("-"),
-            info.map(|info| info.method).unwrap_or(0),
         );
         use std::io::Write as _;
         if let Ok(mut file) = std::fs::OpenOptions::new()

@@ -41,6 +41,8 @@ pub fn apply_with(
         first_day,
         first_week,
     };
+    // Only an all-blank mask is no mask: VBA keeps a mask's own spaces (" Fixed" is a date mask
+    // with a literal space, not the named format).
     let trimmed = mask.trim();
     if value.vtype() == VarType::Empty {
         let sections = split_sections(mask);
@@ -54,19 +56,34 @@ pub fn apply_with(
         return sections.get(3).map(|s| literal_text(s)).unwrap_or_default();
     }
     if trimmed.is_empty() {
-        return general_string(value);
+        return no_mask_text(value).unwrap_or_else(|| general_string(value));
     }
     // A Null formats as nothing, or as the mask's fourth section.
     if value.vtype() == VarType::Null {
-        return split_sections(trimmed)
+        return split_sections(mask)
             .get(3)
             .map(|section| literal_text(section))
             .unwrap_or_default();
     }
-    if let Some(out) = named(value, trimmed, calendar) {
-        return out;
+    if is_named(mask) {
+        // A named format reads text as a number, else as a date (its serial); other text comes
+        // back unchanged (Excel: Format("abc", "Fixed") is "abc", Format("2020/01/02",
+        // "General Number") is "43832").
+        if value.vtype() == VarType::String {
+            let text = value.as_bstr().map(|b| b.as_str()).unwrap_or_default();
+            if parse_vba_numeric_string(&text).is_none() {
+                return match crate::pure::date_time_text_serial_in(&text, calendar) {
+                    Ok(serial) => named(&Variant::from_date_f64(serial), mask, calendar),
+                    Err(_) => None,
+                }
+                .unwrap_or(text);
+            }
+        }
+        if let Some(out) = named(value, mask, calendar) {
+            return out;
+        }
     }
-    if has_string_mask_chars(trimmed) {
+    if has_string_mask_chars(mask) {
         return format_string(&general_string(value), mask);
     }
     if value.vtype() == VarType::String {
@@ -75,7 +92,7 @@ pub fn apply_with(
             .as_bstr()
             .and_then(|b| parse_vba_numeric_string(&b.as_str()))
             .is_some();
-        let date_text = is_date_mask(trimmed)
+        let date_text = is_date_mask(mask)
             && value.as_bstr().is_some_and(|b| match calendar {
                 Calendar::Gregorian => parse_date_text_serial_bits(&b.as_str()).is_some(),
                 Calendar::Hijri => {
@@ -86,11 +103,73 @@ pub fn apply_with(
             return general_string(value);
         }
     }
-    if is_date_mask(trimmed) {
-        format_date(value, split_sections(trimmed)[0], weeks, calendar)
+    if is_date_mask(mask) {
+        format_date(value, split_sections(mask)[0], weeks, calendar)
     } else {
-        format_numeric(value, trimmed)
+        format_numeric(value, mask)
     }
+}
+
+/// Format with no mask where it is not the value's own text (Excel: Format(#100/01/01#) is
+/// "0100/01/01", CStr gives "100/01/01"; Format("1.50") is "1.5").
+fn no_mask_text(value: &Variant) -> Option<String> {
+    match value.vtype() {
+        VarType::Date => value
+            .as_date_f64()
+            .map(|serial| regional::current().format_general_date_with(serial, true)),
+        VarType::String => value
+            .as_bstr()
+            .and_then(|b| parse_vba_numeric_string(&b.as_str()))
+            .map(|n| general_string(&Variant::from_f64(n))),
+        _ => None,
+    }
+}
+
+/// The named formats Format knows ("General Number" ... "Short Time"), matched by the whole mask
+/// without regard to case.
+const NAMED: [&str; 16] = [
+    "general number",
+    "currency",
+    "fixed",
+    "standard",
+    "percent",
+    "scientific",
+    "yes/no",
+    "true/false",
+    "on/off",
+    "general date",
+    "long date",
+    "medium date",
+    "short date",
+    "long time",
+    "medium time",
+    "short time",
+];
+
+fn is_named(mask: &str) -> bool {
+    NAMED.iter().any(|name| mask.eq_ignore_ascii_case(name))
+}
+
+/// True when Format of `value` under `mask` raises 6: a date mask (a named date or time format
+/// or a custom date mask) given a serial outside the Date range (Excel: Format(1E15, "Short
+/// Date"), Format(1E15, " Fixed")). Text and other masks never do here.
+pub fn date_overflows(value: &Variant, mask: &str, calendar: Calendar) -> bool {
+    if mask.trim().is_empty() || matches!(value.vtype(), VarType::Empty | VarType::Null) {
+        return false;
+    }
+    let date_mask = if is_named(mask) {
+        NAMED[9..]
+            .iter()
+            .any(|name| mask.eq_ignore_ascii_case(name))
+    } else {
+        !has_string_mask_chars(mask) && is_date_mask(mask)
+    };
+    if !date_mask || value.vtype() == VarType::String {
+        return false;
+    }
+    let serial = serial_of(value, calendar);
+    // A NaN does not raise (Excel prints garbage digits for it).
+    serial <= -657_435.0 || serial >= 2_958_466.0
 }
 
 /// [`apply_with`] as UTF-16 code units: where `Format` returns or rearranges the value's own
@@ -107,15 +186,17 @@ pub fn apply_units(
     let own_text = || variant_to_vba_string(value).map(|text| text.payload_units().to_vec());
     if !matches!(value.vtype(), VarType::Empty | VarType::Null) {
         if trimmed.is_empty() {
+            if let Some(text) = no_mask_text(value) {
+                return text.encode_utf16().collect();
+            }
             if let Ok(units) = own_text() {
                 return units;
             }
-        } else if named(value, trimmed, calendar).is_none() && has_string_mask_chars(trimmed) {
+        } else if !is_named(mask) && has_string_mask_chars(mask) {
             if let Ok(units) = own_text() {
                 return format_string_units(&units, mask);
             }
         } else if value.vtype() == VarType::String
-            && named(value, trimmed, calendar).is_none()
             && !is_date_or_number_text(value, calendar)
             && let Ok(units) = own_text()
         {
@@ -449,8 +530,9 @@ fn format_signed_fixed(
     prefix: &str,
     suffix: &str,
 ) -> String {
-    let negative = value < 0.0;
     let number = format_fixed_abs(value.abs(), decimals, include_leading_digit, group_digits);
+    // A value that rounds to zero shows no sign (Excel: FormatNumber(-0.125, 0) is "0").
+    let negative = value < 0.0 && number.chars().any(|c| c.is_ascii_digit() && c != '0');
     let body = format!("{prefix}{number}{suffix}");
     if negative {
         if parens_for_negative {
@@ -496,7 +578,11 @@ fn format_fixed_abs(
 /// VBA "General Number": up to 15 significant digits, no grouping, trailing zeros trimmed,
 /// `E+nn` form for very large or small magnitudes.
 fn general_number(n: f64) -> String {
-    if n == 0.0 || !n.is_finite() {
+    if n == 0.0 {
+        // Excel: Format(-0#, "General Number") is "-0".
+        return if n.is_sign_negative() { "-0" } else { "0" }.to_string();
+    }
+    if !n.is_finite() {
         return "0".to_string();
     }
     let dec = Dec::from_f64(n);

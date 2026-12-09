@@ -600,6 +600,7 @@ pub struct SymbolTable {
     scopes: Vec<Scope>,
     symbols: Vec<Symbol>,
     symbols_by_key: BTreeMap<SymbolKey, SymbolId>,
+    symbols_by_scope: Vec<Vec<SymbolId>>,
 }
 
 impl Default for SymbolTable {
@@ -610,6 +611,7 @@ impl Default for SymbolTable {
             scopes: Vec::new(),
             symbols: Vec::new(),
             symbols_by_key: BTreeMap::new(),
+            symbols_by_scope: vec![Vec::new()],
         };
         table.scopes.push(Scope {
             id: ScopeId(0),
@@ -667,6 +669,7 @@ impl SymbolTable {
             parent: Some(parent),
             name,
         });
+        self.symbols_by_scope.push(Vec::new());
         Ok(id)
     }
 
@@ -711,6 +714,7 @@ impl SymbolTable {
             imp,
         });
         self.symbols_by_key.insert(key, id);
+        self.symbols_by_scope[scope.0 as usize].push(id);
         Ok(id)
     }
 
@@ -740,14 +744,12 @@ impl SymbolTable {
         &self.scopes
     }
 
+    /// Symbols declared directly in this scope, in declaration order.
     pub fn symbols_in_scope(&self, scope: ScopeId) -> Result<Vec<SymbolId>, SymbolModelError> {
-        self.scope(scope)?;
-        Ok(self
-            .symbols
-            .iter()
-            .filter(|symbol| symbol.scope == scope)
-            .map(|symbol| symbol.id)
-            .collect())
+        self.symbols_by_scope
+            .get(scope.0 as usize)
+            .cloned()
+            .ok_or(SymbolModelError::UnknownScope(scope))
     }
 
     pub fn find_in_scope(
@@ -802,4 +804,46 @@ impl SymbolTable {
 
 pub fn fold_identifier(name: &str) -> String {
     name.to_ascii_lowercase()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use super::*;
+
+    #[test]
+    fn looking_up_many_procedure_scopes_does_not_scan_unrelated_symbols() {
+        let mut table = SymbolTable::new();
+        let module = table
+            .add_scope(ScopeKind::Module, table.global_scope(), Some("Module1"))
+            .unwrap();
+        let procedures: Vec<_> = (0..32_768)
+            .map(|_| {
+                let procedure = table.add_scope(ScopeKind::Procedure, module, None).unwrap();
+                let declare = |table: &mut SymbolTable, name| {
+                    table
+                        .declare_symbol(
+                            procedure,
+                            SymbolNamespace::Local,
+                            SymbolKind::Local,
+                            name,
+                            SourceProvenance::default(),
+                            SymbolImpl::None,
+                        )
+                        .unwrap()
+                };
+                let first = declare(&mut table, "first");
+                let second = declare(&mut table, "second");
+                (procedure, [first, second])
+            })
+            .collect();
+
+        let start = Instant::now();
+        for (procedure, symbols) in procedures {
+            assert_eq!(table.symbols_in_scope(procedure).unwrap(), symbols);
+        }
+        let elapsed = start.elapsed();
+        assert!(elapsed < Duration::from_secs(2), "{elapsed:?}");
+    }
 }

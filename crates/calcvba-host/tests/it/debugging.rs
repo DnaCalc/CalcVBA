@@ -648,3 +648,352 @@ fn a_watch_runs_between_calls_through_the_hosts_compiler() {
     );
     assert_eq!(*seen.borrow(), [Some(20)]);
 }
+
+/// dc-k7ic2: a watch or Immediate line names a library member the project does not use. The
+/// VBE evaluates it at a stop (dah1 saw it refused for `Application.CalculationState` in DNA
+/// Calc); the project here uses only `Lookup(..).Value`, in a procedure after the stopped one.
+mod library_members {
+    use super::*;
+    use crate::service_early_binding::{NodeKind, TestHost, TwoLibResolver, World, make_object};
+
+    /// Line 3 is the breakpoint's.
+    const API: &str = "Public Function Probe() As Long\n    Dim n As Long\n    Probe = n + 1\nEnd Function\nPublic Function ReadA1() As Variant\n    ReadA1 = Lookup(\"A1\").Value\nEnd Function\n";
+
+    fn manifest() -> sym::SymbolProjectManifest {
+        let library = |name: &str| sym::ProjectReference::TypeLibrary {
+            name: name.into(),
+            guid: None,
+            version_major: Some(1),
+            version_minor: Some(0),
+            lcid: None,
+            import_lib: None,
+        };
+        sym::SymbolProjectManifest {
+            project_name: "VBAProject".into(),
+            project_kind: sym::ProjectKind::Library,
+            modules: vec![sym::ModuleUnit {
+                module_name: "Api".into(),
+                module_kind: sym::ModuleKind::Procedural,
+                attributes: sym::ModuleAttributes::named("Api"),
+                source: API.into(),
+            }],
+            references: vec![library("AlphaLib"), library("BetaLib")],
+            reference_projects: vec![],
+            conditional_constants: Default::default(),
+            conditional_compilation_target: Default::default(),
+            codepage: None,
+        }
+    }
+
+    /// A watch's numeric value (`Place` gives a Single).
+    fn number(value: Variant) -> Option<f64> {
+        value
+            .as_f64()
+            .or_else(|| value.as_f32().map(f64::from))
+            .or_else(|| value.as_i32().map(f64::from))
+    }
+
+    /// Each watch's value, or why it did not compile or run.
+    type Values = Rc<RefCell<Vec<Result<Option<f64>, String>>>>;
+
+    /// What the stop and the idle handler evaluated.
+    #[derive(Default)]
+    struct Evaluated {
+        /// The watch `Lookup("A1").Place(1, 2)` at the stop.
+        at_stop: Vec<Result<Option<f64>, String>>,
+        /// The Immediate line at the stop.
+        immediate: Vec<Result<(), String>>,
+        /// The watch `Lookup("C3").Panel.Content.Text` after it: the Content type and its
+        /// library appear nowhere in the project.
+        text: Vec<Result<Option<String>, String>>,
+        /// The watch `Lookup("A1").Place(2, 3) + Len(Lookup("A1").Panel.Content.Text)` while
+        /// no VBA runs.
+        idle: Vec<Result<Option<f64>, String>>,
+    }
+
+    struct AtStop<'a> {
+        target: Rc<DebugTarget<'a>>,
+        seen: Rc<RefCell<Evaluated>>,
+    }
+    impl<'a> DebugHost<'a> for AtStop<'a> {
+        fn stopped(&mut self, vm: &mut Vm3<'a>, stop: DebugStop) -> DebugResume {
+            let unit = stop.at.unit;
+            let program = self.target.programs[unit];
+            let map = self.target.maps[unit].expect("the project's map");
+            let frame = vm.debug_frames().last().cloned().expect("a frame");
+            let compile = |input| {
+                self.target
+                    .compiler
+                    .compile_in_frame(unit, program, map, frame.at.func, input)
+                    .map_err(|error| error.to_string())
+            };
+            let watch = compile(FrameInput::Watch("Lookup(\"A1\").Place(1, 2)")).and_then(|code| {
+                vm.debug_execute(&frame, code)
+                    .map(|value| value.and_then(number))
+                    .map_err(|error| error.to_string())
+            });
+            let immediate = compile(FrameInput::Immediate(
+                "Lookup(\"B2\").Value = Lookup(\"A1\").Place(n, 4): Lookup(\"A1\").Panel.Content.Text = \"n=\" & n",
+            ))
+            .and_then(|code| {
+                vm.debug_execute(&frame, code)
+                    .map(|_| ())
+                    .map_err(|error| error.to_string())
+            });
+            let text =
+                compile(FrameInput::Watch("Lookup(\"C3\").Panel.Content.Text")).and_then(|code| {
+                    vm.debug_execute(&frame, code)
+                        .map(|value| {
+                            value.and_then(|value| {
+                                value.as_bstr().map(|text| text.as_str().to_owned())
+                            })
+                        })
+                        .map_err(|error| error.to_string())
+                });
+            let mut seen = self.seen.borrow_mut();
+            seen.at_stop.push(watch);
+            seen.immediate.push(immediate);
+            seen.text.push(text);
+            DebugResume::Step(DebugStep::Continue)
+        }
+    }
+
+    struct Installer(Rc<RefCell<Evaluated>>);
+    impl DebugInstaller for Installer {
+        fn install<'a>(self: Box<Self>, target: DebugTarget<'a>) -> DebugInstall<'a> {
+            let map = target.maps.last().copied().flatten().expect("a source map");
+            let module = &map.modules[map.module_index("Api").expect("module Api") as usize];
+            let SourceResolution::Bound(bound) = map.resolve_line("Api", module.revision, 3) else {
+                panic!("line 3 has no statement");
+            };
+            let unit = target.compiler.unit();
+            let at = CodeLocation {
+                unit,
+                func: bound.at.func,
+                block: bound.entry,
+            };
+            let program = target.programs[unit];
+            let target = Rc::new(target);
+            let idle_target = Rc::clone(&target);
+            let idle_seen = Rc::clone(&self.0);
+            DebugInstall {
+                host: Box::new(AtStop {
+                    target,
+                    seen: self.0,
+                }),
+                idle: Box::new(move |vm: &mut Vm3<'a>| {
+                    vm.set_breakpoint(at);
+                    let value = idle_target
+                        .compiler
+                        .compile_in_project(
+                            unit,
+                            program,
+                            FrameInput::Watch(
+                                "Lookup(\"A1\").Place(2, 3) + Len(Lookup(\"A1\").Panel.Content.Text)",
+                            ),
+                        )
+                        .map_err(|error| error.to_string())
+                        .and_then(|code| {
+                            vm.debug_execute_idle(unit, code, None)
+                                .map(|value| value.and_then(number))
+                                .map_err(|error| error.to_string())
+                        });
+                    idle_seen.borrow_mut().idle.push(value);
+                }),
+                take_reset: Box::new(|| false),
+            }
+        }
+    }
+
+    #[test]
+    fn a_watch_and_an_immediate_line_call_a_member_the_project_does_not_use() {
+        let world = Rc::new(World::default());
+        world
+            .cells
+            .borrow_mut()
+            .insert("A1".into(), Variant::from_i32(42));
+        let root = make_object(world.clone(), NodeKind::Root);
+        let host = Arc::new(TestHost {
+            base: calcvba_hal::adapters::builder::HostBuilder::new().build(),
+            root: std::sync::Mutex::new(Some(Variant::from_object_ref(root.object_ref()))),
+        });
+        let session = Module::load_project_for_debugging(
+            &manifest(),
+            Arc::new(TwoLibResolver),
+            portability::Mode::Native,
+        )
+        .unwrap()
+        .with_host(host)
+        .into_session(Backend::Interpreter)
+        .unwrap();
+        let seen = Rc::new(RefCell::new(Evaluated::default()));
+        session
+            .attach_debugger(Box::new(Installer(Rc::clone(&seen))))
+            .unwrap();
+        // Design mode: the watch compiles for no procedure and calls Place.
+        session.debug_idle().unwrap();
+        assert_eq!(seen.borrow().idle, [Ok(Some(5.0))]);
+        let probe = session
+            .bind("Api", "Probe", ProcedureKind::Function)
+            .unwrap();
+        let value = session.call_bound(&probe, &[], 10_000).unwrap();
+        assert_eq!(value.as_i32(), Some(1));
+        {
+            let seen = seen.borrow();
+            assert_eq!(seen.at_stop, [Ok(Some(3.0))]);
+            assert_eq!(seen.immediate, [Ok(())]);
+            assert_eq!(seen.text, [Ok(Some("n=0".to_owned()))]);
+        }
+        // The Immediate line wrote B2 through Value's Let, which the project never calls.
+        assert_eq!(
+            world.cells.borrow().get("B2").cloned().and_then(number),
+            Some(4.0)
+        );
+        // The project's own library calls run as compiled.
+        let read = session
+            .bind("Api", "ReadA1", ProcedureKind::Function)
+            .unwrap();
+        let value = session.call_bound(&read, &[], 10_000).unwrap();
+        assert_eq!(value.as_i32(), Some(42));
+    }
+
+    /// At the nested stop: the watch `Lookup("A1").Place(n, 2)`, which needs only what the
+    /// project uses, then `Len(Lookup("A1").Panel.Content.Text) + n`, which needs what the line
+    /// it is nested in added.
+    struct Nested<'a> {
+        target: Rc<DebugTarget<'a>>,
+        seen: Values,
+    }
+    impl<'a> DebugHost<'a> for Nested<'a> {
+        fn stopped(&mut self, vm: &mut Vm3<'a>, stop: DebugStop) -> DebugResume {
+            let unit = stop.at.unit;
+            let frame = vm.debug_frames().last().cloned().expect("a frame");
+            for watch in [
+                "Lookup(\"A1\").Place(n, 2)",
+                "Len(Lookup(\"A1\").Panel.Content.Text) + n",
+            ] {
+                let value = self
+                    .target
+                    .compiler
+                    .compile_in_frame(
+                        unit,
+                        self.target.programs[unit],
+                        self.target.maps[unit].expect("the project's map"),
+                        frame.at.func,
+                        FrameInput::Watch(watch),
+                    )
+                    .map_err(|error| error.to_string())
+                    .and_then(|code| {
+                        vm.debug_execute(&frame, code)
+                            .map(|value| value.and_then(number))
+                            .map_err(|error| error.to_string())
+                    });
+                self.seen.borrow_mut().push(value);
+            }
+            DebugResume::Step(DebugStep::Continue)
+        }
+    }
+
+    /// At the first stop: an Immediate line that sets the panel's text through members the
+    /// project does not use, then calls Probe, which stops again at the breakpoint.
+    struct Outer<'a> {
+        target: Rc<DebugTarget<'a>>,
+        seen: Values,
+        line: Rc<RefCell<Option<Result<(), String>>>>,
+    }
+    impl<'a> DebugHost<'a> for Outer<'a> {
+        fn stopped(&mut self, vm: &mut Vm3<'a>, stop: DebugStop) -> DebugResume {
+            let unit = stop.at.unit;
+            let frame = vm.debug_frames().last().cloned().expect("a frame");
+            let outcome = self
+                .target
+                .compiler
+                .compile_in_frame(
+                    unit,
+                    self.target.programs[unit],
+                    self.target.maps[unit].expect("the project's map"),
+                    frame.at.func,
+                    FrameInput::Immediate("Lookup(\"A1\").Panel.Content.Text = \"abc\": Probe"),
+                )
+                .map_err(|error| error.to_string())
+                .and_then(|code| {
+                    let nested = Nested {
+                        target: Rc::clone(&self.target),
+                        seen: Rc::clone(&self.seen),
+                    };
+                    vm.debug_execute_nested(&frame, code, Box::new(nested))
+                        .map(|_| ())
+                        .map_err(|error| error.to_string())
+                });
+            *self.line.borrow_mut() = Some(outcome);
+            DebugResume::Step(DebugStep::Continue)
+        }
+    }
+
+    /// A stop nested in an Immediate line that called library members the project does not
+    /// use: a watch there compiles against the project and runs with the line's members.
+    #[test]
+    fn a_watch_at_a_stop_nested_in_an_immediate_line_runs_with_its_library_members() {
+        struct Install {
+            seen: Values,
+            line: Rc<RefCell<Option<Result<(), String>>>>,
+        }
+        impl DebugInstaller for Install {
+            fn install<'a>(self: Box<Self>, target: DebugTarget<'a>) -> DebugInstall<'a> {
+                let map = target.maps.last().copied().flatten().expect("a source map");
+                let module = &map.modules[map.module_index("Api").expect("module Api") as usize];
+                let SourceResolution::Bound(bound) = map.resolve_line("Api", module.revision, 3)
+                else {
+                    panic!("line 3 has no statement");
+                };
+                let at = CodeLocation {
+                    unit: target.compiler.unit(),
+                    func: bound.at.func,
+                    block: bound.entry,
+                };
+                DebugInstall {
+                    host: Box::new(Outer {
+                        target: Rc::new(target),
+                        seen: self.seen,
+                        line: self.line,
+                    }),
+                    idle: Box::new(move |vm: &mut Vm3<'a>| {
+                        vm.set_breakpoint(at);
+                    }),
+                    take_reset: Box::new(|| false),
+                }
+            }
+        }
+        let world = Rc::new(World::default());
+        let root = make_object(world.clone(), NodeKind::Root);
+        let host = Arc::new(TestHost {
+            base: calcvba_hal::adapters::builder::HostBuilder::new().build(),
+            root: std::sync::Mutex::new(Some(Variant::from_object_ref(root.object_ref()))),
+        });
+        let session = Module::load_project_for_debugging(
+            &manifest(),
+            Arc::new(TwoLibResolver),
+            portability::Mode::Native,
+        )
+        .unwrap()
+        .with_host(host)
+        .into_session(Backend::Interpreter)
+        .unwrap();
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let line = Rc::new(RefCell::new(None));
+        session
+            .attach_debugger(Box::new(Install {
+                seen: Rc::clone(&seen),
+                line: Rc::clone(&line),
+            }))
+            .unwrap();
+        session.debug_idle().unwrap();
+        let probe = session
+            .bind("Api", "Probe", ProcedureKind::Function)
+            .unwrap();
+        let value = session.call_bound(&probe, &[], 10_000).unwrap();
+        assert_eq!(value.as_i32(), Some(1));
+        assert_eq!(*line.borrow(), Some(Ok(())));
+        assert_eq!(*seen.borrow(), [Ok(Some(2.0)), Ok(Some(3.0))]);
+    }
+}

@@ -997,3 +997,34 @@ fn faithful_declare_lstrcpy_copies_terminated_strings() {
         );
     }
 }
+
+#[test]
+#[cfg(target_os = "linux")]
+fn faithful_declare_get_environment_variable_reads_the_session_environment() {
+    // Win32 reference: GetEnvironmentVariableW returns the characters stored, not counting the
+    // terminating null; with a buffer too small, the size needed including it; 0 with
+    // ERROR_ENVVAR_NOT_FOUND (203) for a missing variable. Names match without case, and the
+    // values are the session's, as Environ answers them (dc-8svfs.7).
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/portable-declare-environment.bas"
+    );
+    for backend in ["vm3", "jit"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_calcvba-cli"))
+            .args([
+                "run",
+                "--backend",
+                backend,
+                "--profile",
+                "linux-stdio",
+                "--portability-mode",
+                "windows-faithful",
+                path,
+            ])
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{backend}: {stderr}");
+        assert_eq!(stderr.trim(), "True|True|True|True|0\n0|203", "{backend}");
+    }
+}

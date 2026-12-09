@@ -30,6 +30,7 @@ pub enum Win32Declare {
     SetCurrentDirectoryWide,
     StringCopyAnsi,
     StringCopyWide,
+    GetEnvironmentVariableWide,
 }
 
 /// A parameter a shim reads or writes as a fixed-size Win32 structure.
@@ -217,6 +218,11 @@ impl Win32Declare {
             {
                 Some(Self::StringCopyWide)
             }
+            (
+                "GetEnvironmentVariableW",
+                [("LongPtr", false), ("LongPtr", false), ("Long", false)],
+                Some("Long"),
+            ) => Some(Self::GetEnvironmentVariableWide),
             ("SetCurrentDirectoryA", [("String", false)], Some("Long")) => {
                 Some(Self::SetCurrentDirectoryAnsi)
             }

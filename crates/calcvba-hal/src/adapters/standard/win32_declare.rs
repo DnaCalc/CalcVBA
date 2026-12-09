@@ -1,4 +1,5 @@
 use super::StandardHostServices;
+use super::process::fold_env_name;
 use super::win32_time::{SystemTime, ZoneInformation, host_zone, local_now, now_unix_ms, year_of};
 use calcvba_runtime::ansi::{
     DEFAULT_CODEPAGE, active_codepage, decode_codepage, encode_codepage, is_dbcs_lead_byte_for,
@@ -20,6 +21,7 @@ pub(super) fn takes_host(entry: Win32Declare) -> bool {
             | Win32Declare::TzSpecificLocalTimeToSystemTime
             | Win32Declare::SetCurrentDirectoryAnsi
             | Win32Declare::SetCurrentDirectoryWide
+            | Win32Declare::GetEnvironmentVariableWide
     )
 }
 
@@ -57,6 +59,7 @@ pub(super) fn address(entry: Win32Declare) -> usize {
         Win32Declare::SetCurrentDirectoryWide => set_current_directory_wide as *const (),
         Win32Declare::StringCopyAnsi => string_copy_ansi as *const (),
         Win32Declare::StringCopyWide => string_copy_wide as *const (),
+        Win32Declare::GetEnvironmentVariableWide => get_environment_variable_wide as *const (),
     };
     address.expose_provenance()
 }
@@ -158,9 +161,22 @@ unsafe extern "C" fn string_copy_wide(dest: *mut u16, src: *const u16) -> usize 
     // SAFETY: as string_copy_ansi; the units before the NUL are counted first.
     unsafe {
         let units = string_length_wide(src) as usize + 1;
-        std::ptr::copy(src, dest, units);
+        std::ptr::copy(src.cast::<u8>(), dest.cast::<u8>(), units * 2);
     }
     dest.expose_provenance()
+}
+
+/// The units of a NUL-terminated UTF-16 string at an address a Declare passed, which need not
+/// be aligned.
+///
+/// # Safety
+/// `text` is readable up to and including its NUL unit.
+unsafe fn wide_units(text: *const u16) -> Vec<u16> {
+    // SAFETY: the caller's contract; every unit is read unaligned.
+    (0..)
+        .map(|index| unsafe { text.add(index).read_unaligned() })
+        .take_while(|&unit| unit != 0)
+        .collect()
 }
 
 unsafe extern "C" fn string_length_ansi(text: *const std::ffi::c_char) -> i32 {
@@ -169,6 +185,52 @@ unsafe extern "C" fn string_length_ansi(text: *const std::ffi::c_char) -> i32 {
     }
     // SAFETY: the Declare caller supplies a readable, NUL-terminated byte string.
     unsafe { std::ffi::CStr::from_ptr(text) }.count_bytes() as i32
+}
+
+/// GetEnvironmentVariableW over the session's Windows environment (the one Environ reads): the
+/// characters stored without the terminating null; with too small a buffer, the size needed
+/// with it and the buffer untouched; 0 and ERROR_ENVVAR_NOT_FOUND (203) for a missing name.
+unsafe extern "C" fn get_environment_variable_wide(
+    host: *const StandardHostServices,
+    name: *const u16,
+    buffer: *mut u16,
+    capacity: u32,
+) -> u32 {
+    const ERROR_ENVVAR_NOT_FOUND: i32 = 203;
+    // SAFETY: the caller supplies the owning host for the duration of this call.
+    let host = unsafe { &*host };
+    if name.is_null() {
+        host.last_dll_error.set(ERROR_ENVVAR_NOT_FOUND);
+        return 0;
+    }
+    // SAFETY: the Declare caller supplies a readable, NUL-terminated UTF-16 name.
+    let name = String::from_utf16_lossy(&unsafe { wide_units(name) });
+    let wanted = fold_env_name(&name);
+    let value = host
+        .windows_environment()
+        .into_iter()
+        .find(|(key, _)| key.to_str().is_some_and(|key| fold_env_name(key) == wanted))
+        .map(|(_, value)| value.to_string_lossy().encode_utf16().collect::<Vec<u16>>());
+    let Some(value) = value else {
+        host.last_dll_error.set(ERROR_ENVVAR_NOT_FOUND);
+        return 0;
+    };
+    let Ok(length) = u32::try_from(value.len()) else {
+        return 0;
+    };
+    if buffer.is_null() || capacity <= length {
+        return length + 1;
+    }
+    // SAFETY: the buffer holds `capacity` units, more than the value and its terminator.
+    unsafe {
+        std::ptr::copy_nonoverlapping(
+            value.as_ptr().cast::<u8>(),
+            buffer.cast::<u8>(),
+            value.len() * 2,
+        );
+        buffer.add(value.len()).write_unaligned(0);
+    }
+    length
 }
 
 unsafe extern "C" fn set_current_directory_ansi(
@@ -195,9 +257,7 @@ unsafe extern "C" fn set_current_directory_wide(
     let host = unsafe { &*host };
     let text = (!path.is_null()).then(|| {
         // SAFETY: the Declare caller supplies a readable, NUL-terminated UTF-16 string.
-        let len = unsafe { string_length_wide(path) } as usize;
-        // SAFETY: the `len` units before the NUL were just read.
-        String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(path, len) })
+        String::from_utf16_lossy(&unsafe { wide_units(path) })
     });
     set_current_directory(host, text)
 }

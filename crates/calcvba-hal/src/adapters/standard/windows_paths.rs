@@ -581,4 +581,37 @@ mod tests {
         assert_eq!(from_shadowed, None);
         assert_eq!(from_mounted.as_deref(), Some(r"C:\Temp"));
     }
+
+    /// cvr1 09:09 finding 8: MakeSureDirectoryPathExists creates the folders of a path
+    /// "beginning with the root" (Win32 reference). A root-level file name has no folder to
+    /// create, but its drive must be there: an unmapped drive is refused as any path through it
+    /// is. A folder that exists needs only reading (a read-only mount's folder is there); one
+    /// that does not needs writing where it goes.
+    #[test]
+    fn make_sure_directory_path_checks_the_drive_and_writes_only_what_it_creates() {
+        let root =
+            std::env::temp_dir().join(format!("calcvba-makesure-root-{}", std::process::id()));
+        let drive = root.join("c");
+        let read_only = root.join("ro");
+        fs::create_dir_all(&drive).unwrap();
+        fs::create_dir_all(read_only.join("Inside")).unwrap();
+        let policy = HostPolicy::native()
+            .with_windows_drive_root('C', &drive)
+            .with_windows_drive_mount(r"C:\Shared", &read_only, WindowsMountAccess::Read)
+            .unwrap();
+        let host = StandardHostServices::new(HalProfileId::Linux, policy);
+        let make = |path: &str| host.declare_make_sure_directory_path(Some(path)).is_ok();
+        let answers = [
+            make(r"Z:\out.txt"),
+            make(r"Z:\"),
+            make(r"C:\out.txt"),
+            make(r"C:\Shared\out.txt"),
+            make(r"C:\Shared\Inside\out.txt"),
+            make(r"C:\Shared\Missing\out.txt"),
+        ];
+        let created = read_only.join("Missing").exists();
+        fs::remove_dir_all(root).unwrap();
+        assert_eq!(answers, [false, false, true, true, true, false]);
+        assert!(!created);
+    }
 }

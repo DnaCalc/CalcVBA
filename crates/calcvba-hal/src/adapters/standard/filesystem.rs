@@ -1123,10 +1123,12 @@ impl StandardHostServices {
     }
 
     /// MakeSureDirectoryPathExists through the Windows path map (Win32 reference): every
-    /// folder of the path up to its last backslash is created if it does not exist; what follows
-    /// that backslash is a file name and is not created. A file in the way, a relative name and
-    /// `.`, `..`, empty, trailing-dot or trailing-space folder names are refused, before anything
-    /// is created: the reference does not give those answers.
+    /// folder of the path up to its last backslash is created if it does not exist, beginning
+    /// with the root; what follows that backslash is a file name and is not created. A drive the
+    /// map does not have, a file in the way, a relative name and `.`, `..`, empty, trailing-dot
+    /// or trailing-space folder names are refused, before anything is created: the reference
+    /// does not give those answers. A folder that exists is only read, so one in a read-only
+    /// mount is there; one to create needs writing where it goes.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(super) fn declare_make_sure_directory_path(&self, text: Option<&str>) -> HalResult<()> {
         const OPERATION: &str = "declare_make_sure_directory_path";
@@ -1154,13 +1156,23 @@ impl StandardHostServices {
         {
             return Err(refused());
         }
+        // The root first, also for a root-level file name, which has no folder to create.
+        let drive = self
+            .map_path(&text[..3], CapabilityId::FileSystemIo, OPERATION, false)
+            .map_err(|_| refused())?;
+        if !self.files.is_dir(&drive) {
+            return Err(refused());
+        }
         let mut missing = Vec::new();
         for end in 1..=folders.len() {
             let prefix = format!("{}\\{}", &text[..2], folders[..end].join("\\"));
             let path = self
-                .map_path(&prefix, CapabilityId::FileSystemIo, OPERATION, true)
+                .map_path(&prefix, CapabilityId::FileSystemIo, OPERATION, false)
                 .map_err(|_| refused())?;
             if !self.files.entry_exists(&path) {
+                let path = self
+                    .map_path(&prefix, CapabilityId::FileSystemIo, OPERATION, true)
+                    .map_err(|_| refused())?;
                 missing.push(path);
             } else if !self.files.is_dir(&path) {
                 return Err(refused());

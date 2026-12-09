@@ -454,8 +454,9 @@ fn div_result(ctx: TypeContext, lhs: &VarTypeRef, rhs: &VarTypeRef) -> VarTypeRe
 }
 
 /// `\` and `Mod`: the wider of the two integer operand types, where a `Single`, `Double` or
-/// `Currency` operand counts as `Long`, so `Byte \ Byte` is `Byte` and `Byte \ Integer` is
-/// `Integer`. Non-numeric operands keep the engine's long-standing `Long` answer.
+/// `Currency` operand counts as `Long` and a `Boolean` as `Integer`, so `Byte \ Byte` is `Byte`
+/// and `Byte \ Integer` is `Integer`. Other operands keep the engine's long-standing `Long`
+/// answer (Excel gives `Boolean \ String` a Boolean; dc-759hh.4).
 fn int_div_result(ctx: TypeContext, lhs: &VarTypeRef, rhs: &VarTypeRef) -> VarTypeRef {
     if is_longlong_with(ctx, lhs) || is_longlong_with(ctx, rhs) {
         return builtin(BuiltinType::LongLong);
@@ -464,7 +465,15 @@ fn int_div_result(ctx: TypeContext, lhs: &VarTypeRef, rhs: &VarTypeRef) -> VarTy
     if is_variant(lhs) || is_variant(rhs) {
         return VarTypeRef::Variant;
     }
-    let (Some(l), Some(r)) = (typed_numeric(ctx, lhs), typed_numeric(ctx, rhs)) else {
+    // A Boolean counts as an Integer (Excel: True \ True is the Integer 1).
+    let operand = |ty: &VarTypeRef| {
+        if is_boolean(ty) {
+            Some(BuiltinType::Integer)
+        } else {
+            typed_numeric(ctx, ty)
+        }
+    };
+    let (Some(l), Some(r)) = (operand(lhs), operand(rhs)) else {
         return builtin(BuiltinType::Long);
     };
     let rank = |t: BuiltinType| {
@@ -531,6 +540,24 @@ mod tests {
             result_type_with(ctx(), CoreBinOp::Mul, &long(), &long()),
             long()
         );
+    }
+
+    /// `\` and `Mod` of two Booleans are Integer (Excel, vra1's typed-shape \:BB and Mod:BB:
+    /// True \ True is the Integer 1).
+    #[test]
+    fn boolean_integer_division_is_integer() {
+        let b = builtin(BuiltinType::Boolean);
+        for op in [CoreBinOp::IntDiv, CoreBinOp::Mod] {
+            assert_eq!(
+                result_type_with(ctx(), op, &b, &b),
+                builtin(BuiltinType::Integer)
+            );
+            assert_eq!(
+                result_type_with(ctx(), op, &b, &builtin(BuiltinType::Byte)),
+                builtin(BuiltinType::Integer)
+            );
+            assert_eq!(result_type_with(ctx(), op, &b, &long()), long());
+        }
     }
 
     #[test]

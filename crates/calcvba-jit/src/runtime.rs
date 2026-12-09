@@ -164,6 +164,7 @@ impl<'p> CompiledImage<'p> {
             initialization_failed: false,
             as_new_slots: HashMap::new(),
             next_collection_instance_id: i32::MIN + 1,
+            ended: false,
         })
     }
 
@@ -453,6 +454,8 @@ impl<'p> CompiledImage<'p> {
         // of the run, and the helpers hold no borrow of either across a host call.
         let _event_scope = unsafe { crate::events::enter_event_scope(state, run_root) };
 
+        // A run `End` ended, here or in a handler or callback it ran.
+        let mut ended = false;
         let mut result = (|| {
             let initialize = !session.initialized;
             session.initialization_failed = initialize;
@@ -495,6 +498,7 @@ impl<'p> CompiledImage<'p> {
                 if status == ST_HALT {
                     // `End`, here or in a WithEvents handler during a host call.
                     exec.events.pending_abort = None;
+                    ended = true;
                     return Ok(JitOutcome {
                         values: snapshot_values(exec, &run),
                         err: err_from_exec(exec),
@@ -517,6 +521,7 @@ impl<'p> CompiledImage<'p> {
                     }
                     Err(ST_HALT) => {
                         exec.events.pending_abort = None;
+                        ended = true;
                         Variant::empty()
                     }
                     Err(_) => {
@@ -594,6 +599,7 @@ impl<'p> CompiledImage<'p> {
                 if status == ST_HALT {
                     // `End`, here or in a WithEvents handler during a host call.
                     exec.events.pending_abort = None;
+                    ended = true;
                     return Ok(JitOutcome {
                         values: snapshot_values(exec, &run),
                         err: err_from_exec(exec),
@@ -652,6 +658,7 @@ impl<'p> CompiledImage<'p> {
         prune_as_new_slots_from_depth(&mut run, 0);
         session.as_new_slots = std::mem::take(&mut run.as_new_slots);
         session.next_collection_instance_id = run.next_collection_instance_id;
+        session.ended |= ended;
         result
     }
 
@@ -736,9 +743,16 @@ pub struct JitSession<'p> {
     initialization_failed: bool,
     as_new_slots: HashMap<SlotAlias, CalcAsNew>,
     next_collection_instance_id: i32,
+    /// A run ended with `End` since the host last asked ([`JitSession::take_ended`]).
+    ended: bool,
 }
 
 impl<'p> JitSession<'p> {
+    /// Whether a run ended with `End` since the last call: the host then resets the project
+    /// (module-level and Static variables), as `End` does.
+    pub fn take_ended(&mut self) -> bool {
+        std::mem::take(&mut self.ended)
+    }
     /// Canonical storage; callers retaining a pointer must lease this session
     /// and exclude reset/replacement until their activation drops.
     pub fn typed_globals_raw(&mut self) -> (*mut Variant, usize) {

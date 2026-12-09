@@ -411,6 +411,8 @@ pub struct Vm3<'h> {
     /// Shared, because a debugger hand-over ([`Vm3::debug_hand_over`]) links them into the
     /// next VM too.
     debug_programs: Vec<std::sync::Arc<CalcProgram>>,
+    /// A run ended with `End` since the host last asked ([`Vm3::take_ended`]).
+    ended: bool,
 }
 
 impl<'h> Vm3<'h> {
@@ -433,6 +435,7 @@ impl<'h> Vm3<'h> {
             next_activation: 0,
             debugger: None,
             debug_programs: Vec::new(),
+            ended: false,
         }
     }
 
@@ -696,6 +699,7 @@ impl<'h> Vm3<'h> {
             next_activation: 0,
             debugger: None,
             debug_programs: Vec::new(),
+            ended: false,
         };
         // Every cross-project reference must resolve before any code runs.
         vm.validate_links()?;
@@ -1448,10 +1452,17 @@ impl<'h> Vm3<'h> {
         }
     }
 
+    /// Whether a run ended with `End` since the last call: the host then resets the project
+    /// (module-level and Static variables), as `End` does.
+    pub fn take_ended(&mut self) -> bool {
+        std::mem::take(&mut self.ended)
+    }
+
     /// VBA `End`: stop the *entire* program at any call depth, with no return to the caller and
     /// no finalization. Unwind to the base frame (which stays on the stack to back the snapshot).
     fn halt_to(&mut self, base: usize) {
         self.debug_note_end();
+        self.ended = true;
         self.truncate_frames_with_withevents_cleanup(base + 1);
         self.prune_param_array_aliases_from_depth(self.frames.len());
         // Re-derive `cur` to the surviving (base/entry) frame's program: `End` may fire inside a

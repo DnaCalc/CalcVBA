@@ -327,6 +327,9 @@ impl<'a> Session<'a> {
             let _codepage =
                 calcvba_runtime::ansi::enter_codepage(effective_codepage(self.host, self.module));
             let _object_scope = self.object_owner.borrow().enter();
+            // The agent runs VBA here too (the Immediate window and Watches while no VBA
+            // runs), under the host's COM policy as a call does.
+            let _policy = self.host.enter_com_policy();
             let mut vm = state.try_borrow_mut().map_err(|_| Error::Reentry)?;
             (hooks.idle)(&mut vm);
         }

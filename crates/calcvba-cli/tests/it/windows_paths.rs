@@ -650,9 +650,10 @@ Sub Main()
     Debug.Print Hex$(GetFileAttributesW(StrPtr("C:\Data\b.txt")))
     SetLastError 5
     Debug.Print GetFileAttributesW(StrPtr("C:\Data\none.txt")), Err.LastDllError
+    ' Excel (decl4 fileOntoFolder=0:5:yy): a file does not replace a folder.
     On Error Resume Next
-    r = MoveFileExW(StrPtr("C:\Data\b.txt"), StrPtr("C:\Data\Moved"), 0)
-    Debug.Print Err.Number <> 0, Dir$("C:\Data\b.txt") <> ""
+    r = MoveFileExW(StrPtr("C:\Data\b.txt"), StrPtr("C:\Data\Moved"), 1)
+    Debug.Print r, Err.LastDllError, Err.Number <> 0, Dir$("C:\Data\b.txt") <> ""
 End Sub
 "#;
     let runs = ["vm3", "jit"].map(|backend| {
@@ -670,7 +671,7 @@ End Sub
             stderr.split_whitespace().collect::<Vec<_>>(),
             [
                 "True", "True", "3", "True", "True", "3", "True", "16", "5", "0", "183", "0", "3",
-                "True", "Moved", "1", "10", "80", "-1", "2", "True", "True"
+                "True", "Moved", "1", "10", "80", "-1", "2", "0", "5", "False", "True"
             ],
             "{backend}"
         );

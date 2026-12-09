@@ -1072,7 +1072,7 @@ unsafe extern "C" fn write_private_profile_string_wide(
     write_private_profile(host, section, key, value, file, false)
 }
 
-/// MoveFileExW: nonzero on success; refused where the Win32 reference gives no error.
+/// MoveFileExW: nonzero on success, 0 with the last error Excel read for the failure.
 unsafe extern "C" fn move_file_ex_wide(
     host: *const StandardHostServices,
     from: *const u16,
@@ -1084,7 +1084,11 @@ unsafe extern "C" fn move_file_ex_wide(
     // SAFETY: the Declare caller supplies NULL or NUL-terminated UTF-16 strings.
     let (from, to) = unsafe { (wide_argument(from), wide_argument(to)) };
     match host.declare_move_file(from.as_deref(), to.as_deref(), flags) {
-        Ok(()) => 1,
+        Ok(Ok(())) => 1,
+        Ok(Err(code)) => {
+            host.last_dll_error.set(code);
+            0
+        }
         Err(error) => {
             host.refuse_declare(error);
             0

@@ -991,62 +991,134 @@ impl StandardHostServices {
             }))
     }
 
-    /// MoveFileExW through the Windows path map (Win32 reference): a file or folder renamed on
-    /// its drive, or with MOVEFILE_REPLACE_EXISTING (1) onto an existing file. COPY_ALLOWED (2)
-    /// and WRITE_THROUGH (8) change nothing on one drive. Every other case is refused: the
-    /// reference does not give its error.
+    /// The path a file Declare names, as Excel 16.0.20625 answered decl3.bas and decl4.bas
+    /// (vbe2) before any file is looked at: `Ok(Err(3))` for an empty name, `Ok(Err(123))` for
+    /// one with a wildcard; one trailing backslash after a name is dropped (`X:\` stays the
+    /// root); a relative name is taken from the current directory. `Err` for what Excel was not
+    /// asked: a null name, a forward slash, a doubled trailing backslash, a name outside the
+    /// path map.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn declare_named_path(
+        &self,
+        text: Option<&str>,
+        operation: &'static str,
+        write: bool,
+    ) -> HalResult<Result<PathBuf, i32>> {
+        let refused = || self.unsupported(CapabilityId::FileSystemIo, operation);
+        let text = text.ok_or_else(refused)?;
+        if text.is_empty() {
+            return Ok(Err(3));
+        }
+        if text.contains(['*', '?']) {
+            return Ok(Err(123));
+        }
+        let root = text.len() == 3 && text.ends_with(":\\");
+        let text = match text.strip_suffix('\\') {
+            Some(name) if !root => name,
+            _ => text,
+        };
+        if text.contains('/') || (!root && text.ends_with('\\')) || text.starts_with("\\\\") {
+            return Err(refused());
+        }
+        self.map_path(text, CapabilityId::FileSystemIo, operation, write)
+            .map(Ok)
+            .map_err(|_| refused())
+    }
+
+    /// MoveFileExW through the Windows path map: a file or folder renamed on its drive, or with
+    /// MOVEFILE_REPLACE_EXISTING (1) onto an existing file. COPY_ALLOWED (2) and WRITE_THROUGH
+    /// (8) change nothing on one drive. `Ok(Err(code))` as Excel 16.0.20625 answered decl4.bas
+    /// (vbe2): 2 a missing source, 3 a missing folder on either side, 183 a destination that
+    /// exists, 5 a read-only file or a folder in the way of a replacing move, 87 a folder into
+    /// itself; a case-only rename and a move onto itself succeed. A source VBA has open is 32,
+    /// as DeleteFile's. `Err` for other flags, another drive, or an open file to replace.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(super) fn declare_move_file(
         &self,
         from: Option<&str>,
         to: Option<&str>,
         flags: u32,
-    ) -> HalResult<()> {
+    ) -> HalResult<Result<(), i32>> {
         const OPERATION: &str = "declare_move_file";
         self.declare_path_ready(OPERATION, true)?;
         let refused = || self.unsupported(CapabilityId::FileSystemIo, OPERATION);
         if flags & !(1 | 2 | 8) != 0 {
             return Err(refused());
         }
-        let (from_drive, source) = self
-            .declare_full_path(from, OPERATION, true)
-            .ok_or_else(refused)?;
-        let (to_drive, target) = self
-            .declare_full_path(to, OPERATION, true)
-            .ok_or_else(refused)?;
-        if from_drive != to_drive
-            || !self.files.entry_exists(&source)
-            || same_host_path(&self.files, &source, &target)
-            || target.starts_with(&source)
-            || !target
-                .parent()
-                .is_some_and(|parent| self.files.is_dir(parent))
-            || self.open_by_handle(&source, OPERATION)?
-        {
+        let drive = |text: Option<&str>| {
+            text.map(str::as_bytes)
+                .filter(|bytes| bytes.len() > 2 && bytes[1] == b':')
+                .map(|bytes| bytes[0].to_ascii_uppercase())
+        };
+        if drive(from) != drive(to) || to.is_some_and(|to| to.ends_with('\\')) {
             return Err(refused());
         }
+        let source = match self.declare_named_path(from, OPERATION, true)? {
+            Ok(source) => source,
+            Err(code) => return Ok(Err(code)),
+        };
+        let target = match self.declare_named_path(to, OPERATION, true)? {
+            Ok(target) => target,
+            Err(code) => return Ok(Err(code)),
+        };
+        let folder_exists = |path: &Path| {
+            path.parent()
+                .is_some_and(|parent| self.files.is_dir(parent))
+        };
+        if !self.files.entry_exists(&source) {
+            return Ok(Err(if folder_exists(&source) { 2 } else { 3 }));
+        }
+        if !folder_exists(&target) {
+            return Ok(Err(3));
+        }
+        if self.open_by_handle(&source, OPERATION)? {
+            return Ok(Err(32));
+        }
+        if same_host_path(&self.files, &source, &target) {
+            // Onto itself, or the same name in another case.
+            return if source == target {
+                Ok(Ok(()))
+            } else {
+                self.files
+                    .rename(&source, &target)
+                    .map(Ok)
+                    .map_err(|_| refused())
+            };
+        }
+        if target.starts_with(&source) {
+            return Ok(Err(87));
+        }
         if self.files.entry_exists(&target) {
-            let replace = flags & 1 != 0
-                && self.files.is_file(&source)
+            if flags & 1 == 0 {
+                return Ok(Err(183));
+            }
+            let replace = self.files.is_file(&source)
                 && self.files.is_file(&target)
                 && !self
                     .file_attributes(&target)
-                    .is_ok_and(|bits| bits & VB_READONLY != 0)
-                && !self.open_by_handle(&target, OPERATION)?;
+                    .is_ok_and(|bits| bits & VB_READONLY != 0);
             if !replace {
+                return Ok(Err(5));
+            }
+            if self.open_by_handle(&target, OPERATION)? {
                 return Err(refused());
             }
             // One replacing rename: a rename that fails keeps the destination.
             return self
                 .files
                 .replace_file(&source, &target)
+                .map(Ok)
                 .map_err(|_| refused());
         }
-        self.files.rename(&source, &target).map_err(|_| refused())
+        self.files
+            .rename(&source, &target)
+            .map(Ok)
+            .map_err(|_| refused())
     }
 
-    /// CreateDirectoryW through the Windows path map: `Ok(Err(183))` when the folder exists,
-    /// `Ok(Err(3))` when its parent does not (the Win32 reference's two errors).
+    /// CreateDirectoryW through the Windows path map, as Excel 16.0.20625 answered decl4.bas
+    /// (vbe2): `Ok(Err(183))` when a folder or a file has the name, `Ok(Err(3))` when its parent
+    /// does not exist or the name is empty.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(super) fn declare_create_directory(
         &self,
@@ -1055,15 +1127,12 @@ impl StandardHostServices {
         const OPERATION: &str = "declare_create_directory";
         self.declare_path_ready(OPERATION, true)?;
         let refused = || self.unsupported(CapabilityId::FileSystemIo, OPERATION);
-        let (_, path) = self
-            .declare_full_path(text, OPERATION, true)
-            .ok_or_else(refused)?;
+        let path = match self.declare_named_path(text, OPERATION, true)? {
+            Ok(path) => path,
+            Err(code) => return Ok(Err(code)),
+        };
         if self.files.entry_exists(&path) {
-            return if self.files.is_dir(&path) {
-                Ok(Err(183))
-            } else {
-                Err(refused())
-            };
+            return Ok(Err(183));
         }
         let Some(parent) = path.parent() else {
             return Err(refused());
@@ -1081,7 +1150,10 @@ impl StandardHostServices {
     }
 
     /// GetFileAttributesW through the Windows path map: the FILE_ATTRIBUTE_* bits (GetAttr's,
-    /// or FILE_ATTRIBUTE_NORMAL alone), or `Ok(Err(2))` for a missing file in an existing folder.
+    /// or FILE_ATTRIBUTE_NORMAL alone). As Excel 16.0.20625 answered decl4.bas (vbe2):
+    /// `Ok(Err(2))` for a missing file in an existing folder, `Ok(Err(3))` for a missing folder
+    /// or an empty name, `Ok(Err(123))` for a wildcard; a drive's root is a hidden system
+    /// folder (16 hex).
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(super) fn declare_file_attributes(
         &self,
@@ -1089,16 +1161,21 @@ impl StandardHostServices {
     ) -> HalResult<Result<u32, i32>> {
         const OPERATION: &str = "declare_file_attributes";
         const FILE_ATTRIBUTE_NORMAL: u32 = 0x80;
+        const ROOT_ATTRIBUTES: u32 = 0x16;
         self.declare_path_ready(OPERATION, false)?;
         let refused = || self.unsupported(CapabilityId::FileSystemIo, OPERATION);
-        let (_, path) = self
-            .declare_full_path(text, OPERATION, false)
-            .ok_or_else(refused)?;
+        let path = match self.declare_named_path(text, OPERATION, false)? {
+            Ok(path) => path,
+            Err(code) => return Ok(Err(code)),
+        };
         if !self.files.entry_exists(&path) {
             let folder = path
                 .parent()
                 .is_some_and(|parent| self.files.is_dir(parent));
-            return if folder { Ok(Err(2)) } else { Err(refused()) };
+            return Ok(Err(if folder { 2 } else { 3 }));
+        }
+        if text.is_some_and(|text| text.len() == 3 && text.ends_with(":\\")) {
+            return Ok(Ok(ROOT_ATTRIBUTES));
         }
         let bits = self.file_attributes(&path).map_err(|_| refused())? as u32;
         Ok(Ok(if bits == 0 {

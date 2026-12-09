@@ -193,33 +193,16 @@ fn decl3_delete_file_and_guid_strings_answer_as_excel() {
 }
 
 /// MoveFileExW after a concatenation succeeds with LastDllError 0; CreateDirectoryW and
-/// GetFileAttributesW straight after `SetLastError 5` with 5.
+/// GetFileAttributesW straight after `SetLastError 5` with 5. MoveFileExW fails with 183 onto
+/// an existing name, 5 onto a read-only file or a folder even when asked to replace, 2 and 3
+/// for a missing source and a missing folder, 87 for a folder into itself; a case-only rename,
+/// a move onto itself and a source folder named with a trailing backslash succeed.
+/// CreateDirectoryW: 183 where a folder or a file has the name, 3 for an empty name or a
+/// missing parent; a trailing backslash and a relative name are fine. GetFileAttributesW: 2, 3,
+/// 123 (a wildcard) and 3 (an empty name); the drive root is 16 hex.
 #[test]
 fn decl4_move_create_and_attributes_answer_as_excel() {
-    assert_matches_excel(
-        "decl4",
-        &[],
-        &[
-            "ontoExisting",
-            "ontoExistingCopy",
-            "replaceReadOnly",
-            "missingSource",
-            "missingFolder",
-            "fileOntoFolder",
-            "folderOntoFolder",
-            "folderIntoItself",
-            "caseOnly",
-            "same",
-            "trailingSlash",
-            "fileThere",
-            "trailing",
-            "relative",
-            "empty",
-            "folderSlash",
-            "wildcard",
-            "root",
-        ],
-    );
+    assert_matches_excel("decl4", &[], &[]);
 }
 
 /// SetEnvironmentVariableW and what GetEnvironmentVariableW and Environ see after it: a set,

@@ -22,6 +22,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use calcvba_ir::com::extends_interfaces;
 use calcvba_ir::source_map::{FrameCode, SourceMap, StatementKind};
 use calcvba_ir::{BlockId, CalcProgram, FuncId};
 use calcvba_rt_abi::{ErrorMode, Fault, SavedErrState};
@@ -1607,10 +1608,22 @@ impl<'h> Vm3<'h> {
                 "the input uses another library member than the Immediate line it is nested in",
             ));
         };
+        // So are the library interfaces and members either one calls and the project does not.
+        let interfaces = if extends_interfaces(&program.com_interfaces, &linked.com_interfaces) {
+            program.com_interfaces.clone()
+        } else if extends_interfaces(&linked.com_interfaces, &program.com_interfaces) {
+            linked.com_interfaces.clone()
+        } else {
+            return Err(malformed(
+                "the input uses another library member than the Immediate line it is nested in",
+            ));
+        };
         let mut own = linked.clone();
         let running = own.funcs.split_off(count);
         own.imports = imports.clone();
         program.imports = imports;
+        own.com_interfaces = interfaces.clone();
+        program.com_interfaces = interfaces;
         if program != own {
             return Err(malformed(
                 "the frame code was not compiled for this program",

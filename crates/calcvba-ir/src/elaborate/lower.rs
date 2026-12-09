@@ -136,7 +136,25 @@ pub fn elaborate_with_source_map(
     program: &CoreProgram,
     options: &ElaborateOptions,
 ) -> Result<(CalcProgram, Option<SourceMap>)> {
-    let mut resolver = ProgramResolver::new(program);
+    elaborate_with_source_map_keeping_interfaces(program, options, &[])
+}
+
+/// [`elaborate_with_source_map`] keeping `kept`, the interface table of an earlier compilation
+/// of the same project (debugger input, `calcvba_bind::frame_code`): each of its interfaces
+/// keeps its [`IfaceId`] and each member its [`ComMethodRef`], and an interface or member only
+/// this compilation uses comes after them ([`crate::com::extends_interfaces`]). Typed COM calls
+/// are numbered by first use, so otherwise a library member only the input names would
+/// renumber the project's own.
+pub fn elaborate_with_source_map_keeping_interfaces(
+    program: &CoreProgram,
+    options: &ElaborateOptions,
+    kept: &[ComInterface],
+) -> Result<(CalcProgram, Option<SourceMap>)> {
+    // Declared interface identities and members are retained first (after the kept ones).
+    // Early-bound calls then reuse/intern descriptors in that same table and name each member
+    // by a stable ComMethodRef, including memberless object-only procedures.
+    let mut com = ComInterner::new(kept, &program.object_interfaces);
+    let mut resolver = ProgramResolver::new(program, com.declared(&program.object_interfaces));
     resolver.byref_references = options.byref_references;
 
     let globals = program
@@ -162,10 +180,6 @@ pub fn elaborate_with_source_map(
         .map(|g| is_class_typed_object(&g.ty))
         .collect::<Vec<_>>();
 
-    // Declared interface identities and members are retained first. Early-bound
-    // calls then reuse/intern descriptors in that same table and name each member
-    // by a stable ComMethodRef, including memberless object-only procedures.
-    let mut com = ComInterner::from_declared(&program.object_interfaces);
     let proc_return_types: Vec<Option<CalcTy>> = program
         .procs
         .iter()
@@ -481,7 +495,8 @@ struct ProgramResolver {
 }
 
 impl ProgramResolver {
-    fn new(program: &CoreProgram) -> Self {
+    /// `com_interfaces`: each declared interface's folded name and its place in the table.
+    fn new(program: &CoreProgram, com_interfaces: HashMap<String, IfaceId>) -> Self {
         let classes = program
             .classes
             .iter()
@@ -495,12 +510,7 @@ impl ProgramResolver {
             records: HashMap::new(),
             record_layouts: Vec::new(),
             record_names: Vec::new(),
-            com_interfaces: program
-                .object_interfaces
-                .iter()
-                .enumerate()
-                .map(|(i, interface)| (interface.name.to_ascii_lowercase(), IfaceId(i)))
-                .collect(),
+            com_interfaces,
         };
         for (name, fields) in &program.record_types {
             let display = program.record_display_names.get(name).map(String::as_str);
@@ -705,14 +715,33 @@ struct ComInterner {
 }
 
 impl ComInterner {
-    fn from_declared(interfaces: &[TypeLibInterfaceMetadata]) -> Self {
+    /// The table `kept` (empty for an ordinary compilation), then each `declared` interface
+    /// `kept` does not have: a kept interface stays as it was, its members in their places.
+    fn new(kept: &[ComInterface], declared: &[TypeLibInterfaceMetadata]) -> Self {
         let mut this = Self::default();
-        for interface in interfaces {
+        for interface in kept {
+            this.push(interface.clone());
+        }
+        for interface in declared {
             let name = interface.name.to_ascii_lowercase();
-            let index = this.interfaces.len();
-            this.iface_of.insert(name.clone(), index);
-            for (member, descriptor) in interface.members.iter().enumerate() {
-                this.method_of.insert(
+            if this
+                .iface_of
+                .get(&name)
+                .is_some_and(|&index| index < kept.len())
+            {
+                continue;
+            }
+            this.push(ComInterface::Com(interface.clone()));
+        }
+        this
+    }
+
+    fn push(&mut self, interface: ComInterface) {
+        let index = self.interfaces.len();
+        if let ComInterface::Com(meta) = &interface {
+            let name = meta.name.to_ascii_lowercase();
+            for (member, descriptor) in meta.members.iter().enumerate() {
+                self.method_of.insert(
                     (name.clone(), descriptor.token, descriptor.invoke_kind),
                     ComMethodRef {
                         iface: IfaceId(index),
@@ -720,9 +749,21 @@ impl ComInterner {
                     },
                 );
             }
-            this.interfaces.push(ComInterface::Com(interface.clone()));
+            self.iface_of.insert(name, index);
         }
-        this
+        self.interfaces.push(interface);
+    }
+
+    /// Each of `declared`'s folded names and its place in the table.
+    fn declared(&self, declared: &[TypeLibInterfaceMetadata]) -> HashMap<String, IfaceId> {
+        declared
+            .iter()
+            .filter_map(|interface| {
+                let name = interface.name.to_ascii_lowercase();
+                let index = *self.iface_of.get(&name)?;
+                Some((name, IfaceId(index)))
+            })
+            .collect()
     }
     fn intern(&mut self, interface_name: &str, member: &TypeLibMemberMetadata) -> ComMethodRef {
         let folded = interface_name.to_ascii_lowercase();
@@ -4689,6 +4730,86 @@ mod tests {
         let json = serde_json::to_string(&oxp).expect("serialize");
         let back: CalcProgram = serde_json::from_str(&json).expect("deserialize");
         assert_eq!(oxp, back, "typed-COM OxProgram must round-trip");
+    }
+
+    /// Debugger input compiled in a copy of the first procedure (dc-k7ic2): it reads
+    /// `Excel.Application.Ready`, which nothing else in the project names, and the project's own
+    /// second procedure reads a typed `Excel.Range`'s `Value`. Kept, the linked table keeps every
+    /// IfaceId and ComMethodRef, so the second procedure lowers as it was linked; an ordinary
+    /// elaboration of the copy numbers the input's interface first.
+    #[test]
+    fn a_kept_interface_table_keeps_the_projects_numbering() {
+        let interface = |name: &str| TypeLibInterfaceMetadata {
+            name: name.into(),
+            iid: None,
+            members: Vec::new(),
+        };
+        let early = |interface: &str, member: &TypeLibMemberMetadata, receiver| CoreValue::Call {
+            callee: CoreCallee::EarlyCom {
+                name: member.name.clone(),
+                kind: Some(ProjectMemberKind::PropertyGet),
+                interface_name: interface.into(),
+                member: Box::new(member.clone()),
+            },
+            args: vec![CoreArg::ByVal(CoreValue::Load(CorePlace::Local(
+                CoreLocalId(receiver),
+            )))],
+        };
+        let value = com_member("Value", 6, TypeLibMemberInvokeKind::PropertyGet);
+        let ready = com_member("Ready", 0x78c, TypeLibMemberInvokeKind::PropertyGet);
+        let typed = |name: &str, ty: &str| CoreLocal {
+            name: name.into(),
+            ty: VarTypeRef::Object(ty.into()),
+            array_element: None,
+        };
+        let read_value = sub(
+            "ReadA1",
+            vec![typed("r", "Excel.Range"), variant_local("x")],
+            vec![assign(
+                CorePlace::Local(CoreLocalId(1)),
+                early("Excel.Range", &value, 0),
+            )],
+        );
+        let linked = CoreProgram {
+            procs: vec![sub("Probe", Vec::new(), Vec::new()), read_value.clone()],
+            object_interfaces: vec![interface("Excel.Range")],
+            ..program(sub("Probe", Vec::new(), Vec::new()))
+        };
+        let linked = elaborate(&linked).expect("elaborate");
+        let probe = sub(
+            "Probe",
+            vec![variant_local("v"), typed("app", "Excel.Application")],
+            vec![assign(
+                CorePlace::Local(CoreLocalId(0)),
+                early("Excel.Application", &ready, 1),
+            )],
+        );
+        // The copy's retained names gain `Excel.Application`, which sorts first.
+        let copy = CoreProgram {
+            procs: vec![probe, read_value],
+            object_interfaces: vec![interface("Excel.Application"), interface("Excel.Range")],
+            ..program(sub("Probe", Vec::new(), Vec::new()))
+        };
+        let (kept, _) = elaborate_with_source_map_keeping_interfaces(
+            &copy,
+            &ElaborateOptions::default(),
+            &linked.com_interfaces,
+        )
+        .expect("elaborate the copy");
+        assert_eq!(verify_program(&kept), Ok(()));
+        assert_eq!(kept.funcs[1], linked.funcs[1]);
+        assert!(crate::com::extends_interfaces(
+            &kept.com_interfaces,
+            &linked.com_interfaces
+        ));
+        let names: Vec<&str> = kept.com_interfaces.iter().map(|i| i.name()).collect();
+        assert_eq!(names, ["Excel.Range", "Excel.Application"]);
+        let ordinary = elaborate(&copy).expect("elaborate");
+        assert_ne!(ordinary.funcs[1], linked.funcs[1]);
+        assert!(!crate::com::extends_interfaces(
+            &ordinary.com_interfaces,
+            &linked.com_interfaces
+        ));
     }
 
     #[test]

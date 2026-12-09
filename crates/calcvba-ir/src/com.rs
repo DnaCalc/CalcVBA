@@ -78,6 +78,22 @@ impl ComInterface {
     }
 }
 
+/// Whether interface table `table` is `base` with interfaces after its own and members after
+/// each of its COM interfaces' own, so every [`IfaceId`] and [`ComMethodRef`] of `base` means
+/// the same in `table`: debugger input compiled for a linked program may call library members
+/// the program does not (`elaborate_with_source_map_keeping_interfaces`).
+pub fn extends_interfaces(table: &[ComInterface], base: &[ComInterface]) -> bool {
+    table.len() >= base.len()
+        && table.iter().zip(base).all(|pair| match pair {
+            (ComInterface::Com(entry), ComInterface::Com(old)) => {
+                entry.name == old.name
+                    && entry.iid == old.iid
+                    && entry.members.starts_with(&old.members)
+            }
+            (entry, old) => entry == old,
+        })
+}
+
 /// A project `Implements` interface: its name and ordered member signatures. The typed
 /// signature of each member is the implementing class's own [`OxFunc`]; this carries
 /// only the name+kind needed to resolve `Dim x As IFoo : x.M` to the right member.

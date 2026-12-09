@@ -5,6 +5,7 @@ mod matrix;
 
 use crate::cond_comp::{base_cc_constants_for_target, preprocess};
 use crate::manifest::{ModuleKind, ModuleUnit, ProjectReference, SymbolProjectManifest};
+use crate::providers::portable_library::{self, Library};
 use calcvba_com::platform::portable::BuiltinProgId;
 use calcvba_syntax::lexer::tokenize;
 use calcvba_syntax::{SyntaxKind as K, SyntaxNode, SyntaxToken, parse};
@@ -295,7 +296,17 @@ pub fn com_activation_support(
     if host == Host::Windows {
         return Support::Native;
     }
-    let portable = match prog_id.and_then(BuiltinProgId::resolve) {
+    let portable = prog_id.is_some_and(|id| is_portable_prog_id(id, is_get_object, host));
+    if can_activate && portable {
+        Support::Replace
+    } else {
+        Support::Reject
+    }
+}
+
+/// Whether `host`, which is not Windows, makes a portable object for `prog_id`.
+fn is_portable_prog_id(prog_id: &str, is_get_object: bool, host: Host) -> bool {
+    match BuiltinProgId::resolve(prog_id) {
         Some(BuiltinProgId::Dictionary) => true,
         Some(BuiltinProgId::RegExp) => !is_get_object,
         Some(
@@ -304,14 +315,10 @@ pub fn com_activation_support(
             | BuiltinProgId::WshShell
             | BuiltinProgId::WshNetwork
             | BuiltinProgId::ScriptletTypeLib
-            | BuiltinProgId::XmlDocument,
+            | BuiltinProgId::XmlDocument
+            | BuiltinProgId::XmlDocument60,
         ) => host != Host::Browser,
         None => false,
-    };
-    if can_activate && portable {
-        Support::Replace
-    } else {
-        Support::Reject
     }
 }
 
@@ -555,7 +562,12 @@ fn check_project_inner(
         let mut scanner = Scanner::new(&mut report, project, None, browser);
         for reference in &project.references {
             match reference {
-                ProjectReference::TypeLibrary { name, guid, .. } => {
+                ProjectReference::TypeLibrary {
+                    name,
+                    guid,
+                    version_major,
+                    ..
+                } => {
                     let detail = Some(
                         guid.as_ref()
                             .map_or_else(|| name.clone(), |guid| format!("{name} ({guid})")),
@@ -582,22 +594,22 @@ fn check_project_inner(
                             Support::Host,
                             TypeLibraryState::Implemented,
                         )
-                    } else if normalized_guid
-                        .eq_ignore_ascii_case("420b2830-e718-11cf-893d-00a0c9054228")
+                    } else if let Some(library) =
+                        portable_library::find(name, guid.as_deref(), *version_major)
                     {
-                        let served =
-                            scripting_reference_uses_portable_classes(&prepared, &project_names);
-                        let support = if scanner.report.host == Host::Windows {
-                            Support::Native
-                        } else if served {
-                            Support::Replace
-                        } else {
-                            Support::Reject
-                        };
-                        let state = if served || scanner.report.host == Host::Windows {
-                            TypeLibraryState::Implemented
-                        } else {
-                            TypeLibraryState::Unknown
+                        let windows = scanner.report.host == Host::Windows;
+                        let served = windows
+                            || reference_uses_portable_classes(
+                                library,
+                                name,
+                                scanner.report.host,
+                                &prepared,
+                                &project_names,
+                            );
+                        let (support, state) = match (windows, served) {
+                            (true, _) => (Support::Native, TypeLibraryState::Implemented),
+                            (_, true) => (Support::Replace, TypeLibraryState::Implemented),
+                            _ => (Support::Reject, TypeLibraryState::Unknown),
                         };
                         (FeatureClass::Windows, support, state)
                     } else if normalized_guid.eq_ignore_ascii_case(
@@ -1062,19 +1074,9 @@ impl<'a> Scanner<'a> {
             } else {
                 string_argument(&args, 0, "PathName", consts).as_deref() == Some("")
             };
-            let portable = match prog_id.as_deref().and_then(BuiltinProgId::resolve) {
-                Some(BuiltinProgId::Dictionary) => true,
-                Some(BuiltinProgId::RegExp) => row.name == "CreateObject",
-                Some(
-                    BuiltinProgId::FileSystemObject
-                    | BuiltinProgId::AdoStream
-                    | BuiltinProgId::WshShell
-                    | BuiltinProgId::WshNetwork
-                    | BuiltinProgId::ScriptletTypeLib
-                    | BuiltinProgId::XmlDocument,
-                ) => self.report.host != Host::Browser,
-                None => false,
-            };
+            let portable = prog_id.as_deref().is_some_and(|id| {
+                is_portable_prog_id(id, row.name == "GetObject", self.report.host)
+            });
             if support == Support::Replace && !(can_activate && portable) {
                 support = Support::Reject;
             }
@@ -1399,79 +1401,53 @@ fn collect_locals(
     }
 }
 
-/// Whether every Scripting class a project names is one the engine serves off Windows: the
-/// Dictionary, or a file-system class of the portable FileSystemObject
-/// (`providers::scripting_library`). Its Encoder, and the FileSystemObject's standard streams
-/// and file versions, are not; the provider still declares those members for the editor.
-fn scripting_reference_uses_portable_classes(
+/// Whether every class of `library` a project names through its reference `qualifier` is one the
+/// engine serves on `host` (`providers::portable_library`). The provider still declares the
+/// members the engine refuses, for the editor.
+fn reference_uses_portable_classes(
+    library: &Library,
+    qualifier: &str,
+    host: Host,
     prepared: &[(&ModuleUnit, calcvba_syntax::Parse)],
     project_names: &HashSet<String>,
 ) -> bool {
-    /// Scripting classes the engine does not serve.
-    const UNSERVED_SCRIPTING_TYPES: &[&str] = &["encoder"];
-    const SERVED_SCRIPTING_TYPES: &[&str] = &[
-        "dictionary",
-        "idictionary",
-        "filesystemobject",
-        "textstream",
-        "file",
-        "folder",
-        "files",
-        "folders",
-        "drive",
-        "drives",
-        // Enumerations.
-        "comparemethod",
-        "iomode",
-        "tristate",
-        "fileattribute",
-        "drivetypeconst",
-        "specialfolderconst",
-        "standardstreamtypes",
-    ];
-    /// FileSystemObject members the portable one does not have.
-    const UNSERVED_SCRIPTING_MEMBERS: &[&str] = &["getstandardstream", "getfileversion"];
-
-    fn check_type_name(raw: &str, project_names: &HashSet<String>) -> bool {
-        let trimmed = raw.trim();
-        let trimmed = trimmed
-            .strip_prefix("New ")
-            .or_else(|| trimmed.strip_prefix("new "))
-            .or_else(|| trimmed.strip_prefix("NEW "))
-            .unwrap_or(trimmed)
-            .trim();
-        let lower = trimmed.to_ascii_lowercase();
-        if let Some(member) = lower.strip_prefix("scripting.") {
-            return SERVED_SCRIPTING_TYPES.contains(&member);
+    let host_serves_classes = host != Host::Browser;
+    let serves_type = |raw: &str| {
+        let name = raw.trim();
+        let name = match name.split_once(char::is_whitespace) {
+            Some((new, class)) if new.eq_ignore_ascii_case("new") => class.trim(),
+            _ => name,
+        };
+        match name.split_once('.') {
+            Some((named, class)) if named.eq_ignore_ascii_case(qualifier) => {
+                library.serves_type(class, host_serves_classes)
+            }
+            Some(_) => true,
+            None => {
+                project_names.contains(&crate::model::fold_identifier(name))
+                    || !library.refuses_type(name, host_serves_classes)
+            }
         }
-        !(!lower.contains('.')
-            && UNSERVED_SCRIPTING_TYPES.contains(&lower.as_str())
-            && !project_names.contains(&lower))
-    }
-
-    fn walk_types(node: SyntaxNode<'_>, project_names: &HashSet<String>) -> bool {
-        if matches!(node.kind(), K::TypeRef | K::NewExpr)
-            && !check_type_name(&node.text(), project_names)
-        {
+    };
+    let serves_member = |node: SyntaxNode<'_>| {
+        node.member_name_token().is_none_or(|token| {
+            let name = crate::model::fold_identifier(token.text.trim_matches(['[', ']']));
+            project_names.contains(&name) || !library.refuses_member(&name)
+        })
+    };
+    let mut pending: Vec<_> = prepared.iter().map(|(_, tree)| tree.syntax()).collect();
+    while let Some(node) = pending.pop() {
+        let served = match node.kind() {
+            K::TypeRef | K::NewExpr => serves_type(&node.text()),
+            K::MemberExpr => serves_member(node),
+            _ => true,
+        };
+        if !served {
             return false;
         }
-        if node.kind() == K::MemberExpr
-            && node.member_name_token().is_some_and(|token| {
-                let name = crate::model::fold_identifier(token.text.trim_matches(['[', ']']));
-                UNSERVED_SCRIPTING_MEMBERS.contains(&name.as_str())
-                    && !project_names.contains(&name)
-            })
-        {
-            return false;
-        }
-        node.child_nodes()
-            .into_iter()
-            .all(|child| walk_types(child, project_names))
+        pending.extend(node.child_nodes());
     }
-
-    prepared
-        .iter()
-        .all(|(_, tree)| walk_types(tree.syntax(), project_names))
+    true
 }
 
 fn string_literal(token: SyntaxToken<'_>) -> Option<String> {

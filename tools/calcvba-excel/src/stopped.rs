@@ -25,8 +25,11 @@
 //!
 //! Some of UI Automation's calls reach Excel without the filter: with only the filter, the
 //! ribbon's Increase Font Size acted while the XLL was stopped (vbe2 X9; the filter's log has
-//! no such call). With the VBE stopped Excel's main window is disabled, and that button with
-//! it, so a stop disables the main windows too ([`DisabledWindows`]).
+//! no such call). With the VBE stopped Excel's main windows are disabled, so a stop disables
+//! them too ([`DisabledWindows`]): Windows gives a disabled window no mouse or keyboard input.
+//! It does not stop UI Automation: with the VBE stopped the ribbon's buttons are disabled too,
+//! with the XLL stopped they are not, and an Invoke or Toggle made then has changed the sheet
+//! after the continue (rvs1 R3; dc-9e3pm).
 
 /// `WM_QUIT`.
 pub const WM_QUIT: u32 = 0x0012;
@@ -61,8 +64,8 @@ pub fn while_stopped(message: u32) -> Pumped {
     }
 }
 
-/// Excel's main windows while a worksheet function is stopped, disabled as they are with the
-/// VBE stopped in a recalculation (vbe2 X9, three stops): the mouse and the ribbon do nothing.
+/// Excel's main windows while a worksheet function is stopped, disabled as all of them are with
+/// the VBE stopped in a recalculation (vbe2 X9, rvs1 R3).
 #[derive(Debug)]
 pub struct DisabledWindows<W>(Option<Vec<W>>);
 
@@ -366,9 +369,8 @@ mod tests {
         }
     }
 
-    /// vbe2 X9: with the VBE stopped in a recalculation Excel's main window is disabled, and the
-    /// ribbon's buttons with it; with the XLL stopped it was enabled, and Home > Increase Font
-    /// Size acted. A stop disables the main windows that are enabled, once however often the
+    /// vbe2 X9, rvs1 R3: with the VBE stopped in a recalculation Excel's main windows are
+    /// disabled. A stop disables the main windows that are enabled, once however often the
     /// pump runs, and the call that stopped enables those again: not one Excel had disabled
     /// itself. The next stop disables them again.
     #[test]

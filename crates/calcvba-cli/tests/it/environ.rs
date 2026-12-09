@@ -71,7 +71,6 @@ End Sub
                 r"C:\Tmp",
                 "C:\\",
                 r"C:\Config",
-                // Windows gives a computer's name in capitals (Excel, portable-host-shm1 wshnet).
                 "PROBEHOST",
                 "probeuser"
             ]

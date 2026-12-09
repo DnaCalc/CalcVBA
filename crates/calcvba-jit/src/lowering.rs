@@ -3096,6 +3096,7 @@ impl<'a> LowerFunc<'a> {
             || bare.eq_ignore_ascii_case("Collection")
             || calcvba_lib::objects::class_name(type_name).is_some()
             || bare.eq_ignore_ascii_case("Object")
+            || cfg!(not(windows)) && calcvba_com::platform::portable::is_class_type(bare)
             || self.programs.iter().any(|program| {
                 program
                     .classes

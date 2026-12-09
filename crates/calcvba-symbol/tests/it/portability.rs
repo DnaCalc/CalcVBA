@@ -422,6 +422,159 @@ fn early_bound_scripting_reference_distinguishes_portable_dictionary_from_other_
     assert_eq!(own.verdict, Verdict::PortableWithShims, "{own:#?}");
 }
 
+/// MSXML2, ADODB and IWshRuntimeLibrary are the portable classes off Windows for a project that
+/// names only those of them the engine serves (dc-8svfs.8).
+#[test]
+fn early_bound_references_are_portable_where_the_engine_serves_the_classes_they_name() {
+    use calcvba_symbol::manifest::{ModuleAttributes, ModuleKind, ModuleUnit};
+
+    let check = |library: &str, id: &str, major: u16, body: &str, host| {
+        let project = SymbolProjectManifest {
+            project_name: "P".into(),
+            project_kind: ProjectKind::Source,
+            modules: vec![ModuleUnit {
+                module_name: "M".into(),
+                module_kind: ModuleKind::Procedural,
+                attributes: ModuleAttributes::named("M"),
+                source: format!("Sub Main()\n{body}\nEnd Sub\n"),
+            }],
+            references: vec![ProjectReference::TypeLibrary {
+                name: library.into(),
+                guid: Some(format!("{{{id}}}")),
+                version_major: Some(major),
+                version_minor: Some(0),
+                lcid: Some(0),
+                import_lib: None,
+            }],
+            reference_projects: Vec::new(),
+            conditional_constants: Default::default(),
+            conditional_compilation_target: Default::default(),
+            codepage: None,
+        };
+        let report = check_project(&[project], host).unwrap();
+        report
+            .findings
+            .iter()
+            .find(|finding| finding.feature == "Early-bound reference")
+            .unwrap()
+            .verdict
+    };
+    let msxml = "F5078F18-C551-11D3-89B9-0000F81FE221";
+    let ado = "B691E011-1797-432E-907A-4D8C69339129";
+    let ado_28 = "EF53050B-882E-4776-B643-EDA472E8E3F2";
+    let wsh = "F935DC20-1CF0-11D0-ADB9-00C04FD58A0B";
+    for (library, id, major, body, verdict) in [
+        (
+            "MSXML2",
+            msxml,
+            6,
+            "Dim d As New MSXML2.DOMDocument60",
+            Support::Replace,
+        ),
+        (
+            "MSXML2",
+            msxml,
+            3,
+            "Dim d As MSXML2.DOMDocument",
+            Support::Replace,
+        ),
+        (
+            "MSXML2",
+            msxml,
+            6,
+            "Dim n As IXMLDOMNode, t As DOMNodeType",
+            Support::Replace,
+        ),
+        (
+            "MSXML2",
+            msxml,
+            6,
+            "Dim h As New MSXML2.XMLHTTP60",
+            Support::Reject,
+        ),
+        ("MSXML2", msxml, 3, "Dim h As XMLHTTP", Support::Reject),
+        (
+            "MSXML2",
+            msxml,
+            6,
+            "Dim d As MSXML2.DOMDocument60\nd.transformNode d",
+            Support::Reject,
+        ),
+        // Version 6.0's library has no DOMDocument, and version 4.0 is not served.
+        (
+            "MSXML2",
+            msxml,
+            6,
+            "Dim d As MSXML2.DOMDocument",
+            Support::Reject,
+        ),
+        (
+            "MSXML2",
+            msxml,
+            4,
+            "Dim d As MSXML2.DOMDocument40",
+            Support::Reject,
+        ),
+        (
+            "ADODB",
+            ado,
+            6,
+            "Dim s As ADODB.Stream\nSet s = New Stream",
+            Support::Replace,
+        ),
+        (
+            "ADODB",
+            ado_28,
+            2,
+            "Dim s As ADODB.Stream, t As StreamTypeEnum",
+            Support::Replace,
+        ),
+        (
+            "ADODB",
+            ado,
+            6,
+            "Dim s As ADODB.Stream, c As ADODB.Connection",
+            Support::Reject,
+        ),
+        ("ADODB", ado, 6, "Dim r As Recordset", Support::Reject),
+        (
+            "IWshRuntimeLibrary",
+            wsh,
+            1,
+            "Dim s As New WshShell",
+            Support::Replace,
+        ),
+        (
+            "IWshRuntimeLibrary",
+            wsh,
+            1,
+            "Dim f As IWshRuntimeLibrary.FileSystemObject",
+            Support::Replace,
+        ),
+        (
+            "IWshRuntimeLibrary",
+            wsh,
+            1,
+            "Dim s As New WshShell\ns.RegRead \"x\"",
+            Support::Reject,
+        ),
+    ] {
+        for (host, expected) in [
+            (Host::Windows, Support::Native),
+            (Host::MacOs, verdict),
+            (Host::Linux, verdict),
+            // The browser has none of these classes.
+            (Host::Browser, Support::Reject),
+        ] {
+            assert_eq!(
+                check(library, id, major, body, host),
+                expected,
+                "{library} {major} on {host:?}: {body}"
+            );
+        }
+    }
+}
+
 /// VBScript_RegExp_55 is the registered library on Windows and the engine's RegExp elsewhere
 /// (`PORTABLE_EXECUTION.md` 5.2: implemented).
 #[test]
@@ -472,7 +625,7 @@ fn vbscript_regexp_reference_is_implemented_on_every_host() {
 
 /// Libraries that Windows or Office install (census GUIDs) are there on Windows, where the
 /// registered library is used as Excel uses it; elsewhere they stay unknown until a
-/// descriptor or replacement exists.
+/// descriptor or replacement exists, as it does for some.
 #[test]
 fn windows_and_office_libraries_are_native_on_windows_only() {
     use calcvba_symbol::portability::TypeLibraryState;
@@ -490,6 +643,20 @@ fn windows_and_office_libraries_are_native_on_windows_only() {
         ),
         ("SHDocVw", "{EAB22AC0-30C1-11CF-A7EB-0000C05BAE0B}"),
     ] {
+        let off_windows = match name {
+            "MSXML2" | "ADODB" | "IWshRuntimeLibrary" => (
+                Host::Linux,
+                Support::Replace,
+                Verdict::PortableWithShims,
+                TypeLibraryState::Implemented,
+            ),
+            _ => (
+                Host::Linux,
+                Support::Reject,
+                Verdict::NeedsWindows,
+                TypeLibraryState::Unknown,
+            ),
+        };
         let project = SymbolProjectManifest {
             project_name: "Book".into(),
             project_kind: ProjectKind::Host,
@@ -514,12 +681,7 @@ fn windows_and_office_libraries_are_native_on_windows_only() {
                 Verdict::Portable,
                 TypeLibraryState::Implemented,
             ),
-            (
-                Host::Linux,
-                Support::Reject,
-                Verdict::NeedsWindows,
-                TypeLibraryState::Unknown,
-            ),
+            off_windows,
         ] {
             let report = check_project(std::slice::from_ref(&project), host).unwrap();
             assert_eq!(report.verdict, verdict, "{name} {host:?}");

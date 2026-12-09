@@ -101,10 +101,27 @@ unsafe fn definition(metadata: *const u8, initialize: usize, terminate: usize) -
     // SAFETY: the compiler emits this immutable class metadata via `encode_native_class_metadata`,
     // and the shared descriptor builder interns it once for the process lifetime.
     unsafe {
-        let (fields, spec) =
+        #[cfg_attr(
+            not(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu")),
+            expect(unused_mut)
+        )]
+        let (fields, mut spec) =
             calcvba_rt_abi::decode_native_class_metadata(metadata, initialize != 0, terminate != 0);
+        // A COM library's public class has the interface identity of its COM table and its
+        // compiled members in its dual vtable.
+        #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+        let com = super::com_library::class(&spec.name);
+        #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+        if let Some(com) = com {
+            spec.default_interface_iid = Some(com.iid());
+        }
+        let descriptor = calcvba_runtime::build_runtime_class_descriptor(&spec);
+        #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+        if let Some(com) = com {
+            com.bind(descriptor);
+        }
         Definition {
-            descriptor: calcvba_runtime::build_runtime_class_descriptor(&spec),
+            descriptor,
             fields,
             terminate: (terminate != 0).then(|| std::mem::transmute::<usize, Lifecycle>(terminate)),
         }
@@ -129,6 +146,11 @@ pub unsafe extern "C" fn cvb_class_new(
             let state = super::services::runtime(context);
             let (owner, descriptor, fields, id) = {
                 let classes = &mut (*state).classes;
+                #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+                if classes.definitions.is_empty() {
+                    // A COM library's objects run their members for any caller.
+                    super::com_library::adopt(&classes.owner);
+                }
                 let definition = classes
                     .definitions
                     .entry(class)
@@ -144,6 +166,8 @@ pub unsafe extern "C" fn cvb_class_new(
             };
             let _scope = owner.enter();
             let object = ObjectRef::from_project_instance(id, class, 0, terminate != 0, descriptor);
+            #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+            super::com_library::track(&object);
             for (field, kind) in fields {
                 let zero = [0u64; 3];
                 let value = super::services::read(context, zero.as_ptr().cast(), kind)?;

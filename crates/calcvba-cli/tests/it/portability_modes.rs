@@ -966,6 +966,51 @@ fn faithful_declare_zero_memory_guid_and_ansi_length() {
     }
 }
 
+/// FileTimeToSystemTime and SystemTimeToFileTime (Win32 reference): 100-nanosecond intervals
+/// since 1601-01-01 UTC, the weekday filled on the way out and ignored on the way in; a file
+/// time from 0x8000000000000000 up, or a date that does not exist, fails, with an error code
+/// the reference does not give, so the call is refused until Excel answers (dc-8svfs.7).
+#[test]
+#[cfg(target_os = "linux")]
+fn faithful_declare_file_time_converts_to_and_from_system_time() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/portable-declare-file-time.bas"
+    );
+    for backend in ["vm3", "jit"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_calcvba-cli"))
+            .args([
+                "run",
+                "--backend",
+                backend,
+                "--profile",
+                "linux-stdio",
+                "--portability-mode",
+                "windows-faithful",
+                path,
+            ])
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{backend}: {stderr}");
+        let lines: Vec<String> = stderr
+            .lines()
+            .map(|line| line.split_whitespace().collect::<Vec<_>>().join(" "))
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                "epoch 1 1601-1-1/1 0:0:0.0",
+                "toFile 1 1657404496 29328049",
+                "back 1 2000-2-29/2 12:34:56.789",
+                "top 5",
+                "invalid 5",
+            ],
+            "{backend}"
+        );
+    }
+}
+
 /// winmm timeGetTime: milliseconds since the system started (Win32 reference), the clock
 /// GetTickCount reads (dc-8svfs.7).
 #[test]

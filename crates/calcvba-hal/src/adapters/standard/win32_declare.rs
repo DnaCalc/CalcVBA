@@ -43,6 +43,8 @@ pub(super) fn takes_host(entry: Win32Declare) -> bool {
             | Win32Declare::FindNextFileAnsi
             | Win32Declare::FindNextFileWide
             | Win32Declare::FindClose
+            | Win32Declare::FileTimeToSystemTime
+            | Win32Declare::SystemTimeToFileTime
     )
 }
 
@@ -76,6 +78,8 @@ pub(super) fn address(entry: Win32Declare) -> usize {
         Win32Declare::ZeroMemoryLongCount => zero_memory_long_count as *const (),
         Win32Declare::FillMemory => fill_memory as *const (),
         Win32Declare::FillMemoryLongCount => fill_memory_long_count as *const (),
+        Win32Declare::FileTimeToSystemTime => file_time_to_system_time as *const (),
+        Win32Declare::SystemTimeToFileTime => system_time_to_file_time as *const (),
         Win32Declare::StringLengthAnsi => string_length_ansi as *const (),
         Win32Declare::CoCreateGuid => co_create_guid as *const (),
         Win32Declare::SetCurrentDirectoryAnsi => set_current_directory_ansi as *const (),
@@ -1381,6 +1385,72 @@ unsafe fn converted(
             unsafe { &*host }
                 .last_dll_error
                 .set(ERROR_INVALID_PARAMETER);
+            0
+        }
+    }
+}
+
+/// Milliseconds from 1601-01-01 to 1970-01-01, the FILETIME and Unix epochs.
+const FILE_TIME_EPOCH_MS: i64 = 11_644_473_600_000;
+
+/// FileTimeToSystemTime: the UTC date and time, weekday included, of a count of 100-nanosecond
+/// intervals since 1601. A value from 0x8000000000000000 up fails (Win32 reference) and one past
+/// SYSTEMTIME's year 30827 is outside its range; both are refused until Excel answers.
+unsafe extern "C" fn file_time_to_system_time(
+    host: *const StandardHostServices,
+    file_time: *const u8,
+    system: *mut u8,
+) -> i32 {
+    // SAFETY: the caller supplies the owning host for the duration of this call.
+    let host = unsafe { &*host };
+    // SAFETY: the Declare plan checked the argument is a FILETIME-sized record.
+    let ticks = u64::from_le_bytes(unsafe { file_time.cast::<[u8; 8]>().read_unaligned() });
+    let time = i64::try_from(ticks)
+        .ok()
+        .and_then(|ticks| SystemTime::from_unix_ms(ticks / 10_000 - FILE_TIME_EPOCH_MS));
+    match time {
+        Some(time) => {
+            // SAFETY: the Declare plan checked the argument is a SYSTEMTIME-sized record.
+            unsafe { time.write(system) };
+            1
+        }
+        None => {
+            host.refuse_declare(host.unsupported(
+                crate::model::CapabilityId::TimeLocale,
+                "declare_file_time_to_system_time",
+            ));
+            0
+        }
+    }
+}
+
+/// SystemTimeToFileTime: wDayOfWeek is ignored (Win32 reference); a date or time outside
+/// SYSTEMTIME's ranges fails with an error the reference does not give, so it is refused.
+unsafe extern "C" fn system_time_to_file_time(
+    host: *const StandardHostServices,
+    system: *const u8,
+    file_time: *mut u8,
+) -> i32 {
+    // SAFETY: the caller supplies the owning host for the duration of this call.
+    let host = unsafe { &*host };
+    // SAFETY: the Declare plan checked the argument is a SYSTEMTIME-sized record.
+    let time = unsafe { SystemTime::read(system) };
+    match time.to_unix_ms() {
+        Some(ms) => {
+            let ticks = (ms + FILE_TIME_EPOCH_MS) as u64 * 10_000;
+            // SAFETY: the Declare plan checked the argument is a FILETIME-sized record.
+            unsafe {
+                file_time
+                    .cast::<[u8; 8]>()
+                    .write_unaligned(ticks.to_le_bytes())
+            };
+            1
+        }
+        None => {
+            host.refuse_declare(host.unsupported(
+                crate::model::CapabilityId::TimeLocale,
+                "declare_system_time_to_file_time",
+            ));
             0
         }
     }

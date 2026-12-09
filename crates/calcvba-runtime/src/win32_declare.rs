@@ -26,6 +26,8 @@ pub enum Win32Declare {
     ZeroMemoryLongCount,
     FillMemory,
     FillMemoryLongCount,
+    FileTimeToSystemTime,
+    SystemTimeToFileTime,
     StringLengthAnsi,
     CoCreateGuid,
     SetCurrentDirectoryAnsi,
@@ -72,6 +74,8 @@ pub struct RecordParam {
 pub const GUID_BYTES: usize = 16;
 /// `SYSTEMTIME`: eight `WORD`s.
 pub const SYSTEMTIME_BYTES: usize = 16;
+/// `FILETIME`: dwLowDateTime, dwHighDateTime.
+pub const FILETIME_BYTES: usize = 8;
 /// `WIN32_FIND_DATAA` through `cAlternateFileName[14]`: attributes, three FILETIMEs, size,
 /// two reserved DWORDs, `cFileName[260]`.
 pub const FIND_DATA_ANSI_BYTES: usize = 44 + 260 + 14;
@@ -115,6 +119,25 @@ impl Win32Declare {
             Self::SystemTimeToTzSpecificLocalTime | Self::TzSpecificLocalTimeToSystemTime => {
                 &CONVERSION
             }
+            Self::FileTimeToSystemTime => &[
+                RecordParam {
+                    index: 0,
+                    bytes: FILETIME_BYTES,
+                    nullable: false,
+                },
+                RecordParam {
+                    index: 1,
+                    ..SYSTEM_TIME
+                },
+            ],
+            Self::SystemTimeToFileTime => &[
+                SYSTEM_TIME,
+                RecordParam {
+                    index: 1,
+                    bytes: FILETIME_BYTES,
+                    nullable: false,
+                },
+            ],
             Self::CoCreateGuid => &[RecordParam {
                 index: 0,
                 bytes: GUID_BYTES,
@@ -331,6 +354,12 @@ impl Win32Declare {
                 } else {
                     Some(Self::GetLocalTime)
                 }
+            }
+            ("FileTimeToSystemTime", [from, to], Some("Long")) if record(from) && record(to) => {
+                Some(Self::FileTimeToSystemTime)
+            }
+            ("SystemTimeToFileTime", [from, to], Some("Long")) if record(from) && record(to) => {
+                Some(Self::SystemTimeToFileTime)
             }
             ("GetTimeZoneInformation", [tzi], Some("Long")) if record(tzi) => {
                 Some(Self::GetTimeZoneInformation)

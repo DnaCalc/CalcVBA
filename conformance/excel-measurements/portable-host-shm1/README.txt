@@ -160,3 +160,9 @@ after FindClose, a second FindClose, files created during a search, and LastDllE
 success. Each row carries Dir's listing of the same pattern with vbDirectory Or vbReadOnly.
 Creates and removes %TEMP%\shm1find1. CalcVBA's windows_paths
 faithful_declare_find_files_lists_a_mapped_folder asserts the documented cases.
+
+time1 -> dc-8svfs.7: FileTimeToSystemTime and SystemTimeToFileTime where the Win32 reference
+leaves the answer open: sub-millisecond ticks, the last FILETIME below 0x8000000000000000 (year
+30828), the failures' return and LastDllError, each SYSTEMTIME field out of range, the first and
+last valid years, and LastDllError after success. Touches no files. CalcVBA's portability_modes
+faithful_declare_file_time_converts_to_and_from_system_time asserts the documented cases.

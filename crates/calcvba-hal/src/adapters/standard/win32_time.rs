@@ -101,7 +101,7 @@ impl SystemTime {
     }
 
     /// Milliseconds after 1970-01-01T00:00 for a valid date and time (the weekday is not read).
-    fn to_unix_ms(self) -> Option<i64> {
+    pub fn to_unix_ms(self) -> Option<i64> {
         let valid = (1601..=30827).contains(&self.year)
             && (1..=12).contains(&self.month)
             && (1..=days_in_month(i64::from(self.year), u32::from(self.month)))

@@ -26,8 +26,8 @@ fn main() {
             "/// Worksheet function slot {slot}: the project's function registered here.\n\
              ///\n\
              /// # Safety\n\
-             /// Excel passes `MAX_ARGUMENTS` live XLOPER12 arguments (`xltypeMissing` for the\n\
-             /// omitted ones).\n\
+             /// Excel passes as many live XLOPER12 arguments as the function was registered\n\
+             /// with (`xltypeMissing` for the omitted ones); `call_slot` reads only those.\n\
              #[unsafe(no_mangle)]\n\
              #[allow(clippy::too_many_arguments)]\n\
              pub unsafe extern \"system\" fn calcvba_udf_{slot}({params}) -> *mut Xloper12 {{\n\

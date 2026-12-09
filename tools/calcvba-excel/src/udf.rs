@@ -45,9 +45,10 @@ use crate::xloper::{XLERR_VALUE, XlValue};
 pub const HOST: &str = "excel-xll";
 
 /// The most arguments Excel passes a worksheet function: its limit for a function call. Every
-/// function is registered with that many, so a formula that passes more arguments than the
-/// function has parameters is accepted and gives `#VALUE!`, as for a VBA worksheet function,
-/// and a `ParamArray` takes every argument the formula passes.
+/// function is registered with that many when `xlfRegister` takes them ([`Registrar`]), so a
+/// formula that passes more arguments than the function has parameters is accepted and gives
+/// `#VALUE!`, as for a VBA worksheet function, and a `ParamArray` takes every argument the
+/// formula passes.
 pub const MAX_ARGUMENTS: usize = 255;
 
 /// The longest argument text `xlfRegister` takes, in characters.
@@ -94,9 +95,17 @@ impl WorksheetFunction {
         self.parameters.iter().map(|p| p.name.clone()).collect()
     }
 
-    /// `xlfRegister`'s type text: a value result and [`MAX_ARGUMENTS`] value arguments.
-    pub fn type_text(&self) -> String {
-        "Q".repeat(MAX_ARGUMENTS + 1)
+    /// `xlfRegister`'s type text: a value result and `arguments` value arguments.
+    pub fn type_text(arguments: usize) -> String {
+        "Q".repeat(arguments + 1)
+    }
+
+    /// The fewest arguments it is registered with: its parameters before a `ParamArray`.
+    pub fn least_arguments(&self) -> usize {
+        self.parameters
+            .iter()
+            .take_while(|parameter| !parameter.param_array)
+            .count()
     }
 
     /// `xlfRegister`'s argument text: the parameter names, cut after the last whole name that
@@ -149,6 +158,61 @@ impl WorksheetFunction {
             return None;
         }
         Some(values)
+    }
+}
+
+/// Registers worksheet functions with as many arguments as `xlfRegister` takes: Excel's 255
+/// when it takes them, else fewer. Excel documents no limit on the type text, and a build that
+/// registered 255 arguments (a type text of 256 characters) registered no function in Excel
+/// 16.0.20625 (xll1 X6 rerun), so a refused registration is tried again with 254 arguments, then
+/// about half as many each time, down to the function's own parameters. The width Excel took
+/// is where the next function starts. A function refused at every width is not registered and
+/// leaves that width as it was.
+#[derive(Debug, Clone)]
+pub struct Registrar {
+    arguments: usize,
+}
+
+impl Default for Registrar {
+    fn default() -> Self {
+        Self {
+            arguments: MAX_ARGUMENTS,
+        }
+    }
+}
+
+impl Registrar {
+    /// The arguments the last registration Excel took had, [`MAX_ARGUMENTS`] before any.
+    pub fn arguments(&self) -> usize {
+        self.arguments
+    }
+
+    /// Registers `function` through `register` (`xlfRegister` of the type text: the register
+    /// id when Excel takes it): its register id and the arguments it was registered with.
+    pub fn register(
+        &mut self,
+        function: &WorksheetFunction,
+        mut register: impl FnMut(&str) -> Option<f64>,
+    ) -> Option<(f64, usize)> {
+        let least = function.least_arguments();
+        let mut arguments = self.arguments.max(least);
+        loop {
+            if let Some(id) = register(&WorksheetFunction::type_text(arguments)) {
+                if arguments < self.arguments {
+                    self.arguments = arguments;
+                }
+                return Some((id, arguments));
+            }
+            if arguments <= least {
+                return None;
+            }
+            arguments = if arguments == MAX_ARGUMENTS {
+                MAX_ARGUMENTS - 1
+            } else {
+                arguments / 2
+            }
+            .max(least);
+        }
     }
 }
 

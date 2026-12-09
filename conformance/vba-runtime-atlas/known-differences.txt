@@ -1561,7 +1561,7 @@ jit date-shape date-shape.868
 
 # dc-759hh.7: Financial: FV PV Pmt IPmt PPmt, NPer and Rate, NPV IRR MIRR and the depreciation
 # functions (the intermediate precision and the no-solution answers).
-# fin-edges 142/142; fin-shape 143/143
+# fin-edges 142/142; fin-shape 137/137
 vm3 fin-edges fin-edges.25
 vm3 fin-edges fin-edges.28
 vm3 fin-edges fin-edges.31
@@ -1871,12 +1871,6 @@ vm3 fin-shape fin-shape.1072
 vm3 fin-shape fin-shape.1112
 vm3 fin-shape fin-shape.1272
 vm3 fin-shape fin-shape.1360
-vm3 fin-shape fin-shape.1889
-vm3 fin-shape fin-shape.1890
-vm3 fin-shape fin-shape.1891
-vm3 fin-shape fin-shape.1892
-vm3 fin-shape fin-shape.1893
-vm3 fin-shape fin-shape.1894
 vm3 fin-shape fin-shape.2200
 vm3 fin-shape fin-shape.2320
 vm3 fin-shape fin-shape.2400
@@ -2014,12 +2008,6 @@ jit fin-shape fin-shape.1072
 jit fin-shape fin-shape.1112
 jit fin-shape fin-shape.1272
 jit fin-shape fin-shape.1360
-jit fin-shape fin-shape.1889
-jit fin-shape fin-shape.1890
-jit fin-shape fin-shape.1891
-jit fin-shape fin-shape.1892
-jit fin-shape fin-shape.1893
-jit fin-shape fin-shape.1894
 jit fin-shape fin-shape.2200
 jit fin-shape fin-shape.2320
 jit fin-shape fin-shape.2400

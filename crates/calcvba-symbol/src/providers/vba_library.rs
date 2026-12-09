@@ -8,8 +8,8 @@
 //! (`resolve_extern_coclass`) whose members route cross-bundle to that unit
 //! (`resolve_member` → `ExternMember`), exactly like a referenced project's class.
 
-use calcvba_bundle::ProjectMemberKind;
 use calcvba_bundle::coreir::CoreConst;
+use calcvba_bundle::{NativeImplId, ProjectMemberKind};
 
 use crate::binding::{Binding, DispatchRoute, SpecialForm};
 use crate::catalog::{intrinsic_entry, name_to_intrinsic};
@@ -24,6 +24,64 @@ const VBA_UNIT: &str = "VBA";
 
 pub struct VbaLibraryProvider;
 
+/// What the library function `id`, written `name`, binds to.
+fn intrinsic_binding(id: NativeImplId, name: &str) -> Binding {
+    // A migrated library function (the `Strings`/`Math`/`DateTime`/
+    // `Conversion`/`Random`/`Financial` modules, the `Information` predicates,
+    // the `Interaction` by-name functions, and the `FileIo` by-name functions —
+    // exported under the `FileSystem` module) resolves like a referenced
+    // project's hidden-module free function: a cross-bundle `ExternMember` (no
+    // receiver) against the synthetic `VBA` unit's owning module. The binder
+    // lowers it to a `ModuleFunc` import + `ExternProc` call, and the VM runs
+    // the linked native-bodied proc through `calcvba-lib` — the same `calcvba-lib`
+    // body the bespoke `Native` route used. Host-sensitive migrated functions
+    // still receive the host via `invoke_native_lib`, so behaviour is
+    // unchanged. The `(owner, member)`
+    // location is `NativeImplId::library_member`, the single source of truth
+    // shared with the bundle's export tokens, so the import links to the export
+    // by construction. The non-migrated intrinsics — the `Information` special
+    // forms (`IIf`/`Choose`/`Switch`), `CreateObject` + the `Com*` machinery,
+    // the FileIo STATEMENT forms (P4), and Diagnostics — keep the `Native(id)`
+    // route.
+    if let Some((owner, member)) = id.library_member_for_name(name) {
+        let entry = intrinsic_entry(id);
+        return Binding::new(
+            None,
+            DispatchRoute::ExternMember {
+                unit: VBA_UNIT.to_string(),
+                owner: owner.to_string(),
+                member: member.to_string(),
+                kind: ProjectMemberKind::Method,
+                param_types: Vec::new(),
+                param_names: intrinsic_param_names(&entry),
+                param_optional: intrinsic_param_optional(&entry),
+                param_optional_defaults: intrinsic_param_optional_defaults(&entry),
+                variadic: entry.sig.param_array,
+                has_receiver: false,
+            },
+        );
+    }
+    Binding::new(None, DispatchRoute::Native(id))
+}
+
+/// The functions VBA has only in Office for Mac.
+pub struct MacLibraryProvider;
+
+impl Provider for MacLibraryProvider {
+    fn resolve(&self, name: &str) -> Option<Binding> {
+        [
+            NativeImplId::AppleScriptTask,
+            NativeImplId::GrantAccessToMultipleFiles,
+        ]
+        .into_iter()
+        .find(|id| {
+            id.library_member()
+                .is_some_and(|(_, member)| member.eq_ignore_ascii_case(name))
+        })
+        .map(|id| intrinsic_binding(id, name))
+    }
+}
+
 impl Provider for VbaLibraryProvider {
     fn resolve(&self, name: &str) -> Option<Binding> {
         // A `vb*` value constant resolves through the SAME shared route a referenced
@@ -37,42 +95,7 @@ impl Provider for VbaLibraryProvider {
             return Some(Binding::new(None, DispatchRoute::PredeclaredObject(object)));
         }
         if let Some(id) = name_to_intrinsic(name) {
-            // A migrated library function (the `Strings`/`Math`/`DateTime`/
-            // `Conversion`/`Random`/`Financial` modules, the `Information` predicates,
-            // the `Interaction` by-name functions, and the `FileIo` by-name functions —
-            // exported under the `FileSystem` module) resolves like a referenced
-            // project's hidden-module free function: a cross-bundle `ExternMember` (no
-            // receiver) against the synthetic `VBA` unit's owning module. The binder
-            // lowers it to a `ModuleFunc` import + `ExternProc` call, and the VM runs
-            // the linked native-bodied proc through `calcvba-lib` — the same `calcvba-lib`
-            // body the bespoke `Native` route used. Host-sensitive migrated functions
-            // still receive the host via `invoke_native_lib`, so behaviour is
-            // unchanged. The `(owner, member)`
-            // location is `NativeImplId::library_member`, the single source of truth
-            // shared with the bundle's export tokens, so the import links to the export
-            // by construction. The non-migrated intrinsics — the `Information` special
-            // forms (`IIf`/`Choose`/`Switch`), `CreateObject` + the `Com*` machinery,
-            // the FileIo STATEMENT forms (P4), and Diagnostics — keep the `Native(id)`
-            // route.
-            if let Some((owner, member)) = id.library_member_for_name(name) {
-                let entry = intrinsic_entry(id);
-                return Some(Binding::new(
-                    None,
-                    DispatchRoute::ExternMember {
-                        unit: VBA_UNIT.to_string(),
-                        owner: owner.to_string(),
-                        member: member.to_string(),
-                        kind: ProjectMemberKind::Method,
-                        param_types: Vec::new(),
-                        param_names: intrinsic_param_names(&entry),
-                        param_optional: intrinsic_param_optional(&entry),
-                        param_optional_defaults: intrinsic_param_optional_defaults(&entry),
-                        variadic: entry.sig.param_array,
-                        has_receiver: false,
-                    },
-                ));
-            }
-            return Some(Binding::new(None, DispatchRoute::Native(id)));
+            return Some(intrinsic_binding(id, name));
         }
         if let Some(structural) = user_structural_intrinsic(name) {
             return Some(Binding::new(None, DispatchRoute::Structural(structural)));

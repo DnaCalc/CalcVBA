@@ -87,12 +87,13 @@ impl Default for ConditionalCompilationTarget {
 
 /// The predefined conditional-compilation constants for the supplied VBA target.
 /// `Win32` is true on both 32- and 64-bit Windows (it marks the Win32 API base),
-/// while `Win64` is true only on 64-bit Windows. `Mac` is true only for Mac Office.
+/// while `Win64` is true only on 64-bit Windows. `Mac` is true only for Mac Office, where
+/// `MAC_OFFICE_VERSION` is its version.
 pub fn predefined_cc_constants_for_target(target: ConditionalCompilationTarget) -> CcConstants {
     let is_mac = target.host == ConditionalCompilationHost::Mac;
     let is_windows = !is_mac;
     let is_64 = target.pointer_width == ConditionalCompilationPointerWidth::Bits64;
-    [
+    let mut constants: CcConstants = [
         ("vba7", target.vba7),
         ("win64", is_windows && is_64),
         ("win32", is_windows),
@@ -102,7 +103,11 @@ pub fn predefined_cc_constants_for_target(target: ConditionalCompilationTarget) 
     ]
     .into_iter()
     .map(|(name, value)| (name.to_string(), CoreConst::Bool(value)))
-    .collect()
+    .collect();
+    if is_mac {
+        constants.insert("mac_office_version".into(), CoreConst::I32(16));
+    }
+    constants
 }
 
 /// Default predefined constants for the active Windows/VBA7 x64 target.

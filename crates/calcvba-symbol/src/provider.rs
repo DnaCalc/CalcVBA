@@ -22,7 +22,7 @@ use crate::providers::portable_library::{self, PortableLibraryProvider};
 use crate::providers::project::ProjectProvider;
 use crate::providers::surface_provider::SurfaceProvider;
 use crate::providers::vba_library::{
-    RegExpLibraryProvider, VBSCRIPT_REGEXP_LIBRARY, VbaLibraryProvider,
+    MacLibraryProvider, RegExpLibraryProvider, VBSCRIPT_REGEXP_LIBRARY, VbaLibraryProvider,
 };
 use crate::scanner::{self, ModuleScan};
 use crate::signature::{SignatureTable, VarTypeRef};
@@ -2356,6 +2356,9 @@ fn build_environment(
         providers.push(Box::new(SurfaceProvider::new(surface.clone())));
     }
     providers.push(Box::new(VbaLibraryProvider));
+    if manifest.conditional_compilation_target.host == cond_comp::ConditionalCompilationHost::Mac {
+        providers.push(Box::new(MacLibraryProvider));
+    }
     for library in regexp_libraries {
         providers.push(Box::new(RegExpLibraryProvider::new(library)));
     }

@@ -94,6 +94,8 @@ pub const fn capabilities_of(id: NativeImplId) -> &'static [Capability] {
         | CalendarLet
         | MacID
         | MacScript
+        | AppleScriptTask
+        | GrantAccessToMultipleFiles
         | IMEStatus
         | UserForms
         | ErrObjectValue

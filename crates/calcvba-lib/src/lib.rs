@@ -436,6 +436,8 @@ pub fn invoke_context_free(
         FileWidthFunction => host::file_width(args, host),
         MacID => pure::mac_id(args),
         MacScript => pure::mac_script(args),
+        AppleScriptTask => pure::apple_script_task(args),
+        GrantAccessToMultipleFiles => pure::grant_access_to_multiple_files(args),
         IMEStatus => Ok(vi32(0)),
         TimeSerial => pure::time_serial(args),
         TimeValue => pure::time_value(args),

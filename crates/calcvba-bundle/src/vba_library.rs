@@ -329,6 +329,8 @@ mod tests {
             matches!(
                 id,
                 MacScript
+                    | AppleScriptTask
+                    | GrantAccessToMultipleFiles
                     | Command
                     | GetSetting
                     | GetAllSettings

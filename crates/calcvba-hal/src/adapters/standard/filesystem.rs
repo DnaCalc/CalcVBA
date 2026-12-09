@@ -939,32 +939,6 @@ impl StandardHostServices {
         Ok(Ok(()))
     }
 
-    /// A full path (`X:\\...`) a path Declare names, mapped; `None` for anything else (relative,
-    /// UNC, wildcards, a trailing separator), which the shims refuse.
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    fn declare_full_path(
-        &self,
-        text: Option<&str>,
-        operation: &'static str,
-        write: bool,
-    ) -> Option<(char, PathBuf)> {
-        let text = text?;
-        let bytes = text.as_bytes();
-        let full = bytes.len() > 3
-            && bytes[0].is_ascii_alphabetic()
-            && bytes[1] == b':'
-            && bytes[2] == b'\\'
-            && !text.contains(['*', '?', '/'])
-            && !text.ends_with('\\');
-        if !full {
-            return None;
-        }
-        let path = self
-            .map_path(text, CapabilityId::FileSystemIo, operation, write)
-            .ok()?;
-        Some((char::from(bytes[0].to_ascii_uppercase()), path))
-    }
-
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn declare_path_ready(&self, operation: &'static str, write: bool) -> HalResult<()> {
         let capability = CapabilityId::FileSystemIo;
@@ -1268,33 +1242,74 @@ impl StandardHostServices {
         Ok(Ok(made))
     }
 
-    /// GetShortPathNameW through the Windows path map. The mapped file system keeps no short
-    /// names, so an existing file or folder's path comes back as given (Win32 reference: "the
-    /// call will succeed, but will return the long-name path instead"). A missing entry, a
-    /// spelling whose case differs from the entry's, and `.`, `..`, empty or trailing-dot or
-    /// trailing-space components are refused: the reference does not give those answers.
+    /// GetShortPathNameW through the Windows path map, as Excel 16.0.20625 answered short1.bas
+    /// (vbe2): each name of the path that is not an 8.3 name is replaced by the one Windows
+    /// generates for the entry; an 8.3 name, `.`, `..`, an empty name and the separators (either
+    /// slash) stay as the caller spelt them. `Ok(Err(code))`: 3 for an empty path or a missing
+    /// folder, 2 for a missing last name. `Err` for what Excel was not asked or the published
+    /// rules do not answer: a null path, a wildcard, a UNC name, a drive the map does not have,
+    /// a file used as a folder, an entry whose 8.3 name is `ShortName::Unknown`.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    pub(super) fn declare_short_path(&self, text: Option<&str>) -> HalResult<String> {
+    pub(super) fn declare_short_path(&self, text: Option<&str>) -> HalResult<Result<String, i32>> {
+        use super::windows_paths::{ShortName, short_name};
         const OPERATION: &str = "declare_short_path";
         self.declare_path_ready(OPERATION, false)?;
-        let refused = || self.unsupported(CapabilityId::FileSystemIo, OPERATION);
+        let capability = CapabilityId::FileSystemIo;
+        let refused = || self.unsupported(capability, OPERATION);
         let text = text.ok_or_else(refused)?;
-        let (_, path) = self
-            .declare_full_path(Some(text), OPERATION, false)
-            .ok_or_else(refused)?;
-        let names: Vec<&str> = text[3..].split('\\').collect();
-        let plain = names
-            .iter()
-            .all(|name| !matches!(*name, "" | "." | "..") && !name.ends_with(['.', ' ']));
-        let spelled = path
-            .components()
-            .rev()
-            .zip(names.iter().rev())
-            .all(|(component, name)| component.as_os_str() == std::ffi::OsStr::new(name));
-        if !plain || !spelled || !self.files.entry_exists(&path) {
+        if text.is_empty() {
+            return Ok(Err(3));
+        }
+        let bytes = text.as_bytes();
+        let drive = (bytes.len() >= 2 && bytes[1] == b':').then(|| char::from(bytes[0]));
+        if text.contains(['*', '?'])
+            || text.starts_with(['\\', '/']) && text[1..].starts_with(['\\', '/'])
+            || drive.is_some_and(|letter| !self.drive_is_mapped(letter))
+        {
             return Err(refused());
         }
-        Ok(text.to_string())
+        let mut at = if drive.is_some() { 2 } else { 0 };
+        let mut short = String::from(&text[..at]);
+        while at < text.len() {
+            let end = text[at..]
+                .find(['\\', '/'])
+                .map_or(text.len(), |offset| at + offset);
+            let name = &text[at..end];
+            let mut answer = name.to_string();
+            if !matches!(name, "" | "." | "..") {
+                let folder = if at == 0 { "." } else { &text[..at] };
+                let map = |text: &str| {
+                    self.map_path(text, capability, OPERATION, false)
+                        .map_err(|_| refused())
+                };
+                let (folder, path) = (map(folder)?, map(&text[..end])?);
+                let more = text[end..].contains(|c| !matches!(c, '\\' | '/'));
+                if !self.files.entry_exists(&path) {
+                    return Ok(Err(if more { 3 } else { 2 }));
+                }
+                if more && !self.files.is_dir(&path) {
+                    return Err(refused());
+                }
+                // A mount is not an entry of the folder it appears in: it has the name given.
+                let listed = path.parent() == Some(folder.as_path());
+                let (entry, names) = match path.file_name() {
+                    Some(entry) if listed => (
+                        entry.to_string_lossy().into_owned(),
+                        self.files.names(&folder).map_err(|_| refused())?,
+                    ),
+                    _ => (name.trim_end_matches(['.', ' ']).to_string(), Vec::new()),
+                };
+                match short_name(&entry, &names) {
+                    ShortName::Same => {}
+                    ShortName::Generated(generated) => answer = generated,
+                    ShortName::Unknown => return Err(refused()),
+                }
+            }
+            short.push_str(&answer);
+            short.push_str(text.get(end..end + 1).unwrap_or_default());
+            at = end + 1;
+        }
+        Ok(Ok(short))
     }
 
     /// The file a profile Declare (GetPrivateProfileString, WritePrivateProfileString) names,

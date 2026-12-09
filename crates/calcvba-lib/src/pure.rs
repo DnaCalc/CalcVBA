@@ -3425,24 +3425,14 @@ fn cashflows(v: &Variant) -> LibResult<Vec<f64>> {
     }
 }
 
-const ROUNDED_INTEGER_POWER_MAX: f64 = 1_048_576.0;
-
 /// The shape of Excel's annuity formulas, fitted to every measured FV/PV/Pmt/IPmt/PPmt case
-/// (P_FV, P_PV, P_Pmt, P_IPmt, P_PPmt): `g = (1 + i)^n` is a Double `pow`; the begin/end factor
+/// (P_FV, P_PV, P_Pmt, P_IPmt, P_PPmt): `g = (1 + i)^n` is VBA's `^`; the begin/end factor
 /// `1 + i*t` is rounded to a Double; everything else is evaluated in x87 extended precision and
 /// rounded to Double once, at the end. `IPmt`/`PPmt` call the Double-valued payment and balance
 /// functions and combine them. An exact-zero extended result takes the plain Double evaluation,
 /// because [`X80`] has no signed zero (Excel's `FV` of nper 0 is +0, `PV`'s is -0).
 fn annuity_terms(i: f64, n: f64, t: f64) -> (f64, f64) {
-    let base = 1.0 + i;
-    // A whole number of periods can use the same rounded power on every host.
-    let growth =
-        if base.is_finite() && n.fract() == 0.0 && (1.0..=ROUNDED_INTEGER_POWER_MAX).contains(&n) {
-            pow_rounded(base, n)
-        } else {
-            pow(base, n)
-        };
-    (growth, 1.0 + i * t)
+    (pow(1.0 + i, n), 1.0 + i * t)
 }
 
 fn ext_result(value: X80) -> Option<f64> {
@@ -4058,6 +4048,8 @@ fn ln_dd(x: f64) -> Dd {
     }
     y
 }
+
+const ROUNDED_INTEGER_POWER_MAX: f64 = 1_048_576.0;
 
 /// `base ^ n` rounded once to Double (RateShape `a3exact` needs the correctly rounded
 /// `1.0968289920724807 ^ 3`, which a libm `pow` misses by one ulp). Whole `n` up to 2^20 by

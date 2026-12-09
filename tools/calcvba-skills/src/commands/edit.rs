@@ -10,6 +10,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use calcvba_language_service::pretty::changed_range;
 use calcvba_language_service::{DiagnosticSeverity, LineIndex, ModuleId, ModuleKind, Position};
 use serde_json::{Map, Value, json};
 
@@ -529,12 +530,84 @@ pub fn transaction(session: &mut Session, args: &Args) -> Result<Value, CommandE
         reports.push(report);
     }
     texts.retain(|module, text| session.file(*module).is_some_and(|f| &f.text != text));
+    let listed = args
+        .flag("pretty_list", true)
+        .then(|| pretty_list(session, &mut texts));
     let apply = args.flag("apply", true);
     let include = args.flag("include_diagnostics", true);
     let max = args.int("max_diagnostics").unwrap_or(20).max(1) as usize;
     let mut outcome = commit(session, texts, apply, include, max)?;
     outcome["operations"] = json!(reports);
+    if let Some(listed) = listed {
+        outcome["pretty_listed"] = json!(listed);
+    }
     Ok(outcome)
+}
+
+/// Pretty-list what the operations changed, as the VBE lists text given
+/// through `CodeModule.AddFromString`, `InsertLines` or `ReplaceLine`: the
+/// lines of each module they changed and, for a name those lines declare,
+/// its uses in every module file. Returns the modules whose text the
+/// listing changed.
+fn pretty_list(session: &Session, texts: &mut BTreeMap<ModuleId, String>) -> Vec<String> {
+    let before = session.ws.current_solution();
+    let mut next = before.clone();
+    let mut changed = Vec::new();
+    for (module, file_text) in texts.iter() {
+        let Some(file) = session.file(*module) else {
+            continue;
+        };
+        let module_text = file.module_text_of(file_text);
+        let old = before.module_text(*module).unwrap_or("");
+        changed.push((*module, changed_range(old, &module_text)));
+        let version = before.module_version(*module).unwrap_or(0) + 1;
+        if let Ok(with_text) = next.with_module_text(*module, &module_text, version) {
+            next = with_text;
+        }
+    }
+    for (module, range) in changed {
+        next = next.with_pretty_listing(module, range).0;
+    }
+    let mut listed = Vec::new();
+    for (module, file) in &session.files {
+        let file_text = texts.get(module).unwrap_or(&file.text);
+        let Some(module_text) = next.module_text(*module) else {
+            continue;
+        };
+        if file.module_text_of(file_text) == module_text {
+            continue;
+        }
+        if let Some(new_text) = file_text_with(file_text, file.header_lines, module_text) {
+            texts.insert(*module, new_text);
+            listed.push(session.qualified_module(*module));
+        }
+    }
+    listed.sort();
+    listed
+}
+
+/// `file_text` with its module text (the lines after `header_lines`)
+/// replaced by `module_text` line by line, each file line keeping its line
+/// end. `None` when the two have different line counts.
+fn file_text_with(file_text: &str, header_lines: u32, module_text: &str) -> Option<String> {
+    if header_lines == 0 {
+        return Some(module_text.to_string());
+    }
+    let file_lines: Vec<&str> = file_text.split_inclusive('\n').collect();
+    let module_lines: Vec<&str> = module_text.split('\n').collect();
+    let header = header_lines as usize;
+    let body = file_lines.len().checked_sub(header)?;
+    let trailing = module_lines.len() - body;
+    if trailing > 1 || (trailing == 1 && !module_lines[body].is_empty()) {
+        return None;
+    }
+    let mut out: String = file_lines[..header].concat();
+    for (line, new_content) in file_lines[header..].iter().zip(&module_lines) {
+        let content = line.trim_end_matches(['\r', '\n']);
+        out.push_str(new_content.trim_end_matches('\r'));
+        out.push_str(&line[content.len()..]);
+    }
+    Some(out)
 }
 
 fn check_hash(session: &Session, module: ModuleId, expected: &str) -> Result<(), CommandError> {

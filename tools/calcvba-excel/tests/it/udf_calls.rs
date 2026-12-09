@@ -276,35 +276,62 @@ fn every_function_is_registered_with_excels_255_arguments() {
 }
 
 /// xll1 X6 rerun (vbe2, Excel 16.0.20625): the build that registered every function with 255
-/// arguments (a type text of 256 characters) registered none. Registration falls back to fewer
-/// arguments until `xlfRegister` takes them, and every later function starts there.
+/// arguments (a type text of 256 characters) registered none. The registrar asks Excel first
+/// for the widest registration it takes, through a probe it registers and takes back: 255,
+/// then 254 (a type text of 255 characters), and every function is registered with that.
 #[test]
-fn a_function_excel_refuses_at_255_arguments_registers_with_fewer() {
+fn excel_refusing_255_arguments_registers_every_function_with_254() {
     let host = host(&[("Udfs", UDFS)], Run::Vm3);
-    let mut registrar = Registrar::default();
-    let mut attempts = Vec::new();
+    let mut probes = Vec::new();
+    let mut registrar = Registrar::negotiate(|types| {
+        probes.push(types.len() - 1);
+        types.len() <= 255
+    });
+    assert_eq!(probes, [255, 254]);
+    assert_eq!(registrar.arguments(), 254);
     for (index, function) in host.functions().iter().enumerate() {
+        let mut texts = Vec::new();
         let registered = registrar.register(function, |types| {
-            attempts.push((index, types.len()));
-            (types.len() <= 255).then_some(index as f64)
+            texts.push(types.len());
+            Some(index as f64)
         });
         assert_eq!(registered, Some((index as f64, 254)), "{}", function.name);
+        assert_eq!(texts, [255], "{}", function.name);
     }
-    assert_eq!(registrar.arguments(), 254);
-    // The first function tries 255, then 254; the others start at 254.
-    assert_eq!(attempts[..3], [(0, 256), (0, 255), (1, 255)]);
-    assert_eq!(attempts.len(), host.functions().len() + 1);
+}
 
-    // Excel taking 16 arguments at most: fewer and fewer until it registers.
-    let mut registrar = Registrar::default();
-    let twice = &host.functions()[0];
-    let mut widths = Vec::new();
-    let registered = registrar.register(twice, |types| {
-        widths.push(types.len() - 1);
+/// cvr1 (09:09) finding 14: the search halved after 254 and settled on 15 where Excel took
+/// 16, so a `ParamArray` function lost its sixteenth argument. The probe finds the widest
+/// width Excel takes, whatever it is, and a function registered there takes that many.
+#[test]
+fn the_registrar_finds_the_widest_registration_excel_takes() {
+    let host = host(&[("Udfs", UDFS)], Run::Vm3);
+    for widest in [255, 254, 253, 200, 128, 127, 16, 1] {
+        let mut probes = Vec::new();
+        let registrar = Registrar::negotiate(|types| {
+            probes.push(types.len() - 1);
+            types.len() - 1 <= widest
+        });
+        assert_eq!(registrar.arguments(), widest, "probes {probes:?}");
+        assert!(probes.len() <= 10, "{widest}: {probes:?}");
+    }
+    let mut probes = Vec::new();
+    let mut registrar = Registrar::negotiate(|types| {
+        probes.push(types.len() - 1);
+        types.len() <= 17
+    });
+    assert_eq!(probes, [255, 254, 127, 63, 31, 15, 23, 19, 17, 16]);
+    let total = host
+        .functions()
+        .iter()
+        .position(|function| function.name == "Total")
+        .unwrap();
+    let registered = registrar.register(&host.functions()[total], |types| {
         (types.len() <= 17).then_some(1.0)
     });
-    assert_eq!(registered, Some((1.0, 15)));
-    assert_eq!(widths, [255, 254, 127, 63, 31, 15]);
+    assert_eq!(registered, Some((1.0, 16)));
+    let sixteen: Vec<XlValue> = (1..=16).map(|n| XlValue::Num(f64::from(n))).collect();
+    assert_eq!(host.call(total, &sixteen), XlValue::Num(136.0));
 }
 
 /// cvr1 finding 17 (dc-ilbmy): `xlfRegister` also defines a hidden name, the function text,
@@ -356,11 +383,11 @@ fn unloading_unregisters_each_function_and_deletes_its_name() {
     assert_eq!(calls[4..6], ["Id(3.0)", "Name(\"Twice\")"]);
 }
 
-/// A function `xlfRegister` refuses at every width (not for its arguments) is not registered
-/// and does not narrow the functions after it; none is registered with fewer arguments than
-/// its parameters before a `ParamArray`.
+/// A function `xlfRegister` refuses at the negotiated width (not for its arguments: vbe2 X6's
+/// F001, a cell reference) is not registered and leaves the others alone; a function with more
+/// parameters before a `ParamArray` than that width is tried with its parameters.
 #[test]
-fn a_function_refused_at_every_width_leaves_the_others_alone() {
+fn a_function_excel_refuses_is_not_registered_and_leaves_the_others_alone() {
     let host = host(&[("Udfs", UDFS)], Run::Vm3);
     let mut registrar = Registrar::default();
     let mut widths = Vec::new();
@@ -369,13 +396,21 @@ fn a_function_refused_at_every_width_leaves_the_others_alone() {
         None
     });
     assert_eq!(refused, None);
-    // Twice has one parameter: 255, 254, 127, 63, 31, 15, 7, 3, 1.
-    assert_eq!(widths, [255, 254, 127, 63, 31, 15, 7, 3, 1]);
+    assert_eq!(widths, [255]);
     assert_eq!(registrar.arguments(), 255);
     let greet = registrar.register(&host.functions()[1], |types| {
         (types.len() <= 256).then_some(2.0)
     });
     assert_eq!(greet, Some((2.0, 255)));
+    let mut narrow = Registrar::negotiate(|_| false);
+    assert_eq!(narrow.arguments(), 0);
+    let mut widths = Vec::new();
+    let twice = narrow.register(&host.functions()[0], |types| {
+        widths.push(types.len() - 1);
+        Some(3.0)
+    });
+    assert_eq!(twice, Some((3.0, 1)));
+    assert_eq!(widths, [1]);
 }
 
 /// `=Total(1, 2, ..., 40)`: Excel passes the 40 values and `xltypeMissing` for the rest of

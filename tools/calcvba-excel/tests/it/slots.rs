@@ -5,7 +5,7 @@
 
 use std::cell::RefCell;
 
-use calcvba_excel::slots::{ENTRIES, SLOTS, set_handler};
+use calcvba_excel::slots::{ENTRIES, SLOTS, calcvba_udf_probe, set_handler};
 use calcvba_excel::xloper::Xloper12;
 
 type P = *const Xloper12;
@@ -80,6 +80,12 @@ fn an_export_passes_on_the_arguments_it_was_called_with_at_every_width() {
         assert_eq!(result as usize, 0x7000 + slot, "slot {slot}");
         calls.push((slot, expected(width)));
     }
+    // The width probe's export: an index past every slot, which no function has.
+    CALL.with(|call| call.borrow_mut().0 = 1);
+    // SAFETY: as above.
+    let result = unsafe { call_entry_1(calcvba_udf_probe, &[args[0]]) };
+    assert_eq!(result as usize, 0x7000 + u32::MAX as usize);
+    calls.push((u32::MAX as usize, expected(1)));
     let seen = CALL.with(|call| std::mem::take(&mut call.borrow_mut().1));
     assert_eq!(seen, calls);
 }

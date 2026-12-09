@@ -350,3 +350,53 @@ fn a_field_item_carries_the_field_s_id() {
         "{items:?}"
     );
 }
+
+// Off Windows the Scripting reference's file-system classes are the portable
+// FileSystemObject's: completion lists their documented members.
+#[test]
+#[cfg(not(windows))]
+fn members_of_the_portable_scripting_classes() {
+    let text = "Sub Main()\r\n    Dim fso As New Scripting.FileSystemObject\r\n    Dim f As File\r\n    fso.\r\n    f.\r\nEnd Sub\r\n";
+    let mut manifest = project(
+        "VBAProject",
+        vec![module("Module1", ModuleKind::Procedural, text)],
+        &[],
+    );
+    manifest.references.push(ProjectReference::TypeLibrary {
+        name: "Scripting".into(),
+        guid: Some("{420B2830-E718-11CF-893D-00A0C9054228}".into()),
+        version_major: Some(1),
+        version_minor: Some(0),
+        lcid: Some(0),
+        import_lib: None,
+    });
+    let mut ws = Workspace::new();
+    let project = ws.add_project(manifest).unwrap();
+    let m1 = module_id(&ws, project, "Module1");
+    let labels = |needle: &str| -> Vec<String> {
+        let caret = (text.find(needle).unwrap() + needle.len()) as u32;
+        ws.completions(m1, caret)
+            .into_iter()
+            .map(|item| item.label)
+            .collect()
+    };
+    let fso = labels("    fso.");
+    for name in [
+        "BuildPath",
+        "FileExists",
+        "GetFolder",
+        "OpenTextFile",
+        "Drives",
+    ] {
+        assert!(fso.iter().any(|l| l == name), "{name}: {fso:?}");
+    }
+    let file = labels("    f.");
+    for name in [
+        "DateLastModified",
+        "Name",
+        "ParentFolder",
+        "OpenAsTextStream",
+    ] {
+        assert!(file.iter().any(|l| l == name), "{name}: {file:?}");
+    }
+}

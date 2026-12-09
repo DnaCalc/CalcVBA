@@ -711,12 +711,27 @@ pub fn lcase(args: &[Variant]) -> LibResult<Variant> {
             .collect();
         return Ok(vunits(&mapped));
     }
-    Ok(vunits(&map_case_units(&units, |c| match c {
-        // Excel preserves capital sharp s and the ohm sign (P_LCase.9/.12).
+    Ok(vunits(&map_case_units(&units, lower_char)))
+}
+
+/// A character's lower case in LCase and StrConv. Excel preserves capital sharp s and the ohm
+/// sign (P_LCase.9/.12).
+fn lower_char(c: char) -> char {
+    match c {
         '\u{1e9e}' | '\u{2126}' => c,
         _ => simple_case(c, c.to_lowercase()),
-    })))
+    }
 }
+
+/// A character's upper case in UCase and StrConv. Excel preserves dotless i, Greek final sigma
+/// (P_UCase.10/.12) and long s (ww33 env2).
+fn upper_char(c: char) -> char {
+    match c {
+        '\u{0131}' | '\u{03c2}' | '\u{017f}' => c,
+        _ => simple_case(c, c.to_uppercase()),
+    }
+}
+
 pub fn ucase_units(units: &[u16]) -> Variant {
     if units.iter().all(|&u| u < 0x80) {
         if units.len() <= 64 {
@@ -742,11 +757,7 @@ pub fn ucase_units(units: &[u16]) -> Variant {
             .collect();
         return vunits(&mapped);
     }
-    vunits(&map_case_units(units, |c| match c {
-        // Excel preserves dotless i, Greek final sigma (P_UCase.10/.12) and long s (ww33 env2).
-        '\u{0131}' | '\u{03c2}' | '\u{017f}' => c,
-        _ => simple_case(c, c.to_uppercase()),
-    }))
+    vunits(&map_case_units(units, upper_char))
 }
 
 pub fn ucase(args: &[Variant]) -> LibResult<Variant> {
@@ -1360,8 +1371,9 @@ pub fn str_conv(args: &[Variant]) -> LibResult<Variant> {
     }
 
     // A LocaleID "different than the system LocaleID" converts with that locale's ANSI code
-    // page; a locale without one, like no LocaleID, uses the active page.
-    let _locale_page = (!matches!(raw_lcid, 0 | 0x0400 | 0x0800))
+    // page; a locale without one, like no LocaleID, uses the active page. So does a language
+    // without a country (Excel: 1, Arabic alone, converts with 1252).
+    let _locale_page = (raw_lcid & !0x03FF != 0 && !matches!(raw_lcid, 0x0400 | 0x0800))
         .then(|| calcvba_runtime::regional::ansi_codepage_for_lcid(effective_lcid))
         .flatten()
         .filter(|&page| calcvba_runtime::ansi::is_supported_codepage(page))
@@ -1383,16 +1395,16 @@ pub fn str_conv(args: &[Variant]) -> LibResult<Variant> {
     };
 
     let casing = mode & VB_PROPER_CASE;
-    // In Excel on ACP 1252, best-fit conversion precedes casing and word breaks.
-    let units = if casing == 0 || calcvba_runtime::regional::is_east_asian_lcid(effective_lcid) {
+    // In Excel, best-fit conversion through the code page precedes casing and word breaks.
+    let units = if casing == 0 || mode & VB_EAST_ASIAN != 0 {
         units
     } else {
         use calcvba_runtime::ansi::{ansi_decode_units, ansi_encode_units};
         ansi_decode_units(&ansi_encode_units(&units))
     };
     let units = match casing {
-        VB_UPPER_CASE => case_units(&units, |c| simple_case(c, c.to_uppercase())),
-        VB_LOWER_CASE => case_units(&units, |c| simple_case(c, c.to_lowercase())),
+        VB_UPPER_CASE => case_units(&units, upper_char),
+        VB_LOWER_CASE => case_units(&units, lower_char),
         VB_PROPER_CASE => proper_case_units(&units),
         _ => units,
     };
@@ -1445,9 +1457,9 @@ fn proper_case_units(units: &[u16]) -> Vec<u16> {
             c
         } else if word_start {
             word_start = false;
-            simple_case(c, c.to_uppercase())
+            upper_char(c)
         } else {
-            simple_case(c, c.to_lowercase())
+            lower_char(c)
         }
     })
 }
@@ -4980,6 +4992,31 @@ mod tests {
     }
     fn bstr_units(result: LibResult<Variant>) -> Vec<u16> {
         result.unwrap().as_bstr().unwrap().payload_units().to_vec()
+    }
+
+    /// Excel VBA under code page 1252 (the atlas's text-edges.2085-2126): the case conversions
+    /// go through the code page of a LocaleID that names a country, East Asian ones too, and
+    /// the active page for a language alone; upper case keeps a dotless i.
+    #[test]
+    fn strconv_casing_converts_through_the_locales_code_page() {
+        for (lcid, dotted, sharp) in [
+            (0, ["IIII", "iiii", "Iiii"], ["\u{df}"; 3]),
+            (1, ["IIII", "iiii", "Iiii"], ["\u{df}"; 3]),
+            (
+                1055,
+                ["\u{131}I\u{130}I", "\u{131}i\u{130}i", "\u{131}i\u{130}i"],
+                ["\u{df}"; 3],
+            ),
+            (1041, ["?I?I", "?i?i", "?i?i"], ["S", "s", "S"]),
+            (2052, ["?I?I", "?i?i", "?i?i"], ["?"; 3]),
+        ] {
+            for mode in 1..=3 {
+                let text = |text| bstr(str_conv(&[vs(text), vi32(mode), vi32(lcid)]));
+                let index = mode as usize - 1;
+                assert_eq!(text("\u{131}i\u{130}I"), dotted[index], "{lcid} {mode}");
+                assert_eq!(text("\u{df}"), sharp[index], "{lcid} {mode}");
+            }
+        }
     }
 
     #[test]

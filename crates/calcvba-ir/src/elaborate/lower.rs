@@ -491,7 +491,8 @@ struct ProgramResolver {
     record_layouts: Vec<Vec<ArrayElementType>>,
     record_names: Vec<String>,
     com_interfaces: HashMap<String, IfaceId>,
-    object_field_types: HashMap<(ClassId, i32), CalcTy>,
+    /// Each class field's declared type, by class and field token.
+    class_field_types: HashMap<(ClassId, i32), CalcTy>,
     /// See [`ElaborateOptions::byref_references`].
     byref_references: bool,
 }
@@ -507,7 +508,7 @@ impl ProgramResolver {
             .collect();
         let mut this = Self {
             byref_references: true,
-            object_field_types: HashMap::new(),
+            class_field_types: HashMap::new(),
             classes,
             records: HashMap::new(),
             record_layouts: Vec::new(),
@@ -540,18 +541,18 @@ impl ProgramResolver {
                 this.intern_nested_record_layout(field);
             }
         }
-        this.object_field_types = program
+        this.class_field_types = program
             .classes
             .iter()
             .enumerate()
             .flat_map(|(id, class)| class.fields.iter().map(move |field| (ClassId(id), field)))
-            .filter_map(|(class, field)| {
+            .map(|(class, field)| {
                 let ty = lower_declared_var_type_with_longptr_width(
                     &field.ty,
                     &this,
                     program.long_ptr_width,
                 );
-                matches!(ty, CalcTy::Object(_)).then_some(((class, field.token), ty))
+                ((class, field.token), ty)
             })
             .collect();
         this
@@ -862,7 +863,7 @@ fn elaborate_proc(
     let mut lo = Lowerer::new(LowererInputs {
         resolver,
         record_layouts: &resolver.record_layouts,
-        object_field_types: &resolver.object_field_types,
+        class_field_types: &resolver.class_field_types,
         locals,
         param_count: proc.params.len(),
         label_lines: proc.label_lines.clone(),
@@ -892,6 +893,13 @@ fn elaborate_proc(
 struct LoopCtx {
     is_for: bool,
     brk: BlockId,
+}
+
+/// What a place is declared as (see [`Lowerer::place_shape`]): a variable's type, or the
+/// declared type of the array element or UDT field it reaches.
+enum PlaceShape {
+    Ty(CalcTy),
+    Field(ArrayElementType),
 }
 
 /// A copy-out for a compound `ByRef` argument: the materialized `temp` (aliased ByRef for the
@@ -963,7 +971,7 @@ struct Lowerer<'a> {
     /// Collection`, `As Class1`), not `As Object`.
     class_typed_locals: Vec<bool>,
     class_typed_globals: &'a [bool],
-    object_field_types: &'a HashMap<(ClassId, i32), CalcTy>,
+    class_field_types: &'a HashMap<(ClassId, i32), CalcTy>,
     /// Debug compilations: the source statements lowered so far, in source order.
     source_statements: Vec<SourceStatement>,
     /// The source statement whose code is being lowered.
@@ -975,7 +983,7 @@ struct Lowerer<'a> {
 struct LowererInputs<'a> {
     resolver: &'a ProgramResolver,
     record_layouts: &'a [Vec<ArrayElementType>],
-    object_field_types: &'a HashMap<(ClassId, i32), CalcTy>,
+    class_field_types: &'a HashMap<(ClassId, i32), CalcTy>,
     locals: Vec<CalcLocal>,
     param_count: usize,
     label_lines: Vec<Option<i32>>,
@@ -1025,7 +1033,7 @@ impl<'a> Lowerer<'a> {
             proc_byref_variant_params: inputs.proc_byref_variant_params,
             class_typed_locals: inputs.class_typed_locals,
             class_typed_globals: inputs.class_typed_globals,
-            object_field_types: inputs.object_field_types,
+            class_field_types: inputs.class_field_types,
             source_statements: Vec::new(),
             cur_statement: None,
             block_statement: Vec::new(),
@@ -3054,21 +3062,7 @@ impl<'a> Lowerer<'a> {
                 // is numeric. Emit a fallible coercion so invalid text remains
                 // error 13 rather than Variant subtype ordering.
                 let string = |ty: &CalcTy| matches!(ty, CalcTy::Str | CalcTy::FixedStr(_));
-                let numeric = |ty: &CalcTy| {
-                    matches!(
-                        ty,
-                        CalcTy::Bool
-                            | CalcTy::Byte
-                            | CalcTy::Integer
-                            | CalcTy::Long
-                            | CalcTy::LongLong
-                            | CalcTy::Single
-                            | CalcTy::Double
-                            | CalcTy::Currency
-                            | CalcTy::Date
-                            | CalcTy::Decimal
-                    )
-                };
+                let numeric = is_number_ty;
                 let string_operand = if string(&l_ty) && numeric(&r_ty) {
                     Some((&mut l, &r_ty))
                 } else if numeric(&l_ty) && string(&r_ty) {
@@ -3096,16 +3090,10 @@ impl<'a> Lowerer<'a> {
                     *operand = CalcOperand::temp(converted);
                 }
                 let cop = bin_cmp(op).expect("cmp op");
-                // A UDT field or element declared numeric loads as a Variant, but two of them
+                // A UDT or class field declared numeric loads as a Variant, but two of them
                 // compare as numbers do (two Doubles holding a NaN raise Overflow), where two
                 // Variants holding a NaN are equal (arith::compare_declared).
-                let declared_number = |value: &CoreValue| match value {
-                    CoreValue::Load(place) => {
-                        self.byref_reference_ty(place).as_ref().is_some_and(numeric)
-                    }
-                    _ => false,
-                };
-                let declared_numbers = declared_number(lhs) && declared_number(rhs);
+                let declared_numbers = self.is_declared_number(lhs) && self.is_declared_number(rhs);
                 self.emit(CalcInst::Compare {
                     coercion: if l_ty == CalcTy::Variant
                         && r_ty == CalcTy::Variant
@@ -3777,8 +3765,9 @@ impl<'a> Lowerer<'a> {
             coreir::CorePlace::Field { object, field } => {
                 let (obj, object_type) = self.lower_value(object)?;
                 let ty = if let CalcTy::Object(ObjClass::Class(class)) = object_type {
-                    self.object_field_types
+                    self.class_field_types
                         .get(&(class, *field))
+                        .filter(|ty| matches!(ty, CalcTy::Object(_)))
                         .cloned()
                         .unwrap_or(CalcTy::Variant)
                 } else {
@@ -4059,22 +4048,17 @@ impl<'a> Lowerer<'a> {
         }
     }
 
-    /// The type of the element or UDT field `place` names when it can be passed ByRef as a
-    /// `VT_BYREF` reference: a scalar, String, object or Variant element or field, or a
-    /// dynamic-array field, reached from a variable through elements and UDT fields. `None`
-    /// for anything else (a record, a fixed-array field, a fixed-length string, a class field),
-    /// which keeps copy-in and copy-out.
-    fn byref_reference_ty(&self, place: &coreir::CorePlace) -> Option<CalcTy> {
-        enum Shape {
-            Ty(CalcTy),
-            Field(ArrayElementType),
-        }
-        fn shape(this: &Lowerer<'_>, place: &coreir::CorePlace) -> Option<Shape> {
-            Some(match place {
-                coreir::CorePlace::Local(l) => Shape::Ty(this.locals.get(l.0)?.ty.clone()),
-                coreir::CorePlace::Global(g) => Shape::Ty(this.global_tys.get(g.0)?.clone()),
-                coreir::CorePlace::GlobalExtern { ty, .. } => Shape::Ty(this.extern_global_ty(ty)),
-                coreir::CorePlace::Index { array, .. } => match shape(this, array)? {
+    /// What `place` is declared as: a variable's type, or the element or UDT field it reaches;
+    /// with `class_fields`, also through the fields of an object variable's class. `None` where
+    /// the declaration is not known here.
+    fn place_shape(&self, place: &coreir::CorePlace, class_fields: bool) -> Option<PlaceShape> {
+        use PlaceShape as Shape;
+        Some(match place {
+            coreir::CorePlace::Local(l) => Shape::Ty(self.locals.get(l.0)?.ty.clone()),
+            coreir::CorePlace::Global(g) => Shape::Ty(self.global_tys.get(g.0)?.clone()),
+            coreir::CorePlace::GlobalExtern { ty, .. } => Shape::Ty(self.extern_global_ty(ty)),
+            coreir::CorePlace::Index { array, .. } => {
+                match self.place_shape(array, class_fields)? {
                     Shape::Ty(CalcTy::Array(element, _)) => Shape::Ty(*element),
                     Shape::Ty(CalcTy::Variant) => Shape::Ty(CalcTy::Variant),
                     Shape::Field(
@@ -4082,20 +4066,56 @@ impl<'a> Lowerer<'a> {
                         | ArrayElementType::DynamicArray(element),
                     ) => Shape::Field(*element),
                     _ => return None,
-                },
-                coreir::CorePlace::RecordField { base, index } => match shape(this, base)? {
+                }
+            }
+            coreir::CorePlace::RecordField { base, index } => {
+                match self.place_shape(base, class_fields)? {
                     Shape::Ty(CalcTy::Record(id)) => {
-                        Shape::Field(this.record_layouts.get(id.0)?.get(*index)?.clone())
+                        Shape::Field(self.record_layouts.get(id.0)?.get(*index)?.clone())
                     }
                     Shape::Field(ArrayElementType::Record(fields)) => {
                         Shape::Field(fields.get(*index)?.clone())
                     }
                     _ => return None,
-                },
-                _ => return None,
-            })
+                }
+            }
+            coreir::CorePlace::Field { object, field } if class_fields => {
+                let CoreValue::Load(object) = object.as_ref() else {
+                    return None;
+                };
+                let Shape::Ty(CalcTy::Object(ObjClass::Class(class))) =
+                    self.place_shape(object, true)?
+                else {
+                    return None;
+                };
+                Shape::Ty(self.class_field_types.get(&(class, *field))?.clone())
+            }
+            _ => return None,
+        })
+    }
+
+    /// `value` reads a variable, element, UDT field or class field declared with a numeric type.
+    fn is_declared_number(&self, value: &CoreValue) -> bool {
+        let CoreValue::Load(place) = value else {
+            return false;
+        };
+        match self.place_shape(place, true) {
+            Some(PlaceShape::Ty(ty)) => is_number_ty(&ty),
+            Some(PlaceShape::Field(element)) => {
+                is_number_ty(&self.ox_ty_for_array_element(&element))
+            }
+            None => false,
         }
-        match shape(self, place)? {
+    }
+
+    /// The type of the element or UDT field `place` names when it can be passed ByRef as a
+    /// `VT_BYREF` reference: a scalar, String, object or Variant element or field, or a
+    /// dynamic-array field, reached from a variable through elements and UDT fields. `None`
+    /// for anything else (a record, a fixed-array field, a fixed-length string, a class field),
+    /// which keeps copy-in and copy-out.
+    fn byref_reference_ty(&self, place: &coreir::CorePlace) -> Option<CalcTy> {
+        use PlaceShape as Shape;
+        match self.place_shape(place, false)? {
             Shape::Ty(
                 CalcTy::Record(_)
                 | CalcTy::FixedStr(_)
@@ -4287,6 +4307,23 @@ fn logical_result_type(lhs: &CalcTy, rhs: &CalcTy) -> CalcTy {
         // runtime's logic width.
         CalcTy::Variant
     }
+}
+
+/// A numeric type, with Boolean and Date.
+fn is_number_ty(ty: &CalcTy) -> bool {
+    matches!(
+        ty,
+        CalcTy::Bool
+            | CalcTy::Byte
+            | CalcTy::Integer
+            | CalcTy::Long
+            | CalcTy::LongLong
+            | CalcTy::Single
+            | CalcTy::Double
+            | CalcTy::Currency
+            | CalcTy::Date
+            | CalcTy::Decimal
+    )
 }
 
 fn is_fixed_integer_ty(ty: &CalcTy) -> bool {

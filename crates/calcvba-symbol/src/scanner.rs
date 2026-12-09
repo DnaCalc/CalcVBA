@@ -1850,7 +1850,8 @@ fn ascii_letter_index(ch: char) -> Option<usize> {
     ch.is_ascii_uppercase().then(|| (ch as u8 - b'A') as usize)
 }
 
-fn source_module_attributes(root: SyntaxNode<'_>) -> ScannedModuleAttributes {
+/// Module attributes written in the source, including its exported `VB_Name`.
+pub fn source_module_attributes(root: SyntaxNode<'_>) -> ScannedModuleAttributes {
     let mut attrs = ScannedModuleAttributes::default();
     for node in root.child_nodes() {
         if node.kind() != SyntaxKind::AttributeStmt {

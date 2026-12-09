@@ -9,12 +9,15 @@
 //! compiler gives when that module is the first to fail: its first parse
 //! error, noting how many more the parser recovered from.
 
+use calcvba_bind::{BindError, LocatedBindError};
 use calcvba_diagnostics::Diagnostic;
 use calcvba_symbol::SymbolModelError;
 use calcvba_syntax::SyntaxKind;
 
 use crate::text::TextRange;
 use crate::workspace::{ModuleId, ProjectId, Solution};
+
+const UNAVAILABLE_TYPE_LIBRARY: &str = "BIND-E-TYPE-LIBRARY-UNAVAILABLE";
 
 /// A compiler diagnostic and where an editor marks it.
 #[derive(Debug, Clone, PartialEq)]
@@ -65,6 +68,11 @@ impl Solution {
     fn collect_diagnostics(&self, project: ProjectId, every: bool) -> Vec<WorkspaceDiagnostic> {
         let mut out = Vec::new();
         let analysis = self.analysis(project);
+        let unavailable = analysis
+            .env
+            .as_ref()
+            .map(|env| env.unavailable_type_libraries())
+            .unwrap_or_default();
         let failure = analysis.compile(self);
         let mut parse_clean = true;
         for module in self.modules(project) {
@@ -139,7 +147,7 @@ impl Solution {
         let first = failure.map(|failure| WorkspaceDiagnostic {
             module: failure.module,
             range: marked(failure.module, failure.range, &failure.error.error),
-            diagnostic: failure.error.to_diagnostic(),
+            diagnostic: binding_diagnostic(&failure.error, unavailable),
         });
         if let Some(first) = &first {
             let is_syntax = failure.is_some_and(|f| {
@@ -179,15 +187,16 @@ impl Solution {
             let diagnostic = WorkspaceDiagnostic {
                 module,
                 range,
-                diagnostic: error.to_diagnostic(),
+                diagnostic: binding_diagnostic(error, unavailable),
             };
             // A diagnostic already listed (the first directive error of a
             // module, the compiler's own error) is not listed again.
             let listed = |d: &WorkspaceDiagnostic| {
-                d.module == diagnostic.module
-                    && d.range == diagnostic.range
-                    && d.diagnostic.code == diagnostic.diagnostic.code
-                    && d.diagnostic.message == diagnostic.diagnostic.message
+                d.diagnostic.code == diagnostic.diagnostic.code
+                    && (diagnostic.diagnostic.code.as_str() == UNAVAILABLE_TYPE_LIBRARY
+                        || (d.module == diagnostic.module
+                            && d.range == diagnostic.range
+                            && d.diagnostic.message == diagnostic.diagnostic.message))
             };
             if !first.iter().chain(&out).any(listed) {
                 out.push(diagnostic);
@@ -206,6 +215,32 @@ impl Solution {
             .filter(|d| d.module == Some(module))
             .collect()
     }
+}
+
+/// A failed lookup explicitly naming an unavailable reference depends on the
+/// reference's metadata. Other unresolved names can still be source errors.
+fn binding_diagnostic(error: &LocatedBindError, unavailable: &[String]) -> Diagnostic {
+    let mut diagnostic = error.to_diagnostic();
+    let name = match &error.error {
+        BindError::VariableNotDefined { name }
+        | BindError::SubOrFunctionNotDefined { name }
+        | BindError::UserDefinedTypeNotDefined { name }
+        | BindError::Unresolved { name, .. } => name,
+        _ => return diagnostic,
+    };
+    let qualifier = name.split('.').next().unwrap_or(name);
+    if unavailable
+        .iter()
+        .any(|name| name.eq_ignore_ascii_case(qualifier))
+    {
+        diagnostic.code = UNAVAILABLE_TYPE_LIBRARY.into();
+        diagnostic.message = format!(
+            "Referenced type library metadata is unavailable ({})",
+            unavailable.join(", ")
+        );
+        diagnostic.help = None;
+    }
+    diagnostic
 }
 
 /// Where the VBE selects `error` in `module`: the whole line that does not

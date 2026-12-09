@@ -915,6 +915,8 @@ impl<W: Write> Adapter<W> {
                         "supportsStepBack": false,
                         "supportsExceptionInfoRequest": true,
                         "supportsGotoTargetsRequest": true,
+                        // CalcVBA's own: `evaluate` takes a `watchContext`.
+                        "supportsWatchContext": true,
                         // The VBE's Error Trapping options (Tools > Options > General), worded
                         // as the Options dialog's documentation words them. They are one
                         // choice: with several filters set, the widest applies.
@@ -1185,16 +1187,20 @@ impl<W: Write> Adapter<W> {
                     Some("hover") => EvaluateContext::Hover,
                     _ => EvaluateContext::Watch,
                 };
-                self.forward(
-                    seq,
-                    &command,
-                    arguments,
-                    Command::Evaluate {
+                // CalcVBA's own argument: the Watch dialog's context, as a break watch's
+                // dataId gives it, in place of a frame the client would choose.
+                let wire = match str_arg(&arguments, "watchContext") {
+                    Some(scope) => Command::EvaluateWatch {
+                        context: scope.to_string(),
+                        expression,
+                    },
+                    None => Command::Evaluate {
                         expression,
                         frame,
                         context,
                     },
-                )?;
+                };
+                self.forward(seq, &command, arguments, wire)?;
             }
             "setVariable" => {
                 let reference = arguments

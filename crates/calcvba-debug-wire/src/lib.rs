@@ -165,6 +165,15 @@ pub enum Command {
         #[serde(default)]
         context: EvaluateContext,
     },
+    /// The value the Watches window shows for `expression` in `context`, the Watch dialog's,
+    /// named as [`BreakWatch::procedure`] names it: a procedure's newest activation, or what
+    /// the module sees wherever VBA is stopped (All Procedures). With no context (All
+    /// Modules) it is what [`Command::Evaluate`] shows in the procedure VBA is stopped in.
+    /// Also while no VBA runs, the VBE's design mode.
+    EvaluateWatch {
+        context: String,
+        expression: String,
+    },
     /// Assign `value`, a VBA expression, to `variable` (a name shown under `reference`: an
     /// edit in the Locals window): `<variable> = <value>` runs as an Immediate line in the
     /// variable's frame. The reply shows the new value. A value with elements or fields is
@@ -382,6 +391,9 @@ pub enum ErrorCode {
     /// `<Expression not defined in context>` (the message), not an error the IDE reports
     /// (cvr1 06:00 finding 12).
     NotDefinedInContext,
+    /// The procedure of a watch's context is not on the call stack: the Watch window's value
+    /// `<Out of context>` (the message).
+    OutOfContext,
     /// The edited text does not compile.
     Compile,
     /// The run cannot go on with this edit; it needs a reset first. The run is unchanged.

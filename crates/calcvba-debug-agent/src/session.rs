@@ -1019,6 +1019,22 @@ impl<'p> Session<'p> {
                 }
                 (result, Flow::Stay)
             }
+            Command::EvaluateWatch {
+                context,
+                expression,
+            } if paused || !self.running => {
+                let result = self.evaluate_watch(vm, context.trim(), expression.trim());
+                if std::mem::take(&mut self.ended) {
+                    self.reset = true;
+                    if paused {
+                        (result, Flow::Resume(Resume::Terminate))
+                    } else {
+                        (result, Flow::Stay)
+                    }
+                } else {
+                    (result, Flow::Stay)
+                }
+            }
             Command::SetVariable {
                 reference,
                 variable,
@@ -1042,6 +1058,7 @@ impl<'p> Session<'p> {
             | Command::Scopes { .. }
             | Command::Variables { .. }
             | Command::Evaluate { .. }
+            | Command::EvaluateWatch { .. }
             | Command::SetVariable { .. }
             | Command::SetExpression { .. } => (not_paused(), Flow::Stay),
             // The VBE's Reset: a stopped or running run ends as after `End`, and a run not
@@ -1811,6 +1828,126 @@ impl<'p> Session<'p> {
         Ok(Reply::Evaluate { value })
     }
 
+    /// The value the Watches window shows for `text` in the Watch dialog's `context`
+    /// (RUN-ON-WINDOWS jzs1 Q6d, Q7e-f; jzs2 J9, J12d).
+    fn evaluate_watch(
+        &mut self,
+        vm: &mut Vm3<'_>,
+        context: &str,
+        text: &str,
+    ) -> Result<Reply, (ErrorCode, String)> {
+        let watch = EvaluateContext::Watch;
+        if context.is_empty() {
+            return match self.stopped {
+                Some(_) => self.evaluate(vm, text, None, watch),
+                None => self.evaluate_idle(vm, text, watch),
+            };
+        }
+        let contexts = self
+            .watch_contexts(context)
+            .map_err(|message| (ErrorCode::BadRequest, message))?;
+        let value = match contexts.first() {
+            Some(WatchContext::Module(unit, name)) => {
+                let (unit, name) = (*unit, name.clone());
+                self.evaluate_in_module(vm, unit, &name, text)?
+            }
+            _ => {
+                let frame = vm
+                    .debug_frames()
+                    .into_iter()
+                    .find(|frame| {
+                        contexts.iter().any(|context| {
+                            matches!(context, WatchContext::Procedure(unit, func)
+                                if *unit == frame.at.unit && *func == frame.at.func)
+                        })
+                    })
+                    .ok_or_else(out_of_context)?;
+                self.evaluate_in(vm, frame, text, watch)?
+            }
+        };
+        Ok(Reply::Evaluate { value })
+    }
+
+    /// Evaluate a watch in module `name` of unit `unit` (All Procedures): what a standard
+    /// module sees, whatever VBA is stopped in; an object's module through its newest
+    /// procedure on the call stack.
+    fn evaluate_in_module(
+        &mut self,
+        vm: &mut Vm3<'_>,
+        unit: usize,
+        name: &str,
+        text: &str,
+    ) -> Result<Variable, (ErrorCode, String)> {
+        let no_source = || (ErrorCode::Unsupported, "the module has no source".into());
+        let map = self.map(unit).ok_or_else(no_source)?;
+        let module = map.module_index(name).ok_or_else(no_source)?;
+        if map.modules[module as usize].class_module {
+            let frame = vm
+                .debug_frames()
+                .into_iter()
+                .find(|frame| {
+                    frame.at.unit == unit
+                        && map
+                            .func(frame.at.func)
+                            .is_some_and(|source| source.module() == module)
+                })
+                .ok_or_else(out_of_context)?;
+            let own: Vec<String> = self
+                .frame_variables(&frame)
+                .into_iter()
+                .map(|variable| variable.name)
+                .collect();
+            if names_any(text, &own) {
+                return Err(not_defined());
+            }
+            return self.evaluate_in(vm, frame, text, EvaluateContext::Watch);
+        }
+        // What has children is read from a module variable's storage or from the value itself,
+        // not from a frame.
+        let mut frame = DebugFrame {
+            index: 0,
+            activation: 0,
+            at: CodeLocation {
+                unit,
+                func: FuncId(0),
+                block: calcvba_ir::BlockId(0),
+            },
+            pause: 0,
+        };
+        let variable = map
+            .module_variables
+            .iter()
+            .find(|(owner, variable)| *owner == module && variable.name.eq_ignore_ascii_case(text))
+            .map(|(_, variable)| variable.clone());
+        if let Some(variable) = variable {
+            return Ok(self.read(vm, &frame, &variable, Some(text.to_string())));
+        }
+        let own = self.programs[unit].clone();
+        let base = vm.debug_input_base(unit, &own);
+        let (func, code) = self.compile_module_watch(unit, name, text, &base)?;
+        frame.at.func = func;
+        let value = Self::outcome(
+            &mut self.ended,
+            vm.debug_execute_in_module(unit, func, code),
+        )?
+        .ok_or_else(not_defined)?;
+        let value = Rc::new(value);
+        let root = Root::Value(Rc::clone(&value));
+        let label = Label {
+            name: text.to_string(),
+            expression: Some(text.to_string()),
+        };
+        Ok(self.show(
+            vm,
+            label,
+            Some(&value),
+            String::new(),
+            &frame,
+            &root,
+            Vec::new(),
+        ))
+    }
+
     /// The frame a request names, or the top frame.
     fn frame_of(
         &self,
@@ -2251,11 +2388,12 @@ impl<'p> Session<'p> {
             }
             return Err(first_error.unwrap_or_else(|| "no module to evaluate a watch in".into()));
         }
-        let (unit, func) = match self.watch_context(watch.procedure.trim())? {
+        let contexts = self.watch_contexts(watch.procedure.trim())?;
+        let (unit, func) = match &contexts[0] {
             WatchContext::Module(unit, name) => {
-                return self.add_module_watch(vm, unit, &name, watch);
+                return self.add_module_watch(vm, *unit, name, watch);
             }
-            WatchContext::Procedure(unit, func) => (unit, func),
+            WatchContext::Procedure(unit, func) => (*unit, *func),
         };
         let program = self.programs[unit].clone();
         let map = self.map(unit).ok_or("the procedure has no source")?;
@@ -2283,11 +2421,12 @@ impl<'p> Session<'p> {
             .map_err(|error| error.to_string())
     }
 
-    /// The module or procedure a break watch's context names: `Project.Module.Procedure` (as
+    /// The module or procedure a watch's context names: `Project.Module.Procedure` (as
     /// [`Self::watch_target`] gives it), `Module.Procedure`, `Project.Module` or `Module`
-    /// (All Procedures). Linked projects can have modules and procedures of the same name: one
-    /// named without its project binds only when one project has it (cvr1 12:19 finding 5).
-    fn watch_context(&self, context: &str) -> Result<WatchContext, String> {
+    /// (All Procedures); a property's procedures have one name. Linked projects can have
+    /// modules and procedures of the same name: one named without its project binds only when
+    /// one project has it (cvr1 12:19 finding 5). At least one.
+    fn watch_contexts(&self, context: &str) -> Result<Vec<WatchContext>, String> {
         let parts: Vec<&str> = context.split('.').map(str::trim).collect();
         let mut found = Vec::new();
         for source in &self.sources {
@@ -2325,21 +2464,21 @@ impl<'p> Session<'p> {
                 }
             }
         }
-        match found.len() {
-            0 => Err(format!("no procedure {context}")),
-            1 => Ok(found.remove(0).1),
-            _ => {
-                let projects: Vec<&str> = found
-                    .iter()
-                    .map(|(unit, _)| self.programs[*unit].unit_name.as_str())
-                    .collect();
-                Err(format!(
-                    "{context} is in more than one linked project ({}): name its project ({}.{context})",
-                    projects.join(", "),
-                    projects.last().copied().unwrap_or_default()
-                ))
-            }
+        let Some(&(unit, _)) = found.first() else {
+            return Err(format!("no procedure {context}"));
+        };
+        if found.iter().all(|(other, _)| *other == unit) {
+            return Ok(found.into_iter().map(|(_, context)| context).collect());
         }
+        let projects: Vec<&str> = found
+            .iter()
+            .map(|(unit, _)| self.programs[*unit].unit_name.as_str())
+            .collect();
+        Err(format!(
+            "{context} is in more than one linked project ({}): name its project ({}.{context})",
+            projects.join(", "),
+            projects.last().copied().unwrap_or_default()
+        ))
     }
 
     /// A break watch with the Watch dialog's Module context (RUN-ON-WINDOWS Q7f): compiled in a
@@ -2352,20 +2491,43 @@ impl<'p> Session<'p> {
         name: &str,
         watch: &BreakWatch,
     ) -> Result<u64, String> {
-        let map = self.map(unit).ok_or("the module has no source")?;
+        let program = self.programs[unit].clone();
+        let (func, code) = self
+            .compile_module_watch(unit, name, watch.expression.trim(), &program)
+            .map_err(|(_, message)| message)?;
+        let kind = match watch.kind {
+            WatchKind::WhenTrue => WatchBreak::WhenTrue,
+            WatchKind::WhenChanged => WatchBreak::WhenChanged,
+        };
+        vm.add_module_break_watch(unit, func, code, kind)
+            .map_err(|error| error.to_string())
+    }
+
+    /// Compile a watch for module `name` of unit `unit`, whose program is `program`: in a
+    /// procedure of the module that declares none of the names the watch uses.
+    fn compile_module_watch(
+        &mut self,
+        unit: usize,
+        name: &str,
+        expression: &str,
+        program: &CalcProgram,
+    ) -> Result<(FuncId, FrameCode), (ErrorCode, String)> {
+        let unsupported = |message: &str| (ErrorCode::Unsupported, message.to_string());
+        let map = self
+            .map(unit)
+            .ok_or_else(|| unsupported("the module has no source"))?;
         let module = map
             .module_index(name)
-            .ok_or_else(|| format!("no module {name}"))?;
-        let expression = watch.expression.trim();
+            .ok_or_else(|| unsupported(&format!("no module {name}")))?;
         let mut procedures = (0..self.programs[unit].funcs.len())
             .map(FuncId)
             .filter_map(|func| Some((func, map.func(func)?)))
             .filter(|(_, source)| source.module() == module)
             .peekable();
         if procedures.peek().is_none() {
-            return Err(format!(
+            return Err(unsupported(&format!(
                 "module {name} has no procedure to evaluate a watch in"
-            ));
+            )));
         }
         let func = procedures
             .find(|(_, source)| {
@@ -2378,24 +2540,18 @@ impl<'p> Session<'p> {
                 !names_any(expression, &names)
             })
             .map(|(func, _)| func)
-            .ok_or("<Expression not defined in context>")?;
-        let program = self.programs[unit].clone();
+            .ok_or_else(not_defined)?;
         let compiler = self
             .compiler
             .as_mut()
-            .ok_or("this host compiles no watches")?;
+            .ok_or_else(|| unsupported("this host compiles no watches"))?;
         let code = compiler
-            .compile_in_frame(unit, &program, &map, func, FrameInput::Watch(expression))
-            .map_err(|error| watch_compile_error(error).1)?;
-        if declares_names(&program, func, &code) {
-            return Err(NOT_DEFINED.into());
+            .compile_in_frame(unit, program, &map, func, FrameInput::Watch(expression))
+            .map_err(watch_compile_error)?;
+        if declares_names(program, func, &code) {
+            return Err(not_defined());
         }
-        let kind = match watch.kind {
-            WatchKind::WhenTrue => WatchBreak::WhenTrue,
-            WatchKind::WhenChanged => WatchBreak::WhenChanged,
-        };
-        vm.add_module_break_watch(unit, func, code, kind)
-            .map_err(|error| error.to_string())
+        Ok((func, code))
     }
 
     /// The procedure and expression a break watch on a shown variable watches.
@@ -2584,6 +2740,12 @@ const NOT_DEFINED: &str = "<Expression not defined in context>";
 /// shows it as the watch's value without reading the message.
 fn not_defined() -> (ErrorCode, String) {
     (ErrorCode::NotDefinedInContext, NOT_DEFINED.into())
+}
+
+/// A watch in a procedure that is not on the call stack, under its own code as
+/// [`not_defined`] is.
+fn out_of_context() -> (ErrorCode, String) {
+    (ErrorCode::OutOfContext, "<Out of context>".into())
 }
 
 /// A watch's compile error: a name its context does not define is [`NOT_DEFINED`].

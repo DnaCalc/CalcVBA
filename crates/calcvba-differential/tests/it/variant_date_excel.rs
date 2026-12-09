@@ -58,3 +58,49 @@ fn a_variant_past_the_date_range_is_a_type_mismatch_and_a_typed_number_overflow(
     let body = "    Dim v As Variant, d As Date\n    v = Null\n    d = v\n";
     assert_eq!(answers(body), [Err(94), Err(94)], "{body}");
 }
+
+/// CDate and CVDate of a Variant holding a NaN Double or Single are a NaN Date, which a Date
+/// field takes (date-edges.3345, conv-edges 3807 and 3811: the atlas probe reads the result back
+/// through a Date field, as here, and Excel answers date:7ff8000000000000).
+#[test]
+fn a_nan_date_stores_into_a_date_field_as_excel_vba() {
+    for (load, convert) in [
+        ("w.hi = &H7FF80000\n    LSet x = w\n    v = x.v\n", "CDate"),
+        ("w.hi = &H7FF80000\n    LSet x = w\n    v = x.v\n", "CVDate"),
+        (
+            "one.v = &H7FC00000\n    LSet f = one\n    v = f.v\n",
+            "CVDate",
+        ),
+    ] {
+        let source = format!(
+            "Private Type TWords\n    lo As Long\n    hi As Long\nEnd Type\n\
+             Private Type TWord\n    v As Long\nEnd Type\n\
+             Private Type TDouble\n    v As Double\nEnd Type\n\
+             Private Type TSingle\n    v As Single\nEnd Type\n\
+             Private Type TDate\n    v As Date\nEnd Type\n\
+             Public r As Variant\n\
+             Sub Main()\n\
+             \x20   Dim w As TWords, one As TWord, x As TDouble, f As TSingle, t As TDate\n\
+             \x20   Dim v As Variant, back As TWords\n\
+             \x20   {load}\
+             \x20   t.v = {convert}(v)\n\
+             \x20   LSet back = t\n\
+             \x20   r = Hex$(back.hi) & \" \" & Hex$(back.lo)\n\
+             End Sub\n"
+        );
+        for exec in [Executor::Vm3, Executor::Jit] {
+            let outcome = run(exec, &source);
+            assert!(outcome.unsupported.is_none(), "{exec:?} declined\n{source}");
+            assert!(
+                !outcome.raised,
+                "{exec:?} raised {}\n{source}",
+                outcome.err.number
+            );
+            assert_eq!(
+                outcome.result.expect("completed run")[0],
+                Canon::Str("7FF80000 0".into()),
+                "{exec:?}\n{source}"
+            );
+        }
+    }
+}

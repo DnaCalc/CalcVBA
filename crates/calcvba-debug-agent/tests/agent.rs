@@ -1977,6 +1977,106 @@ fn a_watch_in_a_module_context_breaks_in_any_procedure() {
     }
 }
 
+const CONTEXTS: Modules = &[
+    (
+        "DbgWatch",
+        ModuleKind::Procedural,
+        "Option Explicit\r\nPublic total As Long\r\nPrivate held As Variant\r\nSub Main()\r\n    Dim i As Long\r\n    For i = 1 To 5\r\n        total = total + i\r\n    Next i\r\n    held = 1.5\r\n    Bump2\r\nEnd Sub\r\nSub Never()\r\nEnd Sub\r\n",
+    ),
+    (
+        "DbgWatch2",
+        ModuleKind::Procedural,
+        "Option Explicit\r\nPrivate other As Long\r\nSub Bump2()\r\n    Dim b As New Bag\r\n    other = other + 1\r\n    total = total + 100\r\n    b.Take\r\nEnd Sub\r\n",
+    ),
+    (
+        "Bag",
+        ModuleKind::Class,
+        "Private n As Long\r\nPublic Sub Take()\r\n    n = 7\r\n    Stop\r\nEnd Sub\r\n",
+    ),
+];
+
+/// A watch in the Watch dialog's context (cvr1 15:29 finding 10; the VBE: jzs1 Q6d, Q7e-f,
+/// jzs2 J9, J12d). A module's, (All Procedures), shows what the module sees wherever VBA is
+/// stopped and in design mode, its Private variables too; a procedure's shows while that
+/// procedure is anywhere on the call stack and is out of context otherwise.
+#[test]
+fn a_watch_shows_its_contexts_value_wherever_vba_is_stopped() {
+    let projects: Projects = Box::leak(Box::new([("VBAProject", CONTEXTS)]));
+    let (log, outcome) = debug_closure(projects, |adapter| {
+        let mut log = Vec::new();
+        let watch = |adapter: &mut Adapter, context: &str, expression: &str| {
+            let reply = adapter.call(Command::EvaluateWatch {
+                context: context.into(),
+                expression: expression.into(),
+            });
+            match reply {
+                Ok(Reply::Evaluate { value }) => {
+                    format!(
+                        "{context} {expression}: {} {}",
+                        value.value, value.type_name
+                    )
+                }
+                Err(error) => format!("{context} {expression}: {:?}", error.code),
+                other => format!("{context} {expression}: {other:?}"),
+            }
+        };
+        for (context, expression) in [
+            ("DbgWatch", "total"),
+            ("DbgWatch", "i"),
+            ("DbgWatch.Main", "total"),
+            ("Bag", "n"),
+            ("", "total"),
+            ("Nowhere", "total"),
+        ] {
+            log.push(watch(adapter, context, expression));
+        }
+        assert_eq!(adapter.call(Command::ConfigurationDone), Ok(Reply::Done));
+        let Event::Stopped(_) = adapter.event() else {
+            panic!("stopped in Take")
+        };
+        for (context, expression) in [
+            ("DbgWatch", "total"),
+            ("VBAProject.DbgWatch", "total * 2"),
+            ("DbgWatch", "held"),
+            ("DbgWatch", "other"),
+            ("DbgWatch2", "other"),
+            ("DbgWatch", "i"),
+            ("DbgWatch.Main", "i"),
+            ("vbaproject.dbgwatch.main", "i + total"),
+            ("DbgWatch.Never", "total"),
+            ("Bag", "n"),
+            ("", "n + total"),
+        ] {
+            log.push(watch(adapter, context, expression));
+        }
+        assert_eq!(adapter.call(Command::Continue), Ok(Reply::Done));
+        log
+    });
+    assert_eq!(outcome, RunOutcome::Completed);
+    assert_eq!(
+        log,
+        [
+            "DbgWatch total: 0 Long",
+            "DbgWatch i: NotDefinedInContext",
+            "DbgWatch.Main total: OutOfContext",
+            "Bag n: OutOfContext",
+            " total: 0 Long",
+            "Nowhere total: BadRequest",
+            "DbgWatch total: 115 Long",
+            "VBAProject.DbgWatch total * 2: 230 Long",
+            "DbgWatch held: 1.5 Variant/Double",
+            "DbgWatch other: NotDefinedInContext",
+            "DbgWatch2 other: 1 Long",
+            "DbgWatch i: NotDefinedInContext",
+            "DbgWatch.Main i: 6 Long",
+            "vbaproject.dbgwatch.main i + total: 121 Long",
+            "DbgWatch.Never total: OutOfContext",
+            "Bag n: 7 Long",
+            " n + total: 122 Long",
+        ]
+    );
+}
+
 const SIDE_EFFECT: &str = "Private hits As Long\r\nFunction Bump() As Boolean\r\n    hits = hits + 1\r\nEnd Function\r\nFunction Seen() As Long\r\n    Seen = hits\r\nEnd Function\r\nSub Main()\r\n    Dim i As Long\r\n    i = 1\r\n    i = 2\r\nEnd Sub\r\n";
 
 /// cvr1 2026-12-09 finding 3: the break watches an adapter set go when it disconnects. A watch

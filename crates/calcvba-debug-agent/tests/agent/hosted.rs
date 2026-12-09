@@ -268,10 +268,16 @@ fn tools() -> sym::ModuleUnit {
 /// Project Root, which references project Lib; each has module Tools from the same file.
 /// Lib comes first in link order, so a lookup by file or by module name alone finds Lib's.
 fn linked_session() -> Rc<OwnedSession> {
+    linked_projects(vec![tools()], vec![tools()])
+}
+
+/// Project Root with modules `root`, which references project Lib with modules `lib`.
+fn linked_projects(root: Vec<sym::ModuleUnit>, lib: Vec<sym::ModuleUnit>) -> Rc<OwnedSession> {
+    let lib_modules = lib.clone();
     let lib = sym::SymbolProjectManifest {
         project_name: "Lib".into(),
         project_kind: sym::ProjectKind::Library,
-        modules: vec![tools()],
+        modules: lib,
         references: vec![],
         reference_projects: vec![],
         conditional_constants: Default::default(),
@@ -281,14 +287,14 @@ fn linked_session() -> Rc<OwnedSession> {
     let root = sym::SymbolProjectManifest {
         project_name: "Root".into(),
         project_kind: sym::ProjectKind::Library,
-        modules: vec![tools()],
+        modules: root,
         references: vec![sym::ProjectReference::Project {
             referenced_project_name: "Lib".into(),
         }],
         reference_projects: vec![sym::ReferencedProjectManifest {
             project_name: "Lib".into(),
             project_kind: sym::ProjectKind::Library,
-            modules: vec![tools()],
+            modules: lib_modules,
             conditional_constants: Default::default(),
             conditional_compilation_target: None,
         }],
@@ -312,6 +318,16 @@ fn debug_linked_call<T: Send + 'static>(
     tag: &str,
     ide: impl FnOnce(String, Ide, Sender<()>) -> T + Send + 'static,
 ) -> (Result<Variant, Error>, T) {
+    debug_linked_call_in(linked_session(), TOOLS, tag, ide)
+}
+
+/// [`debug_linked_call`] in `session`, whose Tools modules read `text`.
+fn debug_linked_call_in<T: Send + 'static>(
+    session: Rc<OwnedSession>,
+    text: &str,
+    tag: &str,
+    ide: impl FnOnce(String, Ide, Sender<()>) -> T + Send + 'static,
+) -> (Result<Variant, Error>, T) {
     let _one = ONE_ATTACH_POINT
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -320,9 +336,8 @@ fn debug_linked_call<T: Send + 'static>(
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("Tools.bas");
-    std::fs::write(&file, TOOLS).unwrap();
+    std::fs::write(&file, text).unwrap();
     let path = file.to_string_lossy().into_owned();
-    let session = linked_session();
     let (wake, woken) = mpsc::channel();
     let debugger = SessionDebugger::listen(
         Rc::clone(&session),
@@ -494,4 +509,115 @@ fn a_break_watch_from_a_frame_binds_in_that_frames_project() {
     // Line 6 changed factor: the run stops at the next statement.
     assert_eq!(line, 7);
     assert_eq!(result.unwrap().as_f64(), Some(21.0));
+}
+
+/// Tools as both projects include it: the project's own module says what `Base` and `Reach` do.
+const SHARED: &str = "Attribute VB_Name = \"Tools\"\r\nPrivate calls As Long\r\nPublic Function Scale(ByVal x As Double) As Double\r\n    Dim factor As Long\r\n    factor = Base()\r\n    calls = calls + factor * 10\r\n    Scale = Reach(x) * factor\r\nEnd Function\r\n";
+
+/// cvr1 15:29 finding 10: a host with both copies of Tools on the call stack, Lib's called by
+/// Root's. A breakpoint by its source's module stops in Lib's copy; a watch's context names its
+/// project and is evaluated in that project's copy: a procedure's in its own frame, a module's
+/// in its own variables. The same context without the project names two and is refused.
+#[test]
+fn a_watch_context_names_its_project_with_both_linked_copies_on_the_stack() {
+    let unit = |name: &str, source: &str| sym::ModuleUnit {
+        module_name: name.into(),
+        module_kind: sym::ModuleKind::Procedural,
+        attributes: sym::ModuleAttributes::named(name),
+        source: source.into(),
+    };
+    let session = linked_projects(
+        vec![
+            unit("Tools", SHARED),
+            unit(
+                "Own",
+                "Public Function Base() As Long\r\n    Base = 3\r\nEnd Function\r\nPublic Function Reach(ByVal x As Double) As Double\r\n    Reach = Lib.Tools.Scale(x)\r\nEnd Function\r\n",
+            ),
+        ],
+        vec![
+            unit("Tools", SHARED),
+            unit(
+                "Own",
+                "Public Function Base() As Long\r\n    Base = 2\r\nEnd Function\r\nPublic Function Reach(ByVal x As Double) As Double\r\n    Reach = x\r\nEnd Function\r\n",
+            ),
+        ],
+    );
+    let (result, (names, watches)) =
+        debug_linked_call_in(session, SHARED, "stack", move |_, mut ide, ready| {
+            let initialized = ide.request("initialize", json!({"adapterID": "calcvba"}));
+            assert_eq!(initialized["supportsWatchContext"], true, "{initialized}");
+            ide.request("attach", json!({"processId": std::process::id()}));
+            ide.event("initialized");
+            let lib = loaded_source(&mut ide, "Lib");
+            ide.request(
+                "setBreakpoints",
+                json!({"source": lib, "breakpoints": [{"line": 7}]}),
+            );
+            ide.request("configurationDone", json!({}));
+            ready.send(()).unwrap();
+            ide.event("stopped");
+            let stack = ide.request("stackTrace", json!({"threadId": 1}));
+            let names: Vec<String> = stack["stackFrames"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|frame| frame["presentationHint"] != "label")
+                .map(|frame| {
+                    format!(
+                        "{} {}",
+                        frame["name"].as_str().unwrap(),
+                        frame["source"]["origin"].as_str().unwrap_or("-")
+                    )
+                })
+                .collect();
+            let mut watches = Vec::new();
+            for (context, expression) in [
+                ("Root.Tools.Scale", "factor"),
+                ("Lib.Tools.Scale", "factor"),
+                ("Tools.Scale", "factor"),
+                ("Root.Tools", "calls"),
+                ("Lib.Tools", "calls + 1"),
+                ("Root.Tools", "factor"),
+                ("Root.Own.Base", "1"),
+            ] {
+                let reply = ide.response(
+                    "evaluate",
+                    json!({"expression": expression, "context": "watch", "watchContext": context}),
+                );
+                watches.push(format!(
+                    "{context} {expression}: {}",
+                    if reply["success"] == true {
+                        &reply["body"]["result"]
+                    } else {
+                        &reply["body"]["error"]["variables"]["code"]
+                    }
+                    .as_str()
+                    .unwrap_or("?")
+                ));
+            }
+            ide.request("continue", json!({"threadId": 1}));
+            ide.request("disconnect", json!({}));
+            (names, watches)
+        });
+    assert_eq!(
+        names,
+        [
+            "Lib.Tools.Scale Lib",
+            "Root.Own.Reach Root",
+            "Root.Tools.Scale Root"
+        ]
+    );
+    assert_eq!(
+        watches,
+        [
+            "Root.Tools.Scale factor: 3",
+            "Lib.Tools.Scale factor: 2",
+            "Tools.Scale factor: badRequest",
+            "Root.Tools calls: 30",
+            "Lib.Tools calls + 1: 21",
+            "Root.Tools factor: notDefinedInContext",
+            "Root.Own.Base 1: outOfContext",
+        ]
+    );
+    assert_eq!(result.unwrap().as_f64(), Some(42.0));
 }

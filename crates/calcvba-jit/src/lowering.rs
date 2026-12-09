@@ -1434,6 +1434,24 @@ impl<'a> LowerFunc<'a> {
                 self.ensure_concat_destination_place(*dst)?;
                 self.emit_variant_concat_slot_call(builder, module, *dst, lhs, rhs)
             }
+            // A UDT field reaches `-u.l` through a Variant temp; the runtime negates it in the
+            // statement's checked mode and stores it as VM3 does.
+            CalcInst::Neg { dst, src, mode }
+                if matches!(mode, NumericMode::Checked(_))
+                    && matches!(src, CalcOperand::Use(place)
+                        if matches!(place_ty(self.program, self.func, *place)?, CalcTy::Variant))
+                    && matches!(
+                        place_ty(self.program, self.func, *dst)?,
+                        CalcTy::Long
+                            | CalcTy::Integer
+                            | CalcTy::Byte
+                            | CalcTy::LongLong
+                            | CalcTy::Currency
+                            | CalcTy::Single
+                    ) =>
+            {
+                self.emit_variant_neg_slot_call(builder, module, *dst, *mode, src)
+            }
             CalcInst::Neg { dst, src, mode } => match place_ty(self.program, self.func, *dst)? {
                 CalcTy::Long => {
                     if !matches!(mode, NumericMode::Checked(NumericCoerceTarget::Long)) {

@@ -117,6 +117,27 @@ pub trait DebugCompiler {
         input: FrameInput<'_>,
     ) -> Result<FrameCode, FrameCompileError>;
 
+    /// The linked unit whose project the Immediate window and Watches run input in while no
+    /// VBA runs: the host's own project (referenced projects come before it).
+    fn project_unit(&self) -> usize {
+        0
+    }
+
+    /// Compile an Immediate line or a watch expression for no procedure in linked unit
+    /// `unit`, whose program is `program`, for `Vm3::debug_execute_idle` while no VBA runs (the
+    /// VBE's design mode; `calcvba_bind::frame_code::compile_in_project`).
+    fn compile_in_project(
+        &mut self,
+        unit: usize,
+        program: &CalcProgram,
+        input: FrameInput<'_>,
+    ) -> Result<FrameCode, FrameCompileError> {
+        let _ = (unit, program, input);
+        Err(FrameCompileError::Unsupported(
+            "this host compiles debugger input only at a stop".into(),
+        ))
+    }
+
     /// Compile unit `unit` again with `edits` (module name, whole text) in place of those
     /// modules' texts, keeping the import numbering of `linked`, the running program. An
     /// error is the compiler's message.
@@ -953,6 +974,19 @@ impl<'p> Session<'p> {
                 } else {
                     (result, Flow::Stay)
                 }
+            }
+            // No VBA runs: the VBE's design mode, where the Immediate window and Watches still
+            // run input (RUN-ON-WINDOWS Q7 after Reset, Q7f).
+            Command::Evaluate {
+                expression,
+                frame: None,
+                context,
+            } if !self.running => {
+                let result = self.evaluate_idle(vm, expression.trim(), context);
+                if std::mem::take(&mut self.ended) {
+                    self.reset = true;
+                }
+                (result, Flow::Stay)
             }
             Command::SetVariable {
                 reference,
@@ -1901,6 +1935,102 @@ impl<'p> Session<'p> {
             },
         };
         Ok(value)
+    }
+
+    /// Debugger input while no VBA runs (the VBE's design mode; RUN-ON-WINDOWS Q7 after
+    /// Reset, Q7f): compiled for no procedure in the host's project, so it sees what the
+    /// project makes public, and run on an empty stack. An Immediate line may stop in a
+    /// procedure it calls (the VBE ran Q2c's `Recurse 2` so); this session answers that stop,
+    /// and the stack shows `[<Debug Window>]` below the procedure. A watch runs no front end:
+    /// nothing in it stops, and a name the project does not make public is
+    /// `<Expression not defined in context>`. Hovers are break mode's Auto Data Tips only.
+    fn evaluate_idle(
+        &mut self,
+        vm: &mut Vm3<'_>,
+        text: &str,
+        context: EvaluateContext,
+    ) -> Result<Reply, (ErrorCode, String)> {
+        if context == EvaluateContext::Hover {
+            return Err((
+                ErrorCode::NotPaused,
+                "data tips show values in break mode only".into(),
+            ));
+        }
+        let Some(compiler) = self.compiler.as_mut() else {
+            return Err((
+                ErrorCode::Unsupported,
+                "this host shows variables only; it compiles no expressions".into(),
+            ));
+        };
+        let unit = compiler.project_unit();
+        let Some(program) = self.programs.get(unit).cloned() else {
+            return Err((ErrorCode::Unsupported, format!("no linked unit {unit}")));
+        };
+        let repl = context == EvaluateContext::Repl;
+        let code = if repl {
+            match compiler.compile_in_project(unit, &program, FrameInput::Immediate(text)) {
+                Err(FrameCompileError::Compile(error)) if !prints(text) => compiler
+                    .compile_in_project(unit, &program, FrameInput::Watch(text))
+                    .map_err(|_| FrameCompileError::Compile(error)),
+                compiled => compiled,
+            }
+            .map_err(compile_error)?
+        } else {
+            let code = compiler
+                .compile_in_project(unit, &program, FrameInput::Watch(text))
+                .map_err(watch_compile_error)?;
+            let own = &code.program.funcs[code.func.0].locals;
+            if (0..own.len()).any(|local| Some(local) != code.value) {
+                return Err((ErrorCode::Evaluation, NOT_DEFINED.into()));
+            }
+            code
+        };
+        let host = repl.then(|| {
+            let me: *mut Session<'p> = self;
+            Box::new(NestedHost(me.cast::<Session<'static>>())) as Box<dyn DebugHost<'_> + '_>
+        });
+        let outcome = vm.debug_execute_idle(unit, code, host);
+        // A stop in it is over; there is no stop to go back to.
+        self.announced = None;
+        let value = match Self::outcome(&mut self.ended, outcome)? {
+            Some(value) => {
+                let value = Rc::new(value);
+                let root = Root::Value(Rc::clone(&value));
+                let label = Label {
+                    name: text.to_string(),
+                    expression: Some(text.to_string()),
+                };
+                // A value's children are read from the value itself, not from a frame.
+                let frame = DebugFrame {
+                    index: 0,
+                    activation: 0,
+                    at: CodeLocation {
+                        unit,
+                        func: FuncId(0),
+                        block: calcvba_ir::BlockId(0),
+                    },
+                    pause: 0,
+                };
+                self.show(
+                    vm,
+                    label,
+                    Some(&value),
+                    String::new(),
+                    &frame,
+                    &root,
+                    Vec::new(),
+                )
+            }
+            None => Variable {
+                name: text.to_string(),
+                value: String::new(),
+                type_name: String::new(),
+                reference: 0,
+                evaluate_name: None,
+                indexed: None,
+            },
+        };
+        Ok(Reply::Evaluate { value })
     }
 
     /// The variable `name` of `frame` (a local, else a module variable).

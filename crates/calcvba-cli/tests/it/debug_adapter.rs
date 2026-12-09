@@ -341,6 +341,34 @@ fn the_adapter_launches_a_host_that_stops_on_entry_and_runs_to_its_exit() {
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
 
+/// The VBE's Immediate window and Watches in design mode (RUN-ON-WINDOWS Q7 after Reset, Q7f):
+/// before the run starts, a watch reads a function's value and an Immediate line runs a
+/// procedure, whose output reaches the IDE.
+#[test]
+fn the_immediate_window_and_watches_run_before_the_run_starts() {
+    let path = demo_file("design");
+    let mut client = Client::start();
+    client.request("initialize", json!({"adapterID": "calcvba"}));
+    client.send("launch", json!({"program": path.to_str().unwrap()}));
+    client.event("initialized");
+    let watch = client.request(
+        "evaluate",
+        json!({"expression": "Twice(4)", "context": "watch"}),
+    );
+    assert_eq!(
+        (&watch["result"], &watch["type"]),
+        (&json!("8"), &json!("Long"))
+    );
+    client.request("evaluate", json!({"expression": "Main", "context": "repl"}));
+    assert_eq!(client.event("output")["output"], "r is 42\n");
+    client.request("configurationDone", json!({}));
+    assert_eq!(client.event("output")["output"], "r is 42\n");
+    assert_eq!(client.event("exited")["exitCode"], 0);
+    client.event("terminated");
+    client.finish();
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
 /// Edit and continue through the adapter (dc-jz14k.4): the file changes on disk while VBA is
 /// stopped, and `applyEdits` puts the new code into the run.
 #[test]

@@ -141,6 +141,16 @@ impl DebugCompiler for Compiler<'_> {
             .compile_in_frame(&self.manifest, program, map, func, input)
     }
 
+    fn compile_in_project(
+        &mut self,
+        _unit: usize,
+        program: &CalcProgram,
+        input: FrameInput<'_>,
+    ) -> Result<FrameCode, FrameCompileError> {
+        self.engine
+            .compile_in_project(&self.manifest, program, input)
+    }
+
     fn compile_edit(
         &mut self,
         _unit: usize,

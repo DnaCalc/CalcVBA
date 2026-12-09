@@ -637,20 +637,25 @@ fn missing_withevents_source_types_are_located_and_do_not_stop_analysis() {
 
     let model = analyze_program(&manifest, &NullTypeLibs, Mode::Native);
     assert_eq!(model.errors.len(), 2, "{:?}", model.errors);
+    // Excel 16.0.20625.20174 (vbe1, VBE Debug > Compile): "User-defined type not
+    // defined" with `WithEvents name As Type` selected.
     let expected = [
-        ("firstSource", "missing.zed"),
-        ("secondSource", "missing.able"),
+        ("WithEvents firstSource As Missing.Zed", "Missing.Zed"),
+        ("WithEvents secondSource As Missing.Able", "Missing.Able"),
     ];
-    for (error, (field, source_type)) in model.errors.iter().zip(expected) {
+    for (error, (declarator, source_type)) in model.errors.iter().zip(expected) {
         let site = error.site.as_ref().expect("WithEvents declaration site");
         assert_eq!(site.module, "EventSink");
         assert_eq!(
             &source[site.span.start as usize..site.span.end as usize],
-            field
+            declarator
         );
         assert!(
-            matches!(&error.error, calcvba_bind::BindError::Unresolved { name, .. } if name == source_type)
+            matches!(&error.error, calcvba_bind::BindError::UserDefinedTypeNotDefined { name } if name == source_type),
+            "{:?}",
+            error.error
         );
+        assert_eq!(error.error.to_string(), "User-defined type not defined");
     }
 
     let strict = bind_program_located(&manifest, &NullTypeLibs, Mode::Native).unwrap_err();

@@ -106,6 +106,11 @@ pub enum BindError {
     /// 16.0.20625.20174, VBE Debug > Compile, `Me` selected).
     #[error("Invalid use of Me keyword")]
     InvalidUseOfMe,
+    /// A declared type nothing defines: a qualified `WithEvents` source type
+    /// no project or library has (Excel 16.0.20625.20174, VBE Debug > Compile,
+    /// `WithEvents name As Type` selected). `name` is the type as written.
+    #[error("User-defined type not defined")]
+    UserDefinedTypeNotDefined { name: String },
     /// A project `Type` value converted to or from a Variant, or passed where a Variant or a
     /// late-bound argument is expected. VBA keeps no `IRecordInfo` for a project's own Types, so
     /// it refuses every such conversion at compile time.
@@ -352,6 +357,14 @@ impl BindError {
                 "Invalid use of Me keyword",
             )
             .with_help("`Me` names the instance of a class, form or document module."),
+            BindError::UserDefinedTypeNotDefined { name } => Diagnostic::error(
+                "BIND-E-USER-DEFINED-TYPE-NOT-DEFINED",
+                DiagnosticPhase::Bind,
+                "User-defined type not defined",
+            )
+            .with_help(format!(
+                "No project, reference or library defines `{name}`; check the spelling and the project references."
+            )),
             BindError::Malformed(message) => Diagnostic::error(
                 "BIND-E-MALFORMED-CONSTRUCT",
                 DiagnosticPhase::Bind,

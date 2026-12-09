@@ -87,6 +87,68 @@ fn me_in_a_standard_module_is_an_invalid_use_of_me() {
     );
 }
 
+const EVENT_SINK: &str = "Option Explicit\r\n\
+                          Private WithEvents firstSource As Missing.Zed\r\n\
+                          Private WithEvents secondSource As Missing.Able\r\n\
+                          Public Function ReadTotal() As Long\r\n    \
+                          Dim total As Long\r\n    \
+                          total = 5\r\n    \
+                          ReadTotal = total\r\n\
+                          End Function\r\n";
+
+/// The VBE stops at the first unresolved declaration; the selection runs from
+/// `WithEvents` to the end of the type name.
+#[test]
+fn an_unresolved_withevents_type_is_a_user_defined_type_not_defined() {
+    let (ws, project) = one_module("EventSink", ModuleKind::Class, EVENT_SINK);
+    let first = (
+        "User-defined type not defined".to_string(),
+        2,
+        9,
+        46,
+        "WithEvents firstSource As Missing.Zed".to_string(),
+    );
+    assert_eq!(compile_error(&ws, project), first);
+    // The editor lists both declarations in source order.
+    let editor: Vec<_> = ws
+        .diagnostics(project)
+        .iter()
+        .map(|d| selection(&ws, d))
+        .collect();
+    assert_eq!(
+        editor,
+        [
+            first,
+            (
+                "User-defined type not defined".into(),
+                3,
+                9,
+                48,
+                "WithEvents secondSource As Missing.Able".into()
+            )
+        ]
+    );
+}
+
+#[test]
+fn the_second_unresolved_withevents_type_once_the_first_is_commented_out() {
+    let source = EVENT_SINK.replace(
+        "Private WithEvents firstSource",
+        "'Private WithEvents firstSource",
+    );
+    let (ws, project) = one_module("EventSink", ModuleKind::Class, &source);
+    assert_eq!(
+        compile_error(&ws, project),
+        (
+            "User-defined type not defined".into(),
+            3,
+            9,
+            48,
+            "WithEvents secondSource As Missing.Able".into()
+        )
+    );
+}
+
 #[test]
 fn contextual_names_in_redim_and_assignment_compile() {
     for (name, source) in [

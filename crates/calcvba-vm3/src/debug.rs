@@ -586,10 +586,11 @@ fn changed_table(old: &CalcProgram, new: &CalcProgram) -> Option<&'static str> {
         (old.external_calls == *external_calls, "Declare statements"),
         (
             old.com_class_exports == *com_class_exports
-                && old.com_interfaces == *com_interfaces
                 && old.exports == *exports
-                // An edit may call what the program did not: its imports come after the old.
-                && imports.starts_with(&old.imports),
+                // An edit may call what the program did not: its imports come after the old,
+                // and so do the library interfaces and members only it calls.
+                && imports.starts_with(&old.imports)
+                && extends_interfaces(com_interfaces, &old.com_interfaces),
             "references or exports",
         ),
         (old.codepage == *codepage, "the code page"),

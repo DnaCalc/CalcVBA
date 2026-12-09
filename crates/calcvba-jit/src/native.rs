@@ -625,6 +625,7 @@ pub fn compile_native_scalars(
                     | CalcTerminator::ResumeLabel(_)
                     | CalcTerminator::GoSub { .. }
                     | CalcTerminator::GoSubReturn
+                    | CalcTerminator::Halt
             ) {
                 return Err(problem(
                     func,
@@ -1357,6 +1358,24 @@ pub fn compile_native_scalars(
                             (resume.0 as u32, resume_next.0 as u32),
                         );
                     }
+                    CalcTerminator::Halt => {
+                        // From here the objects the run destroys get no Class_Terminate (the
+                        // End statement page). An older template refuses the action; End
+                        // still ends the run.
+                        let action = b.ins().iconst(
+                            types::I32,
+                            i64::from(calcvba_rt_abi::native_export::ERROR_CONTROL_END),
+                        );
+                        let none = b.ins().iconst(types::I32, 0);
+                        let control =
+                            module.declare_func_in_func(value_helpers["cvb_error_control"], b.func);
+                        b.ins().call(control, &[runtime, action, none]);
+                        let end = b.ins().iconst(
+                            types::I32,
+                            i64::from(calcvba_rt_abi::native_export::END_STATUS),
+                        );
+                        b.ins().return_(&[end]);
+                    }
                     CalcTerminator::GoSub { target, ret } => {
                         let push = b.ins().iconst(types::I32, 0);
                         let ret = b.ins().iconst(types::I32, ret.0 as i64);
@@ -1404,6 +1423,18 @@ pub fn compile_native_scalars(
                     lower.fault_target.set(None);
                     b.switch_to_block(bridge);
                     let number = b.block_params(bridge)[0];
+                    // End passes every On Error handler.
+                    let ending = b.ins().icmp_imm(
+                        ir::condcodes::IntCC::Equal,
+                        number,
+                        i64::from(calcvba_rt_abi::native_export::END_STATUS),
+                    );
+                    let ended = b.create_block();
+                    let handled = b.create_block();
+                    b.ins().brif(ending, ended, &[], handled, &[]);
+                    b.switch_to_block(ended);
+                    b.ins().return_(&[number]);
+                    b.switch_to_block(handled);
                     let action = b.ins().iconst(types::I32, 6);
                     values.call(
                         module,
@@ -1767,6 +1798,8 @@ pub struct NativeRuntime {
     pub initializer: Option<ClifFuncId>,
     pub values: HashMap<&'static str, ClifFuncId>,
     pub foreign_states: Vec<DataId>,
+    /// [`compile_end_reset`]'s routine, for a program that uses `End`.
+    pub end_reset: Option<ClifFuncId>,
 }
 
 fn abi_type(ty: ScalarType) -> ir::Type {
@@ -1888,6 +1921,9 @@ pub struct NativeWrapperOptions<'a> {
     /// The first ABI parameter is an Automation wrapper whose second word
     /// retains the native project instance. Only ComExe emits this wrapper.
     pub com_receiver: bool,
+    /// An executable's `Sub Main`: `End` ends the program normally. An export's caller gets
+    /// error [`calcvba_rt_abi::native_export::ENDED_ERROR`] instead.
+    pub end_is_success: bool,
 }
 
 pub fn compile_native_wrapper(
@@ -1903,6 +1939,7 @@ pub fn compile_native_wrapper(
         ansi_codepage,
         source,
         com_receiver,
+        end_is_success,
     } = options;
     let aggregate = body.layout.has_result
         && matches!(body.layout.result, ScalarType::Variant | ScalarType::Record);
@@ -2260,7 +2297,33 @@ pub fn compile_native_wrapper(
             std::mem::offset_of!(NativeContext, string_array_encoding) as i32,
         );
 
-        let status = b.block_params(finish)[0];
+        let mut status = b.block_params(finish)[0];
+        if let Some(reset) = runtime.end_reset {
+            // The call ran End: reset the project, then report the end.
+            let ending = b.ins().icmp_imm(
+                ir::condcodes::IntCC::Equal,
+                status,
+                i64::from(calcvba_rt_abi::native_export::END_STATUS),
+            );
+            let ended = b.create_block();
+            let reported = b.create_block();
+            b.append_block_param(reported, types::I32);
+            b.ins().brif(ending, ended, &[], reported, &[status.into()]);
+            b.switch_to_block(ended);
+            let reset = module.declare_func_in_func(reset, b.func);
+            b.ins().call(reset, &[]);
+            let code = b.ins().iconst(
+                types::I32,
+                if end_is_success {
+                    0
+                } else {
+                    i64::from(calcvba_rt_abi::native_export::ENDED_ERROR)
+                },
+            );
+            b.ins().jump(reported, &[code.into()]);
+            b.switch_to_block(reported);
+            status = b.block_params(reported)[0];
+        }
         for (i, (ty, by_ref)) in body
             .layout
             .parameters
@@ -2435,45 +2498,13 @@ pub fn compile_shutdown_wrapper(
         let one = b.ins().iconst(types::I32, 1);
         b.ins()
             .store(ir::MemFlagsData::new(), one, state, DEPTH_OFFSET);
-        let offsets = global_offsets(program);
-        let mut status = b.ins().iconst(types::I32, 0);
         for id in &runtime.foreign_states {
             let data = module.declare_data_in_func(*id, b.func);
             let address = b.ins().global_value(types::I64, data);
             let clear = module.declare_func_in_func(runtime.values["cvb_declare_clear"], b.func);
             b.ins().call(clear, &[address]);
         }
-        for (i, global) in program.globals.iter().enumerate() {
-            let address = b.ins().iadd_imm(
-                state,
-                (std::mem::size_of::<NativeContext>() + offsets[i]) as i64,
-            );
-            let (helper, args) = if let CalcTy::Record(record) = global.ty {
-                let layout = vba_record_layout_for_fields(&program.record_layouts[record.0])
-                    .map_err(JitError::unsupported)?;
-                let descriptor = values::data(
-                    module,
-                    &mut b,
-                    values::record_descriptor(&layout).map_err(JitError::unsupported)?,
-                    4,
-                );
-                ("cvb_record_clear", vec![address, descriptor])
-            } else {
-                let kind = match global.ty {
-                    CalcTy::Str | CalcTy::FixedStr(_) => 8,
-                    CalcTy::Variant => 12,
-                    CalcTy::Object(_) => 9,
-                    CalcTy::Array(_, _) => 0x2000,
-                    _ => 0,
-                };
-                let kind = b.ins().iconst(types::I32, kind);
-                ("cvb_value_clear", vec![address, kind])
-            };
-            let helper = module.declare_func_in_func(runtime.values[helper], b.func);
-            let call = b.ins().call(helper, &args);
-            let next = b.inst_results(call)[0];
-            status = b.ins().select(status, status, next);
-        }
+        let status = clear_globals(module, &mut b, program, runtime, state)?;
         let zero = b.ins().iconst(types::I32, 0);
         let drain = module.declare_func_in_func(runtime.values["cvb_drain_terminations"], b.func);
         b.ins().call(drain, &[state]);
@@ -2492,6 +2523,144 @@ pub fn compile_shutdown_wrapper(
         .define_function(id, &mut context)
         .map_err(module_err)?;
     Ok(id)
+}
+
+/// For a program that uses `End`: the routine an export wrapper calls after its call ran
+/// `End`. As `End` does (the End statement page), it resets every module-level and Static
+/// variable, destroying the objects they hold without their Class_Terminate, and closes the
+/// files opened with Open (the runtime services go); the next call initializes the project
+/// again. A call nested in a running VBA frame leaves the reset to that frame's run.
+pub fn compile_end_reset(
+    module: &mut impl Module,
+    program: &CalcProgram,
+    runtime: &NativeRuntime,
+) -> Result<Option<ClifFuncId>, JitError> {
+    if !program.funcs.iter().any(|func| {
+        func.blocks
+            .iter()
+            .any(|block| matches!(block.terminator, CalcTerminator::Halt))
+    }) {
+        return Ok(None);
+    }
+    let mut signature = module.make_signature();
+    signature.returns.push(AbiParam::new(types::I32));
+    let id = module
+        .declare_anonymous_function(&signature)
+        .map_err(module_err)?;
+    let mut context = module.make_context();
+    context.func.signature = signature;
+    let mut frontend = FunctionBuilderContext::new();
+    {
+        let mut b = FunctionBuilder::new(&mut context.func, &mut frontend);
+        let entry = b.create_block();
+        b.switch_to_block(entry);
+        let data = module.declare_data_in_func(runtime.context, b.func);
+        let state = b.ins().global_value(types::I64, data);
+        let depth = b
+            .ins()
+            .load(types::I32, ir::MemFlagsData::new(), state, DEPTH_OFFSET);
+        let nested = b.create_block();
+        let reset = b.create_block();
+        b.ins().brif(depth, nested, &[], reset, &[]);
+        b.switch_to_block(nested);
+        let zero = b.ins().iconst(types::I32, 0);
+        b.ins().return_(&[zero]);
+        b.switch_to_block(reset);
+        // Busy while the reset releases the module's objects, as in shutdown.
+        let one = b.ins().iconst(types::I32, 1);
+        b.ins()
+            .store(ir::MemFlagsData::new(), one, state, DEPTH_OFFSET);
+        let status = clear_globals(module, &mut b, program, runtime, state)?;
+        // Scalars hold no owner to release: zero the whole module storage, the image's
+        // initial state, which the next call's initializer starts from.
+        let size = global_offsets(program).last().copied().unwrap_or(0);
+        let first = b
+            .ins()
+            .iadd_imm(state, std::mem::size_of::<NativeContext>() as i64);
+        let limit = b.ins().iadd_imm(first, size as i64);
+        let fill = b.create_block();
+        let store = b.create_block();
+        let filled = b.create_block();
+        b.append_block_param(fill, types::I64);
+        b.ins().jump(fill, &[first.into()]);
+        b.switch_to_block(fill);
+        let at = b.block_params(fill)[0];
+        let done = b
+            .ins()
+            .icmp(ir::condcodes::IntCC::UnsignedGreaterThanOrEqual, at, limit);
+        b.ins().brif(done, filled, &[], store, &[]);
+        b.switch_to_block(store);
+        let empty = b.ins().iconst(types::I64, 0);
+        b.ins().store(ir::MemFlagsData::new(), empty, at, 0);
+        let next = b.ins().iadd_imm(at, 8);
+        b.ins().jump(fill, &[next.into()]);
+        b.switch_to_block(filled);
+        let drain = module.declare_func_in_func(runtime.values["cvb_drain_terminations"], b.func);
+        b.ins().call(drain, &[state]);
+        let services = module.declare_func_in_func(runtime.values["cvb_services_clear"], b.func);
+        b.ins().call(services, &[state]);
+        let zero = b.ins().iconst(types::I32, 0);
+        b.ins()
+            .store(ir::MemFlagsData::new(), zero, state, DEPTH_OFFSET);
+        b.ins().store(
+            ir::MemFlagsData::new(),
+            zero,
+            state,
+            std::mem::offset_of!(NativeContext, initialization) as i32,
+        );
+        b.ins().return_(&[status]);
+        b.seal_all_blocks();
+        b.finalize();
+    }
+    module
+        .define_function(id, &mut context)
+        .map_err(module_err)?;
+    Ok(Some(id))
+}
+
+/// Release every module-level (and Static) variable of `program` to its empty value; the
+/// first failing release's status, else 0.
+fn clear_globals(
+    module: &mut impl Module,
+    b: &mut FunctionBuilder<'_>,
+    program: &CalcProgram,
+    runtime: &NativeRuntime,
+    state: Value,
+) -> Result<Value, JitError> {
+    let offsets = global_offsets(program);
+    let mut status = b.ins().iconst(types::I32, 0);
+    for (i, global) in program.globals.iter().enumerate() {
+        let address = b.ins().iadd_imm(
+            state,
+            (std::mem::size_of::<NativeContext>() + offsets[i]) as i64,
+        );
+        let (helper, args) = if let CalcTy::Record(record) = global.ty {
+            let layout = vba_record_layout_for_fields(&program.record_layouts[record.0])
+                .map_err(JitError::unsupported)?;
+            let descriptor = values::data(
+                module,
+                b,
+                values::record_descriptor(&layout).map_err(JitError::unsupported)?,
+                4,
+            );
+            ("cvb_record_clear", vec![address, descriptor])
+        } else {
+            let kind = match global.ty {
+                CalcTy::Str | CalcTy::FixedStr(_) => 8,
+                CalcTy::Variant => 12,
+                CalcTy::Object(_) => 9,
+                CalcTy::Array(_, _) => 0x2000,
+                _ => 0,
+            };
+            let kind = b.ins().iconst(types::I32, kind);
+            ("cvb_value_clear", vec![address, kind])
+        };
+        let helper = module.declare_func_in_func(runtime.values[helper], b.func);
+        let call = b.ins().call(helper, &args);
+        let next = b.inst_results(call)[0];
+        status = b.ins().select(status, status, next);
+    }
+    Ok(status)
 }
 
 fn emit_error_transfer(

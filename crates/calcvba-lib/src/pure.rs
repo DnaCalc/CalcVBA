@@ -4801,6 +4801,84 @@ mod tests {
         }
     }
 
+    /// Excel VBA's Format over custom masks (vra1's format-shape and conv-edges answers): a value
+    /// that rounds to zero takes the zero section (or, with only two sections, the positive one);
+    /// a mask with no digit placeholders still signs a negative value; `##0.0E+0` shows zero as
+    /// 000.0E+0; a Single gives its 7 significant digits; `!` keeps the text's last characters;
+    /// Null under a string mask is its empty section; date or time text formats as its serial
+    /// under any number or date mask; Infinity and NaN lay out as the digits "inf" and "nan"
+    /// (dc-759hh.4).
+    #[test]
+    fn format_sections_singles_strings_and_infinities_as_excel_vba() {
+        let text = |s: &str| Variant::from_string(s.to_string());
+        let format_of = |value: Variant, mask: &str| {
+            format(&[value, text(mask)], Calendar::Gregorian)
+                .map(|v| v.as_bstr().map(|b| b.as_str()).unwrap_or_default())
+                .map_err(|e| e.code)
+        };
+        let shown = |result: LibResult<Variant>| {
+            result
+                .map(|v| v.as_bstr().map(|b| b.as_str()).unwrap_or_default())
+                .map_err(|e| e.code)
+        };
+        let cy = Variant::from_currency_scaled_i64;
+        let r8 = Variant::from_f64;
+        let tenth = Variant::from_f32(0.1);
+        calcvba_runtime::regional::with_settings(
+            calcvba_runtime::regional::RegionalSettings::en_za(),
+            || {
+                let cases: Vec<(Variant, &str, &str)> = vec![
+                    (r8(0.3), "0;-0;\"zero\"", "zero"),
+                    (r8(5e-324), "0;-0;\"zero\"", "zero"),
+                    (cy(-25), "0;-0;\"zero\"", "zero"),
+                    (r8(0.5), "0;-0;\"zero\"", "1"),
+                    (r8(1e-7), "0.00;;\"z\"", "z"),
+                    (cy(-25), "0.00;;\"z\"", "z"),
+                    (cy(-25), "$#,##0.00;($#,##0.00)", "$0.00"),
+                    (cy(-25), "#,##0.00 ;(#,##0.00)", "0.00 "),
+                    (cy(-25), "0.000", "-0.003"),
+                    (Variant::from_date_f64(-1.25), "aaaa", "-aaaa"),
+                    (r8(0.0), "##0.0E+0", "000.0E+0"),
+                    (r8(-0.0), "##0.0E+0", "000.0E+0"),
+                    (cy(-25), "##0.0E+0", "-250.0E-5"),
+                    (tenth.clone(), "0.0000000000", "0.1000000000"),
+                    (tenth.clone(), "#.####################", ".1"),
+                    (tenth, "0;-0;\"zero\"", "zero"),
+                    (r8(1.234_567_890_123_45e-12), "!@@@@@@", "45E-12"),
+                    (r8(-1e300), "!@@@@@@", "1E+300"),
+                    (Variant::from_date_f64(1.5), "!@@@@@@", ":00:00"),
+                    (r8(2.675), "!@@@@@@", "2.675 "),
+                    (r8(1e-7), "@@@@@@", "0.0000001"),
+                    (Variant::null(), "@;\"empty\"", "empty"),
+                    (Variant::null(), "@@@@@@", ""),
+                    (text("13:30"), "yyyy-mm-dd", "1899-12-30"),
+                    (text("13:30"), "h:nn:ss", "13:30:00"),
+                    (text("13:30"), "q", "4"),
+                    (text("13:30"), "aaaa", "aaaa"),
+                    (text("abc"), "0.00", "abc"),
+                    (r8(f64::INFINITY), "General Number", "inf"),
+                    (r8(f64::NAN), "General Number", "nan"),
+                    (r8(f64::INFINITY), "Currency", "Rinf.00"),
+                    (r8(f64::NAN), "Fixed", "nan.00"),
+                    (r8(f64::INFINITY), "Standard", "inf.00"),
+                    (r8(f64::INFINITY), "Percent", "inf00.00%"),
+                    (r8(f64::NAN), "Scientific", "n.anE+02"),
+                ];
+                for (value, mask, want) in cases {
+                    let shown = format!("{value:?} {mask:?}");
+                    assert_eq!(format_of(value, mask), Ok(want.to_string()), "{shown}");
+                }
+                let inf = [r8(f64::INFINITY)];
+                let nan = [r8(f64::NAN)];
+                assert_eq!(shown(format_number(&inf)), Ok("inf.00".into()));
+                assert_eq!(shown(format_number(&nan)), Ok("nan.00".into()));
+                assert_eq!(shown(format_currency(&inf)), Ok("Rinf.00".into()));
+                assert_eq!(shown(format_percent(&inf)), Ok("in\u{a0}f00.00%".into()));
+                assert_eq!(shown(format_percent(&nan)), Ok("na\u{a0}n00.00%".into()));
+            },
+        );
+    }
+
     /// Int and Fix of a NaN give the same bits on every host: the signalling NaN comes back quiet,
     /// as the Windows C runtime gives it (dc-759hh.4: Linux's `floor`/`trunc` passed
     /// 7ff0000000000001 through, so maths-edges.151/.167 differed between Windows and Linux).

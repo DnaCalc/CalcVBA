@@ -1719,8 +1719,8 @@ impl Engine {
     }
 
     /// [`Self::compile_with_source_map`] for an edited project while `linked`, the program
-    /// compiled before the edit, runs: the import table keeps `linked`'s numbering, so
-    /// `Vm3::debug_replace_program` can take the result (edit and continue).
+    /// compiled before the edit, runs: the import and interface tables keep `linked`'s
+    /// numbering, so `Vm3::debug_replace_program` can take the result (edit and continue).
     pub fn compile_edit_with_source_map(
         &self,
         manifest: &calcvba_symbol::manifest::SymbolProjectManifest,
@@ -1744,9 +1744,10 @@ impl Engine {
             &linked.imports,
         )
         .map_err(|error| failed(error.to_string()))?;
-        let (program, map) = calcvba_ir::elaborate::elaborate_with_source_map(
+        let (program, map) = calcvba_ir::elaborate::elaborate_with_source_map_keeping_interfaces(
             &core,
             &calcvba_ir::elaborate::ElaborateOptions::default(),
+            &linked.com_interfaces,
         )
         .map_err(|error| failed(format!("elaborate: {error}")))?;
         let map = map.ok_or_else(|| failed("no source map".into()))?;

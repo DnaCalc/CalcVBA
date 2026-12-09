@@ -161,6 +161,65 @@ End Sub
     );
 }
 
+/// dc-p55vb: End in a native executable stops the program at once, past the On Error handler,
+/// without the code after the call that reached it or the Class_Terminate of the objects it
+/// destroys (the End statement page); the program exits normally. The twin of
+/// `native_linux::linux_native_executable_ends_at_end`.
+#[test]
+#[ignore = "needs the Windows native templates rebuilt with End's Class_Terminate action (rtb1 RUN-ON-WINDOWS W1)"]
+fn native_executable_ends_at_end_without_class_terminate() {
+    let directory = Directory::new();
+    std::fs::write(
+        directory.0.join("Code.bas"),
+        "Attribute VB_Name = \"Code\"\r\n\
+Private held As Tracer\r\n\
+Public Sub Main()\r\n\
+    Set held = New Tracer\r\n\
+    Debug.Print \"start\"\r\n\
+    Stopper\r\n\
+    Debug.Print \"after Stopper\"\r\n\
+End Sub\r\n\
+Private Sub Stopper()\r\n\
+    Dim t As Tracer\r\n\
+    Set t = New Tracer\r\n\
+    On Error GoTo Handler\r\n\
+    Debug.Print \"stopping\"\r\n\
+    End\r\n\
+    Debug.Print \"after End\"\r\n\
+    Exit Sub\r\n\
+Handler:\r\n\
+    Debug.Print \"handler\"\r\n\
+End Sub\r\n",
+    )
+    .unwrap();
+    std::fs::write(
+        directory.0.join("Tracer.cls"),
+        "VERSION 1.0 CLASS\r\nBEGIN\r\n  MultiUse = -1  'True\r\nEND\r\n\
+Attribute VB_Name = \"Tracer\"\r\n\
+Private Sub Class_Terminate()\r\n\
+    Debug.Print \"terminate\"\r\n\
+End Sub\r\n",
+    )
+    .unwrap();
+    let project = directory.0.join("Program.basproj");
+    std::fs::write(&project, "<Project><PropertyGroup><OutputType>Exe</OutputType><ProjectName>Program</ProjectName></PropertyGroup><ItemGroup><Module Include=\"Code.bas\"/><ClassModule Include=\"Tracer.cls\"/></ItemGroup></Project>").unwrap();
+    let output = build_native_executable(&NativeExecutableBuildOptions {
+        project_path: project,
+        out_dir: directory.0.join("out"),
+        template_path: None,
+    })
+    .unwrap();
+    let result = Command::new(output.exe_path).output().unwrap();
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&result.stderr)
+            .lines()
+            .map(str::trim)
+            .collect::<Vec<_>>(),
+        ["start", "stopping"]
+    );
+}
+
 #[test]
 fn main_errors_report_details_and_wrong_template_kind_is_refused() {
     let directory = Directory::new();

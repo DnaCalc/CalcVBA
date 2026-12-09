@@ -1851,6 +1851,9 @@ impl ScalarLayout {
                 | CalcTerminator::FaultDispatch { .. }
                 | CalcTerminator::Unreachable => {}
                 CalcTerminator::GoSub { .. } | CalcTerminator::GoSubReturn if native_numbers => {}
+                // Native code returns `native_export::END_STATUS`, which passes every On Error
+                // handler; the export wrapper resets the project.
+                CalcTerminator::Halt if native_numbers => {}
                 CalcTerminator::Resume
                 | CalcTerminator::ResumeNext
                 | CalcTerminator::ResumeLabel(_)

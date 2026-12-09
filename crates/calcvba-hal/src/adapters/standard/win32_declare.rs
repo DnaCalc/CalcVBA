@@ -37,6 +37,7 @@ pub(super) fn takes_host(entry: Win32Declare) -> bool {
             | Win32Declare::MoveFileExWide
             | Win32Declare::CreateDirectoryWide
             | Win32Declare::GetFileAttributesWide
+            | Win32Declare::GetShortPathNameWide
             | Win32Declare::FindFirstFileAnsi
             | Win32Declare::FindFirstFileWide
             | Win32Declare::FindFirstFileExWide
@@ -108,6 +109,7 @@ pub(super) fn address(entry: Win32Declare) -> usize {
         Win32Declare::MoveFileExWide => move_file_ex_wide as *const (),
         Win32Declare::CreateDirectoryWide => create_directory_wide as *const (),
         Win32Declare::GetFileAttributesWide => get_file_attributes_wide as *const (),
+        Win32Declare::GetShortPathNameWide => get_short_path_name_wide as *const (),
         Win32Declare::FindFirstFileAnsi => find_first_file_ansi as *const (),
         Win32Declare::FindFirstFileWide => find_first_file_wide as *const (),
         Win32Declare::FindFirstFileExWide => find_first_file_ex_wide as *const (),
@@ -896,6 +898,46 @@ unsafe extern "C" fn get_file_attributes_wide(
             u32::MAX
         }
     }
+}
+
+/// GetShortPathNameW (Win32 reference): the path's length without its terminator, or the size
+/// needed with the terminator when the buffer is NULL with size 0 or too small. The output may
+/// be the input's buffer: the input is read before anything is written.
+unsafe extern "C" fn get_short_path_name_wide(
+    host: *const StandardHostServices,
+    path: *const u16,
+    output: *mut u16,
+    capacity: u32,
+) -> u32 {
+    // SAFETY: the caller supplies the owning host for the duration of this call.
+    let host = unsafe { &*host };
+    // SAFETY: the Declare caller supplies NULL or a NUL-terminated UTF-16 string.
+    let text = unsafe { wide_argument(path) };
+    let path = match host.declare_short_path(text.as_deref()) {
+        Ok(path) if !output.is_null() || capacity == 0 => path,
+        Ok(_) => {
+            host.refuse_declare(host.unsupported(
+                crate::model::CapabilityId::FileSystemIo,
+                "declare_short_path",
+            ));
+            return 0;
+        }
+        Err(error) => {
+            host.refuse_declare(error);
+            return 0;
+        }
+    };
+    let units: Vec<u16> = path.encode_utf16().collect();
+    let length = units.len() as u32;
+    if output.is_null() || capacity <= length {
+        return length + 1;
+    }
+    // SAFETY: the buffer holds `capacity` units, more than the path and its terminator.
+    unsafe {
+        std::ptr::copy(units.as_ptr(), output, units.len());
+        output.add(units.len()).write_unaligned(0);
+    }
+    length
 }
 
 /// A search handle as the Declare passed it: a Long's upper half is not defined, and the

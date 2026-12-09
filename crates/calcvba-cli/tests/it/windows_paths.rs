@@ -779,3 +779,56 @@ End Sub
         );
     }
 }
+
+#[test]
+fn faithful_declare_short_path_name_returns_the_long_path() {
+    // Win32 reference (GetShortPathNameW): with no short name on disk the call succeeds and
+    // returns the long-name path; the result is its length without the terminator, or the
+    // buffer size needed (terminator included) for a short or NULL buffer; the output buffer
+    // may be the input's. The mapped file system keeps no short names. A missing file and a
+    // spelling whose case differs from the file's are refused until Excel answers (dc-8svfs.7).
+    let root = std::env::temp_dir().join(format!("calcvba-shortpath-{}", std::process::id()));
+    let source = r#"
+Private Declare PtrSafe Function GetShortPathNameW Lib "kernel32" (ByVal lpszLongPath As LongPtr, ByVal lpszShortPath As LongPtr, ByVal cchBuffer As Long) As Long
+
+Sub Main()
+    Dim buffer As String, longPath As String, r As Long
+    longPath = "C:\Data\Long File Name.text"
+    Open longPath For Output As #1
+    Close #1
+    r = GetShortPathNameW(StrPtr(longPath), 0, 0)
+    Debug.Print r
+    buffer = String$(r, "x")
+    r = GetShortPathNameW(StrPtr(longPath), StrPtr(buffer), Len(buffer))
+    Debug.Print r, Left$(buffer, r) = longPath, Mid$(buffer, r + 1) = vbNullChar
+    buffer = String$(27, "x")
+    Debug.Print GetShortPathNameW(StrPtr(longPath), StrPtr(buffer), Len(buffer))
+    buffer = "C:\Data" & vbNullChar & Space$(10)
+    r = GetShortPathNameW(StrPtr(buffer), StrPtr(buffer), Len(buffer))
+    Debug.Print r, Left$(buffer, 8) = "C:\Data" & vbNullChar
+    On Error Resume Next
+    r = GetShortPathNameW(StrPtr("C:\Data\none.txt"), 0, 0)
+    Debug.Print Err.Number
+    Err.Clear
+    r = GetShortPathNameW(StrPtr("C:\data\long file name.text"), 0, 0)
+    Debug.Print Err.Number
+End Sub
+"#;
+    let runs = ["vm3", "jit"].map(|backend| {
+        let drive = root.join(backend);
+        fs::create_dir_all(drive.join("Data")).unwrap();
+        let entry = drive.join("entry.bas");
+        fs::write(&entry, source).unwrap();
+        (backend, run_mapped_path_probe(&entry, backend))
+    });
+    fs::remove_dir_all(root).unwrap();
+    for (backend, output) in runs {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{backend}: {stderr}");
+        assert_eq!(
+            stderr.split_whitespace().collect::<Vec<_>>(),
+            ["28", "27", "True", "True", "28", "7", "True", "5", "5"],
+            "{backend}"
+        );
+    }
+}

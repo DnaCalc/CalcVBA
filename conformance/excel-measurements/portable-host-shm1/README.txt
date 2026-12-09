@@ -166,3 +166,12 @@ leaves the answer open: sub-millisecond ticks, the last FILETIME below 0x8000000
 30828), the failures' return and LastDllError, each SYSTEMTIME field out of range, the first and
 last valid years, and LastDllError after success. Touches no files. CalcVBA's portability_modes
 faithful_declare_file_time_converts_to_and_from_system_time asserts the documented cases.
+
+short1 -> dc-8svfs.7: GetShortPathNameW where the Win32 reference leaves the answer open: a
+name that is already 8.3 spelled in another case, a long name in another case, a folder with a
+trailing backslash, a missing file or folder, .., a doubled backslash, a trailing dot, a forward
+slash, a relative or empty name, a NULL buffer with a nonzero size, the buffer left by a short
+one, and LastDllError after success. Each answer is printed below the scratch folder's own short
+path; root= says whether the volume gave that folder a short name. Creates and removes
+%TEMP%\shm1short1. CalcVBA's windows_paths
+faithful_declare_short_path_name_returns_the_long_path asserts the documented cases.

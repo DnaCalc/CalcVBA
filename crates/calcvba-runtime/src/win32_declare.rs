@@ -52,6 +52,7 @@ pub enum Win32Declare {
     MoveFileExWide,
     CreateDirectoryWide,
     GetFileAttributesWide,
+    GetShortPathNameWide,
     FindFirstFileAnsi,
     FindFirstFileWide,
     FindFirstFileExWide,
@@ -450,6 +451,11 @@ impl Win32Declare {
             ("GetFileAttributesW", [("LongPtr", false)], Some("Long")) => {
                 Some(Self::GetFileAttributesWide)
             }
+            (
+                "GetShortPathNameW",
+                [("LongPtr", false), ("LongPtr", false), ("Long", false)],
+                Some("Long"),
+            ) => Some(Self::GetShortPathNameWide),
             ("FindFirstFileA", [("String", false), data], Some("Long" | "LongPtr"))
                 if record(data) =>
             {

@@ -1118,6 +1118,35 @@ impl StandardHostServices {
         }))
     }
 
+    /// GetShortPathNameW through the Windows path map. The mapped file system keeps no short
+    /// names, so an existing file or folder's path comes back as given (Win32 reference: "the
+    /// call will succeed, but will return the long-name path instead"). A missing entry, a
+    /// spelling whose case differs from the entry's, and `.`, `..`, empty or trailing-dot or
+    /// trailing-space components are refused: the reference does not give those answers.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(super) fn declare_short_path(&self, text: Option<&str>) -> HalResult<String> {
+        const OPERATION: &str = "declare_short_path";
+        self.declare_path_ready(OPERATION, false)?;
+        let refused = || self.unsupported(CapabilityId::FileSystemIo, OPERATION);
+        let text = text.ok_or_else(refused)?;
+        let (_, path) = self
+            .declare_full_path(Some(text), OPERATION, false)
+            .ok_or_else(refused)?;
+        let names: Vec<&str> = text[3..].split('\\').collect();
+        let plain = names
+            .iter()
+            .all(|name| !matches!(*name, "" | "." | "..") && !name.ends_with(['.', ' ']));
+        let spelled = path
+            .components()
+            .rev()
+            .zip(names.iter().rev())
+            .all(|(component, name)| component.as_os_str() == std::ffi::OsStr::new(name));
+        if !plain || !spelled || !self.files.entry_exists(&path) {
+            return Err(refused());
+        }
+        Ok(text.to_string())
+    }
+
     /// The file a profile Declare (GetPrivateProfileString, WritePrivateProfileString) names,
     /// through the Windows path map. A name without a drive is refused: the Win32 reference
     /// sends it to the Windows directory.

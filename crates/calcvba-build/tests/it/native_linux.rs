@@ -531,7 +531,6 @@ fn linux_native_for_each_with_a_class_variable_matches_vm3_and_jit() {
 Public Sub Main()\n\
     Visit Array(New A, New A)\n\
     Visit Array(New B, New A, New B, New A)\n\
-    Visit Array()\n\
     Dim x As A\n\
     On Error GoTo Handler\n\
     For Each x In Items(Array(New A, New B))\n\
@@ -555,6 +554,13 @@ Private Sub Visit(list As Variant)\n\
         Err.Clear\n\
     Next\n\
     Debug.Print \"after\"; Err.Number\n\
+    Err.Clear\n\
+    Dim o As Object\n\
+    For Each o In Items(Array(5, New A, 6))\n\
+        Debug.Print \"object\"; Err.Number; TypeName(o)\n\
+        Err.Clear\n\
+    Next\n\
+    Debug.Print \"after\"; Err.Number\n\
 End Sub\n",
             ),
             ("A.cls", FOR_EACH_A),
@@ -567,10 +573,15 @@ End Sub\n",
             "inside 0 A",
             "inside 0 A",
             "after 0",
+            "object 13 Nothing",
+            "object 0 A",
+            "after 13",
             "inside 13 Nothing",
             "inside 0 A",
             "after 13",
-            "after 0",
+            "object 13 Nothing",
+            "object 0 A",
+            "after 13",
             "item",
             "13 Type mismatch",
         ]

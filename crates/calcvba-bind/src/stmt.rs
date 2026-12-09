@@ -1097,9 +1097,8 @@ impl<'a> ProcLower<'a> {
             let (Some((item, item_ty)), Some(source)) = (item, source) else {
                 return Ok(body);
             };
-            let item_class = matches!(item_ty, VarTypeRef::Object(_))
-                .then(|| types::type_name(&item_ty))
-                .filter(|name| !name.is_empty() && !name.eq_ignore_ascii_case("Object"));
+            let item_class =
+                matches!(item_ty, VarTypeRef::Object(_)).then(|| types::type_name(&item_ty));
             Ok(vec![CoreStmt::ForEach {
                 item,
                 item_class,

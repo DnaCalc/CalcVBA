@@ -61,7 +61,7 @@ pub fn time_value_text(s: &str) -> Option<f64> {
         return None;
     }
     if let Some((date_part, time_part)) = split_trailing_time(s) {
-        parse_date(date_part.trim(), Calendar::Gregorian)?;
+        parse_date(date_part.trim(), crate::calendar::current())?;
         return parse_time_only(&time_part);
     }
     if let Some(time) = parse_time_only(s) {
@@ -72,7 +72,7 @@ pub fn time_value_text(s: &str) -> Option<f64> {
         return parse_time_only(&time_part);
     }
     // A date with no time of day has the time 0.
-    parse_date(s, Calendar::Gregorian).map(|_| 0.0)
+    parse_date(s, crate::calendar::current()).map(|_| 0.0)
 }
 
 /// Date text and its trailing time ("2020/01/02 13:30", "Jan 5 3 PM"), split.
@@ -90,19 +90,24 @@ pub fn split_trailing_time(s: &str) -> Option<(&str, String)> {
 }
 
 /// Date text and the time before it, split (Excel reads "1:30 a 2020/01/02" as 2 January 2020
-/// at 1:30 AM; wfx1's conv-text-edges).
+/// at 1:30 AM, and "1.30 2020/01/02" and "1 a 2020/01/02"; wfx1's conv-text-edges and
+/// numtext-shape).
 fn split_leading_time(s: &str) -> Option<(&str, String)> {
     let (time, rest) = s.trim().split_once(' ')?;
-    if !time.contains(':') {
-        return None;
-    }
     let rest = rest.trim_start();
-    match rest.split_once(' ') {
+    let (date, time) = match rest.split_once(' ') {
         Some((designator, date)) if is_designator(designator) => {
-            Some((date.trim(), format!("{time} {designator}")))
+            (date.trim(), format!("{time} {designator}"))
         }
-        _ => Some((rest, time.to_string())),
-    }
+        _ => (rest, time.to_string()),
+    };
+    parse_time_only(&time).map(|_| (date, time))
+}
+
+/// Digits that can be a part of a date or time: Excel takes 31, zeros in front and all, and
+/// reads text with 32 as a number if it is one (wfx1's numtext-shape).
+fn is_number(s: &str) -> bool {
+    s.len() < 32 && s.bytes().all(|b| b.is_ascii_digit())
 }
 
 fn is_designator(s: &str) -> bool {
@@ -133,7 +138,7 @@ pub fn parse_time_only(s: &str) -> Option<f64> {
     }
     if parts.iter().any(|part| {
         let part = part.trim();
-        part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit())
+        part.is_empty() || !is_number(part)
     }) {
         return None;
     }
@@ -201,7 +206,7 @@ fn parse_date_raw(s: &str, calendar: Calendar) -> Option<(i64, i64, i64)> {
             if month.replace(m).is_some() {
                 return None;
             }
-        } else if tok.bytes().all(|b| b.is_ascii_digit()) {
+        } else if is_number(tok) {
             if nums.is_empty() && month.is_none() {
                 first_token_len = tok.len();
             }
@@ -289,7 +294,7 @@ mod tests {
 
     #[test]
     fn times_dates_and_dates_with_times_read_as_serials() {
-        let read = |s| date_time_text_serial(s, Calendar::Gregorian);
+        let read = |s: &str| date_time_text_serial(s, Calendar::Gregorian);
         assert_eq!(read("13:30"), Ok(0.5625));
         assert_eq!(read("1.5"), Ok(65.0 / 1440.0));
         assert_eq!(read(" 2026-02-28 "), Ok(46_081.0));
@@ -297,6 +302,15 @@ mod tests {
         assert_eq!(read("2026-02-28 12:00"), Ok(46_081.5));
         assert_eq!(read("1:30 a 2020/01/02"), Ok(43_832.062_5));
         assert_eq!(read("1:30 a b"), Err(DateTextError::NotADate));
+        // wfx1's numtext-shape.
+        assert_eq!(read("1 p 2020/01/02"), Ok(43_832.0 + 13.0 / 24.0));
+        assert_eq!(read("1.30 2020/01/02"), Ok(43_832.062_5));
+        assert_eq!(read("1.30 p 2020/01/02"), Ok(43_832.562_5));
+        assert_eq!(read("Jan. 5, 2020"), Ok(43_835.0));
+        let digits = format!("1.{}1", "0".repeat(30));
+        assert_eq!(read(&digits), Ok(61.0 / 1440.0));
+        let digits = format!("1.{}1", "0".repeat(31));
+        assert_eq!(read(&digits), Err(DateTextError::NotADate));
         assert_eq!(read("1.5e3"), Err(DateTextError::NotADate));
         assert_eq!(read("10000-01-01"), Err(DateTextError::OutOfRange));
     }

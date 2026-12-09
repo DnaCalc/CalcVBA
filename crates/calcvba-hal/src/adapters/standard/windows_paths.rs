@@ -212,10 +212,11 @@ pub(super) fn matching_entry(
 ) -> io::Result<std::ffi::OsString> {
     let names = match files.names(directory) {
         Ok(names) => names,
+        // A host that cannot list a folder (Node's WASI on Windows) finds the name itself.
         Err(error)
             if matches!(
                 error.kind(),
-                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory | io::ErrorKind::Unsupported
             ) =>
         {
             return Ok(name.into());

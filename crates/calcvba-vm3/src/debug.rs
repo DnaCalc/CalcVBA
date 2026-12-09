@@ -291,6 +291,12 @@ struct Current {
     base: usize,
 }
 
+/// What an edit changes in one unit, and how frames on the stack move onto the new code.
+struct EditPlan {
+    changed: Vec<FuncId>,
+    stopped: Option<FrameRemap>,
+}
+
 /// How an edit moves the stopped frame onto its procedure's new code.
 struct FrameRemap {
     /// The new statement entry the stop moves to.
@@ -1725,11 +1731,11 @@ impl<'h> Vm3<'h> {
             if edits[..index].iter().any(|(other, _, _)| other == unit) {
                 return Err(EditError::Malformed(format!("unit {unit} is edited twice")));
             }
-            let (changed, frame) = self.edit_plan(*unit, program, map, stop_at)?;
-            if frame.is_some() {
-                remap = frame;
+            let plan = self.edit_plan(*unit, program, map, stop_at)?;
+            if plan.stopped.is_some() {
+                remap = plan.stopped;
             }
-            plans.push(changed);
+            plans.push(plan.changed);
         }
         let mut all = Vec::with_capacity(edits.len());
         for ((unit, program, map), changed) in edits.into_iter().zip(plans) {
@@ -1778,7 +1784,7 @@ impl<'h> Vm3<'h> {
             });
         }
         self.exec.programs[unit].globals = values;
-        let fix = |loc: Loc| match loc {
+        self.fix_locs(|loc| match loc {
             Loc::Global(owner, index) if owner == unit => Loc::Global(
                 owner,
                 mapping
@@ -1787,7 +1793,96 @@ impl<'h> Vm3<'h> {
                     .unwrap_or(index),
             ),
             other => other,
+        });
+    }
+
+    /// Move the stopped top frame onto its procedure's new code (checked by `edit_plan`).
+    fn remap_stopped_frame(&mut self, remap: FrameRemap) {
+        let top = self.frames.len() - 1;
+        self.relocate_frame(top, &remap.locals, remap.return_local);
+        self.move_stop(remap.entry);
+    }
+
+    /// Move frame `index`'s variables to the places its procedure's new code gives them
+    /// (`locals`: old index, new index), and every reference the run holds to them. A variable
+    /// the edit declares starts as it would in a fresh frame (0 for a `Long`, `Nothing` for an
+    /// object) and is not yet created for the Immediate window. The frame starts a statement
+    /// again, so it holds no compiler temporaries.
+    fn relocate_frame(
+        &mut self,
+        index: usize,
+        locals: &[(usize, usize)],
+        return_local: Option<calcvba_ir::LocalId>,
+    ) {
+        let (prog, func) = (self.frames[index].prog, self.frames[index].func);
+        self.ensure_compiled(prog, func);
+        let code = self.get_or_compile(prog, func);
+        let declared = &self.exec.programs[prog].program.funcs[func.0].locals;
+        let frame = &mut self.frames[index];
+        let mut slots = vec![Variant::empty(); code.num_slots];
+        for (at, local) in declared.iter().enumerate() {
+            if let Some(zero) = crate::scalar_zero(&local.ty) {
+                slots[at] = zero;
+            }
+        }
+        for init in &code.non_empty_locals {
+            if let LocalSlotInit::Object(at) = *init {
+                slots[at] = Variant::nothing();
+            }
+        }
+        for &(old, new) in locals {
+            slots[new] = std::mem::replace(&mut frame.slots[old], Variant::empty());
+        }
+        frame.temp_hwm = code.num_locals;
+        frame.slots = slots;
+        frame.num_locals = code.num_locals;
+        frame.return_local = return_local;
+        let activation = frame.activation;
+        let moved = |local: usize| {
+            locals
+                .iter()
+                .find(|&&(old, _)| old == local)
+                .map_or(local, |&(_, new)| new)
         };
+        let aliases = std::mem::take(&mut frame.aliases);
+        frame.local_alias_mask = 0;
+        for (local, loc) in aliases {
+            frame.set_alias(moved(local), loc);
+        }
+        let fix = |loc: Loc| match loc {
+            Loc::Local(owner, local) if owner == index => Loc::Local(owner, moved(local)),
+            other => other,
+        };
+        self.fix_locs(fix);
+        // Variables the edit declared stay not yet created, in this edit and the next.
+        let live: HashSet<u64> = self.frames.iter().map(|frame| frame.activation).collect();
+        let debugger = self.debugger.as_mut().expect("an edit has a debugger");
+        let still: Vec<usize> = debugger
+            .uncreated
+            .iter()
+            .filter(|(owner, _)| *owner == activation)
+            .filter_map(|&(_, old)| {
+                locals
+                    .iter()
+                    .find(|&&(from, _)| from == old)
+                    .map(|&(_, new)| new)
+            })
+            .collect();
+        debugger
+            .uncreated
+            .retain(|(owner, _)| live.contains(owner) && *owner != activation);
+        debugger.uncreated.extend(
+            (0..code.num_locals)
+                .filter(|local| {
+                    still.contains(local) || !locals.iter().any(|&(_, new)| new == *local)
+                })
+                .map(|local| (activation, local)),
+        );
+    }
+
+    /// Rewrite every storage location the run holds outside frame slots with `fix`: ByRef
+    /// aliases, call result targets, `For Each` state, ParamArray aliases, `As New` bindings.
+    fn fix_locs(&mut self, fix: impl Fn(Loc) -> Loc) {
         for frame in &mut self.frames {
             for (_, loc) in &mut frame.aliases {
                 *loc = fix(*loc);
@@ -1799,7 +1894,7 @@ impl<'h> Vm3<'h> {
         self.for_each = std::mem::take(&mut self.for_each)
             .into_iter()
             .map(|(loc, mut state)| {
-                state.array_source = state.array_source.map(fix);
+                state.array_source = state.array_source.map(&fix);
                 (fix(loc), state)
             })
             .collect();
@@ -1808,7 +1903,7 @@ impl<'h> Vm3<'h> {
             .map(|(loc, aliases)| {
                 (
                     fix(loc),
-                    aliases.into_iter().map(|alias| alias.map(fix)).collect(),
+                    aliases.into_iter().map(|alias| alias.map(&fix)).collect(),
                 )
             })
             .collect();
@@ -1816,89 +1911,6 @@ impl<'h> Vm3<'h> {
             .into_iter()
             .map(|(loc, binding)| (fix(loc), binding))
             .collect();
-    }
-
-    /// Move the stopped top frame onto its procedure's new code (checked by `edit_plan`).
-    fn remap_stopped_frame(&mut self, remap: FrameRemap) {
-        let top = self.frames.len() - 1;
-        let (prog, func) = (self.frames[top].prog, self.frames[top].func);
-        self.ensure_compiled(prog, func);
-        let code = self.get_or_compile(prog, func);
-        let frame = &mut self.frames[top];
-        let mut slots = vec![Variant::empty(); code.num_slots];
-        // A variable the edit declares starts as it would in a fresh frame (0 for a `Long`,
-        // `Nothing` for an object); the others keep their values.
-        let locals = &self.exec.programs[prog].program.funcs[func.0].locals;
-        for (index, local) in locals.iter().enumerate() {
-            if let Some(zero) = crate::scalar_zero(&local.ty) {
-                slots[index] = zero;
-            }
-        }
-        for init in &code.non_empty_locals {
-            if let LocalSlotInit::Object(index) = *init {
-                slots[index] = Variant::nothing();
-            }
-        }
-        for &(old, new) in &remap.locals {
-            slots[new] = std::mem::replace(&mut frame.slots[old], Variant::empty());
-        }
-        frame.slots = slots;
-        frame.num_locals = code.num_locals;
-        frame.temp_hwm = code.num_locals;
-        frame.return_local = remap.return_local;
-        let activation = frame.activation;
-        let live: HashSet<u64> = self.frames.iter().map(|frame| frame.activation).collect();
-        let debugger = self.debugger.as_mut().expect("an edit has a debugger");
-        let new_index = |old: usize| {
-            remap
-                .locals
-                .iter()
-                .find(|&&(from, _)| from == old)
-                .map(|&(_, new)| new)
-        };
-        let still: Vec<usize> = debugger
-            .uncreated
-            .iter()
-            .filter(|(owner, _)| *owner == activation)
-            .filter_map(|&(_, old)| new_index(old))
-            .collect();
-        debugger
-            .uncreated
-            .retain(|(owner, _)| live.contains(owner) && *owner != activation);
-        debugger.uncreated.extend(
-            (0..code.num_locals)
-                .filter(|local| {
-                    still.contains(local) || !remap.locals.iter().any(|&(_, new)| new == *local)
-                })
-                .map(|local| (activation, local)),
-        );
-        let frame = &mut self.frames[top];
-        let moved = |local: usize| {
-            remap
-                .locals
-                .iter()
-                .find(|&&(old, _)| old == local)
-                .map_or(local, |&(_, new)| new)
-        };
-        let aliases = std::mem::take(&mut frame.aliases);
-        frame.local_alias_mask = 0;
-        for (local, loc) in aliases {
-            frame.set_alias(moved(local), loc);
-        }
-        let as_new: Vec<_> = self
-            .as_new_slots
-            .iter()
-            .filter(|(loc, _)| matches!(loc, Loc::Local(index, _) if *index == top))
-            .map(|(loc, binding)| (*loc, binding.clone()))
-            .collect();
-        for (loc, binding) in as_new {
-            self.as_new_slots.remove(&loc);
-            if let Loc::Local(_, local) = loc {
-                self.as_new_slots
-                    .insert(Loc::Local(top, moved(local)), binding);
-            }
-        }
-        self.move_stop(remap.entry);
     }
 
     /// Move the stop to the statement entry `entry` of the stopped procedure: a resume runs
@@ -1954,7 +1966,7 @@ impl<'h> Vm3<'h> {
         program: &CalcProgram,
         map: &SourceMap,
         stop_at: Option<BlockId>,
-    ) -> Result<(Vec<FuncId>, Option<FrameRemap>), EditError> {
+    ) -> Result<EditPlan, EditError> {
         if !map.describes(program) {
             return Err(EditError::Malformed(
                 "the source map belongs to another compilation".into(),
@@ -1988,7 +2000,7 @@ impl<'h> Vm3<'h> {
             .map(FuncId)
             .collect();
         let top = self.frames.len().checked_sub(1);
-        let mut remap = None;
+        let mut stopped = None;
         for (index, frame) in self.frames.iter().enumerate() {
             if frame.prog != unit || !changed.contains(&frame.func) {
                 continue;
@@ -1999,14 +2011,15 @@ impl<'h> Vm3<'h> {
                     .debugger
                     .as_ref()
                     .is_some_and(|debugger| debugger.current.is_some());
-            let Some(entry) = stop_at.filter(|_| stopped_top) else {
-                return Err(EditError::NeedsReset(format!(
-                    "{name} has an activation on the call stack"
-                )));
-            };
-            remap = Some(self.frame_remap(index, old, program, map, entry)?);
+            if let Some(entry) = stop_at.filter(|_| stopped_top) {
+                stopped = Some(self.frame_remap(index, old, program, map, entry)?);
+                continue;
+            }
+            return Err(EditError::NeedsReset(format!(
+                "{name} has an activation on the call stack"
+            )));
         }
-        Ok((changed, remap))
+        Ok(EditPlan { changed, stopped })
     }
 
     /// How the stopped frame `index` takes its procedure's new code `program` at `entry`.

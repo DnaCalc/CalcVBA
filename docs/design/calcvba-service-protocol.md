@@ -172,7 +172,7 @@ uses it to replace the text of a document another client changed:
 | `run_failed` | `run`: the backend could not run the procedure (budget spent, construct it does not run) |
 | `not_editable` | `module.save`: the module has no file of its own |
 | `hash_mismatch` | `module.save`: the file changed on disk since it was read or saved |
-| `path_changed` | `module.save`: the file path (a symlink) names another file than when the save began |
+| `path_changed` | `module.save`: the file path (a symlink), or the path of another module read from the same file, names another file than when the save began |
 | `conflicting_edits` | `module.save`: another open module read from the same file has other unsaved text |
 | `io_error` | `module.save`: the file could not be read or written |
 | `internal_error` | a fault in the service; the message says where |
@@ -365,7 +365,10 @@ the workspace; the file is not written.
   if the Include names another file when the write starts, just before the
   replace or once it is done (a checkout retargeted the link meanwhile,
   cvr1 09:09 finding 4), the file is put back and the save is
-  `path_changed` (`details.expected_target`, `details.actual_target`).
+  `path_changed` (`details.file`, `details.expected_target`,
+  `details.actual_target`). So is the Include of every other module that
+  takes the saved text (cvr1 12:19 finding 4): one retargeted meanwhile
+  would take the text and digest of a file it no longer reads.
 - `module.change` applies its changes in order, each `range` naming the
   text left by the changes before it (as LSP's incremental sync does).
   `version` is the client's document version, echoed in `ModuleInfo`.

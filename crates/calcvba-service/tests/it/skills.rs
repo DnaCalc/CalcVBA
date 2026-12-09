@@ -857,6 +857,134 @@ fn a_save_or_edit_through_a_symlink_include_writes_the_file_it_names() {
     assert!(is_link(&link));
 }
 
+// cvr1 12:19 finding 4: Lib includes Util.bas, App a link to it, and Lib's
+// save writes the file through Lib's path. A checkout retargets App's link to
+// Other.bas, which holds the same bytes, after the save found the modules the
+// file backs and while it waits for the write lock. App no longer reads the
+// file: the save writes nothing (`path_changed`), and App keeps its text and
+// saved digest instead of taking Lib's. Before, the save succeeded and App
+// held Lib's text and digest for a file it no longer read.
+#[cfg(unix)]
+#[test]
+fn a_save_while_another_projects_link_to_the_file_is_retargeted_writes_nothing() {
+    let (app, lib, util) = shared_file_projects("alias-retarget");
+    let link = app.with_file_name("Util.bas");
+    std::os::unix::fs::symlink(&util, &link).unwrap();
+    let other = util.with_file_name("Other.bas");
+    std::fs::write(&other, SHARED_UTIL).unwrap();
+    std::fs::write(
+        &app,
+        "<Project><PropertyGroup><ProjectName>App</ProjectName><OutputType>Library</OutputType>\
+         </PropertyGroup><ItemGroup><ProjectReference Include=\"../Lib/Lib.basproj\"/>\
+         <Module Include=\"Util.bas\"/></ItemGroup></Project>",
+    )
+    .unwrap();
+    let mut server = initialized();
+    request(&mut server, 1, "workspace.open", json!({"path": app}));
+    request(&mut server, 2, "workspace.open", json!({"path": lib}));
+    let saved = SHARED_UTIL.replace("Base = 1", "Base = 2");
+    request(
+        &mut server,
+        3,
+        "module.set_text",
+        json!({"module": "Lib.Util", "text": saved}),
+    );
+    // Another writer holds the lock; the link moves while the save waits for it.
+    let (held, holding) = std::sync::mpsc::channel();
+    let checkout = {
+        let (link, other) = (link.clone(), other.clone());
+        std::thread::spawn(move || {
+            let lock = calcvba_skills::commands::WriteLock::acquire().unwrap();
+            held.send(()).unwrap();
+            std::thread::sleep(Duration::from_millis(300));
+            std::fs::remove_file(&link).unwrap();
+            std::os::unix::fs::symlink(&other, &link).unwrap();
+            drop(lock);
+        })
+    };
+    holding.recv().unwrap();
+    let reply: Value = serde_json::from_str(
+        &server
+            .handle(
+                &json!({"id": 4, "command": "module.save", "args": {"module": "Lib.Util"}})
+                    .to_string(),
+            )
+            .line,
+    )
+    .unwrap();
+    checkout.join().unwrap();
+    assert_eq!(reply["ok"], json!(false), "{reply}");
+    assert_eq!(reply["errors"][0]["code"], json!("path_changed"), "{reply}");
+    assert_eq!(std::fs::read_to_string(&util).unwrap(), SHARED_UTIL);
+    assert_eq!(std::fs::read_to_string(&other).unwrap(), SHARED_UTIL);
+    let app_util = request(&mut server, 5, "module.text", json!({"module": "App.Util"}));
+    assert_eq!(app_util["data"]["text"], json!(SHARED_UTIL), "{app_util}");
+    // Saved again with the link where it now is, Lib's save writes Util.bas and
+    // leaves App, which reads Other.bas, as it is.
+    request(&mut server, 6, "module.save", json!({"module": "Lib.Util"}));
+    assert_eq!(std::fs::read_to_string(&util).unwrap(), saved);
+    assert_eq!(std::fs::read_to_string(&other).unwrap(), SHARED_UTIL);
+    let app_util = request(&mut server, 7, "module.text", json!({"module": "App.Util"}));
+    assert_eq!(app_util["data"]["text"], json!(SHARED_UTIL), "{app_util}");
+}
+
+// cvr1 12:19 finding 4, vbacli's edits: an edit to Lib's Util writes the file
+// once for every module it backs, App's through its link among them. The link
+// moves to Other.bas while the edit waits for the write lock: nothing is
+// written (`path_changed`), whichever module's path the write went through.
+#[cfg(unix)]
+#[test]
+fn an_edit_while_another_projects_link_to_the_file_is_retargeted_writes_nothing() {
+    for (tag, edited) in [
+        ("alias-edit-lib", "Lib.Util"),
+        ("alias-edit-app", "App.Util"),
+    ] {
+        let (app, lib, util) = shared_file_projects(tag);
+        let link = app.with_file_name("Util.bas");
+        std::os::unix::fs::symlink(&util, &link).unwrap();
+        let other = util.with_file_name("Other.bas");
+        std::fs::write(&other, SHARED_UTIL).unwrap();
+        std::fs::write(
+            &app,
+            "<Project><PropertyGroup><ProjectName>App</ProjectName><OutputType>Library</OutputType>\
+             </PropertyGroup><ItemGroup><ProjectReference Include=\"../Lib/Lib.basproj\"/>\
+             <Module Include=\"Util.bas\"/></ItemGroup></Project>",
+        )
+        .unwrap();
+        let mut server = initialized();
+        request(&mut server, 1, "workspace.open", json!({"path": app}));
+        request(&mut server, 2, "workspace.open", json!({"path": lib}));
+        let (held, holding) = std::sync::mpsc::channel();
+        let checkout = {
+            let (link, other) = (link.clone(), other.clone());
+            std::thread::spawn(move || {
+                let lock = calcvba_skills::commands::WriteLock::acquire().unwrap();
+                held.send(()).unwrap();
+                std::thread::sleep(Duration::from_millis(300));
+                std::fs::remove_file(&link).unwrap();
+                std::os::unix::fs::symlink(&other, &link).unwrap();
+                drop(lock);
+            })
+        };
+        holding.recv().unwrap();
+        let result = skills_call(
+            &mut server,
+            3,
+            json!({"command_id": "edit.transaction", "input": {"workspace_path": app,
+                "operations": [replace_in(edited, "Base = 5")]}}),
+        );
+        checkout.join().unwrap();
+        assert_eq!(result["ok"], json!(false), "{edited}: {result}");
+        assert_eq!(
+            result["errors"][0]["code"],
+            json!("path_changed"),
+            "{edited}: {result}"
+        );
+        assert_eq!(std::fs::read_to_string(&util).unwrap(), SHARED_UTIL);
+        assert_eq!(std::fs::read_to_string(&other).unwrap(), SHARED_UTIL);
+    }
+}
+
 // cvr1 0249 finding 5: a rename in a file two projects share gives the other
 // project the renamed declaration too; where that project still calls the
 // old name, the rename adds a compile error there and is refused.

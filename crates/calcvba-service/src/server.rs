@@ -800,19 +800,41 @@ impl Server {
             }
             follow.push(*other);
         }
-        calcvba_skills::commands::write_checked_to(&path, &target, &expected, text.as_bytes())
-            .map_err(|error| {
-                let code = match error.code {
-                    "hash_mismatch" => codes::HASH_MISMATCH,
-                    "path_changed" => codes::PATH_CHANGED,
-                    _ => codes::IO_ERROR,
-                };
-                Failure {
-                    code,
-                    message: error.message,
-                    details: error.details,
-                }
-            })?;
+        // The other modules' paths go through the write with it (cvr1 12:19 finding 4): each
+        // must still name the file written, or that module would take the text and digest of
+        // a file it no longer reads.
+        let aliases: Vec<std::path::PathBuf> = sharing
+            .iter()
+            .filter_map(|other| self.ws.module_file(*other).map(Path::to_path_buf))
+            .collect();
+        calcvba_skills::commands::write_checked_shared(
+            &path,
+            &aliases,
+            &target,
+            &expected,
+            text.as_bytes(),
+        )
+        .map_err(|error| {
+            let code = match error.code {
+                "hash_mismatch" => codes::HASH_MISMATCH,
+                "path_changed" => codes::PATH_CHANGED,
+                _ => codes::IO_ERROR,
+            };
+            Failure {
+                code,
+                message: error.message,
+                details: error.details,
+            }
+        })?;
+        // A path retargeted since the write's last look reads another file: its module keeps
+        // what it holds.
+        let reads_target = |other: &ModuleId| {
+            self.ws
+                .module_file(*other)
+                .is_some_and(|p| calcvba_skills::commands::write_destination(p) == target)
+        };
+        let sharing: Vec<ModuleId> = sharing.into_iter().filter(reads_target).collect();
+        let follow: Vec<ModuleId> = follow.into_iter().filter(reads_target).collect();
         let sha = sha256_hex(text.as_bytes());
         self.saved.insert(module, sha.clone());
         for other in sharing {

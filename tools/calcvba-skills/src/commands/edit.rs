@@ -342,15 +342,45 @@ pub fn write_checked_to(
     read_sha256: &str,
     bytes: &[u8],
 ) -> Result<(), CommandError> {
+    write_checked_shared(path, &[], target, read_sha256, bytes)
+}
+
+/// [`write_checked_to`] for a file other modules read too, each through a path of its own in
+/// `aliases` (another project's Include of it, a link to it): those modules are given the
+/// written text, so each alias must name `target` as `path` does, when the write starts, just
+/// before the file is replaced and once it is; else the write is `path_changed` and the file
+/// is put back (cvr1 12:19 finding 4).
+pub fn write_checked_shared(
+    path: &Path,
+    aliases: &[PathBuf],
+    target: &Path,
+    read_sha256: &str,
+    bytes: &[u8],
+) -> Result<(), CommandError> {
     write_files_to(
-        &[(
-            path.to_path_buf(),
-            target.to_path_buf(),
-            read_sha256.to_string(),
+        &[FileWrite {
+            path: path.to_path_buf(),
+            aliases: aliases.to_vec(),
+            target: target.to_path_buf(),
+            read: read_sha256.to_string(),
             bytes,
-        )],
+        }],
         &mut |_| Ok(()),
     )
+}
+
+/// One file a checked write replaces.
+struct FileWrite<'a> {
+    /// The path the edit names, for messages and `before_replace`.
+    path: PathBuf,
+    /// The other paths modules given this file's text read it by: each must name `target` as
+    /// `path` does.
+    aliases: Vec<PathBuf>,
+    /// The file replaced ([`write_destination`] of `path` when the edit was made).
+    target: PathBuf,
+    /// The SHA-256 of the bytes the edit was made from.
+    read: String,
+    bytes: &'a [u8],
 }
 
 /// The file a write to `path` replaces, which is also the identity of the
@@ -369,20 +399,28 @@ fn write_all(
     texts: &BTreeMap<ModuleId, String>,
     originals: &BTreeMap<ModuleId, String>,
 ) -> Result<(), CommandError> {
-    // Modules backed by one file carry one text (`by_file`): write it once.
-    let mut seen = std::collections::HashSet::new();
-    let files: Vec<(PathBuf, PathBuf, String, &[u8])> = texts
-        .iter()
-        .filter_map(|(module, text)| {
-            let file = session.file(*module)?;
-            let target = targets.get(module)?;
-            if !seen.insert(target.clone()) {
-                return None;
+    // Modules backed by one file carry one text (`by_file`): write it once, through the first
+    // module's path, the others' paths being its aliases.
+    let mut files: Vec<FileWrite<'_>> = Vec::new();
+    for (module, text) in texts {
+        let (Some(file), Some(target)) = (session.file(*module), targets.get(module)) else {
+            continue;
+        };
+        match files.iter_mut().find(|write| write.target == *target) {
+            Some(write) => {
+                if write.path != file.path && !write.aliases.contains(&file.path) {
+                    write.aliases.push(file.path.clone());
+                }
             }
-            let read = sha256_hex(originals[module].as_bytes());
-            Some((file.path.clone(), target.clone(), read, text.as_bytes()))
-        })
-        .collect();
+            None => files.push(FileWrite {
+                path: file.path.clone(),
+                aliases: Vec::new(),
+                target: target.clone(),
+                read: sha256_hex(originals[module].as_bytes()),
+                bytes: text.as_bytes(),
+            }),
+        }
+    }
     write_files_to(&files, &mut |_| Ok(()))
 }
 
@@ -400,6 +438,8 @@ fn destinations(session: &Session) -> BTreeMap<ModuleId, PathBuf> {
 struct Staged {
     /// The path the edit names, for messages and `before_replace`.
     path: PathBuf,
+    /// The other paths that must name `target` ([`FileWrite::aliases`]).
+    aliases: Vec<PathBuf>,
     /// The file replaced (`write_destination`).
     target: PathBuf,
     temp: PathBuf,
@@ -422,9 +462,10 @@ enum NotReplaced {
         kept: PathBuf,
     },
     Io(std::io::Error),
-    /// The path names another file now (`write_destination`) than `target`, the one staged
-    /// for.
+    /// `path` (the edit's or an alias) names another file now (`write_destination`) than
+    /// `target`, the one staged for.
     Moved {
+        path: PathBuf,
         target: PathBuf,
         now: PathBuf,
     },
@@ -452,9 +493,15 @@ fn write_files(
     files: &[(PathBuf, String, &[u8])],
     before_replace: &mut dyn FnMut(&Path) -> std::io::Result<()>,
 ) -> Result<(), CommandError> {
-    let files: Vec<(PathBuf, PathBuf, String, &[u8])> = files
+    let files: Vec<FileWrite<'_>> = files
         .iter()
-        .map(|(path, read, bytes)| (path.clone(), write_destination(path), read.clone(), *bytes))
+        .map(|(path, read, bytes)| FileWrite {
+            path: path.clone(),
+            aliases: Vec::new(),
+            target: write_destination(path),
+            read: read.clone(),
+            bytes,
+        })
         .collect();
     write_files_to(&files, before_replace)
 }
@@ -465,12 +512,23 @@ fn moved(path: &Path, target: &Path) -> Option<PathBuf> {
     (now != target).then_some(now)
 }
 
-/// The first of `staged` whose path names another file than its target now.
+/// The first of `path` and `aliases` that names another file than `target` now, and that file.
+fn first_moved<'p>(
+    path: &'p Path,
+    aliases: &'p [PathBuf],
+    target: &Path,
+) -> Option<(&'p Path, PathBuf)> {
+    std::iter::once(path)
+        .chain(aliases.iter().map(PathBuf::as_path))
+        .find_map(|path| moved(path, target).map(|now| (path, now)))
+}
+
+/// The first of `staged` whose path or an alias of it names another file than its target now.
 fn any_moved(staged: &[Staged]) -> Option<(&Staged, NotReplaced)> {
     staged.iter().find_map(|file| {
-        moved(&file.path, &file.target).map(|now| {
-            let target = file.target.clone();
-            (file, NotReplaced::Moved { target, now })
+        first_moved(&file.path, &file.aliases, &file.target).map(|(path, now)| {
+            let (path, target) = (path.to_path_buf(), file.target.clone());
+            (file, NotReplaced::Moved { path, target, now })
         })
     })
 }
@@ -481,17 +539,26 @@ fn any_moved(staged: &[Staged]) -> Option<(&Staged, NotReplaced)> {
 /// (cvr1 09:09 finding 4: a link retargeted meanwhile); else the files replaced are put back
 /// and the write is `path_changed`.
 fn write_files_to(
-    files: &[(PathBuf, PathBuf, String, &[u8])],
+    files: &[FileWrite<'_>],
     before_replace: &mut dyn FnMut(&Path) -> std::io::Result<()>,
 ) -> Result<(), CommandError> {
     let _lock = WriteLock::acquire()?;
-    for (path, target, _, _) in files {
-        if let Some(now) = moved(path, target) {
+    for FileWrite {
+        path,
+        aliases,
+        target,
+        ..
+    } in files
+    {
+        if let Some((path, now)) = first_moved(path, aliases, target) {
             return Err(path_changed(path, target, &now, &[]));
         }
     }
     let mut originals = Vec::new();
-    for (path, target, read, _) in files {
+    for FileWrite {
+        path, target, read, ..
+    } in files
+    {
         let current = std::fs::read(target).map_err(|e| {
             CommandError::new(
                 code::IO_ERROR,
@@ -508,10 +575,18 @@ fn write_files_to(
         originals.push(current);
     }
     let mut staged: Vec<Staged> = Vec::new();
-    for ((path, target, read, bytes), original) in files.iter().zip(originals) {
+    for (write, original) in files.iter().zip(originals) {
+        let FileWrite {
+            path,
+            aliases,
+            target,
+            read,
+            bytes,
+        } = write;
         match stage(target, bytes) {
             Ok(temp) => staged.push(Staged {
                 path: path.clone(),
+                aliases: aliases.clone(),
                 target: target.clone(),
                 temp,
                 original,
@@ -611,7 +686,11 @@ fn undo(
             let message = format!("cannot write {}: {error}", display_path(path));
             with_kept(CommandError::new(code::IO_ERROR, message), &kept)
         }
-        NotReplaced::Moved { target, now } => path_changed(path, &target, &now, &kept),
+        NotReplaced::Moved {
+            path: moved,
+            target,
+            now,
+        } => path_changed(&moved, &target, &now, &kept),
     }
 }
 
@@ -886,13 +965,14 @@ fn stage(path: &Path, bytes: &[u8]) -> std::io::Result<PathBuf> {
 
 /// This user's lock on writing module and Office files, held while an edit
 /// reads its files again and replaces them, so two edits (from vbacli, the
-/// MCP server or calcvba-service) never interleave.
-struct WriteLock {
+/// MCP server or calcvba-service) never interleave. Released when dropped.
+pub struct WriteLock {
     _file: std::fs::File,
 }
 
 impl WriteLock {
-    fn acquire() -> Result<Self, CommandError> {
+    /// Wait for the lock and take it.
+    pub fn acquire() -> Result<Self, CommandError> {
         let cannot = |e: String| {
             CommandError::new(
                 code::IO_ERROR,
@@ -1496,6 +1576,85 @@ mod tests {
             ["old", "old", "old"]
         );
         assert_eq!(left_in(&dir), ["A.bas", "B.bas", "C.bas", "Shared.bas"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// cvr1 12:19 finding 4: Root includes A.bas, Lib includes a link to it, and the edit
+    /// writes A.bas through Root's path. A checkout retargets Lib's link to B.bas while the
+    /// edit stages: Lib no longer reads the file the edit writes, so the write is a path change
+    /// and nothing is written, though the path written through still names A.bas.
+    #[cfg(unix)]
+    #[test]
+    fn retargeting_an_alias_the_write_does_not_use_writes_nothing() {
+        let (dir, paths) = files_in("alias-retarget", &["A.bas", "B.bas"]);
+        let link = dir.join("Lib.bas");
+        std::os::unix::fs::symlink(&paths[0], &link).unwrap();
+        let files = [FileWrite {
+            path: paths[0].clone(),
+            aliases: vec![link.clone()],
+            target: write_destination(&paths[0]),
+            read: sha256_hex(b"old"),
+            bytes: b"new",
+        }];
+        let error = write_files_to(&files, &mut |_| {
+            std::fs::remove_file(&link)?;
+            std::os::unix::fs::symlink(&paths[1], &link)
+        })
+        .unwrap_err();
+        assert_eq!(error.code, code::PATH_CHANGED, "{}", error.message);
+        assert!(
+            error.message.contains("Lib.bas") && error.message.contains("no file was changed"),
+            "{}",
+            error.message
+        );
+        assert_eq!(
+            paths.iter().map(|p| read(p)).collect::<Vec<_>>(),
+            ["old", "old"]
+        );
+        assert_eq!(left_in(&dir), ["A.bas", "B.bas", "Lib.bas"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// cvr1 12:19 finding 4: the alias moves after the file it named was replaced, while a
+    /// second file is replaced: the edit is put back and the write is a path change.
+    #[cfg(unix)]
+    #[test]
+    fn an_alias_retargeted_after_its_file_was_replaced_puts_the_edit_back() {
+        let (dir, paths) = files_in("alias-moved", &["A.bas", "B.bas", "C.bas"]);
+        let link = dir.join("Lib.bas");
+        std::os::unix::fs::symlink(&paths[0], &link).unwrap();
+        let read_sha = sha256_hex(b"old");
+        let files = [
+            FileWrite {
+                path: paths[0].clone(),
+                aliases: vec![link.clone()],
+                target: write_destination(&paths[0]),
+                read: read_sha.clone(),
+                bytes: b"new A",
+            },
+            FileWrite {
+                path: paths[2].clone(),
+                aliases: Vec::new(),
+                target: write_destination(&paths[2]),
+                read: read_sha,
+                bytes: b"new C",
+            },
+        ];
+        let mut calls = 0;
+        let error = write_files_to(&files, &mut |_| {
+            calls += 1;
+            if calls == 2 {
+                std::fs::remove_file(&link)?;
+                std::os::unix::fs::symlink(&paths[1], &link)?;
+            }
+            Ok(())
+        })
+        .unwrap_err();
+        assert_eq!(error.code, code::PATH_CHANGED, "{}", error.message);
+        assert_eq!(
+            paths.iter().map(|p| read(p)).collect::<Vec<_>>(),
+            ["old", "old", "old"]
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

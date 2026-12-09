@@ -34,7 +34,8 @@ What it copies from RoslynSkills:
   time a file is replaced or the edit is done, the files are put back and
   the edit is `path_changed`. Modules
   of two projects backed by one file must get the same text
-  (`conflicting_edits`), and that file is written once.
+  (`conflicting_edits`), and that file is written once; the path of each
+  module it backs must still name it, as the path written through must.
 - `list-commands`, `describe-command`, `quickstart`; the catalog in
   `src/catalog.rs` is the one source for CLI parsing, validation and the MCP
   tools' schemas. The MCP server shows 11 tools plus `vba_run`, with a

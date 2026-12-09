@@ -637,3 +637,144 @@ fn a_one_line_procedures_end_starts_at_its_colon() {
         ])
     );
 }
+
+/// Q4: `Stop`, then a failed `Debug.Assert`; continuing past the Assert does not run it again.
+#[test]
+fn stop_and_a_failed_assert_stop_as_in_the_vbe() {
+    let (compiled, source) = dbg_step();
+    let (services, printed) = printing_host();
+    let mut vm = Vm3::link(&[&compiled.program], &*services).unwrap();
+    vm.enable_debugging(&[Some(&compiled.map)]).unwrap();
+    let probe = compiled.func("StopProbe");
+    let run = |vm: &mut Vm3<'_>, step: DebugStep| {
+        let mut seen = Vec::new();
+        let mut outcome = vm
+            .debug_call(0, probe, Vec::new(), DebugStep::Continue)
+            .unwrap();
+        while let DebugOutcome::Stopped(stop) = outcome {
+            let (line, text) = highlight(&compiled, &stop);
+            seen.push(format!("{:?} {line} {text}", stop.reason));
+            // After the first stop, `step` each time.
+            outcome = vm
+                .debug_resume(if seen.len() == 1 {
+                    DebugStep::Continue
+                } else {
+                    step
+                })
+                .unwrap();
+            if seen.len() > 6 {
+                break;
+            }
+        }
+        seen
+    };
+    assert_eq!(
+        run(&mut vm, DebugStep::Continue),
+        ["StopStatement 56 Stop", "Assert 58 Debug.Assert a = 3"]
+    );
+    assert_eq!(printed.take().concat(), "StopProbe done\t4");
+    // F8 after the Assert stop goes to the next line.
+    let first = vm
+        .debug_call(0, probe, Vec::new(), DebugStep::Continue)
+        .unwrap();
+    let stop = stopped(first);
+    assert_eq!(stop.reason, StopReason::StopStatement);
+    let stop = stopped(vm.debug_resume(DebugStep::Continue).unwrap());
+    assert_eq!(stop.reason, StopReason::Assert);
+    let stop = stopped(vm.debug_resume(DebugStep::Into).unwrap());
+    assert_eq!(highlight(&compiled, &stop), (59, "a = 4".into()));
+    vm.debug_abandon();
+
+    // A breakpoint on the Assert line stops before it runs, then the failed Assert stops on it.
+    assert!(vm.set_breakpoint(line_breakpoint(&compiled, &source, 58)));
+    let reasons = |vm: &mut Vm3<'_>, step: DebugStep| {
+        let mut seen = Vec::new();
+        stopped(
+            vm.debug_call(0, probe, Vec::new(), DebugStep::Continue)
+                .unwrap(),
+        );
+        let mut outcome = vm.debug_resume(DebugStep::Continue).unwrap();
+        while let DebugOutcome::Stopped(stop) = outcome {
+            let (line, _) = highlight(&compiled, &stop);
+            seen.push((stop.reason, line));
+            if seen.len() == 3 {
+                vm.debug_abandon();
+                break;
+            }
+            outcome = vm.debug_resume(step).unwrap();
+        }
+        seen
+    };
+    assert_eq!(
+        reasons(&mut vm, DebugStep::Continue),
+        [(StopReason::Breakpoint, 58), (StopReason::Assert, 58)]
+    );
+    assert_eq!(
+        reasons(&mut vm, DebugStep::Into),
+        [
+            (StopReason::Breakpoint, 58),
+            (StopReason::Assert, 58),
+            (StopReason::Step, 59)
+        ]
+    );
+}
+
+/// Q4b: how `Debug.Assert` takes a value that is not Boolean.
+#[test]
+fn debug_assert_takes_its_argument_as_the_vbe_does() {
+    let services = NullHostServices::new(HostPolicy::default());
+    for (argument, expected) in [
+        ("Null", "stop"),
+        ("Empty", "stop"),
+        ("0", "stop"),
+        ("2", "runs on"),
+        ("\"False\"", "stop"),
+        ("\"abc\"", "error 13"),
+    ] {
+        let source = format!(
+            "Public after As Long\r\nSub AssertProbe()\r\n    Debug.Assert {argument}\r\n    after = 1\r\nEnd Sub\r\n"
+        );
+        let compiled = compile(&[("Mod1", ModuleKind::Procedural, source.as_str())]);
+        let mut vm = Vm3::link(&[&compiled.program], &services).unwrap();
+        vm.enable_debugging(&[Some(&compiled.map)]).unwrap();
+        vm.set_error_trapping(ErrorTrapping::BreakOnUnhandledErrors)
+            .unwrap();
+        let outcome = vm
+            .debug_call(
+                0,
+                compiled.func("AssertProbe"),
+                Vec::new(),
+                DebugStep::Continue,
+            )
+            .unwrap();
+        let seen = match outcome {
+            DebugOutcome::Stopped(stop) if stop.reason == StopReason::Assert => {
+                assert_eq!(
+                    compiled.stop_text(&stop),
+                    format!("Debug.Assert {argument}")
+                );
+                "stop".to_string()
+            }
+            DebugOutcome::Stopped(stop) if stop.reason == StopReason::Error => {
+                format!("error {}", vm.debug_error().unwrap().code)
+            }
+            DebugOutcome::Stopped(stop) => panic!("{argument}: {stop:?}"),
+            DebugOutcome::Finished(_) => {
+                assert_eq!(vm.slot(0).and_then(|v| v.as_i32()), Some(1));
+                "runs on".to_string()
+            }
+        };
+        assert_eq!(seen, expected, "Debug.Assert {argument}");
+        vm.debug_abandon();
+    }
+    // `Debug.Assert Nothing` does not compile.
+    let manifest = super::debug_runtime::manifest(&[(
+        "Mod1",
+        ModuleKind::Procedural,
+        "Sub AssertProbe()\r\n    Debug.Assert Nothing\r\nEnd Sub\r\n",
+    )]);
+    let error =
+        calcvba_bind::bind_program_with_source_map(&manifest, &super::debug_runtime::NullTypeLibs)
+            .unwrap_err();
+    assert_eq!(error.to_string(), "Invalid use of object");
+}

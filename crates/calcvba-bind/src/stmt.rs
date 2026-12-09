@@ -797,28 +797,39 @@ impl<'a> ProcLower<'a> {
                 let Some(arglist) = arglist else {
                     return Ok(Vec::new());
                 };
-                // A debug compilation suspends at the statement when a Boolean condition is
-                // False (the Office VBA reference's Assert method). How the VBE coerces other
-                // values is not observed yet: they are evaluated and never stop.
-                if let (Some(span), [ArgItem::Positional(expr, _)]) =
-                    (self.statement_span, arglist.arg_items().as_slice())
-                {
+                // The VBE reads the argument as `IIf` reads its condition (RUN-ON-WINDOWS
+                // Q4b): Null, Empty, 0 and "False" are false and suspend at the Assert's line
+                // (the Office VBA reference's Assert method), "abc" is error 13, `Nothing`
+                // does not compile. Only a debug compilation suspends.
+                if let [ArgItem::Positional(expr, _)] = arglist.arg_items().as_slice() {
                     let condition = self.bind_expr(*expr)?;
-                    if condition.ty != VarTypeRef::Builtin(BuiltinType::Boolean) {
-                        return Ok(vec![CoreStmt::Eval(condition.value)]);
+                    if matches!(condition.value, CoreValue::Const(CoreConst::Nothing)) {
+                        return Err(BindError::InvalidUseOfObject);
                     }
-                    return Ok(vec![CoreStmt::If {
-                        arms: vec![CoreIfArm {
-                            condition: condition.value,
-                            body: Vec::new(),
-                        }],
-                        else_body: vec![
+                    let condition = CoreValue::Call {
+                        callee: CoreCallee::Native(NativeImplId::IIf),
+                        args: vec![
+                            CoreArg::ByVal(condition.value),
+                            CoreArg::ByVal(CoreValue::Const(CoreConst::Bool(true))),
+                            CoreArg::ByVal(CoreValue::Const(CoreConst::Bool(false))),
+                        ],
+                    };
+                    let else_body = match self.statement_span {
+                        Some(span) => vec![
                             CoreStmt::Source(calcvba_bundle::source::SourceMark {
                                 span,
                                 kind: calcvba_bundle::source::StatementKind::Assert,
                             }),
                             CoreStmt::Eval(CoreValue::Const(CoreConst::Empty)),
                         ],
+                        None => Vec::new(),
+                    };
+                    return Ok(vec![CoreStmt::If {
+                        arms: vec![CoreIfArm {
+                            condition,
+                            body: Vec::new(),
+                        }],
+                        else_body,
                     }]);
                 }
                 let values = self.bind_positional_values(arglist)?;

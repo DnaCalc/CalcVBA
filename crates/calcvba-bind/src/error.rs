@@ -90,6 +90,9 @@ pub enum BindError {
     /// VBA's generic compile-time type mismatch diagnostic.
     #[error("Type mismatch")]
     TypeMismatch,
+    /// An object where VBA needs a value (`Debug.Assert Nothing`).
+    #[error("Invalid use of object")]
+    InvalidUseOfObject,
     /// A typed non-string expression was used where VBA requires storage.
     #[error("Variable required - can't assign to this expression")]
     VariableRequired,
@@ -228,6 +231,12 @@ impl BindError {
                 "Type mismatch",
             )
             .with_help("Use compatible declared types for this statement."),
+            BindError::InvalidUseOfObject => Diagnostic::error(
+                "BIND-E-INVALID-USE-OF-OBJECT",
+                DiagnosticPhase::Bind,
+                "Invalid use of object",
+            )
+            .with_help("Use a value here, not an object reference."),
             BindError::UdtVariantCoercion => Diagnostic::error(
                 "BIND-E-UDT-VARIANT-COERCION",
                 DiagnosticPhase::Bind,

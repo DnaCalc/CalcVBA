@@ -107,11 +107,12 @@ condition so a break decision can use it. [Statement binding](../../crates/calcv
 Built so far ([debug runtime](../../crates/calcvba-vm3/src/debug.rs)): each
 frame has an activation id, and Over and Out watch a list of live
 activations. A debug compilation binds `Stop` to an effect-free statement
-whose entry is a stop site. It binds `Debug.Assert` with a Boolean condition
-to the condition followed, when it is False, by an assert stop entry inside the
-statement (same span; not a statement for breakpoints), so the run suspends at
-the Assert line and goes on after it. Other arguments are evaluated and never
-stop until the VBE's coercion is observed. A pause also stops at a loop's back
+whose entry is a stop site. It binds `Debug.Assert x` to `If IIf(x, True,
+False) Then Else <assert stop>`: the VBE reads the argument as `IIf` reads its
+condition (Null, Empty, 0 and "False" stop, "abc" is error 13, `Nothing` does
+not compile). The assert stop entry is inside the statement (same span; not a
+statement for breakpoints), so the run suspends at the Assert line and goes on
+after it; an ordinary compilation evaluates the argument and never stops. A pause also stops at a loop's back
 edge when the loop body runs no statement; that stop is in the loop's statement
 but not at its entry. A front end handles stops in one of two ways. An
 in-place `DebugHost` is called at the stop in whatever dispatch loop reached

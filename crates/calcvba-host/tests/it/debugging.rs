@@ -997,6 +997,153 @@ mod library_members {
         assert_eq!(*seen.borrow(), [Ok(Some(2.0)), Ok(Some(3.0))]);
     }
 
+    /// cvr1 12:19 finding 8, at the nested stop: watches compiled against the numbering the
+    /// unit runs with there (`Vm3::debug_input_base`, the line's library interfaces after the
+    /// project's), as the agent compiles them.
+    struct NestedOther<'a> {
+        target: Rc<DebugTarget<'a>>,
+        seen: Values,
+    }
+    impl<'a> DebugHost<'a> for NestedOther<'a> {
+        fn stopped(&mut self, vm: &mut Vm3<'a>, stop: DebugStop) -> DebugResume {
+            let unit = stop.at.unit;
+            let frame = vm.debug_frames().last().cloned().expect("a frame");
+            let program = vm.debug_input_base(unit, self.target.programs[unit]);
+            for watch in [
+                "Lookup(\"A1\").Place(n, 2)",
+                "Len(Lookup(\"A1\").Panel.Content.Text) + n",
+            ] {
+                let value = self
+                    .target
+                    .compiler
+                    .compile_in_frame(
+                        unit,
+                        &program,
+                        self.target.maps[unit].expect("the project's map"),
+                        frame.at.func,
+                        FrameInput::Watch(watch),
+                    )
+                    .map_err(|error| error.to_string())
+                    .and_then(|code| {
+                        vm.debug_execute(&frame, code)
+                            .map(|value| value.and_then(number))
+                            .map_err(|error| error.to_string())
+                    });
+                self.seen.borrow_mut().push(value);
+            }
+            DebugResume::Step(DebugStep::Continue)
+        }
+    }
+
+    /// At the first stop: an Immediate line that sets n and the panel's text through members the
+    /// project does not use, then calls Probe, which stops again at the breakpoint.
+    struct OuterPanel<'a> {
+        target: Rc<DebugTarget<'a>>,
+        seen: Values,
+        line: Rc<RefCell<Option<Result<(), String>>>>,
+    }
+    impl<'a> DebugHost<'a> for OuterPanel<'a> {
+        fn stopped(&mut self, vm: &mut Vm3<'a>, stop: DebugStop) -> DebugResume {
+            let unit = stop.at.unit;
+            let frame = vm.debug_frames().last().cloned().expect("a frame");
+            let outcome = self
+                .target
+                .compiler
+                .compile_in_frame(
+                    unit,
+                    self.target.programs[unit],
+                    self.target.maps[unit].expect("the project's map"),
+                    frame.at.func,
+                    FrameInput::Immediate(
+                        "n = 5: Lookup(\"A1\").Panel.Content.Text = \"abc\": Probe",
+                    ),
+                )
+                .map_err(|error| error.to_string())
+                .and_then(|code| {
+                    let nested = NestedOther {
+                        target: Rc::clone(&self.target),
+                        seen: Rc::clone(&self.seen),
+                    };
+                    vm.debug_execute_nested(&frame, code, Box::new(nested))
+                        .map(|_| ())
+                        .map_err(|error| error.to_string())
+                });
+            *self.line.borrow_mut() = Some(outcome);
+            DebugResume::Step(DebugStep::Continue)
+        }
+    }
+
+    /// cvr1 12:19 finding 8: input at a stop nested in an Immediate line compiles against the
+    /// import and library interface tables the unit runs with there, the line's members after
+    /// the project's (`Vm3::debug_input_base`, which the agent uses): a watch through the
+    /// project's member and one through the line's run there. The agent's test
+    /// (`input_at_a_nested_stop_calls_a_member_the_outer_line_does_not`) has input that names
+    /// what neither the project nor the line uses, refused before.
+    #[test]
+    fn a_nested_stop_compiles_input_against_the_tables_the_unit_runs_with() {
+        struct Install {
+            seen: Values,
+            line: Rc<RefCell<Option<Result<(), String>>>>,
+        }
+        impl DebugInstaller for Install {
+            fn install<'a>(self: Box<Self>, target: DebugTarget<'a>) -> DebugInstall<'a> {
+                let map = target.maps.last().copied().flatten().expect("a source map");
+                let module = &map.modules[map.module_index("Api").expect("module Api") as usize];
+                let SourceResolution::Bound(bound) = map.resolve_line("Api", module.revision, 3)
+                else {
+                    panic!("line 3 has no statement");
+                };
+                let at = CodeLocation {
+                    unit: target.compiler.unit(),
+                    func: bound.at.func,
+                    block: bound.entry,
+                };
+                DebugInstall {
+                    host: Box::new(OuterPanel {
+                        target: Rc::new(target),
+                        seen: self.seen,
+                        line: self.line,
+                    }),
+                    idle: Box::new(move |vm: &mut Vm3<'a>| {
+                        vm.set_breakpoint(at);
+                    }),
+                    take_reset: Box::new(|| false),
+                }
+            }
+        }
+        let world = Rc::new(World::default());
+        let root = make_object(world.clone(), NodeKind::Root);
+        let host = Arc::new(TestHost {
+            base: calcvba_hal::adapters::builder::HostBuilder::new().build(),
+            root: std::sync::Mutex::new(Some(Variant::from_object_ref(root.object_ref()))),
+        });
+        let session = Module::load_project_for_debugging(
+            &manifest(),
+            Arc::new(TwoLibResolver),
+            portability::Mode::Native,
+        )
+        .unwrap()
+        .with_host(host)
+        .into_session(Backend::Interpreter)
+        .unwrap();
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let line = Rc::new(RefCell::new(None));
+        session
+            .attach_debugger(Box::new(Install {
+                seen: Rc::clone(&seen),
+                line: Rc::clone(&line),
+            }))
+            .unwrap();
+        session.debug_idle().unwrap();
+        let probe = session
+            .bind("Api", "Probe", ProcedureKind::Function)
+            .unwrap();
+        let value = session.call_bound(&probe, &[], 10_000).unwrap();
+        assert_eq!(value.as_i32(), Some(6));
+        assert_eq!(*line.borrow(), Some(Ok(())));
+        assert_eq!(*seen.borrow(), [Ok(Some(7.0)), Ok(Some(8.0))]);
+    }
+
     /// At the first stop: ReadA1, which is not on the stack, edited to read the panel's text
     /// through members the project does not use (Panel, Content.Text), and the run continues
     /// with the edit.

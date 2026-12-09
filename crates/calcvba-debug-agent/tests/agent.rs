@@ -931,6 +931,97 @@ fn an_immediate_line_breaks_inside_a_procedure_it_calls() {
     );
 }
 
+/// Lib's procedures, which the project never calls: an Immediate line that calls one is the
+/// first to need it (a new cross-project import, numbered by first use).
+const LIB_UNUSED: &str = "Public Function One() As Long\r\n    One = 1\r\nEnd Function\r\n\r\nPublic Function Two() As Long\r\n    Two = 2\r\nEnd Function\r\n";
+
+/// cvr1 12:19 finding 8: at the first stop an Immediate line calls `One`, which the project
+/// does not use, then `Twice`, which stops there; at that nested stop a watch and an Immediate
+/// line call `Two`, which neither the project nor the outer line uses. The agent compiled
+/// them against the project's own numbering, where `Two` took the slot the outer line's `One`
+/// has in the running program, and the VM refused them ("another library member than the
+/// Immediate line it is nested in"). Now they compile against the numbering the unit runs
+/// with there and run.
+#[test]
+fn input_at_a_nested_stop_calls_a_member_the_outer_line_does_not() {
+    let modules: Modules = &[
+        ("DbgLocals", ModuleKind::Procedural, DBG_LOCALS),
+        ("DbgStep", ModuleKind::Procedural, DBG_STEP_TWICE),
+    ];
+    let lib: Modules = &[("LibCode", ModuleKind::Procedural, LIB_UNUSED)];
+    let projects: Projects = Box::leak(Box::new([("Lib", lib), ("VBAProject", modules)]));
+    let (log, outcome) = debug_closure(projects, |adapter| {
+        let mut log = Vec::new();
+        for (module, line, text) in [(2, 23, DBG_LOCALS), (3, 3, DBG_STEP_TWICE)] {
+            let Ok(Reply::Breakpoints { breakpoints }) =
+                adapter.call(breakpoints(module, &[line], revision_text(text)))
+            else {
+                panic!("breakpoints")
+            };
+            assert!(breakpoints[0].verified);
+        }
+        assert_eq!(adapter.call(Command::ConfigurationDone), Ok(Reply::Done));
+        let Event::Stopped(_) = adapter.event() else {
+            panic!("stopped")
+        };
+        let outer = adapter.send(Command::Evaluate {
+            expression: "? One() + Twice(3)".into(),
+            frame: None,
+            context: EvaluateContext::Repl,
+        });
+        let Event::Stopped(stopped) = adapter.event() else {
+            panic!("nested stop")
+        };
+        log.push(format!("{:?}", stopped.reason));
+        for (expression, context) in [
+            ("Two() * 10 + v", EvaluateContext::Watch),
+            ("v = v + Two()", EvaluateContext::Repl),
+            ("v", EvaluateContext::Watch),
+            ("One() + Two()", EvaluateContext::Watch),
+        ] {
+            let reply = adapter.call(Command::Evaluate {
+                expression: expression.into(),
+                frame: None,
+                context,
+            });
+            log.push(match reply {
+                Ok(Reply::Evaluate { value }) => format!("{expression}: {}", value.value),
+                other => format!("{expression}: {other:?}"),
+            });
+        }
+        assert_eq!(adapter.call(Command::Continue), Ok(Reply::Done));
+        log.push(format!("{:?}", adapter.response(outer).map(|_| ())));
+        let Event::Stopped(_) = adapter.event() else {
+            panic!("back at the first stop")
+        };
+        // Back at the first stop, the project's own numbering again.
+        let reply = adapter.call(Command::Evaluate {
+            expression: "Two() + n".into(),
+            frame: None,
+            context: EvaluateContext::Watch,
+        });
+        log.push(match reply {
+            Ok(Reply::Evaluate { value }) => format!("Two() + n: {}", value.value),
+            other => format!("Two() + n: {other:?}"),
+        });
+        assert_eq!(adapter.call(Command::Continue), Ok(Reply::Done));
+        log
+    });
+    assert_eq!(outcome, RunOutcome::Completed);
+    assert_eq!(
+        log,
+        [
+            "Breakpoint",
+            "Two() * 10 + v: 23",
+            "v = v + Two(): ",
+            "v: 5",
+            "One() + Two(): 3",
+            "Ok(())",
+            "Two() + n: 7",
+        ]
+    );
+}
+
 /// Q7 after Reset and Q7f (design mode): while no VBA runs, an Immediate line runs with no
 /// procedure, seeing what the project makes public (`? hits` is an implicit Empty), and a watch
 /// reads a Public variable; a procedure the line calls stops at its breakpoint with

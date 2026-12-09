@@ -1793,11 +1793,15 @@ impl<'p> Session<'p> {
     /// Compile debugger input in `frame` with the host's compiler.
     fn compile_input(
         &mut self,
+        vm: &Vm3<'_>,
         frame: &DebugFrame,
         input: FrameInput<'_>,
     ) -> Result<FrameCode, FrameCompileError> {
         let (unit, func) = (frame.at.unit, frame.at.func);
-        let program = self.programs[unit].clone();
+        // With the numbering the unit runs with now: at a stop nested in an Immediate line,
+        // the members that line uses come first (cvr1 12:19 finding 8).
+        let own = self.programs[unit].clone();
+        let program = vm.debug_input_base(unit, &own);
         let Some(map) = self.map(unit) else {
             return Err(FrameCompileError::Unsupported(
                 "the frame has no source".into(),
@@ -1902,15 +1906,15 @@ impl<'p> Session<'p> {
             return Ok(self.read(vm, &frame, &variable, Some(text.to_string())));
         }
         let code = if context == EvaluateContext::Repl {
-            match self.compile_input(&frame, FrameInput::Immediate(text)) {
+            match self.compile_input(vm, &frame, FrameInput::Immediate(text)) {
                 Err(FrameCompileError::Compile(error)) if !prints(text) => self
-                    .compile_input(&frame, FrameInput::Watch(text))
+                    .compile_input(vm, &frame, FrameInput::Watch(text))
                     .map_err(|_| FrameCompileError::Compile(error)),
                 compiled => compiled,
             }
         } else {
             let code = self
-                .compile_input(&frame, FrameInput::Watch(text))
+                .compile_input(vm, &frame, FrameInput::Watch(text))
                 .map_err(watch_compile_error)?;
             if declares_names(&self.programs[frame.at.unit], frame.at.func, &code) {
                 return Err(not_defined());
@@ -2481,7 +2485,7 @@ impl<'p> Session<'p> {
         }
         let statement = format!("{target} = {}", value.trim());
         let code = self
-            .compile_input(&frame, FrameInput::Immediate(&statement))
+            .compile_input(vm, &frame, FrameInput::Immediate(&statement))
             .map_err(compile_error)?;
         self.execute(vm, &frame, code)?;
         let mut shown = self.evaluate_in(vm, frame, target, EvaluateContext::Watch)?;

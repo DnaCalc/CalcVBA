@@ -1419,6 +1419,36 @@ impl<'h> Vm3<'h> {
         self.execute_in_frame(frame, code, None)
     }
 
+    /// What debugger input for unit `unit` compiles against: `program`, the unit's own program,
+    /// with the import and library interface tables the unit runs with now. At a stop nested
+    /// in Immediate lines (RUN-ON-WINDOWS Q7c) those are the lines', which can name procedures
+    /// of other projects and library members the project does not use; input compiled against
+    /// them numbers what only it uses after those, so [`Vm3::debug_execute`] runs it there.
+    /// Compiled against `program` alone, its first new member took the place one of the lines'
+    /// has, and it was refused (cvr1 12:19 finding 8). Input that outlives the stop (a break
+    /// watch) compiles against `program`.
+    pub fn debug_input_base<'p>(
+        &self,
+        unit: usize,
+        program: &'p CalcProgram,
+    ) -> std::borrow::Cow<'p, CalcProgram> {
+        use std::borrow::Cow;
+        let Some(running) = self.exec.programs.get(unit).map(|linked| linked.program) else {
+            return Cow::Borrowed(program);
+        };
+        let same =
+            running.imports == program.imports && running.com_interfaces == program.com_interfaces;
+        let extends = running.imports.starts_with(&program.imports)
+            && extends_interfaces(&running.com_interfaces, &program.com_interfaces);
+        if same || !extends {
+            return Cow::Borrowed(program);
+        }
+        let mut base = program.clone();
+        base.imports = running.imports.clone();
+        base.com_interfaces = running.com_interfaces.clone();
+        Cow::Owned(base)
+    }
+
     /// [`Vm3::debug_execute`] for an Immediate line that may break (RUN-ON-WINDOWS Q7c): a
     /// breakpoint, `Stop` or error stop in a procedure the input calls stops there, nested in
     /// the current stop, and `host` handles it as a front end does. Its stack shows the input's

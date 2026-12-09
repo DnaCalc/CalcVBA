@@ -204,8 +204,11 @@ agent as the host for the line's run and puts the current stop back when it is
 over. The Call Stack shows the line as `[<Debug Window>]` below the procedure it
 called. F5 finishes the line, its reply comes, and the agent announces the first
 stop again. Watches and further Immediate lines work at the nested break: the
-VM appends their code after the running line's. Break watches are not evaluated
-and edits are refused while such a line runs.
+VM appends their code after the running line's. They compile against the import
+and library interface tables the unit runs with there (`Vm3::debug_input_base`),
+so a procedure of another project or a library member that neither the project
+nor the line uses comes after the line's (cvr1 12:19 finding 8). Break watches
+are not evaluated and edits are refused while such a line runs.
 
 ### Edit-and-continue
 

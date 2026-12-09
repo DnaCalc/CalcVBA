@@ -1,4 +1,5 @@
 use calcvba_com::DynamicCallArg;
+use calcvba_com::call::ComFault;
 use calcvba_runtime::{Variant, variant_to_vba_string};
 
 use super::{BuiltinObject, argument, fault, ordered_arguments, text_stream::long_arg};
@@ -69,7 +70,10 @@ pub(super) fn call(
             let kind = variant_to_vba_string(argument(host, args, "Type")?)
                 .map_err(|_| fault(host, 13))?;
             if !kind.as_str().eq_ignore_ascii_case("process") {
-                return Err(refused(host));
+                return Err(match kind.as_str().to_ascii_lowercase().as_str() {
+                    "system" | "user" | "volatile" => refused(host),
+                    _ => fault(host, 5),
+                });
             }
             BuiltinObject::WshEnvironment.retain(host)
         }
@@ -89,11 +93,31 @@ pub(super) fn call(
                 Err(error) => Err(error),
             }
         }
+        // There is no registry here, so nothing in it: what Excel gives for a key and a value that
+        // are missing (portable-host-cpa1 d9).
+        ("regread", false) => {
+            let name = variant_to_vba_string(argument(host, args, "Name")?)
+                .map_err(|_| fault(host, 13))?;
+            let name = name.as_str();
+            let text = if name.ends_with('\\') {
+                format!("Invalid root in registry key \"{name}\".")
+            } else {
+                format!("Unable to open registry key \"{name}\" for reading.")
+            };
+            Err(host.com_call_fault(
+                "dispatch_invoke",
+                ComFault {
+                    description: Some(text.into()),
+                    source: Some("WshShell.RegRead".into()),
+                    // ERROR_FILE_NOT_FOUND.
+                    ..ComFault::number(0x8007_0002_u32 as i32)
+                },
+            ))
+        }
         // Other programs, the registry, shortcuts and the event log.
-        (
-            "run" | "exec" | "regread" | "regwrite" | "regdelete" | "createshortcut" | "logevent",
-            false,
-        ) => Err(refused(host)),
+        ("run" | "exec" | "regwrite" | "regdelete" | "createshortcut" | "logevent", false) => {
+            Err(refused(host))
+        }
         _ => Err(fault(host, 438)),
     }
 }

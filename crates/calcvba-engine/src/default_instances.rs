@@ -35,7 +35,7 @@ impl DefaultInstanceAccess {
             .find_predeclared_class(class_name)
             .ok_or_else(|| {
                 super::vm3_runtime_diagnostic(calcvba_vm3::Vm3Error::Fault(
-                    calcvba_rt_abi::Fault::new(429, "unknown predeclared class"),
+                    calcvba_rt_abi::Fault::described(429, "unknown predeclared class"),
                 ))
             })?;
         // SAFETY: the weak session lease is live, access is confined by Rc to its
@@ -56,7 +56,7 @@ impl DefaultInstanceAccess {
             .find_predeclared_class(class_name)
             .ok_or_else(|| {
                 super::vm3_runtime_diagnostic(calcvba_vm3::Vm3Error::Fault(
-                    calcvba_rt_abi::Fault::new(429, "unknown predeclared class"),
+                    calcvba_rt_abi::Fault::described(429, "unknown predeclared class"),
                 ))
             })?;
         // SAFETY: same checked, synchronous canonical-map lease as peek. The

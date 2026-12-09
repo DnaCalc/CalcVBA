@@ -41,7 +41,7 @@ Private Sub Text()
         HexOf(CreateObject("System.Text.ASCIIEncoding").GetBytes_4("a" & ChrW$(233)))
     Set sb = CreateObject("System.Text.StringBuilder")
     sb.Append_3 "one"
-    sb.Append_3(" two").AppendLine_2 "!"
+    sb.Append_3(" two").Append_3 "!" & vbCrLf
     sb.Insert_2 0, ">"
     sb.Replace "one", "1"
     Debug.Print Replace(sb.ToString, vbCrLf, "\") & "|" & sb.Length & "|" & TypeName(sb)
@@ -74,7 +74,7 @@ Private Sub Lists()
     list.Clear
     values = other.ToArray
     Debug.Print list.Count & "|" & LBound(values) & ":" & UBound(values) & "|" & values(0) & "|" & TypeName(values)
-    list.AddRange Array(3, 1, 2)
+    list.Add 3: list.Add 1: list.Add 2
     list.AddRange list
     list.Sort
     list.RemoveRange 1, 2

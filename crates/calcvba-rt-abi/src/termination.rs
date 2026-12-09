@@ -122,7 +122,7 @@ impl<'h> BridgeState<'h> {
 pub(super) unsafe fn maybe_drain_with_bridge(state: *mut RawExecState) -> Result<(), Fault> {
     let mut state = BridgeState(
         NonNull::new(state.cast::<ExecState<'_>>())
-            .ok_or_else(|| Fault::new(5, "runtime ABI state pointer is null"))?,
+            .ok_or_else(|| Fault::internal("runtime ABI state pointer is null"))?,
     );
     let exec = state.exec();
     if exec.draining || !exec.object_owner.has_pending() {
@@ -131,8 +131,7 @@ pub(super) unsafe fn maybe_drain_with_bridge(state: *mut RawExecState) -> Result
     let Some(ProcInvokeBridge { ctx, invoke }) = exec.proc_invoker else {
         let _owner = exec.object_owner.enter();
         if calcvba_runtime::has_pending_terminations() {
-            return Err(Fault::new(
-                5,
+            return Err(Fault::internal(
                 "rt_maybe_drain requires an installed ProcInvoker",
             ));
         }

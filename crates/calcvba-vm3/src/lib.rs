@@ -5742,7 +5742,7 @@ impl<'h> Vm3<'h> {
                         source_object.fire_connection_point_event(event_id, &values)
                     };
                     self.take_event_abort()?;
-                    outcome.map_err(|msg| Vm3Error::Fault(Fault::new(5, msg)))?;
+                    outcome.map_err(|msg| Vm3Error::Fault(Fault::internal(msg)))?;
                 }
                 // After the internal WithEvents fan-out, deliver to the host event sink (W7):
                 // the COM server forwards the event to its connection-point clients. Take the
@@ -5755,7 +5755,7 @@ impl<'h> Vm3<'h> {
                     let (resumed, outcome) =
                         sink(suspended, source_object.clone(), event_id, values);
                     *self = resumed;
-                    outcome.map_err(|msg| Vm3Error::Fault(Fault::new(5, msg)))?;
+                    outcome.map_err(|msg| Vm3Error::Fault(Fault::internal(msg)))?;
                 } else if self.exec.events.project_event_sink.is_some() {
                     let values = self.extern_args(args)?;
                     let mut sink = self
@@ -5770,7 +5770,7 @@ impl<'h> Vm3<'h> {
                     };
                     self.exec.events.project_event_sink = Some(sink);
                     self.take_event_abort()?;
-                    outcome.map_err(|msg| Vm3Error::Fault(Fault::new(5, msg)))?;
+                    outcome.map_err(|msg| Vm3Error::Fault(Fault::internal(msg)))?;
                 }
             }
 
@@ -9333,7 +9333,7 @@ impl calcvba_runtime::events::EventExecutor for Vm3<'_> {
             Err(error) => {
                 let fault = match error {
                     Vm3Error::Fault(fault) | Vm3Error::EventAbort(fault) => fault,
-                    other => Fault::new(51, other.to_string()),
+                    other => Fault::described(51, other.to_string()),
                 };
                 let reported = calcvba_runtime::events::EventFault {
                     number: fault.code,
@@ -9373,7 +9373,7 @@ impl calcvba_runtime::events::EventExecutor for Vm3<'_> {
             Err(error) => {
                 let fault = match error {
                     Vm3Error::Fault(fault) | Vm3Error::EventAbort(fault) => fault,
-                    other => Fault::new(51, other.to_string()),
+                    other => Fault::described(51, other.to_string()),
                 };
                 self.exec.err_engine.pending_fault = None;
                 Err(calcvba_runtime::events::MemberFault {
@@ -9408,7 +9408,7 @@ impl calcvba_runtime::events::EventExecutor for Vm3<'_> {
             Err(error) => {
                 let fault = match error {
                     Vm3Error::Fault(fault) | Vm3Error::EventAbort(fault) => fault,
-                    other => Fault::new(51, other.to_string()),
+                    other => Fault::described(51, other.to_string()),
                 };
                 let reported = calcvba_runtime::events::EventFault {
                     number: fault.code,
@@ -9444,7 +9444,7 @@ impl calcvba_runtime::events::EventExecutor for Vm3<'_> {
             Err(error) => {
                 let fault = match error {
                     Vm3Error::Fault(fault) | Vm3Error::EventAbort(fault) => fault,
-                    other => Fault::new(51, other.to_string()),
+                    other => Fault::described(51, other.to_string()),
                 };
                 self.exec.err_engine.pending_fault = None;
                 Err(calcvba_runtime::events::MemberFault {

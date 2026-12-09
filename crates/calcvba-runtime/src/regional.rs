@@ -321,9 +321,22 @@ pub fn ansi_codepage_for_lcid(lcid: u32) -> Option<u16> {
 /// the host.
 #[cfg(any(not(windows), test))]
 fn portable_ansi_codepage_for_lcid(lcid: u32) -> Option<u16> {
+    // Locales Windows 11 (10.0.26300) answers apart from their language's page: what that test
+    // printed there (lane vbe2, 2026-12-09). Kazakh, Sindhi in Devanagari, Tamazight in
+    // Tifinagh, English (United Arab Emirates) and the unspecified custom locale have no ANSI
+    // page; then the Inuktitut neutral, Tamazight and Punjabi in Arabic script, and the three
+    // pseudo-locales.
+    match lcid {
+        0x003F | 0x043F | 0x0459 | 0x105F | 0x785F | 0x1000 | 0x4C09 => return None,
+        0x005D => return Some(1252),
+        0x045F | 0x0846 | 0x7C46 | 0x09FF => return Some(1256),
+        0x0501 => return Some(1250),
+        0x05FE => return Some(932),
+        _ => {}
+    }
     let page = match lcid & 0x03FF {
-        // Arabic, Urdu, Persian, Uyghur, Dari, Central Kurdish.
-        0x01 | 0x20 | 0x29 | 0x80 | 0x8C | 0x92 => 1256,
+        // Arabic, Urdu, Persian, Sindhi, Uyghur, Dari, Central Kurdish.
+        0x01 | 0x20 | 0x29 | 0x59 | 0x80 | 0x8C | 0x92 => 1256,
         // Bulgarian, Russian, Ukrainian, Belarusian, Tajik, Macedonian, Kazakh, Kyrgyz, Tatar,
         // Bashkir, Sakha.
         0x02 | 0x19 | 0x22 | 0x23 | 0x28 | 0x2F | 0x3F | 0x40 | 0x44 | 0x6D | 0x85 => 1251,
@@ -369,22 +382,35 @@ fn portable_ansi_codepage_for_lcid(lcid: u32) -> Option<u16> {
         },
         // Unicode-only locales: Armenian, Georgian, Hindi, Maltese, Bengali, Punjabi, Gujarati,
         // Odia, Tamil, Telugu, Kannada, Malayalam, Assamese, Marathi, Sanskrit, Tibetan, Khmer,
-        // Lao, Konkani, Syriac, Sinhala, Amharic, Nepali, Pashto, Divehi, Yi, Maori.
+        // Lao, Konkani, Syriac, Sinhala, Amharic, Nepali, Pashto, Divehi, Yi, Maori; and, as
+        // Windows 11 answered, Sesotho, Tsonga, Venda, Yiddish, Burmese, Manipuri, Cherokee,
+        // Kashmiri, Oromo, Tigrinya, Somali.
         0x2B
+        | 0x30
+        | 0x31
+        | 0x33
         | 0x37
         | 0x39
         | 0x3A
+        | 0x3D
         | 0x45..=0x4F
         | 0x51
         | 0x53
         | 0x54
+        | 0x55
         | 0x57
+        | 0x58
         | 0x5A
         | 0x5B
+        | 0x5C
         | 0x5E
+        | 0x60
         | 0x61
         | 0x63
         | 0x65
+        | 0x72
+        | 0x73
+        | 0x77
         | 0x78
         | 0x81 => return None,
         // The Western European page for the rest.
@@ -806,6 +832,50 @@ mod tests {
             (0x081A, Some(1250)), // Serbian (Latin)
             (0x0C1A, Some(1251)), // Serbian (Cyrillic)
             (1081, None),         // Hindi: no ANSI code page
+            // What GetLocaleInfoW answered on Windows 11 10.0.26300 where the table had another
+            // page: all 42 rows the Windows-only test below printed (lane vbe2, 2026-12-09).
+            (0x0030, None),
+            (0x0031, None),
+            (0x0033, None),
+            (0x003D, None),
+            (0x003F, None),
+            (0x0055, None),
+            (0x0058, None),
+            (0x0059, Some(1256)),
+            (0x005C, None),
+            (0x005D, Some(1252)),
+            (0x0060, None),
+            (0x0072, None),
+            (0x0073, None),
+            (0x0077, None),
+            (0x0430, None),
+            (0x0431, None),
+            (0x0433, None),
+            (0x043D, None),
+            (0x043F, None),
+            (0x0455, None),
+            (0x0458, None),
+            (0x0459, None),
+            (0x045C, None),
+            (0x045F, Some(1256)),
+            (0x0460, None),
+            (0x0472, None),
+            (0x0473, None),
+            (0x0477, None),
+            (0x0501, Some(1250)),
+            (0x05FE, Some(932)),
+            (0x0846, Some(1256)),
+            (0x0859, Some(1256)),
+            (0x0860, None),
+            (0x0873, None),
+            (0x09FF, Some(1256)),
+            (0x1000, None),
+            (0x105F, None),
+            (0x4C09, None),
+            (0x785F, None),
+            (0x7C46, Some(1256)),
+            (0x7C59, Some(1256)),
+            (0x7C5C, None),
         ] {
             assert_eq!(portable_ansi_codepage_for_lcid(lcid), page, "{lcid}");
         }

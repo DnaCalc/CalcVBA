@@ -5006,7 +5006,7 @@ fn raise_plan_error(state: *mut RawExecState, run: *mut JitRun, message: String)
         return ST_FAULT;
     };
     exec.err_engine
-        .raise(Fault::new(5, message), current_unit_source(run));
+        .raise(Fault::internal(message), current_unit_source(run));
     ST_FAULT
 }
 

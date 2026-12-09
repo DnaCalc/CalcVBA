@@ -342,10 +342,11 @@ A host with a UI thread must keep that thread alive while stopped. It gives
 the session a pump (`Session::set_pump`), which the agent runs between waits.
 The host also refuses to start new VBA on the stopped session: no
 recalculation into it, no new macro and no VBA event handler. DNA Calc queues that work on the session lease.
-Excel with the VBE stopped in a recalculation (dba1 D1, D3, D4) paints, answers
-UI Automation, ignores typing and refuses every external COM call
-(`RPC_E_CALL_REJECTED`); the cell keeps its old value until F5, and Reset gives
-`#VALUE!`. A host that stays loaded and calls into a `calcvba-host` session
+Excel with the VBE stopped in a recalculation (dba1 D1, D3, D4; xll1 X3-X5)
+paints, answers UI Automation, takes a click into the grid, ignores typing and
+the mouse wheel, and refuses every external COM call (its message filter
+answers `SERVERCALL_RETRYLATER`, so a caller gets `RPC_E_CALL_REJECTED`); the
+cell keeps its old value until F5, and Reset gives `#VALUE!`. A host that stays loaded and calls into a `calcvba-host` session
 gets all of this from `calcvba_debug_agent::hosted::SessionDebugger`: the
 agent in the session, its attach point and rendezvous file, the waker, the
 pump, and refusal of calls into the stopped session (`Error::Reentry`).
@@ -459,11 +460,14 @@ control.
   thread is Excel's calculation (main) thread (`udf::UdfHost`, `xll`).
   `CALCVBA_XLL_DEBUG=1` installs `SessionDebugger`, host `excel-xll`, and the
   IDE attaches to Excel's process id. A UDF stop is the agent's loop inside the
-  XLL call. It pumps Excel's messages every 10 ms and drops keyboard input, which
-  Excel ignored with the VBE stopped there (dba1 D1 b). A message filter of the
-  XLL's own answers incoming COM calls `SERVERCALL_RETRYLATER` until the call
-  returns. A call Excel makes into the stopped project gives `#VALUE!` and runs
-  no VBA. Between recalculations a message-only window takes the agent's
+  XLL call. It pumps Excel's messages every 10 ms and drops keyboard and mouse
+  wheel input, which Excel ignored with the VBE stopped there (dba1 D1 b, xll1
+  X5); a click still moves the cell cursor, as it did there. A message filter of
+  the XLL's own answers incoming COM calls `SERVERCALL_RETRYLATER` until the
+  call returns, as the VBE stopped in a recalculation does (xll1 X4). A call
+  into the stopped project from the pump gives `#VALUE!` and runs no VBA; Excel
+  does not evaluate conditional formats when it repaints (xll1 X3), so no such
+  call is known. Between recalculations a message-only window takes the agent's
   wake-up. Continue gives the cell its value, and Reset gives `#VALUE!`.
 
 ### DAP mapping

@@ -411,3 +411,134 @@ End Sub
         );
     }
 }
+
+#[test]
+#[cfg(target_os = "linux")]
+fn faithful_declare_private_profile_strings_read_and_write_ini_files() {
+    // Win32 reference, GetPrivateProfileString/WritePrivateProfileString: a missing file or key
+    // gives the default with its trailing blanks stripped (LastDllError 2 for a missing file);
+    // names are not case-sensitive; enclosing quotes are discarded; a NULL section or key lists
+    // the names, each followed by a NUL and the last by a second; a short buffer truncates and
+    // returns nSize - 1 (nSize - 2 for a list); a write creates the file and the key, replaces
+    // a value, and a NULL string or key deletes the key or the whole section. A new section in an
+    // existing file and a relative file name are refused until Excel answers (dc-8svfs.7).
+    let root = std::env::temp_dir().join(format!("calcvba-profile-{}", std::process::id()));
+    let source = r##"
+Private Declare PtrSafe Function GetPrivateProfileString Lib "kernel32" Alias "GetPrivateProfileStringA" (ByVal lpApplicationName As String, ByVal lpKeyName As Any, ByVal lpDefault As String, ByVal lpReturnedString As String, ByVal nSize As Long, ByVal lpFileName As String) As Long
+Private Declare PtrSafe Function WritePrivateProfileString Lib "kernel32" Alias "WritePrivateProfileStringA" (ByVal lpApplicationName As String, ByVal lpKeyName As Any, ByVal lpString As Any, ByVal lpFileName As String) As Long
+Private Declare PtrSafe Function GetPrivateProfileStringW Lib "kernel32" (ByVal lpAppName As LongPtr, ByVal lpKeyName As LongPtr, ByVal lpDefault As LongPtr, ByVal lpReturnedString As LongPtr, ByVal nSize As Long, ByVal lpFileName As LongPtr) As Long
+Private Declare PtrSafe Function WritePrivateProfileStringW Lib "kernel32" (ByVal lpAppName As LongPtr, ByVal lpKeyName As LongPtr, ByVal lpString As LongPtr, ByVal lpFileName As LongPtr) As Long
+Private Declare PtrSafe Sub SetLastError Lib "kernel32" (ByVal dwErrCode As Long)
+
+Function Shown(ByVal text As String) As String
+    Shown = Replace(Replace(text, vbCrLf, "/"), vbNullChar, "|")
+End Function
+
+Function ReadIni(ByVal section As String, ByVal key As String, ByVal file As String, Optional ByVal size As Long = 64) As String
+    Dim buffer As String, n As Long
+    buffer = String$(64, "#")
+    n = GetPrivateProfileString(section, key, "none  ", buffer, size, file)
+    ReadIni = n & ":" & Shown(Left$(buffer, n + 1))
+End Function
+
+Function Bytes(ByVal file As String) As String
+    Dim f As Integer, text As String
+    f = FreeFile
+    Open file For Binary As #f
+    text = Space$(LOF(f))
+    Get #f, , text
+    Close #f
+    Bytes = Shown(text)
+End Function
+
+Sub Main()
+    Dim r As Long, buffer As String, n As Long, ini As String, two As String, f As Integer
+    ini = "C:\Data\app.ini"
+    two = "C:\Data\two.ini"
+    SetLastError 5
+    Debug.Print ReadIni("Main", "Name", ini), Err.LastDllError
+    r = WritePrivateProfileString("Main", "Name", "Ann", ini)
+    Debug.Print r <> 0, Bytes(ini)
+    r = WritePrivateProfileString("Main", "Size", "12", ini)
+    r = WritePrivateProfileString("Main", "Name", "Bob", ini)
+    Debug.Print Bytes(ini), ReadIni("MAIN", "name", ini), ReadIni("Main", "Gone", ini)
+    r = WritePrivateProfileString("Main", "Size", vbNullString, ini)
+    Debug.Print r <> 0, Bytes(ini)
+
+    f = FreeFile
+    Open two For Output As #f
+    Print #f, "[One]"
+    Print #f, "a=""quoted"""
+    Print #f, "b='x'"
+    Print #f, "[Two]"
+    Print #f, "c=1"
+    Close #f
+    buffer = String$(64, "#")
+    n = GetPrivateProfileString(vbNullString, 0&, "", buffer, 64, two)
+    Debug.Print n & ":" & Shown(Left$(buffer, n + 1))
+    buffer = String$(64, "#")
+    n = GetPrivateProfileString("One", 0&, "", buffer, 64, two)
+    Debug.Print n & ":" & Shown(Left$(buffer, n + 1))
+    Debug.Print ReadIni("One", "a", two), ReadIni("One", "b", two), ReadIni("One", "a", two, 4)
+    buffer = String$(64, "#")
+    n = GetPrivateProfileString(vbNullString, 0&, "", buffer, 5, two)
+    Debug.Print n & ":" & Shown(Left$(buffer, n + 2))
+    r = WritePrivateProfileString("Two", 0&, 0&, two)
+    Debug.Print r <> 0, Bytes(two)
+
+    buffer = String$(16, "#")
+    n = GetPrivateProfileStringW(StrPtr("one"), StrPtr("A"), StrPtr(""), StrPtr(buffer), 16, StrPtr(two))
+    Debug.Print n & ":" & Shown(Left$(buffer, n + 1))
+    r = WritePrivateProfileStringW(StrPtr("One"), StrPtr("c"), StrPtr(ChrW(233)), StrPtr(two))
+    Debug.Print r <> 0, Bytes(two) = "[One]/a=""quoted""/b='x'/c=" & ChrW(233) & "/"
+
+    On Error Resume Next
+    r = WritePrivateProfileString("New", "k", "v", ini)
+    Debug.Print Err.Number <> 0, Bytes(ini)
+    Err.Clear
+    r = WritePrivateProfileString("Main", "k", "v", "app.ini")
+    Debug.Print Err.Number <> 0
+End Sub
+"##;
+    let runs = ["vm3", "jit"].map(|backend| {
+        let drive = root.join(backend);
+        fs::create_dir_all(drive.join("Data")).unwrap();
+        let entry = drive.join("entry.bas");
+        fs::write(&entry, source).unwrap();
+        (backend, run_mapped_path_probe(&entry, backend))
+    });
+    fs::remove_dir_all(root).unwrap();
+    for (backend, output) in runs {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{backend}: {stderr}");
+        assert_eq!(
+            stderr.split_whitespace().collect::<Vec<_>>(),
+            [
+                "4:none|",
+                "2",
+                "True",
+                "[Main]/Name=Ann/",
+                "[Main]/Name=Bob/Size=12/",
+                "3:Bob|",
+                "4:none|",
+                "True",
+                "[Main]/Name=Bob/",
+                "8:One|Two||",
+                "4:a|b||",
+                "6:quoted|",
+                "1:x|",
+                "3:quo|",
+                "3:One||",
+                "True",
+                "[One]/a=\"quoted\"/b='x'/",
+                "6:quoted|",
+                "True",
+                "True",
+                "True",
+                "[Main]/Name=Bob/",
+                "True",
+            ],
+            "{backend}"
+        );
+    }
+}

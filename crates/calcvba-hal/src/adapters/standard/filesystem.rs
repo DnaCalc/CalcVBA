@@ -947,6 +947,109 @@ impl StandardHostServices {
         Ok(Ok(()))
     }
 
+    /// The file a profile Declare (GetPrivateProfileString, WritePrivateProfileString) names,
+    /// through the Windows path map. A name without a drive is refused: the Win32 reference
+    /// sends it to the Windows directory.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(super) fn declare_profile_path(
+        &self,
+        text: Option<&str>,
+        write: bool,
+    ) -> HalResult<PathBuf> {
+        const OPERATION: &str = "declare_profile";
+        let capability = CapabilityId::FileSystemIo;
+        if !self.supports(capability) || !self.uses_windows_paths() {
+            return Err(self.unsupported(capability, OPERATION));
+        }
+        let refused = || self.unsupported(capability, OPERATION);
+        let text = text
+            .filter(|text| {
+                let bytes = text.as_bytes();
+                bytes.len() > 3
+                    && bytes[0].is_ascii_alphabetic()
+                    && bytes[1] == b':'
+                    && bytes[2] == b'\\'
+                    && !text.contains(['*', '?'])
+                    && !text.ends_with(['\\', '/'])
+            })
+            .ok_or_else(refused)?;
+        self.map_path(text, capability, OPERATION, write)
+            .map_err(|_| refused())
+    }
+
+    /// An initialization file's text in the active code page; `Ok(None)` when it does not exist
+    /// in an existing folder. A byte-order mark (a Unicode file), a folder, a missing folder or
+    /// bytes the code page does not map are refused.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(super) fn declare_profile_read(&self, path: &Path) -> HalResult<Option<String>> {
+        const OPERATION: &str = "declare_profile_read";
+        let capability = CapabilityId::FileSystemIo;
+        let refused = || self.unsupported(capability, OPERATION);
+        if !self.files.entry_exists(path) {
+            let folder = path
+                .parent()
+                .is_some_and(|parent| self.files.is_dir(parent));
+            return if folder { Ok(None) } else { Err(refused()) };
+        }
+        if !self.files.is_file(path) {
+            return Err(refused());
+        }
+        let bytes = self.files.read(path).map_err(|_| refused())?;
+        if bytes.starts_with(&[0xFF, 0xFE])
+            || bytes.starts_with(&[0xFE, 0xFF])
+            || bytes.starts_with(&[0xEF, 0xBB, 0xBF])
+        {
+            return Err(refused());
+        }
+        let codepage = calcvba_runtime::ansi::active_codepage()
+            .unwrap_or(calcvba_runtime::ansi::DEFAULT_CODEPAGE);
+        calcvba_runtime::ansi::decode_codepage(&bytes, codepage, true)
+            .map(Some)
+            .ok_or_else(refused)
+    }
+
+    /// Replace an initialization file's text, in the active code page. A read-only or open file
+    /// and text the code page cannot hold are refused.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(super) fn declare_profile_write(&self, path: &Path, text: &str) -> HalResult<()> {
+        const OPERATION: &str = "declare_profile_write";
+        let capability = CapabilityId::FileSystemIo;
+        if !self.policy.allow_filesystem_mutation {
+            return Err(self.denied(capability, OPERATION));
+        }
+        let refused = || self.unsupported(capability, OPERATION);
+        if self.files.entry_exists(path)
+            && self
+                .file_attributes(path)
+                .is_ok_and(|bits| bits & VB_READONLY != 0)
+        {
+            return Err(refused());
+        }
+        let open = self
+            .borrow_fs(capability, OPERATION)?
+            .handles
+            .values()
+            .any(|entry| {
+                entry
+                    .host_path
+                    .as_deref()
+                    .is_some_and(|open| same_host_path(&self.files, open, path))
+            });
+        if open {
+            return Err(refused());
+        }
+        let codepage = calcvba_runtime::ansi::active_codepage()
+            .unwrap_or(calcvba_runtime::ansi::DEFAULT_CODEPAGE);
+        let (bytes, replaced) = calcvba_runtime::ansi::encode_codepage(text, codepage, false, b"?")
+            .ok_or_else(refused)?;
+        if replaced {
+            return Err(refused());
+        }
+        self.files
+            .write(path, &bytes, self.file_time())
+            .map_err(|_| refused())
+    }
+
     fn kill_host_file(&self, path: &Path) -> HalResult<()> {
         let capability = CapabilityId::FileSystemIo;
         let fault = |code| {

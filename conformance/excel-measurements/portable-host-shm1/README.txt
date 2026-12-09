@@ -118,3 +118,16 @@ inner padding, non-canonical last characters, URL-safe letters or nothing, a sho
 and pdwSkip/pdwFlags/LastDllError after a size query and a call. No files, no registry.
 CalcVBA's portability_modes faithful_declare_crypt_base64_round_trips asserts the documented
 cases.
+
+ini1 -> dc-8svfs.7: GetPrivateProfileString/WritePrivateProfileString (A and W) where the Win32
+reference leaves the answer open: LastDllError after a found key, a missing key or section and a
+write; empty and missing section lists; nSize 0 and 1; a tab or spaces in the default; comment
+lines, blanks around names and values, a line without '=', a half-quoted value, repeated keys and
+sections, entries before the first section, LF-only and UTF-8/UTF-16 files; where a new key goes
+when a blank line follows its section, where a new section goes, which spelling a case-different
+key keeps, values with blanks, deleting a missing key or section or from a missing file, deleting a
+section followed by a blank line, writing to an LF-only, read-only or missing-folder file, the
+flush call, the encoding WritePrivateProfileStringW gives a new file, and a character the ANSI
+file cannot hold. Creates and removes %TEMP%\shm1ini1; one read names a relative file (the Windows
+directory; read only, the file does not exist). CalcVBA's windows_paths
+faithful_declare_private_profile_strings_read_and_write_ini_files asserts the documented cases.

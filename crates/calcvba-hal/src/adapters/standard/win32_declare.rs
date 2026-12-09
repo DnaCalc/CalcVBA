@@ -30,6 +30,10 @@ pub(super) fn takes_host(entry: Win32Declare) -> bool {
             | Win32Declare::SetLastError
             | Win32Declare::CryptBinaryToStringWide
             | Win32Declare::CryptStringToBinaryWide
+            | Win32Declare::GetPrivateProfileStringAnsi
+            | Win32Declare::GetPrivateProfileStringWide
+            | Win32Declare::WritePrivateProfileStringAnsi
+            | Win32Declare::WritePrivateProfileStringWide
     )
 }
 
@@ -78,6 +82,14 @@ pub(super) fn address(entry: Win32Declare) -> usize {
         Win32Declare::SetLastError => set_last_error as *const (),
         Win32Declare::CryptBinaryToStringWide => crypt_binary_to_string_wide as *const (),
         Win32Declare::CryptStringToBinaryWide => crypt_string_to_binary_wide as *const (),
+        Win32Declare::GetPrivateProfileStringAnsi => get_private_profile_string_ansi as *const (),
+        Win32Declare::GetPrivateProfileStringWide => get_private_profile_string_wide as *const (),
+        Win32Declare::WritePrivateProfileStringAnsi => {
+            write_private_profile_string_ansi as *const ()
+        }
+        Win32Declare::WritePrivateProfileStringWide => {
+            write_private_profile_string_wide as *const ()
+        }
     };
     address.expose_provenance()
 }
@@ -544,6 +556,247 @@ fn delete_file(host: &StandardHostServices, text: Option<String>) -> i32 {
             0
         }
     }
+}
+
+/// GetPrivateProfileString's answer for decoded arguments: the file's value, the default, or
+/// the section or key names (Win32 reference). A missing file leaves LastDllError 2.
+fn private_profile_answer(
+    host: &StandardHostServices,
+    section: Option<String>,
+    key: Option<String>,
+    default: Option<String>,
+    file: Option<String>,
+) -> Result<super::win32_profile::Answer, crate::HalError> {
+    use super::win32_profile::{Profile, missing_file_lookup};
+    let refused = || {
+        host.unsupported(
+            crate::model::CapabilityId::FileSystemIo,
+            "get_private_profile_string",
+        )
+    };
+    let path = host.declare_profile_path(file.as_deref(), false)?;
+    let (section, key, default) = (section.as_deref(), key.as_deref(), default.as_deref());
+    match host.declare_profile_read(&path)? {
+        Some(text) => Profile::parse(&text)
+            .and_then(|profile| profile.lookup(section, key, default))
+            .ok_or_else(refused),
+        None => {
+            let answer = missing_file_lookup(section, key, default).ok_or_else(refused)?;
+            host.last_dll_error.set(2);
+            Ok(answer)
+        }
+    }
+}
+
+/// GetPrivateProfileStringA: the answer in the active code page, truncated as the reference
+/// counts (a truncation that would split a non-ASCII character is refused).
+unsafe extern "C" fn get_private_profile_string_ansi(
+    host: *const StandardHostServices,
+    section: *const std::ffi::c_char,
+    key: *const std::ffi::c_char,
+    default: *const std::ffi::c_char,
+    buffer: *mut u8,
+    size: u32,
+    file: *const std::ffi::c_char,
+) -> u32 {
+    // SAFETY: the caller supplies the owning host for the duration of this call.
+    let host = unsafe { &*host };
+    // SAFETY: VBA passes each ByVal String (or As Any) argument as a NUL-terminated copy or NULL.
+    let (section, key, default, file) = unsafe {
+        (
+            ansi_argument(section),
+            ansi_argument(key),
+            ansi_argument(default),
+            ansi_argument(file),
+        )
+    };
+    let codepage = active_codepage().unwrap_or(DEFAULT_CODEPAGE);
+    let filled = private_profile_answer(host, section, key, default, file).and_then(|answer| {
+        let refused = || {
+            host.unsupported(
+                crate::model::CapabilityId::FileSystemIo,
+                "get_private_profile_string",
+            )
+        };
+        if buffer.is_null() {
+            return Err(refused());
+        }
+        let ascii = match &answer {
+            super::win32_profile::Answer::Text(text) => text.is_ascii(),
+            super::win32_profile::Answer::Names(names) => names.iter().all(|n| n.is_ascii()),
+        };
+        let encode = |text: &str| {
+            encode_codepage(text, codepage, false, b"?").map_or_else(Vec::new, |(bytes, _)| bytes)
+        };
+        let (bytes, count) =
+            super::win32_profile::fill(&answer, size as usize, encode, 0u8).ok_or_else(refused)?;
+        let whole = match &answer {
+            super::win32_profile::Answer::Text(text) => encode(text).len() < size as usize,
+            super::win32_profile::Answer::Names(names) => {
+                names.iter().map(|n| encode(n).len() + 1).sum::<usize>() < size as usize
+            }
+        };
+        if !whole && !ascii {
+            return Err(refused());
+        }
+        Ok((bytes, count))
+    });
+    match filled {
+        Ok((bytes, count)) => {
+            // SAFETY: the caller's nSize says the buffer holds `size` bytes; `bytes` is no longer.
+            unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), buffer, bytes.len()) };
+            count as u32
+        }
+        Err(error) => {
+            host.refuse_declare(error);
+            0
+        }
+    }
+}
+
+/// GetPrivateProfileStringW: as the ANSI form, in UTF-16 units.
+unsafe extern "C" fn get_private_profile_string_wide(
+    host: *const StandardHostServices,
+    section: *const u16,
+    key: *const u16,
+    default: *const u16,
+    buffer: *mut u16,
+    size: u32,
+    file: *const u16,
+) -> u32 {
+    // SAFETY: the caller supplies the owning host for the duration of this call.
+    let host = unsafe { &*host };
+    // SAFETY: each argument is NULL or a NUL-terminated UTF-16 string.
+    let (section, key, default, file) = unsafe {
+        (
+            wide_argument(section),
+            wide_argument(key),
+            wide_argument(default),
+            wide_argument(file),
+        )
+    };
+    let filled = private_profile_answer(host, section, key, default, file).and_then(|answer| {
+        let refused = || {
+            host.unsupported(
+                crate::model::CapabilityId::FileSystemIo,
+                "get_private_profile_string",
+            )
+        };
+        if buffer.is_null() {
+            return Err(refused());
+        }
+        super::win32_profile::fill(
+            &answer,
+            size as usize,
+            |text| text.encode_utf16().collect(),
+            0u16,
+        )
+        .ok_or_else(refused)
+    });
+    match filled {
+        Ok((units, count)) => {
+            for (index, unit) in units.into_iter().enumerate() {
+                // SAFETY: the caller's nSize says the buffer holds `size` units; `units` is no
+                // longer.
+                unsafe { buffer.add(index).write_unaligned(unit) };
+            }
+            count as u32
+        }
+        Err(error) => {
+            host.refuse_declare(error);
+            0
+        }
+    }
+}
+
+/// WritePrivateProfileString for decoded arguments (Win32 reference): NULL section, key and
+/// string flush the cache and return zero; a NULL key deletes the section, a NULL string the
+/// key; a missing file is created (ANSI) when `create` allows it.
+fn write_private_profile(
+    host: &StandardHostServices,
+    section: Option<String>,
+    key: Option<String>,
+    value: Option<String>,
+    file: Option<String>,
+    create: bool,
+) -> i32 {
+    use super::win32_profile::Profile;
+    let refused = || {
+        host.unsupported(
+            crate::model::CapabilityId::FileSystemIo,
+            "write_private_profile_string",
+        )
+    };
+    if section.is_none() && key.is_none() && value.is_none() && file.is_some() {
+        return 0;
+    }
+    let result = (|| {
+        let section = section.ok_or_else(refused)?;
+        let path = host.declare_profile_path(file.as_deref(), true)?;
+        let text = match host.declare_profile_read(&path)? {
+            Some(text) => Profile::parse(&text)
+                .and_then(|profile| profile.write(&section, key.as_deref(), value.as_deref()))
+                .ok_or_else(refused)?,
+            None => match (create, key, value) {
+                (true, Some(key), Some(value)) => {
+                    super::win32_profile::create(&section, &key, &value).ok_or_else(refused)?
+                }
+                _ => return Err(refused()),
+            },
+        };
+        host.declare_profile_write(&path, &text)
+    })();
+    match result {
+        Ok(()) => 1,
+        Err(error) => {
+            host.refuse_declare(error);
+            0
+        }
+    }
+}
+
+unsafe extern "C" fn write_private_profile_string_ansi(
+    host: *const StandardHostServices,
+    section: *const std::ffi::c_char,
+    key: *const std::ffi::c_char,
+    value: *const std::ffi::c_char,
+    file: *const std::ffi::c_char,
+) -> i32 {
+    // SAFETY: the caller supplies the owning host for the duration of this call.
+    let host = unsafe { &*host };
+    // SAFETY: VBA passes each ByVal String (or As Any) argument as a NUL-terminated copy or NULL.
+    let (section, key, value, file) = unsafe {
+        (
+            ansi_argument(section),
+            ansi_argument(key),
+            ansi_argument(value),
+            ansi_argument(file),
+        )
+    };
+    write_private_profile(host, section, key, value, file, true)
+}
+
+/// WritePrivateProfileStringW: as the ANSI form on an existing ANSI file. Whether a new file is
+/// written in ANSI or Unicode is not in the reference: creating one is refused.
+unsafe extern "C" fn write_private_profile_string_wide(
+    host: *const StandardHostServices,
+    section: *const u16,
+    key: *const u16,
+    value: *const u16,
+    file: *const u16,
+) -> i32 {
+    // SAFETY: the caller supplies the owning host for the duration of this call.
+    let host = unsafe { &*host };
+    // SAFETY: each argument is NULL or a NUL-terminated UTF-16 string.
+    let (section, key, value, file) = unsafe {
+        (
+            wide_argument(section),
+            wide_argument(key),
+            wide_argument(value),
+            wide_argument(file),
+        )
+    };
+    write_private_profile(host, section, key, value, file, false)
 }
 
 /// SetCurrentDirectory: nonzero on success (the Win32 reference). A call that would fail is

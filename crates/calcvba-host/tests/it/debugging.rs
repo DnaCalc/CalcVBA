@@ -533,3 +533,57 @@ mod document_events {
         assert_eq!(*stops.borrow(), [stopped_in.clone(), stopped_in]);
     }
 }
+
+/// Between calls (the VBE's design mode, dc-jz14k.3) the host's compiler compiles a watch for
+/// no procedure and the idle handler runs it: Count's Static keeps counting across the calls
+/// and the watch.
+#[test]
+fn a_watch_runs_between_calls_through_the_hosts_compiler() {
+    struct Continue;
+    impl<'a> DebugHost<'a> for Continue {
+        fn stopped(&mut self, _vm: &mut Vm3<'a>, _stop: DebugStop) -> DebugResume {
+            DebugResume::Step(DebugStep::Continue)
+        }
+    }
+    struct Watcher(Rc<RefCell<Vec<Option<i32>>>>);
+    impl DebugInstaller for Watcher {
+        fn install<'a>(self: Box<Self>, target: DebugTarget<'a>) -> DebugInstall<'a> {
+            let seen = self.0;
+            let unit = target.compiler.unit();
+            let program = target.programs[unit];
+            let compiler = target.compiler;
+            DebugInstall {
+                host: Box::new(Continue),
+                idle: Box::new(move |vm: &mut Vm3<'a>| {
+                    let code = compiler
+                        .compile_in_project(unit, program, FrameInput::Watch("Count() * 10"))
+                        .expect("the watch compiles for no procedure");
+                    let value = vm
+                        .debug_execute_idle(unit, code, None)
+                        .expect("the watch runs between calls")
+                        .and_then(|value| value.as_i32());
+                    seen.borrow_mut().push(value);
+                }),
+                take_reset: Box::new(|| false),
+            }
+        }
+    }
+    let session = debug_module().into_session(Backend::Interpreter).unwrap();
+    let count = session
+        .bind("Udfs", "Count", ProcedureKind::Function)
+        .unwrap();
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    session
+        .attach_debugger(Box::new(Watcher(Rc::clone(&seen))))
+        .unwrap();
+    assert_eq!(
+        session.call_bound(&count, &[], 10_000).unwrap().as_i32(),
+        Some(1)
+    );
+    session.debug_idle().unwrap();
+    assert_eq!(
+        session.call_bound(&count, &[], 10_000).unwrap().as_i32(),
+        Some(3)
+    );
+    assert_eq!(*seen.borrow(), [Some(20)]);
+}

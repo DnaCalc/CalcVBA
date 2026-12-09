@@ -1992,6 +1992,36 @@ mod hosted;
 /// A process has one rendezvous file: one attach point at a time.
 static ONE_ATTACH_POINT: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+/// A host that turns its debugger off (DNA Calc's Debug VBA switch, the XLL's `xlAutoClose`)
+/// closes the agent's port with it: no adapter is greeted by a debugger that is gone, and an
+/// add-in unloaded afterwards leaves no thread of the agent's waiting in its code.
+#[test]
+fn dropping_the_attach_point_closes_its_port() {
+    use calcvba_debug_agent::AttachPoint;
+    use calcvba_debug_wire::{Hello, PROTOCOL, RunState};
+    let _one = ONE_ATTACH_POINT
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let hello = Hello {
+        protocol: PROTOCOL,
+        pid: std::process::id(),
+        host: "turns-off".into(),
+        program: "Book1.xlsm".into(),
+        token: None,
+        state: RunState::Idle,
+        modules: Vec::new(),
+    };
+    let (point, incoming) = AttachPoint::open(hello, std::sync::Arc::new(|| {})).unwrap();
+    let addr = point.local_addr();
+    drop(incoming);
+    drop(point);
+    let connected = std::net::TcpStream::connect_timeout(&addr, Duration::from_secs(2));
+    assert!(
+        connected.is_err(),
+        "{addr} still accepts connections after its attach point was dropped"
+    );
+}
+
 /// The IDE's side of an adapter (`calcvba_dap::serve`) running in this process over pipes.
 struct Ide {
     to_adapter: std::io::PipeWriter,

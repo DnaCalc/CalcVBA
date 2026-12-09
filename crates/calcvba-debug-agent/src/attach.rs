@@ -1,8 +1,8 @@
 //! Attach by process id: a host that IDEs may attach to while it runs (DNA Calc, a standalone
 //! host started with `--listen`) opens an [`AttachPoint`]. It listens on a loopback port, writes
 //! the process's rendezvous file (`<temp>/calcvba-debug/<pid>.json`: port and token, readable
-//! only by the user) and removes it when dropped. The adapter's `attach {processId}` reads that
-//! file and connects.
+//! only by the user); dropped, it removes the file and closes the port. The adapter's
+//! `attach {processId}` reads that file and connects.
 //!
 //! A host between calls has no VBA running to look at the attention flag, so its waker must
 //! also wake the owning thread (post to its message loop or task queue), which then calls
@@ -17,11 +17,13 @@ use std::sync::{Arc, Mutex};
 
 use calcvba_debug_wire::{Hello, ModuleInfo, Rendezvous, new_token};
 
-use crate::transport::{Link, Listener, Waker};
+use crate::transport::{Link, Listener, Serving, Waker};
 
 /// A listening agent with this process's rendezvous file.
 pub struct AttachPoint {
     listener: Option<Listener>,
+    /// The thread accepting adapters once [`Self::serve`] started it; stopped on drop.
+    serving: Option<Serving>,
     addr: SocketAddr,
     token: String,
     path: PathBuf,
@@ -45,6 +47,7 @@ impl AttachPoint {
         .write()?;
         Ok(Self {
             listener: Some(listener),
+            serving: None,
             addr,
             token,
             path,
@@ -92,7 +95,9 @@ impl AttachPoint {
             .listener
             .take()
             .ok_or_else(|| io::Error::other("the attach point already serves adapters"))?;
-        listener.serve_shared(Arc::clone(&self.hello), waker)
+        let (incoming, serving) = listener.serve_stoppable(Arc::clone(&self.hello), waker)?;
+        self.serving = Some(serving);
+        Ok(incoming)
     }
 
     /// The modules the next adapter is told about, after the host compiled the project again.
@@ -113,5 +118,10 @@ impl AttachPoint {
 impl Drop for AttachPoint {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.path);
+        // The port closes and the accepting thread ends: a host that turns its debugger off
+        // greets no adapter afterwards, and an add-in unloaded then has no agent thread left.
+        if let Some(serving) = self.serving.take() {
+            serving.stop();
+        }
     }
 }

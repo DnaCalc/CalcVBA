@@ -373,36 +373,29 @@ fn excel_legacy_menu_bar_chains_bind_with_the_default_members() {
 }
 
 #[test]
-fn excel_range_sort_keeps_the_first_repeated_constant_order_argument() {
-    use calcvba_bundle::coreir::{CoreArg, CoreCallee, CoreConst, CoreStmt, CoreValue};
+fn excel_range_sort_accepts_a_positional_key_repeated_by_name() {
+    let _offline = calcvba_com::ComPolicyScope::enter(|_, _| Err("offline test".into()));
+    // Excel 16.0.20625.20174 accepted both forms in smc7 and raised no error.
+    for (declaration, call) in [
+        ("r As Excel.Range", "r.Sort r, Key1:=r"),
+        ("o As Object", "o.Sort Key1:=1, Key1:=2"),
+    ] {
+        let source = format!(
+            "Option Explicit\nPublic Sub Probe()\n    Dim {declaration}\n    {call}\nEnd Sub\n"
+        );
+        let (ws, project) = excel_project(&source);
+        compiles(&ws, project);
+    }
+}
 
+#[test]
+fn excel_range_sort_accepts_repeated_constant_order_arguments() {
     let _offline = calcvba_com::ComPolicyScope::enter(|_, _| Err("offline test".into()));
     let source = "Option Explicit\nPublic Sub Probe()\n    Dim r As Excel.Range\n\
                   r.Sort Key1:=r, Order1:=xlAscending, Order1:=xlDescending, \
                   Order2:=xlAscending, Order2:=xlAscending\nEnd Sub\n";
     let (ws, project) = excel_project(source);
     compiles(&ws, project);
-    let core =
-        calcvba_bind::bind_program(&ws.compiler_manifest(project), &*ws.type_libraries()).unwrap();
-    let args = core.procs[0]
-        .body
-        .iter()
-        .find_map(|stmt| match stmt {
-            CoreStmt::Eval(CoreValue::Call {
-                callee: CoreCallee::EarlyCom { name, .. },
-                args,
-            }) if name.eq_ignore_ascii_case("Sort") => Some(args),
-            _ => None,
-        })
-        .unwrap();
-    // The receiver occupies the first argument slot. Order1 and Order2 are
-    // the second and fifth parameters of Range.Sort.
-    for arg in [&args[2], &args[5]] {
-        assert!(
-            matches!(arg, CoreArg::ByVal(CoreValue::Const(CoreConst::I32(1)))),
-            "{arg:?}"
-        );
-    }
 }
 
 #[test]

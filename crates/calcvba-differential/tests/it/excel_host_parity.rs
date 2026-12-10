@@ -8,29 +8,21 @@ use calcvba_differential::{
 use calcvba_symbol::manifest::{
     ModuleAttributes, ModuleKind, ModuleUnit, ProjectKind, SymbolProjectManifest,
 };
+use calcvba_symbol::{CatalogTypeLibResolver, TypeLibResolver};
 
 fn compile_plain(source: &str) -> calcvba_ir::CalcProgram {
-    let manifest = SymbolProjectManifest {
-        project_name: "VBAProject".into(),
-        project_kind: ProjectKind::Source,
-        modules: vec![ModuleUnit {
-            module_name: "Probe".into(),
-            module_kind: ModuleKind::Procedural,
-            attributes: ModuleAttributes::named("Probe"),
-            source: source.into(),
-        }],
-        references: Vec::new(),
-        reference_projects: Vec::new(),
-        conditional_constants: Default::default(),
-        conditional_compilation_target: Default::default(),
-        codepage: None,
-    };
-    let core = calcvba_bind::bind_program(&manifest, &calcvba_symbol::CatalogTypeLibResolver)
-        .expect("bind fixture");
-    calcvba_ir::elaborate::elaborate(&core).expect("elaborate fixture")
+    compile(source, Vec::new(), &CatalogTypeLibResolver)
 }
 
 fn compile_excel(source: &str) -> calcvba_ir::CalcProgram {
+    compile(source, vec![excel_project_reference()], &ExcelStubTypeLibs)
+}
+
+fn compile(
+    source: &str,
+    references: Vec<calcvba_symbol::manifest::ProjectReference>,
+    type_libraries: &dyn TypeLibResolver,
+) -> calcvba_ir::CalcProgram {
     let manifest = SymbolProjectManifest {
         project_name: "VBAProject".into(),
         project_kind: ProjectKind::Source,
@@ -40,15 +32,123 @@ fn compile_excel(source: &str) -> calcvba_ir::CalcProgram {
             attributes: ModuleAttributes::named("Probe"),
             source: source.into(),
         }],
-        references: vec![excel_project_reference()],
+        references,
         reference_projects: Vec::new(),
         conditional_constants: Default::default(),
         conditional_compilation_target: Default::default(),
         codepage: None,
     };
-    let core =
-        calcvba_bind::bind_program(&manifest, &ExcelStubTypeLibs).expect("bind excel fixture");
-    calcvba_ir::elaborate::elaborate(&core).expect("elaborate excel fixture")
+    let core = calcvba_bind::bind_program(&manifest, type_libraries).expect("bind fixture");
+    calcvba_ir::elaborate::elaborate(&core).expect("elaborate fixture")
+}
+
+#[test]
+fn excel_range_sort_evaluates_duplicates_left_to_right_and_uses_the_first() {
+    use calcvba_ir::{CalcCallArg, CalcInst, CalcOperand};
+
+    // Excel 16.0.20625.20174, smc7 ProbeSortEvaluation. Use the actual Range
+    // descriptor and check the value passed to the host's sort order slot.
+    let _offline = calcvba_com::ComPolicyScope::enter(|_, _| Err("offline test".into()));
+    for (arguments, trace, order_slot) in [
+        (
+            r#"Key1:=r, Order1:=MarkOrder("a", xlAscending), Order1:=MarkOrder("d", xlDescending)"#,
+            "ad",
+            1,
+        ),
+        (
+            r#"r, MarkOrder("a", xlAscending), Order1:=MarkOrder("d", xlDescending)"#,
+            "ad",
+            1,
+        ),
+        (
+            r#"r, MarkOrder("d", xlDescending), Order1:=MarkOrder("a", xlAscending)"#,
+            "da",
+            1,
+        ),
+        (
+            r#"Key1:=r, Order1:=MarkOrder("d", xlDescending), Order1:=MarkOrder("a", xlAscending), Order1:=MarkOrder("z", xlAscending)"#,
+            "daz",
+            1,
+        ),
+        (
+            r#"Key1:=r, Order2:=MarkOrder("a", xlAscending), Order2:=MarkOrder("d", xlDescending)"#,
+            "ad",
+            4,
+        ),
+    ] {
+        let source = format!(
+            r#"
+Option Explicit
+Public Trace As String
+
+Private Function MarkOrder(ByVal mark As String, ByVal order As XlSortOrder) As XlSortOrder
+    Trace = Trace & mark
+    MarkOrder = order
+End Function
+
+Public Sub Main()
+    Dim r As Excel.Range
+    On Error Resume Next
+    r.Sort {arguments}, Header:=xlNo
+End Sub
+"#
+        );
+        let program = compile(
+            &source,
+            vec![excel_project_reference()],
+            &CatalogTypeLibResolver,
+        );
+        let main = &program.funcs[program.entry.unwrap().0];
+        let mut mark_calls = 0;
+        let mut first_value_places = Vec::new();
+        let mut saw_sort = false;
+        for inst in main.blocks.iter().flat_map(|block| &block.instrs) {
+            match inst {
+                CalcInst::CallProc { dst: Some(dst), .. } => {
+                    if mark_calls == 0 {
+                        first_value_places.push(*dst);
+                    }
+                    mark_calls += 1;
+                }
+                CalcInst::Assign {
+                    dst,
+                    value: CalcOperand::Use(src),
+                }
+                | CalcInst::Box {
+                    dst,
+                    src: CalcOperand::Use(src),
+                    ..
+                }
+                | CalcInst::Coerce {
+                    dst,
+                    src: CalcOperand::Use(src),
+                    ..
+                } if first_value_places.contains(src) => {
+                    first_value_places.push(*dst);
+                }
+                CalcInst::ComCallEarly { args, .. } => {
+                    assert_eq!(mark_calls, trace.len());
+                    assert!(
+                        matches!(&args[order_slot], CalcCallArg::Operand(CalcOperand::Use(place))
+                        if first_value_places.contains(place))
+                    );
+                    saw_sort = true;
+                }
+                _ => {}
+            }
+        }
+        assert!(saw_sort, "{arguments}");
+
+        // The Nothing receiver keeps this test independent of an Excel host.
+        // Both engines still run all argument expressions before dispatch.
+        let comparison = compare_entry(&[program]);
+        assert!(comparison.differences().is_empty(), "{comparison:?}");
+        let expected =
+            Canon::StringBytes(trace.encode_utf16().flat_map(u16::to_le_bytes).collect());
+        for run in [&comparison.vm3, &comparison.jit] {
+            assert_eq!(run.outcome.result.as_ref().unwrap()[0], expected, "{run:?}");
+        }
+    }
 }
 
 #[test]

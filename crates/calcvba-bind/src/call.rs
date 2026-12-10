@@ -1180,7 +1180,7 @@ impl<'a> ProcLower<'a> {
         arglist: Option<SyntaxNode<'_>>,
         member: &TypeLibMemberMetadata,
         reserved_visible_tail: Option<usize>,
-        first_sort_order_wins: bool,
+        excel_range_sort: bool,
     ) -> Result<Vec<CoreArg>, BindError> {
         let items = match arglist {
             Some(a) => a.arg_items(),
@@ -1201,6 +1201,9 @@ impl<'a> ProcLower<'a> {
             });
         let fixed_count = variadic_slot.unwrap_or(bindable_count);
         let mut slots: Vec<Option<CoreArg>> = (0..fixed_count).map(|_| None).collect();
+        // Excel evaluates every Sort argument in written order, even a repeated one.
+        // Keep the names here so elaboration can select the first value for each slot.
+        let mut sort_args = excel_range_sort.then(Vec::new);
         let mut variadic_tail = Vec::new();
         let mut pos = 0usize;
         let mut seen_named = false;
@@ -1214,8 +1217,8 @@ impl<'a> ProcLower<'a> {
                     }
                     if pos < fixed_count {
                         let param_index = visible[pos];
-                        slots[pos] =
-                            Some(self.bind_com_one(
+                        let arg =
+                            self.bind_com_one(
                                 expr,
                                 if member.parameter_wire_types.get(param_index).is_some_and(
                                     |wire| {
@@ -1231,7 +1234,11 @@ impl<'a> ProcLower<'a> {
                                     member.parameter_types.get(param_index)
                                 },
                                 passing,
-                            )?);
+                            )?;
+                        if let Some(args) = &mut sort_args {
+                            args.push(arg.clone());
+                        }
+                        slots[pos] = Some(arg);
                     } else if variadic_slot.is_some() {
                         variadic_tail.push(self.bind_com_one(
                             expr,
@@ -1250,6 +1257,9 @@ impl<'a> ProcLower<'a> {
                         ));
                     }
                     if pos < fixed_count {
+                        if let Some(args) = &mut sort_args {
+                            args.push(CoreArg::Omitted);
+                        }
                         slots[pos] = Some(CoreArg::Omitted);
                     } else if variadic_slot.is_some() {
                         variadic_tail.push(CoreArg::Omitted);
@@ -1281,24 +1291,7 @@ impl<'a> ProcLower<'a> {
                             name: name.text.to_string(),
                         });
                     };
-                    if slots[slot_index].is_some() {
-                        // Excel Range.Sort keeps the first Order1 or Order2
-                        // value. A repeated sort-order constant needs no evaluation.
-                        if first_sort_order_wins
-                            && matches!(folded.as_str(), "order1" | "order2")
-                            && self.bind_expr(value).is_ok_and(|bound| {
-                                matches!(
-                                    bound.value,
-                                    CoreValue::Const(
-                                        CoreConst::I16(1 | 2)
-                                            | CoreConst::I32(1 | 2)
-                                            | CoreConst::I64(1 | 2)
-                                    )
-                                )
-                            })
-                        {
-                            continue;
-                        }
+                    if slots[slot_index].is_some() && sort_args.is_none() {
                         let param_name = member
                             .parameter_names
                             .get(visible[slot_index])
@@ -1309,26 +1302,42 @@ impl<'a> ProcLower<'a> {
                         )));
                     }
                     let param_index = visible[slot_index];
-                    slots[slot_index] =
-                        Some(
-                            self.bind_com_one(
-                                value,
-                                if member.parameter_wire_types.get(param_index).is_some_and(
-                                    |wire| {
-                                        matches!(
-                                            wire,
-                                            TypeLibWireType::ByRefSafeArray { .. }
-                                                | TypeLibWireType::ByRefSafeArrayVariant
-                                        )
-                                    },
-                                ) {
-                                    Some(&TypeLibParamType::ByRefVariant)
-                                } else {
-                                    member.parameter_types.get(param_index)
-                                },
-                                CallSitePassing::Default,
-                            )?,
-                        );
+                    let arg = self.bind_com_one(
+                        value,
+                        if member
+                            .parameter_wire_types
+                            .get(param_index)
+                            .is_some_and(|wire| {
+                                matches!(
+                                    wire,
+                                    TypeLibWireType::ByRefSafeArray { .. }
+                                        | TypeLibWireType::ByRefSafeArrayVariant
+                                )
+                            })
+                        {
+                            Some(&TypeLibParamType::ByRefVariant)
+                        } else {
+                            member.parameter_types.get(param_index)
+                        },
+                        CallSitePassing::Default,
+                    )?;
+                    if let Some(args) = &mut sort_args {
+                        let (value, by_ref) = match &arg {
+                            CoreArg::ByVal(value) => (value.clone(), None),
+                            CoreArg::ByRef(place) => {
+                                (CoreValue::Load(place.clone()), Some(place.clone()))
+                            }
+                            _ => unreachable!(
+                                "binding a supplied COM argument yields a value or place"
+                            ),
+                        };
+                        args.push(CoreArg::Named {
+                            name: member.parameter_names[param_index].clone(),
+                            value,
+                            by_ref,
+                        });
+                    }
+                    slots[slot_index].get_or_insert(arg);
                 }
             }
         }
@@ -1384,7 +1393,7 @@ impl<'a> ProcLower<'a> {
                 }
             }
         }
-        Ok(args)
+        Ok(sort_args.unwrap_or(args))
     }
 
     fn require_no_missing_com_required(

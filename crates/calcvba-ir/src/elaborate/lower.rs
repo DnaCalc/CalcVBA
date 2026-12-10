@@ -3433,34 +3433,96 @@ impl<'a> Lowerer<'a> {
         let (recv_arg, rest) = args.split_first().ok_or_else(|| {
             ElaborateError::Malformed("COM dispatch requires a receiver argument".into())
         })?;
-        let recv = self.lower_arg_value(recv_arg)?;
         let indices = member.map(calcvba_com::typed_slots::plan::visible_indices);
+        let named_typed_call = member
+            .zip(indices.as_ref())
+            .filter(|_| rest.iter().any(|arg| matches!(arg, CoreArg::Named { .. })));
+        let mut recv = self.lower_arg_value(recv_arg)?;
+        if named_typed_call.is_some() {
+            self.capture_com_operand(&mut recv);
+        }
         let mut method_args = Vec::with_capacity(rest.len());
+        let mut occupied = named_typed_call.map(|(_, indices)| vec![false; indices.len()]);
         let mut writebacks = Vec::new();
-        for (position, arg) in rest.iter().enumerate() {
+        for (source_position, arg) in rest.iter().enumerate() {
+            let position = if let (Some((member, indices)), CoreArg::Named { name, .. }) =
+                (named_typed_call, arg)
+            {
+                indices
+                    .iter()
+                    .position(|&i| {
+                        member
+                            .parameter_names
+                            .get(i)
+                            .is_some_and(|p| p.eq_ignore_ascii_case(name))
+                    })
+                    .ok_or_else(|| {
+                        ElaborateError::Malformed(format!("unknown COM argument {name}"))
+                    })?
+            } else {
+                source_position
+            };
             let (mut lowered, pending) = self.lower_call_args(std::slice::from_ref(arg))?;
             let mut arg = lowered
                 .pop()
                 .expect("one source argument lowers to one argument");
+            if named_typed_call.is_some() {
+                arg = match arg {
+                    CalcCallArg::Named {
+                        by_ref: Some(place),
+                        ..
+                    } => CalcCallArg::ByRef(place),
+                    CalcCallArg::Named {
+                        value,
+                        by_ref: None,
+                        ..
+                    } => CalcCallArg::Operand(value),
+                    arg => arg,
+                };
+            }
             let variant = member
                 .zip(indices.as_ref())
                 .and_then(|(member, indices)| member.parameter_types.get(*indices.get(position)?))
                 == Some(&calcvba_com::TypeLibParamType::Variant);
-            if variant && let CalcCallArg::Operand(value) = &mut arg {
+            if (variant || named_typed_call.is_some())
+                && let CalcCallArg::Operand(value) = &mut arg
+            {
                 // Capture each ByVal before evaluating later arguments. Assignment
                 // boxing retains object identity without reading a default member;
                 // ByRef places continue to alias their original storage.
-                let temp = CalcPlace::Temp(self.new_temp(CalcTy::Variant));
-                self.emit(CalcInst::Assign {
-                    dst: temp,
-                    value: value.clone(),
-                });
-                *value = CalcOperand::Use(temp);
+                self.capture_com_operand(value);
             }
-            method_args.push(arg);
+            if let Some(slots) = &mut occupied {
+                let slot = slots.get_mut(position).ok_or_else(|| {
+                    ElaborateError::Malformed("COM argument position is out of bounds".into())
+                })?;
+                if std::mem::replace(slot, true) {
+                    // This argument has run, but it does not participate in the call.
+                    writebacks.extend(
+                        pending
+                            .into_iter()
+                            .filter(|wb| matches!(wb, ArgWriteback::Release(_))),
+                    );
+                    continue;
+                }
+                method_args
+                    .resize_with(method_args.len().max(position + 1), || CalcCallArg::Omitted);
+                method_args[position] = arg;
+            } else {
+                method_args.push(arg);
+            }
             writebacks.extend(pending);
         }
         Ok((recv, method_args, writebacks))
+    }
+
+    fn capture_com_operand(&mut self, value: &mut CalcOperand) {
+        let temp = CalcPlace::Temp(self.new_temp(CalcTy::Variant));
+        self.emit(CalcInst::Assign {
+            dst: temp,
+            value: value.clone(),
+        });
+        *value = CalcOperand::Use(temp);
     }
 
     /// Resolve a `ByRef` argument place into an addressable `OxPlace`.

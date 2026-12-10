@@ -103,6 +103,17 @@ fn excel_project(source: &str) -> (Workspace, ProjectId) {
 }
 
 #[test]
+fn an_end_if_inside_an_open_with_selects_the_mismatched_closer() {
+    // VBE Debug > Compile, smc6 answer 6b.
+    let source = "Sub Probe()\n    If True Then\n        With Sheet1.Range(\"A1\")\n            .Value2 = 1\n    End If\n    End With\nEnd Sub\n";
+    let (ws, project) = one_module("Probe", ModuleKind::Procedural, source);
+    assert_eq!(
+        compile_error(&ws, project),
+        ("End If without block If".into(), 5, 5, 11, "End If".into()),
+    );
+}
+
+#[test]
 fn excel_range_returning_properties_assign_through_the_default_member() {
     let _offline = calcvba_com::ComPolicyScope::enter(|_, _| Err("offline test".into()));
     // Application.ActiveCell returns a Range. Range's default member without

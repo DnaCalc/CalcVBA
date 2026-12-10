@@ -276,6 +276,8 @@ impl SyntaxKind {
                 // `Base` is special in `Option Base`; in declarations and
                 // expressions VBA still accepts it as an ordinary identifier.
                 | SyntaxKind::KwBase
+                // Step introduces a For clause and can also name a variable.
+                | SyntaxKind::KwStep
                 // `Compare` is special in `Option Compare`; `compare = StrComp(...)` is an ordinary variable.
                 | SyntaxKind::KwCompare
                 // `Explicit` is special in `Option Explicit`, but it is not in

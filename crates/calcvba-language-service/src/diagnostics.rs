@@ -251,6 +251,7 @@ fn parse_error_range(
     error: &calcvba_syntax::ParseError,
 ) -> TextRange {
     match (error.kind, ws.module_parse(module)) {
+        (calcvba_syntax::ParseErrorKind::OwnSpan { end }, _) => TextRange::new(error.offset, end),
         (calcvba_syntax::ParseErrorKind::Line, Some(parse)) => {
             let (start, end) = error.vbe_span(&parse.source);
             TextRange::new(start, end)

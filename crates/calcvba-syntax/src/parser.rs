@@ -32,6 +32,8 @@ pub enum ParseErrorKind {
     /// A line that parses but breaks a rule its message names (`Option Base 2`:
     /// "Expected: 0 or 1"), or a block that does not close (`expected `End If``).
     Own,
+    /// An error whose selection covers more than one token.
+    OwnSpan { end: u32 },
 }
 
 /// The VBE's message for a line that does not parse.
@@ -42,18 +44,19 @@ impl ParseError {
     pub fn vbe_message(&self) -> &str {
         match self.kind {
             ParseErrorKind::Line => SYNTAX_ERROR,
-            ParseErrorKind::Own => &self.message,
+            ParseErrorKind::Own | ParseErrorKind::OwnSpan { .. } => &self.message,
         }
     }
 
     /// The span the VBE selects in `source` for this error: the whole logical
     /// line holding it (from its first physical line's start to its last one's
-    /// end, without the line break) for a line that does not parse, else the
-    /// error's offset.
+    /// end, without the line break) for a line that does not parse. Errors
+    /// with their own message carry a selection or a single offset.
     pub fn vbe_span(&self, source: &str) -> (u32, u32) {
         match self.kind {
             ParseErrorKind::Line => logical_line_span(source, self.offset),
             ParseErrorKind::Own => (self.offset, self.offset),
+            ParseErrorKind::OwnSpan { end } => (self.offset, end),
         }
     }
 
@@ -66,7 +69,11 @@ impl ParseError {
         module: Option<&str>,
         source_text: Option<&str>,
     ) -> Diagnostic {
-        let span = source_text.map_or((self.offset, self.offset), |text| self.vbe_span(text));
+        let span = match source_text {
+            Some(text) => self.vbe_span(text),
+            None if let ParseErrorKind::OwnSpan { end } = self.kind => (self.offset, end),
+            None => (self.offset, self.offset),
+        };
         let mut source = DiagnosticSource::new().with_span(SourceSpan::new(span.0, span.1));
         if let Some(module) = module {
             source = source.with_module(module);
@@ -82,7 +89,7 @@ impl ParseError {
         .with_source(source);
         match self.kind {
             ParseErrorKind::Line => diagnostic.with_help(self.message.clone()),
-            ParseErrorKind::Own => diagnostic,
+            ParseErrorKind::Own | ParseErrorKind::OwnSpan { .. } => diagnostic,
         }
     }
 }
@@ -500,7 +507,6 @@ impl<'a> Parser<'a> {
                 | SyntaxKind::KwThen
                 | SyntaxKind::KwElse
                 | SyntaxKind::KwTo
-                | SyntaxKind::KwStep
                 | SyntaxKind::Colon
         )
     }
@@ -2554,10 +2560,18 @@ impl<'a> Parser<'a> {
 
         self.eat_trivia();
         if self.at(SyntaxKind::KwEnd) {
+            let start = self.offset;
             self.bump();
             self.eat_whitespace();
             if self.at(SyntaxKind::KwWith) {
                 self.bump();
+            } else if self.at(SyntaxKind::KwIf) {
+                self.bump();
+                self.errors.push(ParseError {
+                    offset: start,
+                    message: "End If without block If".into(),
+                    kind: ParseErrorKind::OwnSpan { end: self.offset },
+                });
             } else {
                 self.error_own("expected `End With`");
             }
@@ -4103,6 +4117,22 @@ End Property
         assert_eq!(collect_nodes(&p.syntax(), SyntaxKind::LSetStmt).len(), 1);
         assert_eq!(collect_nodes(&p.syntax(), SyntaxKind::RSetStmt).len(), 1);
         assert_eq!(collect_nodes(&p.syntax(), SyntaxKind::AssignStmt).len(), 0);
+    }
+
+    #[test]
+    fn step_can_name_a_variable_with_a_for_step_clause() {
+        let parse = parse_ok(&in_sub(
+            "Dim Step As Long\n    Step = 2\n    For i = 1 To 3 Step Step\n        Debug.Print Step\n    Next",
+        ));
+        let root = parse.syntax();
+        assert_eq!(collect_nodes(&root, SyntaxKind::AssignStmt).len(), 1);
+        let body = root
+            .child_node(SyntaxKind::SubDecl)
+            .unwrap()
+            .body_block()
+            .unwrap();
+        let for_stmt = body.child_node(SyntaxKind::ForStmt).unwrap();
+        assert_eq!(for_stmt.for_step().unwrap().text().trim(), "Step");
     }
 
     #[test]

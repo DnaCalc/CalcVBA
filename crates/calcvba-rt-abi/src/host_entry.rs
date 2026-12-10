@@ -415,6 +415,7 @@ pub struct ScalarLayout {
     pub global_base: usize,
     pub assignment_iids: std::collections::HashMap<String, Option<[u8; 16]>>,
     unsupported_globals: std::collections::HashSet<usize>,
+    boxed_global_numbers: std::collections::HashMap<usize, N>,
     owning: bool,
     native_numbers: bool,
 }
@@ -979,14 +980,17 @@ impl ScalarLayout {
                 scalar(ty)
             }
         };
+        // The owning host activation borrows the session's project storage.
+        // Only its locals and temporaries occupy frame slots.
+        let frame_slots = func.locals.len().saturating_add(func.temps.len());
+        let slot_count = if native_numbers {
+            frame_slots.saturating_add(globals.len())
+        } else {
+            frame_slots
+        };
         if func.param_count > argument_limit
             || func.param_count > func.locals.len()
-            || func
-                .locals
-                .len()
-                .saturating_add(func.temps.len())
-                .saturating_add(globals.len())
-                > slot_limit
+            || slot_count > slot_limit
         {
             return Err("typed entry exceeds argument/slot bounds".into());
         }
@@ -1387,19 +1391,23 @@ impl ScalarLayout {
             }
         }));
         let global_base = physical.len();
-        let unsupported_globals = globals
-            .iter()
-            .enumerate()
-            .filter(|(_, g)| storage_type(&g.ty).is_none())
-            .map(|(i, _)| i)
-            .collect();
-        // Unused globals need not share the current frame's carrier family.
-        // Access to these placeholders is refused by slot() before execution.
-        physical.extend(
-            globals
-                .iter()
-                .map(|g| Some(storage_type(&g.ty).unwrap_or(ScalarType::Long))),
-        );
+        let mut boxed_global_numbers = std::collections::HashMap::new();
+        let mut unsupported_globals = std::collections::HashSet::new();
+        for (i, global) in globals.iter().enumerate() {
+            let carrier = storage_type(&global.ty).unwrap_or_else(|| {
+                if owning
+                    && !native_numbers
+                    && let Some(target) = crate::declared_numeric_target(&global.ty)
+                {
+                    boxed_global_numbers.insert(global_base + i, target);
+                    return ScalarType::Variant;
+                }
+                // A placeholder for an unused global. slot() checks access before execution.
+                unsupported_globals.insert(i);
+                ScalarType::Long
+            });
+            physical.push(Some(carrier));
+        }
         // Widening arithmetic is semantically Variant, but numeric operands
         // with at least one Double prove a Double payload. Specialize only compiler temporaries whose writers
         // prove Double; never a user-declared Variant or Long-only widening.
@@ -1798,6 +1806,7 @@ impl ScalarLayout {
             global_base,
             assignment_iids,
             unsupported_globals,
+            boxed_global_numbers,
             owning,
             native_numbers,
         };

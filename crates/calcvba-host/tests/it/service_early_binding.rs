@@ -1058,6 +1058,95 @@ End Sub
 }
 
 #[test]
+fn owning_document_handler_updates_an_integer_global() {
+    check_owning_document_global(
+        "Public ProbeState As Integer\n",
+        "ProbeState",
+        "vbInteger",
+        "ProbeState = ProbeState + 1",
+    );
+}
+
+#[test]
+fn owning_document_handler_preserves_an_integer_global_passed_to_byref_variant() {
+    check_owning_document_global(
+        "Public ProbeState As Integer\n\
+         Public Sub Increment(ByRef state As Variant)\n\
+             state = CStr(CLng(state) + 1)\n\
+         End Sub\n",
+        "ProbeState",
+        "vbInteger",
+        "Increment ProbeState",
+    );
+}
+
+#[test]
+fn owning_document_handler_can_access_globals_beyond_the_frame_slot_limit() {
+    use std::fmt::Write as _;
+
+    let mut declarations = String::new();
+    for index in 1..=1025 {
+        writeln!(declarations, "Public ProbeState{index} As Long").unwrap();
+    }
+    check_owning_document_global(
+        &declarations,
+        "ProbeState1025",
+        "vbLong",
+        "ProbeState1025 = ProbeState1025 + 1",
+    );
+}
+
+fn check_owning_document_global(declarations: &str, name: &str, subtype: &str, statement: &str) {
+    let mut project = api::Project::module(
+        "Api",
+        format!(
+            "{declarations}\nPublic Function ReadProbeState() As Long\n    \
+             If VarType({name}) = {subtype} Then ReadProbeState = CLng({name}) Else ReadProbeState = -1\n\
+             End Function\n"
+        ),
+    );
+    project.modules.push(api::SourceModule {
+        name: "Doc1".into(),
+        source: format!(
+            "Private Sub SheetDoc_Changed(ByVal Target As AlphaLib.Item)\n    \
+             {statement}\nEnd Sub\n"
+        ),
+    });
+    project.references = vec![api::TypeLibraryReference::named("AlphaLib")];
+
+    let module = Provider::default()
+        .with_type_libraries(Rc::new(TwoLibResolver))
+        .with_document_modules(vec![("Doc1".into(), "AlphaLib.SheetDoc".into())])
+        .compile(&project)
+        .unwrap();
+    for backend in [Backend::Interpreter, Backend::Jit]
+        .into_iter()
+        .filter(|b| *b != Backend::Jit || cfg!(feature = "jit"))
+    {
+        let session = module.clone().into_session(backend).unwrap();
+        let world = Rc::new(World::default());
+        let sheet = make_object(world.clone(), NodeKind::Sheet("Main".into()));
+        session.attach_document("Doc1", &sheet).unwrap();
+        let callback = world.callbacks.borrow()[0].clone();
+        let mut budget = api::TypedContext {
+            remaining_blocks: 100_000,
+        };
+        let bound = session
+            .bind("Api", "ReadProbeState", ProcedureKind::Function)
+            .unwrap();
+        for expected in 1..=2 {
+            api::with_native_call(&mut budget, || callback(&mut [api::Value::Object(None)]))
+                .unwrap();
+            let value = session.call_values(&bound, &[], &mut budget).unwrap();
+            assert!(
+                matches!(value, api::Value::Long(actual) if actual == expected),
+                "{backend:?}: {value:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn returned_com_object_uses_its_default_property_let() {
     let source = r#"
 Public Function WriteReturnedItem() As Long

@@ -893,6 +893,37 @@ pub(super) unsafe fn slot_identity(raw: *mut RawActivation, index: usize) -> Res
     // SAFETY: checked slot address, used only for identity comparison.
     Ok(unsafe { RawActivation::slot_ptr(raw, index)? }.addr())
 }
+
+/// Stores a value in the leased canonical project cell for `index`.
+unsafe fn store_global(raw: *mut RawActivation, index: usize, value: Variant) -> Result<(), i32> {
+    // SAFETY: short frame reads under the retained canonical-store lease.
+    let (base, globals, len, layout) = unsafe {
+        (
+            (*raw).global_base,
+            (*raw).globals,
+            (*raw).global_len,
+            (*raw).layout,
+        )
+    };
+    let offset = index.checked_sub(base).ok_or(5)?;
+    if offset >= len || globals.is_null() {
+        return Err(5);
+    }
+    // A ByRef Variant assignment still writes the numeric global's declared type.
+    // SAFETY: admission metadata remains live for the frame's lifetime.
+    let target = unsafe { &*layout }
+        .boxed_global_numbers
+        .get(&index)
+        .copied();
+    let value = match target {
+        Some(target) => calcvba_eval::arith::coerce_numeric(&value, target).map_err(|e| e.code)?,
+        None => value,
+    };
+    // SAFETY: the initialized canonical cell is live and in bounds.
+    drop(unsafe { globals.add(offset).replace(value) });
+    Ok(())
+}
+
 /// # Safety
 /// raw follows Activation::new; index/ty are checked physical layout facts;
 /// bits contains that carrier, with any object borrowed through the operation.
@@ -927,40 +958,20 @@ pub unsafe fn write_slot(
         // SAFETY: write_owned validates the target source layout before mutation.
         return unsafe { write_owned(raw, index, ty, value) };
     }
-    let (base, globals, len) = {
-        // SAFETY: brief frame borrow ends before any replaced owner is released.
-        let frame = unsafe { &*raw };
-        (frame.global_base, frame.globals, frame.global_len)
-    };
-    if index >= base {
-        let index = index - base;
-        if index >= len || globals.is_null() {
-            return Err(5);
-        }
+    // SAFETY: the leased frame retains its checked global base.
+    if index >= unsafe { (*raw).global_base } {
         let value = match ty {
             ScalarType::Long => Variant::from_i32(bits.as_long()),
             ScalarType::Double => Variant::from_f64(bits.as_double()),
-            ScalarType::HostObject => {
-                let pointer = bits.as_object();
-                if pointer.is_null() {
-                    Variant::nothing()
-                } else {
-                    // SAFETY: the admitted object operand retains this table.
-                    super::value::to_variant(unsafe {
-                        calcvba_host_api::value::retain_bits(ScalarType::HostObject, bits)
-                    }?)
-                }
-            }
             ScalarType::Boolean => Variant::from_bool(bits.as_long() != 0),
-            ScalarType::String | ScalarType::Variant | ScalarType::Record | ScalarType::Array => {
+            ScalarType::String | ScalarType::Variant | ScalarType::Record => {
                 // SAFETY: the input owner spans this retaining store.
                 super::value::to_variant(unsafe { calcvba_host_api::value::retain_bits(ty, bits) }?)
             }
             _ => return Err(13),
         };
-        // SAFETY: canonical cell is live; install before dropping the old owner.
-        let old = unsafe { std::ptr::replace(globals.add(index), value) };
-        drop(old);
+        // SAFETY: the global slot is leased by this frame.
+        unsafe { store_global(raw, index, value) }?;
     } else {
         // SAFETY: checked initialized frame slot pointer; borrow ends before any release.
         let slot_ptr = unsafe { RawActivation::slot_ptr(raw, index)? };
@@ -1096,21 +1107,15 @@ pub unsafe fn write_owned(
         }
         return Ok(());
     }
-    // SAFETY: short field reads; no reference spans dropping a replaced owner.
-    let (base, globals, len) = unsafe { ((*raw).global_base, (*raw).globals, (*raw).global_len) };
-    if index >= base {
-        let index = index - base;
-        if index >= len || globals.is_null() {
-            return Err(5);
-        }
+    // SAFETY: the leased frame retains its checked global base.
+    if index >= unsafe { (*raw).global_base } {
         let value = if matches!(value, Value::Array(None)) {
-            Variant::unallocated_array(*layout.array_slots.get(&(index + base)).ok_or(5)?)
+            Variant::unallocated_array(*layout.array_slots.get(&index).ok_or(5)?)
         } else {
             super::value::to_variant(value)
         };
-        // SAFETY: the retained canonical global cell transfers its old owner.
-        drop(unsafe { globals.add(index).replace(value) });
-        return Ok(());
+        // SAFETY: the global slot is leased by this frame.
+        return unsafe { store_global(raw, index, value) };
     }
     // SAFETY: checked initialized frame slot pointer.
     let slot_ptr = unsafe { RawActivation::slot_ptr(raw, index)? };

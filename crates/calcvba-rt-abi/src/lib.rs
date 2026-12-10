@@ -17,7 +17,8 @@ pub use class_descriptor::{
     coerce_value_for_runtime_type, decode_native_class_metadata, encode_native_class_metadata,
     hidden_me_receiver_param_count, resolve_project_member_for_call,
     runtime_class_descriptors_for_program, runtime_class_spec_for_program, runtime_invoke_kind,
-    runtime_invoke_kind_from_typelib, runtime_member_params, vba_record_layout_for_program_record,
+    runtime_invoke_kind_from_typelib, runtime_member_params, runtime_value_type,
+    vba_record_layout_for_program_record,
 };
 pub use default_member::{
     ClassOperandPick, ObjectMemberRoute, VBA_COLLECTION_ROUTE_KEY, class_operand_pick,

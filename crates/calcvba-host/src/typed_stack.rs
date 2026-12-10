@@ -1046,12 +1046,6 @@ impl TypedStack {
                         .unwrap_or_else(calcvba_runtime::Variant::empty);
                     if value.vtype() == calcvba_runtime::VarType::Empty {
                         value = match declaration.ty {
-                            calcvba_ir::CalcTy::Long => calcvba_runtime::Variant::from_i32(0),
-                            calcvba_ir::CalcTy::Double => calcvba_runtime::Variant::from_f64(0.0),
-                            calcvba_ir::CalcTy::Bool => calcvba_runtime::Variant::from_bool(false),
-                            calcvba_ir::CalcTy::Str => calcvba_runtime::Variant::from_string(""),
-                            calcvba_ir::CalcTy::Object(_) => calcvba_runtime::Variant::nothing(),
-                            calcvba_ir::CalcTy::Variant => value,
                             calcvba_ir::CalcTy::Array(_, _) => {
                                 calcvba_runtime::Variant::unallocated_array(
                                     calcvba_bundle::safearray_vartype_for_element(
@@ -1071,7 +1065,9 @@ impl TypedStack {
                                         .map_err(|_| 7)?,
                                 )
                             }
-                            _ => return Err(13),
+                            _ => calcvba_runtime::class_dispatch::default_zero_for_runtime_type(
+                                calcvba_rt_abi::runtime_value_type(&declaration.ty),
+                            ),
                         };
                     }
                     let frame = &mut self.frames.last_mut().ok_or(5)?.activation;

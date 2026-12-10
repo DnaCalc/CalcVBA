@@ -1036,21 +1036,8 @@ impl ScalarLayout {
         }
         if owning
             && classes.iter().flat_map(|class| &class.fields).any(|field| {
-                if native_numbers {
-                    native_scalar_type(&field.ty).is_none()
-                } else {
-                    !matches!(
-                        field.ty,
-                        CalcTy::Long
-                            | CalcTy::Double
-                            | CalcTy::Bool
-                            | CalcTy::Str
-                            | CalcTy::Variant
-                            | CalcTy::Object(_)
-                            | CalcTy::Array(_, _)
-                            | CalcTy::Record(_)
-                    )
-                }
+                native_scalar_type(&field.ty).is_none()
+                    || (!native_numbers && matches!(field.ty, CalcTy::FixedStr(_)))
             })
         {
             return Err("typed source class field has no owning carrier".into());
@@ -2762,7 +2749,18 @@ impl ScalarLayout {
                 }
                 if self.owning
                     && ty == ScalarType::Variant
-                    && *mode == NumericMode::Widening
+                    && matches!(
+                        mode,
+                        NumericMode::Widening
+                            | NumericMode::Checked(
+                                N::Byte
+                                    | N::Integer
+                                    | N::LongLong
+                                    | N::Single
+                                    | N::Currency
+                                    | N::Date
+                            )
+                    )
                     && matches!(op, ArithOp::Add | ArithOp::Sub | ArithOp::Mul)
                     && self.operand_type(lhs).is_ok()
                     && self.operand_type(rhs).is_ok()

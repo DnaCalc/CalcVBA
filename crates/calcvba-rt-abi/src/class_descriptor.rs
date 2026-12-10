@@ -755,7 +755,8 @@ fn runtime_return_type(func: &calcvba_ir::CalcFunc) -> Option<RuntimeValueType> 
         .map(|local| runtime_value_type(&local.ty))
 }
 
-fn runtime_value_type(ty: &CalcTy) -> RuntimeValueType {
+/// The runtime value type carried by a class member with this declared type.
+pub fn runtime_value_type(ty: &CalcTy) -> RuntimeValueType {
     match ty {
         CalcTy::Bool => RuntimeValueType::Boolean,
         CalcTy::Byte => RuntimeValueType::Byte,

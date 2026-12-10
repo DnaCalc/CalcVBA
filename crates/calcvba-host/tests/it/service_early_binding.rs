@@ -991,6 +991,73 @@ End Sub
 }
 
 #[test]
+fn owning_document_handler_keeps_declared_scalar_fields_between_events() {
+    let mut project = api::Project::module(
+        "Api",
+        "Public Checked As Boolean\nPublic Function ReadChecked() As Boolean\n    ReadChecked = Checked\nEnd Function\n",
+    );
+    project.modules.push(api::SourceModule {
+        name: "Doc1".into(),
+        source: r#"
+Private visits As Integer
+Private marker As Byte
+Private amount As Currency
+Private ratio As Single
+Private stamp As Date
+
+Private Sub SheetDoc_Changed(ByVal Target As AlphaLib.Item)
+    Checked = VarType(visits) = vbInteger And VarType(marker) = vbByte And VarType(amount) = vbCurrency And VarType(ratio) = vbSingle And VarType(stamp) = vbDate
+    If visits = 0 Then
+        Checked = Checked And marker = 0 And CDbl(amount) = 0 And CDbl(ratio) = 0 And CDbl(stamp) = 0
+    Else
+        Checked = Checked And visits = 1 And marker = 219 And CDbl(amount) = 12.125 And CDbl(ratio) = 1.25 And CDbl(stamp) = 45000
+    End If
+    visits = visits + 1
+    marker = 219
+    amount = CCur(12.125)
+    ratio = CSng(1.25)
+    stamp = CDate(45000#)
+End Sub
+"#
+        .into(),
+    });
+    project.references = vec![api::TypeLibraryReference::named("AlphaLib")];
+
+    let module = Provider::default()
+        .with_type_libraries(Rc::new(TwoLibResolver))
+        .with_document_modules(vec![("Doc1".into(), "AlphaLib.SheetDoc".into())])
+        .compile(&project)
+        .unwrap();
+    for backend in [Backend::Interpreter, Backend::Jit]
+        .into_iter()
+        .filter(|b| *b != Backend::Jit || cfg!(feature = "jit"))
+    {
+        let session = module.clone().into_session(backend).unwrap();
+        let world = Rc::new(World::default());
+        let sheet = make_object(world.clone(), NodeKind::Sheet("Main".into()));
+        session.attach_document("Doc1", &sheet).unwrap();
+        let callback = world.callbacks.borrow()[0].clone();
+        let mut budget = api::TypedContext {
+            remaining_blocks: 100_000,
+        };
+        let bound = session
+            .bind("Api", "ReadChecked", ProcedureKind::Function)
+            .unwrap();
+        for event in 1..=2 {
+            api::with_native_call(&mut budget, || callback(&mut [api::Value::Object(None)]))
+                .unwrap();
+            assert!(
+                matches!(
+                    session.call_values(&bound, &[], &mut budget).unwrap(),
+                    api::Value::Boolean(true)
+                ),
+                "{backend:?} event {event}"
+            );
+        }
+    }
+}
+
+#[test]
 fn returned_com_object_uses_its_default_property_let() {
     let source = r#"
 Public Function WriteReturnedItem() As Long

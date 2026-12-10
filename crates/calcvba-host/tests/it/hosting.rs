@@ -962,6 +962,92 @@ fn end_closes_the_files_open_opened() {
 }
 
 #[test]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+fn guarded_read_only_open_preserves_native_storage() {
+    use calcvba_hal::adapters::builder::HostBuilder;
+    use calcvba_hal::model::native_host_profile;
+    use calcvba_hal::{Capability, CapabilitySet, HostPolicy, PolicyHost};
+    use std::{env, fs, process};
+
+    const CHILD: &str = "CALCVBA_GUARDED_OPEN_SCRATCH";
+    let Some(scratch) = env::var_os(CHILD) else {
+        let scratch = env::temp_dir().join(format!("calcvba-guarded-open-{}", process::id()));
+        fs::create_dir(&scratch).unwrap();
+        let result = process::Command::new(env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "hosting::guarded_read_only_open_preserves_native_storage",
+                "--nocapture",
+            ])
+            .env(CHILD, &scratch)
+            .env("TMPDIR", &scratch)
+            .env("TMP", &scratch)
+            .env("TEMP", &scratch)
+            .output();
+        fs::remove_dir_all(&scratch).unwrap();
+        let output = result.unwrap();
+        assert!(
+            output.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    };
+    let scratch = std::path::PathBuf::from(scratch);
+    assert_eq!(
+        env::temp_dir().canonicalize().unwrap(),
+        scratch.canonicalize().unwrap()
+    );
+    let existing = scratch.join("existing.txt");
+    fs::write(&existing, b"original").unwrap();
+    let module = Module::load(
+        "Files",
+        r#"
+Public Function FileSize(ByVal Path As Variant) As Long
+    Open Path For Binary Access Read As #1
+    FileSize = LOF(1)
+    Close #1
+End Function
+"#,
+    )
+    .unwrap();
+    for backend in backends() {
+        let host = HostBuilder::new()
+            .profile(native_host_profile())
+            .policy(HostPolicy::native())
+            .build();
+        let host = PolicyHost::with_denied(host, CapabilitySet::of(&[Capability::FsWrite]));
+        let session = module
+            .clone()
+            .with_host(host.into_host())
+            .into_session(backend)
+            .unwrap();
+        let entry = session
+            .bind("Files", "FileSize", ProcedureKind::Function)
+            .unwrap();
+        let call = |path| session.call_bound(&entry, &[path], 10_000);
+        assert_eq!(
+            call(Variant::from_string(existing.to_str().unwrap())).unwrap(),
+            Variant::from_i32(8),
+            "{backend:?}"
+        );
+        let missing = call(Variant::from_i32(1));
+        let entries = fs::read_dir(&scratch)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            entries.as_slice(),
+            std::slice::from_ref(&existing),
+            "{backend:?}: {missing:?}"
+        );
+        assert_eq!(fs::read(&existing).unwrap(), b"original", "{backend:?}");
+        assert!(missing.is_err(), "{backend:?}: {missing:?}");
+    }
+}
+
+#[test]
 fn guarded_end_refuses_to_flush_a_preopened_file() {
     use calcvba_hal::{Capability, Decision, HalProfileId, HostPolicy, PolicyHost};
 

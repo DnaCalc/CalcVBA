@@ -1,5 +1,6 @@
 use crate::{
     error::{HalError, HalResult},
+    file_open::{FileOpenMode, MODE_APPEND, MODE_BINARY, MODE_INPUT, MODE_OUTPUT, MODE_RANDOM},
     model::CapabilityId,
     traits::FileSystemHal,
 };
@@ -418,11 +419,6 @@ fn arr<const N: usize>(b: &[u8]) -> [u8; N] {
     out[..n].copy_from_slice(&b[..n]);
     out
 }
-
-/// VBA `Open` mode codes (`Input`=0, `Output`=1 are the sequential `_` cases).
-const MODE_APPEND: i32 = 2;
-const MODE_BINARY: i32 = 3;
-const MODE_RANDOM: i32 = 4;
 
 /// Serialize a value to its VBA on-disk byte representation (little-endian for
 /// numerics). A `String` is encoded as ANSI (system code page): a fixed-length
@@ -1533,34 +1529,26 @@ impl StandardHostServices {
             (Some(s), Some(e)) => (s, e),
         })
     }
-}
 
-impl FileSystemHal for StandardHostServices {
-    fn windows_path_for_host(&self, path: &Path) -> Option<String> {
-        #[cfg(windows)]
-        if self.native_fs_enabled() && path.is_absolute() {
-            return path.to_str().map(str::to_owned);
+    fn file_open_mode(&self, mode: &Variant) -> HalResult<FileOpenMode> {
+        if let Some(mode) = FileOpenMode::from_variant(mode) {
+            return Ok(mode);
         }
-        #[cfg(not(windows))]
-        if self.uses_windows_paths() {
-            return StandardHostServices::windows_path_for_host(self, path);
-        }
-        None
+        self.variant_to_i32(mode, CapabilityId::FileSystemIo, "open", "mode")
+            .map(FileOpenMode::from_packed)
     }
 
-    fn open_variant(&self, path: Variant, mode: Variant) -> HalResult<Variant> {
+    fn open_file(&self, path: Variant, request: FileOpenMode) -> HalResult<Variant> {
         let capability = CapabilityId::FileSystemIo;
         if !self.supports(capability) {
             return Err(self.unsupported(capability, "open"));
         }
-        let mode_raw = self.variant_to_i32(&mode, capability, "open", "mode")?;
-        let requested_handle = mode_raw >> 16;
-        let mode = mode_raw & 0xF;
-        // Access Read (bits 4-5 = 1) on a Binary or Random file: read without a write handle.
-        let read_only = matches!(mode, MODE_BINARY | MODE_RANDOM) && (mode_raw >> 4) & 3 == 1;
+        let requested_handle = request.file_number();
+        let mode = request.kind();
+        let read_only = request.access_read();
         // Without file storage there is no file to read: such an open stays refused as before.
         let reads_storage = read_only && self.file_storage_enabled();
-        if mode != 0 && !reads_storage && !self.policy.allow_filesystem_mutation {
+        if mode != MODE_INPUT && !reads_storage && !self.policy.allow_filesystem_mutation {
             return Err(self.denied(capability, "open"));
         }
         if let Some(path_text) = path.as_bstr() {
@@ -1592,7 +1580,7 @@ impl FileSystemHal for StandardHostServices {
                     &path_text.as_str(),
                     capability,
                     "open",
-                    mode != 0 && !read_only,
+                    request.requires_write(),
                 )?;
                 self.require_file_parent(&host_path, "open")?;
                 Some(host_path)
@@ -1607,7 +1595,7 @@ impl FileSystemHal for StandardHostServices {
                     _ if read_only && !self.files.is_file(host_path) => {
                         return Err(self.unsupported(capability, "open_access_read"));
                     }
-                    _ if read_only => {
+                    _ if !request.requires_write() => {
                         let data = self.files.read(host_path).map_err(|err| {
                             HalError::adapter_fault(
                                 self.profile,
@@ -1620,20 +1608,7 @@ impl FileSystemHal for StandardHostServices {
                         let len = clamp_u64_to_i32(data.len() as u64);
                         (data, len, 0)
                     }
-                    0 => {
-                        let data = self.files.read(host_path).map_err(|err| {
-                            HalError::adapter_fault(
-                                self.profile,
-                                capability,
-                                "open",
-                                format!("failed to read host path {}: {err}", host_path.display()),
-                            )
-                            .with_host_error_code(io_error_code(&err, 53, 53))
-                        })?;
-                        let len = clamp_u64_to_i32(data.len() as u64);
-                        (data, len, 0)
-                    }
-                    1 => {
+                    MODE_OUTPUT => {
                         // Excel 20625 reports Path/File access error for Output on a read-only
                         // file. Check the attribute before the host can truncate the file.
                         if self
@@ -1666,7 +1641,7 @@ impl FileSystemHal for StandardHostServices {
                             })?;
                         (Vec::new(), 0, 0)
                     }
-                    2 => {
+                    MODE_APPEND => {
                         self.files
                             .open_write(host_path, false, self.file_time())
                             .map_err(|err| {
@@ -1713,7 +1688,7 @@ impl FileSystemHal for StandardHostServices {
                         (data, len, 0)
                     }
                 }
-            } else if mode == 0 {
+            } else if mode == MODE_INPUT {
                 (Vec::new(), i32::from(!path_text.is_empty()), 0)
             } else {
                 (Vec::new(), 0, 0)
@@ -1729,7 +1704,7 @@ impl FileSystemHal for StandardHostServices {
                     len: initial_len,
                     host_path,
                     data: initial_data,
-                    modified: mode == 1,
+                    modified: mode == MODE_OUTPUT,
                     read_only,
                     width: 0,
                     print_column,
@@ -1754,7 +1729,9 @@ impl FileSystemHal for StandardHostServices {
         };
         let host_path = if self.native_fs_enabled() {
             let host_path = self.host_path_from_token(path);
-            if let Some(parent) = host_path.parent() {
+            if request.requires_write()
+                && let Some(parent) = host_path.parent()
+            {
                 fs::create_dir_all(parent).map_err(|err| {
                     HalError::adapter_fault(
                         self.profile,
@@ -1772,7 +1749,7 @@ impl FileSystemHal for StandardHostServices {
             host_path.as_ref()
         {
             match mode {
-                0 => {
+                _ if !request.requires_write() => {
                     let data = fs::read(host_path).map_err(|err| {
                         HalError::adapter_fault(
                             self.profile,
@@ -1784,7 +1761,7 @@ impl FileSystemHal for StandardHostServices {
                     let len = clamp_u64_to_i32(data.len() as u64);
                     (data, len, 0)
                 }
-                1 => {
+                MODE_OUTPUT => {
                     OpenOptions::new()
                         .read(true)
                         .write(true)
@@ -1804,7 +1781,7 @@ impl FileSystemHal for StandardHostServices {
                         })?;
                     (Vec::new(), 0, 0)
                 }
-                2 => {
+                MODE_APPEND => {
                     OpenOptions::new()
                         .read(true)
                         .write(true)
@@ -1846,7 +1823,7 @@ impl FileSystemHal for StandardHostServices {
                     (data, len, 0)
                 }
             }
-        } else if mode == 0 {
+        } else if mode == MODE_INPUT {
             (Vec::new(), pseudo_file_len_from_path_token(path), 0)
         } else {
             (Vec::new(), 0, 0)
@@ -1862,8 +1839,8 @@ impl FileSystemHal for StandardHostServices {
                 len: initial_len,
                 host_path,
                 data: initial_data,
-                modified: mode == 1,
-                read_only: false,
+                modified: mode == MODE_OUTPUT,
+                read_only,
                 width: 0,
                 print_column,
                 locks: Vec::new(),
@@ -1879,6 +1856,24 @@ impl FileSystemHal for StandardHostServices {
         );
         Ok(Variant::from_i32(handle))
     }
+}
+
+impl FileSystemHal for StandardHostServices {
+    fn windows_path_for_host(&self, path: &Path) -> Option<String> {
+        #[cfg(windows)]
+        if self.native_fs_enabled() && path.is_absolute() {
+            return path.to_str().map(str::to_owned);
+        }
+        #[cfg(not(windows))]
+        if self.uses_windows_paths() {
+            return StandardHostServices::windows_path_for_host(self, path);
+        }
+        None
+    }
+
+    fn open_variant(&self, path: Variant, mode: Variant) -> HalResult<Variant> {
+        self.open_file(path, self.file_open_mode(&mode)?)
+    }
 
     fn open_with_record_len(
         &self,
@@ -1887,15 +1882,15 @@ impl FileSystemHal for StandardHostServices {
         record_len: Variant,
     ) -> HalResult<Variant> {
         let capability = CapabilityId::FileSystemIo;
-        let mode_raw = self.variant_to_i32(&mode, capability, "open", "mode")?;
+        let mode = self.file_open_mode(&mode)?;
         // `Open … As #n` takes a file number 1..=511 (error 52 otherwise); `Len` is at
         // most 32767 (overflow, 6).
-        if !(1..=511).contains(&(mode_raw >> 16)) {
+        if !(1..=511).contains(&mode.file_number()) {
             return Err(HalError::adapter_fault(
                 self.profile,
                 capability,
                 "open",
-                format!("bad file name or number: #{}", mode_raw >> 16),
+                format!("bad file name or number: #{}", mode.file_number()),
             )
             .with_host_error_code(52));
         }
@@ -1911,9 +1906,9 @@ impl FileSystemHal for StandardHostServices {
             )
             .with_host_error_code(6));
         }
-        let handle = self.open_variant(path, mode)?;
+        let handle = self.open_file(path, mode)?;
         // Random files use `Len = N` as the record length, 128 when it is omitted.
-        let len = match (mode_raw & 0xF, len) {
+        let len = match (mode.kind(), len) {
             (MODE_RANDOM, len) if len <= 0 => 128,
             (_, len) => len,
         };

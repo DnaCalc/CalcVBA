@@ -27,6 +27,7 @@ use std::sync::Arc;
 use calcvba_runtime::{BindingHandle, DynLinkSymbol, RuntimeCallArgument, Variant};
 
 use crate::error::{HalError, HalResult, HostErrorInfo};
+use crate::file_open::FileOpenMode;
 use crate::model::{CapabilityId, HalDescriptor, HalProfileId, HostPolicy};
 use crate::traits::{
     ComHal, ConsoleHal, DiagnosticsHal, DynLinkDescriptorView, DynamicLinkHal, EventPumpHal,
@@ -381,12 +382,6 @@ fn declare_detail(descriptor: &DynLinkDescriptorView<'_>) -> String {
     format!("{}!{}", descriptor.library, descriptor.alias)
 }
 
-fn open_mode(mode: &Variant) -> Option<i32> {
-    mode.as_i32()
-        .or_else(|| mode.as_i16().map(i32::from))
-        .or_else(|| mode.as_u8().map(i32::from))
-}
-
 /// Both policies audit each request. Safe admits the four interactive UI capabilities.
 /// Full admits every capability.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -569,16 +564,11 @@ impl PolicyHost {
     }
 
     fn check_open(&self, op: &'static str, path: &Variant, mode: &Variant) -> HalResult<()> {
-        let code = open_mode(mode);
-        let mode = code.map(|code| code & 0xF);
-        // FileSystemHal uses 0 for Input, 1 for Output, 2 for Append and 3/4 for
-        // Binary and Random. Only Binary and Random support Access Read here.
-        let read_only = mode == Some(0)
-            || code.is_some_and(|code| matches!(code & 0xF, 3 | 4) && (code >> 4) & 3 == 1);
-        if !read_only {
+        let mode = FileOpenMode::from_variant(mode);
+        if mode.is_none_or(FileOpenMode::requires_write) {
             self.check(Capability::FsWrite, op, text(path))?;
         }
-        if mode != Some(1) {
+        if mode.is_none_or(FileOpenMode::requires_read) {
             self.check(Capability::FsRead, op, text(path))?;
         }
         Ok(())

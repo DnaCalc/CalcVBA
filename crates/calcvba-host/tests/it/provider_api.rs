@@ -76,6 +76,102 @@ End Sub
 }
 
 #[test]
+fn workbook_compile_diagnostics_are_raised_when_the_invalid_entry_is_called() {
+    use calcvba_host::portability::Mode;
+
+    // mac1 case 60, Excel 16.0.20625.20174. A state marker stands in for each cell.
+    let _offline = calcvba_com::ComPolicyScope::enter(|_, _| Err("offline test".into()));
+    for (statement, diagnostic) in [
+        (
+            "Call NeedLong(wide, wide)",
+            "Wrong number of arguments or invalid property assignment",
+        ),
+        ("Call NeedLong(narrow)", "ByRef argument type mismatch"),
+        ("Call NeedLong()", "Argument not optional"),
+        (
+            "r.Count = 23",
+            "Wrong number of arguments or invalid property assignment",
+        ),
+        ("Mac1UnknownVariable = 23", "Variable not defined"),
+        ("Call Mac1UnknownProcedure()", "Sub or Function not defined"),
+    ] {
+        let mut project = api::Project::module(
+            "Main",
+            format!(
+                r#"Option Explicit
+Private marker As Long
+Private Sub NeedLong(ByRef n As Long)
+End Sub
+Public Function Independent() As Long
+    Independent = 17 + marker
+End Function
+Public Sub BadEntry()
+    Dim wide As Long, narrow As Integer, r As Excel.Range
+    marker = 99
+    {statement}
+End Sub
+Public Sub Caller()
+    On Error Resume Next
+    marker = 1
+    BadEntry
+    marker = 2
+End Sub
+"#
+            ),
+        );
+        project.modules.push(api::SourceModule {
+            name: "ThisWorkbook".into(),
+            source: "Option Explicit\n".into(),
+        });
+        project.references.push(api::TypeLibraryReference {
+            name: "Excel".into(),
+            libid: Some("00020813-0000-0000-C000-000000000046".into()),
+            major: Some(1),
+            minor: Some(9),
+            lcid: None,
+            import_library: None,
+        });
+        let provider = calcvba_host::provider::Provider::default()
+            .with_document_modules(vec![("ThisWorkbook".into(), "Excel.Workbook".into())])
+            .with_portability_mode(Mode::WindowsFaithful);
+        for backend in [api::Backend::Interpreter, api::Backend::Jit] {
+            let session = provider
+                .load(&project, backend, api::HOST_API_ABI)
+                .unwrap_or_else(|e| panic!("{backend:?}, {statement}: {e}"));
+            let good = session
+                .bind("Main", "Independent", api::ProcedureKind::Function)
+                .unwrap();
+            assert_eq!(
+                session.call_bound(&good, &[], 10_000).unwrap().as_i32(),
+                Some(17)
+            );
+            for name in ["BadEntry", "Caller"] {
+                let bad = session.bind("Main", name, api::ProcedureKind::Sub).unwrap();
+                let outcome = session.call_bound(&bad, &[], 10_000);
+                let Err(api::Error::Compile(message)) = outcome else {
+                    panic!("{backend:?}, {name}, {statement}: {outcome:?}");
+                };
+                assert!(
+                    message.contains(diagnostic),
+                    "{backend:?}, {statement}: {message}"
+                );
+                let observed = session.call_bound(&good, &[], 10_000).unwrap().as_i32();
+                assert_eq!(
+                    observed,
+                    Some(if name == "Caller" { 18 } else { 17 }),
+                    "{backend:?}, {statement}"
+                );
+            }
+            session.reset().unwrap();
+            assert_eq!(
+                session.call_bound(&good, &[], 10_000).unwrap().as_i32(),
+                Some(17)
+            );
+        }
+    }
+}
+
+#[test]
 fn host_compile_error_names_the_missing_member_and_its_module() {
     let _offline = calcvba_com::ComPolicyScope::enter(|_, _| Err("offline test".into()));
     let mut project = api::Project::module(

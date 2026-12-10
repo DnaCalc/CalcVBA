@@ -320,6 +320,7 @@ impl<'a> ProcLower<'a> {
                         BindError::ReadOnlyProperty
                             | BindError::InvalidUseOfProperty
                             | BindError::FunctionAssignmentNeedsObject
+                            | BindError::WrongNumberOfArgumentsOrInvalidPropertyAssignment
                     ))
                     && let Some(equal) = node
                         .child_tokens()
@@ -946,6 +947,13 @@ impl<'a> ProcLower<'a> {
                 if matches!(result, VarTypeRef::Object(_)) {
                     return Err(BindError::InvalidUseOfProperty);
                 }
+            }
+            if kind == ProjectMemberKind::PropertyLet
+                && name.eq_ignore_ascii_case("Count")
+                && crate::call::is_excel_range(interface, member)
+            {
+                // Excel VBE, mac1 case 60: Range.Count has no valid assignment.
+                return Err(BindError::WrongNumberOfArgumentsOrInvalidPropertyAssignment);
             }
             return self
                 .bind_call_result_default_let(target, kind, rhs)?

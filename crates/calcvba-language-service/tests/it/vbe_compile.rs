@@ -466,6 +466,24 @@ fn excel_legacy_menu_bar_chains_bind_with_the_default_members() {
 }
 
 #[test]
+fn an_excel_range_count_assignment_selects_the_member_and_equal_sign() {
+    let _offline = calcvba_com::ComPolicyScope::enter(|_, _| Err("offline test".into()));
+    let (ws, project) = excel_project(
+        "Option Explicit\nPublic Sub BadEntry()\n    Dim r As Excel.Range\n    r.Count = 23\nEnd Sub\n",
+    );
+    assert_eq!(
+        compile_error(&ws, project),
+        (
+            "Wrong number of arguments or invalid property assignment".into(),
+            4,
+            6,
+            14,
+            ".Count =".into(),
+        ),
+    );
+}
+
+#[test]
 fn excel_range_sort_accepts_a_positional_key_repeated_by_name() {
     let _offline = calcvba_com::ComPolicyScope::enter(|_, _| Err("offline test".into()));
     // Excel 16.0.20625.20174 accepted both forms in smc7 and raised no error.

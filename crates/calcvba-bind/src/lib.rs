@@ -612,9 +612,14 @@ fn bind_one_seeded(
                 });
             let bound = match bound {
                 Ok(bound) => bound,
-                Err(error @ BindError::MethodOrDataMemberNotFound { .. })
-                    if matches!(pass, BindPass::WorkbookExecution) =>
-                {
+                Err(
+                    error @ (BindError::MethodOrDataMemberNotFound { .. }
+                    | BindError::WrongNumberOfArgumentsOrInvalidPropertyAssignment
+                    | BindError::ByRefTypeMismatch { .. }
+                    | BindError::VariableNotDefined { .. }
+                    | BindError::SubOrFunctionNotDefined { .. }
+                    | BindError::ArgumentNotOptional { .. }),
+                ) if matches!(pass, BindPass::WorkbookExecution) => {
                     let site = sites.take(&error);
                     let diagnostic = LocatedBindError { error, site }
                         .to_diagnostic()

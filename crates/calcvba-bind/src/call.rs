@@ -3886,13 +3886,7 @@ impl<'a> ProcLower<'a> {
                     // validated/reordered here, while ByRef still aliases from the
                     // typelib's [out]/[in,out] parameter type.
                     let excel_range_sort = member.eq_ignore_ascii_case("Sort")
-                        && (interface_name.eq_ignore_ascii_case("Excel.Range")
-                            || com_member.interface_iid.is_some_and(|iid| {
-                                Some(iid)
-                                    == calcvba_com::ComInterfaceIid::parse(
-                                        "00020846-0000-0000-C000-000000000046",
-                                    )
-                            }));
+                        && is_excel_range(interface_name, com_member);
                     let method_args =
                         match self.bind_com_args_inner(arglist, com_member, None, excel_range_sort)
                         {
@@ -4393,6 +4387,13 @@ impl<'a> ProcLower<'a> {
 
 /// Canonicalize storage-equivalent declarations before enforcing exact ByRef
 /// type matching.
+pub(crate) fn is_excel_range(interface: &str, member: &TypeLibMemberMetadata) -> bool {
+    interface.eq_ignore_ascii_case("Excel.Range")
+        || member.interface_iid.is_some_and(|iid| {
+            Some(iid) == calcvba_com::ComInterfaceIid::parse("00020846-0000-0000-C000-000000000046")
+        })
+}
+
 fn canonical_byref_type(ty: VarTypeRef) -> VarTypeRef {
     match ty {
         VarTypeRef::FixedString(_) => VarTypeRef::Builtin(BuiltinType::String),

@@ -166,6 +166,9 @@ pub struct HostPolicy {
     /// Optional explicit ANSI code page override (e.g. 1252, 1251, 932).
     pub codepage: Option<u16>,
     pub allow_dynamic_link: bool,
+    /// Directories searched for an unqualified Windows Declare library name on Linux.
+    /// The host puts the workbook directory before any additional configured directories.
+    pub native_library_dirs: Vec<std::path::PathBuf>,
     pub allow_com_activation: bool,
     pub deterministic_mode: bool,
     pub ui_virtualization: UiVirtualizationMode,
@@ -213,6 +216,7 @@ impl HostPolicy {
             windows_unc_read_only: Default::default(),
             codepage: None,
             allow_dynamic_link: true,
+            native_library_dirs: Vec::new(),
             allow_com_activation: true,
             deterministic_mode: false,
             ui_virtualization: UiVirtualizationMode::Disabled,
@@ -357,6 +361,7 @@ impl Default for HostPolicy {
             windows_unc_read_only: Default::default(),
             codepage: None,
             allow_dynamic_link: false,
+            native_library_dirs: Vec::new(),
             allow_com_activation: true,
             deterministic_mode: true,
             ui_virtualization: UiVirtualizationMode::ScriptedResponses,

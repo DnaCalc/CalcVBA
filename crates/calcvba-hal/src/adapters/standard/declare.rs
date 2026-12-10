@@ -192,7 +192,8 @@ fn param_vt(param_type: &str) -> Option<u16> {
     })
 }
 
-fn permits_faithful_native_declare(
+// The HAL checks execution policy before planning the call. This checks dialect availability.
+fn supports_faithful_native_declare(
     native_profile: HalProfileId,
     active_profile: HalProfileId,
     mac_dialect: bool,
@@ -206,7 +207,82 @@ fn permits_faithful_native_declare(
                 .is_some_and(|(_, suffix)| suffix.eq_ignore_ascii_case("dylib"))
     } else {
         native_profile == HalProfileId::Windows
+            || (native_profile == HalProfileId::Linux && active_profile == HalProfileId::Linux)
     }
+}
+
+fn library_cache_key(library: &str) -> String {
+    if cfg!(target_os = "linux") {
+        library.to_owned()
+    } else {
+        library.to_ascii_lowercase()
+    }
+}
+
+/// Retain a loader reference for every call through the module.
+pub(super) fn native_module(
+    host: &StandardHostServices,
+    state: &mut super::dynlink::DynLinkBindingState,
+    library: &str,
+) -> HalResult<Arc<OwnedLibrary>> {
+    let key = library_cache_key(library);
+    if let Some(module) = state.native_modules.get(&key) {
+        return Ok(Arc::clone(module));
+    }
+    let module = Arc::new(open_native_library(host, library)?);
+    state.native_modules.insert(key, Arc::clone(&module));
+    Ok(module)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn open_native_library(host: &StandardHostServices, name: &str) -> HalResult<OwnedLibrary> {
+    OwnedLibrary::load(name).map_err(|message| dll_fault(host, 48, message))
+}
+
+#[cfg(target_os = "linux")]
+fn open_native_library(host: &StandardHostServices, name: &str) -> HalResult<OwnedLibrary> {
+    use std::path::Path;
+
+    let missing = || dll_fault(host, 53, format!("File not found: {name}"));
+    let lower = name.to_ascii_lowercase();
+    let versioned_so = lower.rsplit_once(".so.").is_some_and(|(_, version)| {
+        version
+            .split('.')
+            .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
+    });
+    if name.contains('/') || lower.ends_with(".so") || versioned_so || lower.ends_with(".dylib") {
+        let path = Path::new(name);
+        return OwnedLibrary::load_exact(path.as_os_str()).map_err(|message| {
+            if path.is_file() {
+                dll_fault(host, 48, message)
+            } else {
+                missing()
+            }
+        });
+    }
+
+    let stem = match lower.rsplit_once('.') {
+        Some((_, "dll")) => &name[..name.len() - 4],
+        Some(_) => return Err(missing()),
+        None => name,
+    };
+    if stem.is_empty() || stem.contains(['\\', ':']) {
+        return Err(missing());
+    }
+    let candidates = [format!("{stem}.so"), format!("lib{stem}.so")];
+    for directory in &host.policy.native_library_dirs {
+        for candidate in &candidates {
+            let path = directory.join(candidate);
+            if path.is_file() {
+                // A path containing a slash prevents dlopen from consulting the library path.
+                let absolute = std::path::absolute(path)
+                    .map_err(|error| dll_fault(host, 48, error.to_string()))?;
+                return OwnedLibrary::load_exact(absolute.as_os_str())
+                    .map_err(|message| dll_fault(host, 48, message));
+            }
+        }
+    }
+    Err(missing())
 }
 
 /// Loads (or reuses) the plan for `descriptor`.
@@ -216,7 +292,7 @@ pub(super) fn plan(
 ) -> HalResult<Rc<DeclarePlan>> {
     let key: PlanKey = (
         descriptor.descriptor_id,
-        descriptor.library.to_ascii_lowercase(),
+        library_cache_key(descriptor.library),
         descriptor.alias.to_string(),
         descriptor.param_types.to_vec(),
         descriptor.param_by_ref.to_vec(),
@@ -255,7 +331,7 @@ pub(super) fn plan(
         return Ok(plan);
     }
     if host.policy.windows_faithful
-        && !permits_faithful_native_declare(
+        && !supports_faithful_native_declare(
             native_host_profile(),
             host.profile(),
             host.policy.mac_dialect,
@@ -271,20 +347,7 @@ pub(super) fn plan(
             ),
         ));
     }
-    let library_key = descriptor.library.to_ascii_lowercase();
-    let library = match state.native_modules.get(&library_key) {
-        Some(library) => Arc::clone(library),
-        None => {
-            let library = Arc::new(
-                OwnedLibrary::load(descriptor.library)
-                    .map_err(|message| dll_fault(host, 48, message))?,
-            );
-            state
-                .native_modules
-                .insert(library_key, Arc::clone(&library));
-            library
-        }
-    };
+    let library = native_module(host, &mut state, descriptor.library)?;
     let address = if descriptor.ordinal_alias {
         let digits = descriptor
             .alias
@@ -1190,7 +1253,7 @@ impl std::fmt::Debug for DeclarePlan {
 mod tests {
     use super::{
         After, AnsiCell, ComArgValue, MarshalledSlot, ansi_bstr, byval_any, marshal,
-        permits_faithful_native_declare,
+        supports_faithful_native_declare,
     };
     use crate::adapters::standard::StandardHostServices;
     use calcvba_runtime::{Variant, safe_array::SafeArray};
@@ -1232,59 +1295,65 @@ mod tests {
 
     #[test]
     fn faithful_mac_dylibs_are_native_only_on_the_matching_host() {
-        assert!(permits_faithful_native_declare(
+        assert!(supports_faithful_native_declare(
             MacOs,
             MacOs,
             true,
             "libSystem.B.dylib"
         ));
-        assert!(permits_faithful_native_declare(
+        assert!(supports_faithful_native_declare(
             MacOs,
             MacOs,
             true,
             "/project/libExample.DYLIB"
         ));
-        assert!(!permits_faithful_native_declare(
+        assert!(!supports_faithful_native_declare(
             MacOs,
             MacOs,
             false,
             "libSystem.B.dylib"
         ));
-        assert!(!permits_faithful_native_declare(
+        assert!(!supports_faithful_native_declare(
             MacOs,
             MacOs,
             true,
             "kernel32.dll"
         ));
-        assert!(!permits_faithful_native_declare(
+        assert!(!supports_faithful_native_declare(
             Linux,
             Linux,
             true,
             "libSystem.B.dylib"
         ));
-        assert!(!permits_faithful_native_declare(
+        assert!(!supports_faithful_native_declare(
             Wasm,
             Wasm,
             true,
             "libSystem.B.dylib"
         ));
-        assert!(!permits_faithful_native_declare(
+        assert!(!supports_faithful_native_declare(
             Windows,
             Windows,
             true,
             "libSystem.B.dylib"
         ));
-        assert!(!permits_faithful_native_declare(
+        assert!(!supports_faithful_native_declare(
             Linux,
             MacOs,
             true,
             "libSystem.B.dylib"
         ));
-        assert!(permits_faithful_native_declare(
+        assert!(supports_faithful_native_declare(
             Windows,
             Windows,
             false,
             "kernel32.dll"
+        ));
+        assert!(supports_faithful_native_declare(
+            Linux,
+            Linux,
+            false,
+            "fixture.dll"
         ));
     }
 

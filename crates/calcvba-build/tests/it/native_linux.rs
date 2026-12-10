@@ -276,7 +276,10 @@ fn linux_numeric_boundary_widths_match_win64_fixture_through_both_declare_backen
             "Lib \"oleaut32\" Alias \"SysFreeString\"",
             "Lib \"__DLL__\" Alias \"CalcVbaFreeBstr\"",
         )
-        .replace("Lib \"kernel32\" Alias \"RtlMoveMemory\"", "Lib \"libc\" Alias \"memmove\"");
+        .replace(
+            "Lib \"kernel32\" Alias \"RtlMoveMemory\"",
+            "Lib \"libc.so.6\" Alias \"memmove\"",
+        );
     declare_parity(
         &output.dll_path,
         &source,

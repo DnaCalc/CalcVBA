@@ -575,15 +575,22 @@ pub struct OwnedLibrary(usize);
 impl OwnedLibrary {
     pub fn load(library: &str) -> Result<Self, String> {
         let translated = translate_library_name(library);
-        let c_name = std::ffi::CString::new(translated.as_str())
-            .map_err(|_| format!("library name `{library}` contains null byte"))?;
+        Self::load_exact(std::ffi::OsStr::new(&translated))
+    }
+
+    /// Load a native path or name unchanged without translating a Windows DLL name.
+    pub fn load_exact(library: &std::ffi::OsStr) -> Result<Self, String> {
+        use std::os::unix::ffi::OsStrExt;
+
+        let c_name = std::ffi::CString::new(library.as_bytes())
+            .map_err(|_| format!("library name {library:?} contains null byte"))?;
         // SAFETY: dlerror only clears this thread's pending dl error state.
         unsafe { libc::dlerror() };
         // SAFETY: `c_name` is a live NUL-terminated string; dlopen returns null on failure.
         let handle = unsafe { libc::dlopen(c_name.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL) };
         if handle.is_null() {
             return Err(format!(
-                "dlopen failed for `{library}` (translated to `{translated}`): {}",
+                "dlopen failed for {library:?}: {}",
                 dlerror_string()
             ));
         }

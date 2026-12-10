@@ -754,8 +754,10 @@ fn invoke_m1_native(
     args: &[Variant],
     _aliases: &[Option<u32>],
 ) -> HalResult<(Variant, Vec<Variant>)> {
+    #[cfg(not(target_os = "linux"))]
+    use calcvba_com::windows_ffi_bridge::load_library;
     use calcvba_com::windows_ffi_bridge::{
-        FfiArg, FfiReturnType, get_proc_address, invoke_stdcall, load_library,
+        FfiArg, FfiReturnType, get_proc_address, invoke_stdcall,
     };
 
     let capability = CapabilityId::DynamicLinking;
@@ -780,11 +782,28 @@ fn invoke_m1_native(
         ));
     }
 
+    #[cfg(target_os = "linux")]
+    let library = {
+        let mut state = host.dynlink_state.try_borrow_mut().map_err(|_| {
+            HalError::adapter_fault(
+                host.profile,
+                capability,
+                "invoke_symbol",
+                "dynlink binding table already borrowed",
+            )
+        })?;
+        super::declare::native_module(host, &mut state, descriptor.library)?
+    };
+    #[cfg(target_os = "linux")]
+    let module = library.handle();
+    #[cfg(not(target_os = "linux"))]
     let module = load_library(descriptor.library)
         .map_err(|msg| HalError::adapter_fault(host.profile, capability, "invoke_symbol", msg))?;
 
-    let proc_addr = get_proc_address(module, descriptor.alias)
-        .map_err(|msg| HalError::adapter_fault(host.profile, capability, "invoke_symbol", msg))?;
+    let proc_addr = get_proc_address(module, descriptor.alias).map_err(|msg| {
+        HalError::adapter_fault(host.profile, capability, "invoke_symbol", msg)
+            .with_host_error_code(453)
+    })?;
 
     let ffi_args: Vec<FfiArg> = args
         .iter()

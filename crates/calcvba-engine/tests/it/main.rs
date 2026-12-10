@@ -26,6 +26,7 @@ mod conditional_compilation;
 mod debug_and_console_print;
 mod declare_cells;
 mod declare_cells_unix;
+mod declare_native_fixture;
 mod default_instances;
 mod execute_image;
 mod for_each_locks;

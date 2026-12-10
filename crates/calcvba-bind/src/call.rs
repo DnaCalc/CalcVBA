@@ -1077,7 +1077,10 @@ impl<'a> ProcLower<'a> {
             if let Some(param) = param {
                 self.ensure_byref_type_compatible(&param.ty, &place_ty)
                     .inspect_err(|error| {
-                        if matches!(error, BindError::ByRefArrayTypeMismatch) {
+                        if matches!(
+                            error,
+                            BindError::ByRefArrayTypeMismatch | BindError::ByRefTypeMismatch { .. }
+                        ) {
                             self.g.sites.note_node(expr, error);
                         }
                     })?;
@@ -1735,10 +1738,7 @@ impl<'a> ProcLower<'a> {
                     {
                         Some(i) if i < bindable_count => {
                             if slots[i].is_some() {
-                                return Err(BindError::Unsupported(format!(
-                                    "duplicate argument for parameter {}",
-                                    param_names[i]
-                                )));
+                                return Err(BindError::NamedArgumentAlreadySpecified);
                             }
                             slots[i] = Some(self.bind_extern_one(
                                 value,
@@ -1840,10 +1840,7 @@ impl<'a> ProcLower<'a> {
                     {
                         Some(i) => {
                             if slots[i].is_some() {
-                                return Err(BindError::Unsupported(format!(
-                                    "duplicate argument for parameter {}",
-                                    param_names[i]
-                                )));
+                                return Err(BindError::NamedArgumentAlreadySpecified);
                             }
                             slots[i] = Some(self.bind_extern_one(
                                 value,

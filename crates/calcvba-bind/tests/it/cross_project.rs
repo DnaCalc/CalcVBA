@@ -350,26 +350,42 @@ fn cross_bundle_free_function_reorders_named_args() {
 
 #[test]
 fn cross_bundle_free_function_rejects_duplicate_named_arg_mapping() {
+    // smc7: Excel reports `Named argument already specified` for both argument lists on a
+    // procedure of a VBA project; the referenced project gives the same diagnostic.
     let lib_mod = || {
         proc_module(
             "LibMod",
             "Public Function Diff(ByVal a As Long, ByVal b As Long) As Long\nDiff = a - b\nEnd Function\n",
         )
     };
-    let lib = project("Lib", vec![lib_mod()], vec![]);
-    let app = project(
-        "App",
-        vec![proc_module(
-            "Main",
-            "Public r As Long\nSub Main()\nr = Diff(1, a:=2)\nEnd Sub\n",
-        )],
-        vec![referenced("Lib", vec![lib_mod()])],
-    );
-    let err = bind_projects_error(&[lib, app]);
-    assert!(
-        err.contains("duplicate argument for parameter a"),
-        "unexpected error: {err}"
-    );
+    let lib_class = || {
+        class_module(
+            "Calc",
+            "Public Function Diff(ByVal a As Long, ByVal b As Long) As Long\nDiff = a - b\nEnd Function\n",
+            true,
+        )
+    };
+    for call in [
+        "r = Diff(1, a:=2)",
+        "r = Diff(a:=1, a:=2)",
+        "Dim c As New Calc\nr = c.Diff(1, a:=2)",
+        "Dim c As New Calc\nr = c.Diff(a:=1, a:=2)",
+    ] {
+        let lib = project("Lib", vec![lib_mod(), lib_class()], vec![]);
+        let app = project(
+            "App",
+            vec![proc_module(
+                "Main",
+                &format!("Public r As Long\nSub Main()\n{call}\nEnd Sub\n"),
+            )],
+            vec![referenced("Lib", vec![lib_mod(), lib_class()])],
+        );
+        let err = bind_projects_error(&[lib, app]);
+        assert!(
+            err.contains("NamedArgumentAlreadySpecified"),
+            "{call}: unexpected error: {err}"
+        );
+    }
 }
 
 #[test]

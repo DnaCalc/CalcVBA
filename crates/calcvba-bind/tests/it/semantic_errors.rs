@@ -775,3 +775,31 @@ Private Declare PtrSafe Function PrivTick Lib \"kernel32\" Alias \"GetTickCount\
     assert!(found[0].1.starts_with("PrivTick"), "{found:?}");
     assert_eq!(found[0].2, "Sub or Function not defined: PrivTick");
 }
+
+#[test]
+fn call_statement_argument_errors_mark_the_measured_selection() {
+    // mac1 case 60, Excel 16.0.20625: the VBE selects `Call NeedLong` for a wrong argument
+    // count and for a missing argument, and the argument itself for a ByRef mismatch.
+    for (statement, marked, message) in [
+        (
+            "Call NeedLong(wide, wide)",
+            "Call NeedLong",
+            "Wrong number of arguments or invalid property assignment",
+        ),
+        (
+            "Call NeedLong(narrow)",
+            "narrow",
+            "ByRef argument type mismatch",
+        ),
+        ("Call NeedLong()", "Call NeedLong", "Argument not optional"),
+    ] {
+        let source = format!(
+            "Option Explicit\r\nPrivate Sub NeedLong(ByRef n As Long)\r\nEnd Sub\r\n\
+Public Sub BadEntry()\r\n    Dim wide As Long, narrow As Integer\r\n    {statement}\r\nEnd Sub\r\n"
+        );
+        let found = errors(&[("Main", &source)]);
+        assert_eq!(found.len(), 1, "{statement}: {found:?}");
+        assert_eq!(found[0].1, marked, "{statement}: {found:?}");
+        assert!(found[0].2.starts_with(message), "{statement}: {found:?}");
+    }
+}

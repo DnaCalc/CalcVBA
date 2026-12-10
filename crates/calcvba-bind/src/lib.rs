@@ -1588,7 +1588,11 @@ impl ErrorSites {
                     };
                     let (mut start, end) =
                         span.unwrap_or((name.offset, name.offset + name.text.len() as u32));
-                    if wrong_count
+                    // The VBE selects `Call NeedLong` for a wrong count or a missing argument.
+                    let whole_call = wrong_count
+                        || matches!(error, BindError::ArgumentNotOptional { .. })
+                            && node.kind() == SyntaxKind::CallStmt;
+                    if whole_call
                         && span.is_none()
                         && let Some(token) = node.first_significant_token()
                         && token.kind == SyntaxKind::KwCall

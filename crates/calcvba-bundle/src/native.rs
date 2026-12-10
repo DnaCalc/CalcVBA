@@ -273,6 +273,8 @@ native_impl_ids! {
     AppleScriptTask,
     /// VBA for Mac's `GrantAccessToMultipleFiles(paths)`.
     GrantAccessToMultipleFiles,
+    /// Halt a hosted workbook at the entry to a procedure that failed to bind.
+    DeferredCompileError,
 }
 
 /// The `VBA`-typelib-style module a library function belongs to. Provenance for
@@ -395,7 +397,7 @@ impl NativeImplId {
             | ComReleaseEventCallback
             | AppObject
             | EvaluateForeign => M::Interaction,
-            DebugPrint => M::Diagnostics,
+            DebugPrint | DeferredCompileError => M::Diagnostics,
         }
     }
 

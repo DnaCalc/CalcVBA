@@ -204,7 +204,8 @@ pub const fn capabilities_of(id: NativeImplId) -> &'static [Capability] {
         | ComReleaseEventCallback
         | EvaluateForeign
         | DebugPrint
-        | FileInputChars => &[],
+        | FileInputChars
+        | DeferredCompileError => &[],
     }
 }
 

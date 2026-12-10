@@ -158,11 +158,20 @@ impl std::fmt::Display for PhaseDiagnostic {
 
 impl std::error::Error for PhaseDiagnostic {}
 
+fn deferred_compile_diagnostic(message: String) -> PhaseDiagnostic {
+    PhaseDiagnostic::from_diagnostic(Diagnostic::error(
+        "BIND-E-DEFERRED-COMPILE",
+        SharedDiagnosticPhase::Bind,
+        message,
+    ))
+}
+
 fn jit_runtime_diagnostic(err: JitError) -> PhaseDiagnostic {
     let (code, message) = match err {
         JitError::BudgetExceeded => ("RUN-E-BUDGET", "execution budget exhausted".into()),
         JitError::Unsupported(what) => ("RUN-E-JIT-UNSUPPORTED", what),
         JitError::Compile(msg) => ("RUN-E-JIT-COMPILE", msg),
+        JitError::VbaCompile(msg) => return deferred_compile_diagnostic(msg),
         JitError::Runtime(msg) => ("RUN-E-JIT-RUNTIME", msg),
     };
     PhaseDiagnostic::from_diagnostic(Diagnostic::error(
@@ -192,6 +201,9 @@ fn jit_outcome_to_snapshot(outcome: JitOutcome) -> SnapshotOutcome {
 fn vm3_runtime_diagnostic(err: calcvba_vm3::Vm3Error) -> PhaseDiagnostic {
     let code = match &err {
         calcvba_vm3::Vm3Error::BudgetExceeded => "RUN-E-BUDGET",
+        calcvba_vm3::Vm3Error::VbaCompile(message) => {
+            return deferred_compile_diagnostic(message.clone());
+        }
         calcvba_vm3::Vm3Error::Unimplemented { .. } => "VM3-E-UNIMPLEMENTED",
         calcvba_vm3::Vm3Error::Fault(_) | calcvba_vm3::Vm3Error::EventAbort(_) => "VM3-E-FAULT",
         calcvba_vm3::Vm3Error::Malformed(_)
@@ -1883,6 +1895,7 @@ impl Engine {
             Err(calcvba_vm3::Vm3Error::BudgetExceeded) => {
                 SnapshotOutcome::Failed("execution budget exhausted".into())
             }
+            Err(calcvba_vm3::Vm3Error::VbaCompile(message)) => SnapshotOutcome::Failed(message),
             Err(calcvba_vm3::Vm3Error::Halted) => {
                 SnapshotOutcome::Failed("vm3: End escaped the run".into())
             }

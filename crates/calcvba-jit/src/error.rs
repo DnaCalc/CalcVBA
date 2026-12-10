@@ -27,6 +27,8 @@ pub enum JitError {
     Unsupported(String),
     #[error("jit compile: {0}")]
     Compile(String),
+    #[error("{0}")]
+    VbaCompile(String),
     #[error("jit runtime: {0}")]
     Runtime(String),
 }

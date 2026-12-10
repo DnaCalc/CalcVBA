@@ -468,25 +468,7 @@ impl<'p> CompiledImage<'p> {
                 let status =
                     unsafe { self.invoke_func(program_index, init, &[], run_root, state, None) }?;
                 if status == calcvba_rt_abi::ST_ABORT {
-                    // An error a WithEvents handler left unhandled ends the run with it.
-                    if let Some(calcvba_rt_abi::RunAbort::Fault(fault)) =
-                        exec.events.pending_abort.take()
-                    {
-                        return Ok(JitOutcome {
-                            values: Vec::new(),
-                            err: JitFinalErr {
-                                number: fault.code,
-                                source: fault
-                                    .source
-                                    .map(|s| s.to_string_lossy())
-                                    .unwrap_or_default(),
-                                description: fault.message.to_string_lossy(),
-                                last_dll_error: exec.err_engine.last_dll_error,
-                            },
-                            raised: true,
-                        });
-                    }
-                    return Err(JitError::BudgetExceeded);
+                    return failed_run(exec);
                 }
                 if status == ST_FAULT {
                     return Ok(JitOutcome {
@@ -525,25 +507,7 @@ impl<'p> CompiledImage<'p> {
                         Variant::empty()
                     }
                     Err(_) => {
-                        // An error a WithEvents handler left unhandled ends the call with it.
-                        if let Some(calcvba_rt_abi::RunAbort::Fault(fault)) =
-                            exec.events.pending_abort.take()
-                        {
-                            return Ok(JitOutcome {
-                                values: Vec::new(),
-                                err: JitFinalErr {
-                                    number: fault.code,
-                                    source: fault
-                                        .source
-                                        .map(|s| s.to_string_lossy())
-                                        .unwrap_or_default(),
-                                    description: fault.message.to_string_lossy(),
-                                    last_dll_error: exec.err_engine.last_dll_error,
-                                },
-                                raised: true,
-                            });
-                        }
-                        return Err(JitError::BudgetExceeded);
+                        return failed_run(exec);
                     }
                 };
                 return Ok(JitOutcome {
@@ -569,25 +533,7 @@ impl<'p> CompiledImage<'p> {
                     self.invoke_func(entry_program_index, entry, args, run_root, state, snapshot)
                 }?;
                 if status == calcvba_rt_abi::ST_ABORT {
-                    // An error a WithEvents handler left unhandled ends the run with it.
-                    if let Some(calcvba_rt_abi::RunAbort::Fault(fault)) =
-                        exec.events.pending_abort.take()
-                    {
-                        return Ok(JitOutcome {
-                            values: Vec::new(),
-                            err: JitFinalErr {
-                                number: fault.code,
-                                source: fault
-                                    .source
-                                    .map(|s| s.to_string_lossy())
-                                    .unwrap_or_default(),
-                                description: fault.message.to_string_lossy(),
-                                last_dll_error: exec.err_engine.last_dll_error,
-                            },
-                            raised: true,
-                        });
-                    }
-                    return Err(JitError::BudgetExceeded);
+                    return failed_run(exec);
                 }
                 if status == ST_FAULT {
                     return Ok(JitOutcome {
@@ -1115,6 +1061,27 @@ pub(crate) fn build_loaded<'p>(program: &'p CalcProgram) -> Result<LoadedProgram
         predeclared_singletons: HashMap::new(),
         event_routes,
     })
+}
+
+/// An uncaught event fault or a deferred workbook compile error ends the run.
+fn failed_run(exec: &mut ExecState<'_>) -> Result<JitOutcome, JitError> {
+    match exec.events.pending_abort.take() {
+        Some(calcvba_rt_abi::RunAbort::Compile(message)) => Err(JitError::VbaCompile(message)),
+        Some(calcvba_rt_abi::RunAbort::Fault(fault)) => Ok(JitOutcome {
+            values: Vec::new(),
+            err: JitFinalErr {
+                number: fault.code,
+                source: fault
+                    .source
+                    .map(|s| s.to_string_lossy())
+                    .unwrap_or_default(),
+                description: fault.message.to_string_lossy(),
+                last_dll_error: exec.err_engine.last_dll_error,
+            },
+            raised: true,
+        }),
+        _ => Err(JitError::BudgetExceeded),
+    }
 }
 
 pub(crate) fn default_slot_value(program: &CalcProgram, ty: &CalcTy) -> Result<Variant, JitError> {

@@ -240,12 +240,21 @@ impl Module {
         // A debug compilation keeps its type libraries ([`Self::load_project_for_debugging`]).
         debug: Option<Arc<dyn TypeLibResolver>>,
     ) -> Result<Self, Error> {
-        let (core, catalogue) = calcvba_bind::bind_program_with_procedures_located(
-            manifest,
-            resolver,
-            mode,
-            debug.is_some(),
-        )
+        let workbook_execution = mode == portability::Mode::WindowsFaithful
+            && manifest
+                .modules
+                .iter()
+                .any(|module| module.module_kind == sym::ModuleKind::Document);
+        let (core, catalogue) = if workbook_execution {
+            calcvba_bind::bind_workbook_for_execution(manifest, resolver, debug.is_some())
+        } else {
+            calcvba_bind::bind_program_with_procedures_located(
+                manifest,
+                resolver,
+                mode,
+                debug.is_some(),
+            )
+        }
         .map_err(|e| Error::Compile(e.to_diagnostic().render_human()))?;
         // The host's typed-stack interpreter has no `VT_BYREF` cells yet (step 10 of the
         // VARIANT-layout programme moves it onto the shared session): elements and fields passed
@@ -1475,6 +1484,7 @@ fn runtime_error(fault: calcvba_rt_abi::Fault) -> Error {
 fn vm_error(error: calcvba_vm3::Vm3Error) -> Error {
     match error {
         calcvba_vm3::Vm3Error::BudgetExceeded => Error::BudgetExceeded,
+        calcvba_vm3::Vm3Error::VbaCompile(message) => Error::Compile(message),
         calcvba_vm3::Vm3Error::Fault(f) => runtime_error(f),
         other => Error::Backend(other.to_string()),
     }
@@ -1483,6 +1493,7 @@ fn vm_error(error: calcvba_vm3::Vm3Error) -> Error {
 fn jit_error(error: calcvba_jit::JitError) -> Error {
     match error {
         calcvba_jit::JitError::BudgetExceeded => Error::BudgetExceeded,
+        calcvba_jit::JitError::VbaCompile(message) => Error::Compile(message),
         calcvba_jit::JitError::Unsupported(reason) => Error::UnsupportedBackend(reason),
         other => Error::Backend(other.to_string()),
     }

@@ -622,6 +622,9 @@ pub fn invoke_context_free(
 
         // ── Diagnostics ──
         DebugPrint => host::debug_print(args, host),
+        DeferredCompileError => Err(LibError::invalid_call(
+            "compile failure requires a VBA session",
+        )),
     };
     result.map_err(ContextFreeInvokeError::Library)
 }

@@ -791,6 +791,7 @@ pub const fn intrinsic_entry(id: NativeImplId) -> IntrinsicEntry {
 
         // ── Diagnostics ──
         DebugPrint => e(DebugPrint, &[], variadic(0), DebugMember),
+        DeferredCompileError => e(DeferredCompileError, &[], sig(1, 1), Ordinary),
     }
 }
 

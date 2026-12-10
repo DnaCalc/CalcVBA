@@ -104,6 +104,8 @@ static VBA_COLLECTION_DESCRIPTOR: RuntimeClassDescriptor = RuntimeClassDescripto
 pub enum Vm3Error {
     /// A host budget stopped execution; VBA On Error cannot catch it.
     BudgetExceeded,
+    /// The workbook deferred a procedure's compile error until entry.
+    VbaCompile(String),
     /// An uncaught VBA run-time fault propagated to the top level.
     Fault(Fault),
     /// An OxIR construct vm3 does not yet execute (honest and explicit — never a
@@ -127,6 +129,7 @@ impl std::fmt::Display for Vm3Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Vm3Error::BudgetExceeded => write!(f, "execution budget exhausted"),
+            Vm3Error::VbaCompile(message) => f.write_str(message),
             Vm3Error::Fault(fault) => write!(f, "uncaught error {}: {}", fault.code, fault.message),
             Vm3Error::Unimplemented { what } => write!(f, "vm3 does not yet execute: {what}"),
             Vm3Error::Malformed(m) => write!(f, "malformed OxIR: {m}"),
@@ -8247,9 +8250,25 @@ impl<'h> Vm3<'h> {
 
     /// The error a WithEvents handler left unhandled during the last host call, as the
     /// uncatchable end of the run.
+    fn callback_fault(&mut self, error: Vm3Error) -> Fault {
+        match error {
+            Vm3Error::Fault(fault) | Vm3Error::EventAbort(fault) => fault,
+            Vm3Error::VbaCompile(message) => {
+                let fault = Fault::described(51, message.clone());
+                self.exec
+                    .events
+                    .pending_abort
+                    .get_or_insert(calcvba_rt_abi::RunAbort::Compile(message));
+                fault
+            }
+            other => Fault::described(51, other.to_string()),
+        }
+    }
+
     fn take_event_abort(&mut self) -> Result<(), Vm3Error> {
         match self.exec.events.pending_abort.take() {
             Some(calcvba_rt_abi::RunAbort::Fault(fault)) => Err(Vm3Error::EventAbort(fault)),
+            Some(calcvba_rt_abi::RunAbort::Compile(message)) => Err(Vm3Error::VbaCompile(message)),
             Some(calcvba_rt_abi::RunAbort::End) => Err(Vm3Error::Halted),
             None => Ok(()),
         }
@@ -8347,6 +8366,11 @@ impl<'h> Vm3<'h> {
         argv: &[Variant],
         string_typed_alias: bool,
     ) -> Result<Variant, Vm3Error> {
+        if id == NativeImplId::DeferredCompileError {
+            return Err(Vm3Error::VbaCompile(
+                calcvba_rt_abi::deferred_compile_message(argv),
+            ));
+        }
         // Format$ accepts a Null value (captured empty result); other $ aliases reject Null.
         if string_typed_alias && id != NativeImplId::Format {
             calcvba_lib::validate_string_alias_args(id, argv)
@@ -9326,10 +9350,7 @@ impl calcvba_runtime::events::EventExecutor for Vm3<'_> {
                 Ok(true)
             }
             Err(error) => {
-                let fault = match error {
-                    Vm3Error::Fault(fault) | Vm3Error::EventAbort(fault) => fault,
-                    other => Fault::described(51, other.to_string()),
-                };
+                let fault = self.callback_fault(error);
                 let reported = calcvba_runtime::events::EventFault {
                     number: fault.code,
                     description: fault.message.clone(),
@@ -9366,10 +9387,7 @@ impl calcvba_runtime::events::EventExecutor for Vm3<'_> {
                 Err(calcvba_runtime::events::MemberFault::from_number(28))
             }
             Err(error) => {
-                let fault = match error {
-                    Vm3Error::Fault(fault) | Vm3Error::EventAbort(fault) => fault,
-                    other => Fault::described(51, other.to_string()),
-                };
+                let fault = self.callback_fault(error);
                 self.exec.err_engine.pending_fault = None;
                 Err(calcvba_runtime::events::MemberFault {
                     number: fault.code,
@@ -9401,10 +9419,7 @@ impl calcvba_runtime::events::EventExecutor for Vm3<'_> {
                 Ok(())
             }
             Err(error) => {
-                let fault = match error {
-                    Vm3Error::Fault(fault) | Vm3Error::EventAbort(fault) => fault,
-                    other => Fault::described(51, other.to_string()),
-                };
+                let fault = self.callback_fault(error);
                 let reported = calcvba_runtime::events::EventFault {
                     number: fault.code,
                     description: fault.message.clone(),
@@ -9437,10 +9452,7 @@ impl calcvba_runtime::events::EventExecutor for Vm3<'_> {
                 Ok(Variant::empty())
             }
             Err(error) => {
-                let fault = match error {
-                    Vm3Error::Fault(fault) | Vm3Error::EventAbort(fault) => fault,
-                    other => Fault::described(51, other.to_string()),
-                };
+                let fault = self.callback_fault(error);
                 self.exec.err_engine.pending_fault = None;
                 Err(calcvba_runtime::events::MemberFault {
                     number: fault.code,

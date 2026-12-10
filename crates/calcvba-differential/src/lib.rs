@@ -560,6 +560,7 @@ fn run_ox_programs_on_host(
                     }
                     Err(
                         err @ (calcvba_vm3::Vm3Error::Malformed(_)
+                        | calcvba_vm3::Vm3Error::VbaCompile(_)
                         | calcvba_vm3::Vm3Error::Halted
                         | calcvba_vm3::Vm3Error::DebugBreak
                         | calcvba_vm3::Vm3Error::BudgetExceeded),

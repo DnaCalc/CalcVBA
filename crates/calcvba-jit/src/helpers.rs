@@ -3966,10 +3966,7 @@ pub(crate) unsafe extern "C" fn rt_jit_raise_event(
             if let Some(exec) = unsafe { jit_exec_state_mut(state) }
                 && let Some(abort) = exec.events.pending_abort.as_ref()
             {
-                return match abort {
-                    calcvba_rt_abi::RunAbort::End => ST_HALT,
-                    calcvba_rt_abi::RunAbort::Fault(_) => calcvba_rt_abi::ST_ABORT,
-                };
+                return abort.status();
             }
             if outcome.is_err() {
                 // SAFETY: the live run state, as above.

@@ -315,14 +315,16 @@ pub struct EventHandlerCall {
 pub type ProjectEventSink<'h> =
     Box<dyn FnMut(ObjectRef, i32, Vec<Variant>) -> Result<(), String> + 'h>;
 
-/// The end of a whole run, decided inside a procedure re-entered through a host call (a COM
-/// event's WithEvents handler) and acted on when that host call returns, since it cannot unwind
-/// through the host (Excel, probes events8 and events8end).
+/// An abort that ends the whole run. A reentrant COM event records its abort
+/// here until the host call returns, since it cannot unwind through the host
+/// (Excel probes events8 and events8end).
 #[derive(Debug, Clone)]
 pub enum RunAbort {
     /// An error the handler left unhandled: a top-level run-time error, whatever `On Error` the
     /// code that fired the event had.
     Fault(Fault),
+    /// A procedure failed to compile before any of its statements ran.
+    Compile(String),
     /// `End` in the handler: the rest of the handler, the code after the call that fired the
     /// event and the callers all stop at once.
     End,
@@ -332,10 +334,17 @@ impl RunAbort {
     /// The ABI status a compiled caller returns for it: `ST_ABORT` or `ST_HALT`.
     pub fn status(&self) -> i32 {
         match self {
-            Self::Fault(_) => ST_ABORT,
+            Self::Fault(_) | Self::Compile(_) => ST_ABORT,
             Self::End => ST_HALT,
         }
     }
+}
+
+pub fn deferred_compile_message(args: &[Variant]) -> String {
+    args.first().and_then(Variant::as_bstr).map_or_else(
+        || "Procedure failed to compile".into(),
+        |text| text.as_str(),
+    )
 }
 
 /// Shared event fabric state. Procedure execution remains engine-owned; the cells that
@@ -2138,6 +2147,17 @@ pub unsafe extern "C" fn rt_lib_invoke_with_policy(
             // contract guarantees `argc` consecutive initialized Variants.
             unsafe { slice::from_raw_parts(args, argc) }
         };
+        if id == NativeImplId::DeferredCompileError {
+            // SAFETY: the exported contract supplies the live execution state.
+            let Some(exec) = (unsafe { state_from_raw(state) }) else {
+                return ST_FAULT;
+            };
+            return exec
+                .events
+                .pending_abort
+                .get_or_insert_with(|| RunAbort::Compile(deferred_compile_message(argv)))
+                .status();
+        }
         // Format$ accepts a Null value (captured empty result); other $ aliases reject Null.
         if string_typed_alias != 0
             && id != NativeImplId::Format

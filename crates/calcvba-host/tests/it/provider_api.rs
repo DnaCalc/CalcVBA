@@ -3,6 +3,79 @@
 use calcvba_host_api::{self as api, RuntimeProvider, SessionExt};
 
 #[test]
+fn a_workbook_can_run_a_valid_procedure_beside_one_with_a_missing_member() {
+    use calcvba_host::portability::Mode;
+
+    let _offline = calcvba_com::ComPolicyScope::enter(|_, _| Err("offline test".into()));
+    let mut project = api::Project::module(
+        "Main",
+        r#"Option Explicit
+Private entered As Long
+Public Function Unaffected() As Long
+    Unaffected = 42 + entered
+End Function
+Public Sub StaleBinding()
+    Dim stale As Sheet1
+    entered = 1
+    stale.Range("A1").Value2 = 17
+End Sub
+Public Sub CallsStaleBinding()
+    On Error Resume Next
+    StaleBinding
+    entered = 2
+End Sub
+"#,
+    );
+    // The saved Sheet1 source became detached when sheetPr/@codeName
+    // changed to ProbeOther (Excel build 20625, mac1 case 15).
+    project.modules.extend(
+        ["Sheet1", "ProbeOther"]
+            .into_iter()
+            .map(|name| api::SourceModule {
+                name: name.into(),
+                source: "Option Explicit\n".into(),
+            }),
+    );
+    project.references.push(api::TypeLibraryReference {
+        name: "Excel".into(),
+        libid: Some("00020813-0000-0000-C000-000000000046".into()),
+        major: Some(1),
+        minor: Some(9),
+        lcid: None,
+        import_library: None,
+    });
+    let provider = calcvba_host::provider::Provider::default()
+        .with_class_modules(vec!["Sheet1".into()])
+        .with_document_modules(vec![("ProbeOther".into(), "Excel.Worksheet".into())])
+        .with_portability_mode(Mode::WindowsFaithful);
+    for backend in [api::Backend::Interpreter, api::Backend::Jit] {
+        let session = provider.load(&project, backend, api::HOST_API_ABI).unwrap();
+        let good = session
+            .bind("Main", "Unaffected", api::ProcedureKind::Function)
+            .unwrap();
+        assert_eq!(
+            session.call_bound(&good, &[], 10_000).unwrap(),
+            api::Variant::from_i32(42)
+        );
+        for name in ["StaleBinding", "CallsStaleBinding"] {
+            let broken = session.bind("Main", name, api::ProcedureKind::Sub).unwrap();
+            let Err(api::Error::Compile(message)) = session.call_bound(&broken, &[], 10_000) else {
+                panic!("{name} should surface the deferred compile diagnostic on {backend:?}");
+            };
+            assert!(
+                message.contains("Method or data member not found"),
+                "{message}"
+            );
+            assert!(message.contains("Range"), "{message}");
+            assert_eq!(
+                session.call_bound(&good, &[], 10_000).unwrap(),
+                api::Variant::from_i32(42)
+            );
+        }
+    }
+}
+
+#[test]
 fn host_compile_error_names_the_missing_member_and_its_module() {
     let _offline = calcvba_com::ComPolicyScope::enter(|_, _| Err("offline test".into()));
     let mut project = api::Project::module(

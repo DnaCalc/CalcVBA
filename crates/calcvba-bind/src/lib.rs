@@ -110,7 +110,14 @@ pub fn bind_program_located(
     typelibs: &dyn TypeLibResolver,
     mode: Mode,
 ) -> Result<CoreProgram, LocatedBindError> {
-    bind_located_with(manifest, typelibs, mode, false, |core, _, _| core)
+    bind_located_with(
+        manifest,
+        typelibs,
+        mode,
+        false,
+        BindPass::Compile,
+        |core, _, _| core,
+    )
 }
 
 fn bind_located_with<T>(
@@ -118,6 +125,7 @@ fn bind_located_with<T>(
     typelibs: &dyn TypeLibResolver,
     mode: Mode,
     source_map: bool,
+    pass: BindPass<'_>,
     finish: impl FnOnce(CoreProgram, &ResolutionEnvironment, &SymbolProjectManifest) -> T,
 ) -> Result<T, LocatedBindError> {
     let effective =
@@ -142,7 +150,7 @@ fn bind_located_with<T>(
         mode,
         &sites,
         source_map.then_some(manifest),
-        None,
+        pass,
     )
     .map_err(|error| {
         let site = sites.take(&error);
@@ -198,11 +206,39 @@ pub fn bind_program_with_procedures_located(
     mode: Mode,
     source_map: bool,
 ) -> Result<(CoreProgram, Vec<ModuleProcedure>), LocatedBindError> {
+    bind_program_with_procedures_on_pass(manifest, typelibs, mode, source_map, BindPass::Compile)
+}
+
+/// Bind a workbook for execution. A missing member in a procedure's body is
+/// reported when execution first reaches that procedure. Compile diagnostics
+/// still use the ordinary binder and stop at that error.
+pub fn bind_workbook_for_execution(
+    manifest: &SymbolProjectManifest,
+    typelibs: &dyn TypeLibResolver,
+    source_map: bool,
+) -> Result<(CoreProgram, Vec<ModuleProcedure>), LocatedBindError> {
+    bind_program_with_procedures_on_pass(
+        manifest,
+        typelibs,
+        Mode::WindowsFaithful,
+        source_map,
+        BindPass::WorkbookExecution,
+    )
+}
+
+fn bind_program_with_procedures_on_pass(
+    manifest: &SymbolProjectManifest,
+    typelibs: &dyn TypeLibResolver,
+    mode: Mode,
+    source_map: bool,
+    pass: BindPass<'_>,
+) -> Result<(CoreProgram, Vec<ModuleProcedure>), LocatedBindError> {
     bind_located_with(
         manifest,
         typelibs,
         mode,
         source_map,
+        pass,
         |core, env, effective| {
             let procedures = module_procedures(env, effective, &core, |_, kind| {
                 kind == &ModuleKind::Procedural
@@ -295,7 +331,7 @@ pub fn bind_program_with_source_map_keeping_imports(
         Mode::Native,
         &sites,
         Some(manifest),
-        None,
+        BindPass::Compile,
         imports,
     )
     .map_err(|error| {
@@ -439,7 +475,7 @@ fn bind_project_units_with<T>(
             mode,
             &ErrorSites::default(),
             source_map.then_some(manifest),
-            None,
+            BindPass::Compile,
         )?;
         programs.push(finish(core, &env, effective, manifest));
     }
@@ -452,22 +488,34 @@ fn bind_one(
     manifest: &SymbolProjectManifest,
     mode: Mode,
 ) -> Result<CoreProgram, BindError> {
-    bind_one_with(env, manifest, mode, &ErrorSites::default(), None, None)
+    bind_one_with(
+        env,
+        manifest,
+        mode,
+        &ErrorSites::default(),
+        None,
+        BindPass::Compile,
+    )
 }
 
-/// Bind one project. With a `collector` (an analysis, not a compile) a
-/// compile error in a statement, procedure or module-level declaration is
-/// recorded there and binding continues; only an error that leaves nothing to
-/// bind is returned.
+#[derive(Clone, Copy)]
+enum BindPass<'a> {
+    Compile,
+    Analyze(&'a semantic::Collector),
+    WorkbookExecution,
+}
+
+/// Bind one project. An analysis records an error and continues whenever
+/// there is enough of the project left to bind.
 fn bind_one_with(
     env: &ResolutionEnvironment,
     manifest: &SymbolProjectManifest,
     mode: Mode,
     sites: &ErrorSites,
     source_map: Option<&SymbolProjectManifest>,
-    collector: Option<&semantic::Collector>,
+    pass: BindPass<'_>,
 ) -> Result<CoreProgram, BindError> {
-    bind_one_seeded(env, manifest, mode, sites, source_map, collector, &[])
+    bind_one_seeded(env, manifest, mode, sites, source_map, pass, &[])
 }
 
 /// [`bind_one_with`] whose import table starts as `imports`: an import already there keeps
@@ -482,7 +530,7 @@ fn bind_one_seeded(
     mode: Mode,
     sites: &ErrorSites,
     source_map: Option<&SymbolProjectManifest>,
-    collector: Option<&semantic::Collector>,
+    pass: BindPass<'_>,
     imports: &[BundleImport],
 ) -> Result<CoreProgram, BindError> {
     let ids = IdAllocator::build(env, manifest)?;
@@ -497,7 +545,10 @@ fn bind_one_seeded(
         }),
         retained_object_names: RefCell::default(),
         sites,
-        collector,
+        collector: match pass {
+            BindPass::Analyze(collector) => Some(collector),
+            BindPass::Compile | BindPass::WorkbookExecution => None,
+        },
         proc_modules: collect_proc_decl_modules(env),
         own_texts: source_map
             .map(|own| source::OwnTexts::new(env, manifest, own))
@@ -529,25 +580,27 @@ fn bind_one_seeded(
         } else {
             None
         };
-        unavailable.push(unavailable_library.is_some());
+        let mut blocked = unavailable_library.is_some();
+        let unbound = |body| proc::BoundProcBody {
+            body,
+            label_lines: Vec::new(),
+            locals: info.locals.clone(),
+            implicit_locals: Vec::new(),
+        };
         let source_module =
             (source_map.is_some() && unavailable_library.is_none()).then_some(module);
         let bound_body = if let Some(description) = unavailable_library {
-            proc::BoundProcBody {
-                body: vec![CoreStmt::Error(ErrorOp::Raise {
-                    number: CoreValue::Const(CoreConst::I32(429)),
-                    source: None,
-                    description: Some(Box::new(CoreValue::Const(CoreConst::Str(description)))),
-                    help_file: None,
-                    help_context: None,
-                    inherit: false,
-                })],
-                label_lines: Vec::new(),
-                locals: info.locals.clone(),
-                implicit_locals: Vec::new(),
-            }
+            unbound(vec![CoreStmt::Error(ErrorOp::Raise {
+                number: CoreValue::Const(CoreConst::I32(429)),
+                source: None,
+                description: Some(Box::new(CoreValue::Const(CoreConst::Str(description)))),
+                help_file: None,
+                help_context: None,
+                inherit: false,
+            })])
         } else {
             sites.enter_module(lower.proc_modules.get(procs.len()).copied());
+            let before_imports = lower.imports.borrow().imports.len();
             let bound = lower
                 .bind_proc_body(info, *decl, source_module)
                 .inspect_err(|error| {
@@ -559,19 +612,31 @@ fn bind_one_seeded(
                 });
             let bound = match bound {
                 Ok(bound) => bound,
+                Err(error @ BindError::MethodOrDataMemberNotFound { .. })
+                    if matches!(pass, BindPass::WorkbookExecution) =>
+                {
+                    let site = sites.take(&error);
+                    let diagnostic = LocatedBindError { error, site }
+                        .to_diagnostic()
+                        .render_human();
+                    lower.imports.borrow_mut().imports.truncate(before_imports);
+                    blocked = true;
+                    unbound(vec![CoreStmt::Eval(CoreValue::Call {
+                        callee: CoreCallee::Native(
+                            calcvba_bundle::NativeImplId::DeferredCompileError,
+                        ),
+                        args: vec![CoreArg::ByVal(CoreValue::Const(CoreConst::Str(diagnostic)))],
+                    })])
+                }
                 Err(error) => {
                     lower.tolerate(error)?;
-                    proc::BoundProcBody {
-                        body: Vec::new(),
-                        label_lines: Vec::new(),
-                        locals: info.locals.clone(),
-                        implicit_locals: Vec::new(),
-                    }
+                    unbound(Vec::new())
                 }
             };
             sites.enter_module(None);
             bound
         };
+        unavailable.push(blocked);
         if source_map.is_some() {
             proc_sources.push(Some(source::proc_source(
                 env,

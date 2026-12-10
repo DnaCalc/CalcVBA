@@ -63,9 +63,7 @@ impl OwnedSession {
             {
                 return Err(Error::ArgumentMismatch);
             }
-            let binding_id = i32::MIN
-                .checked_add(i32::try_from(document.class).map_err(|_| Error::ArgumentMismatch)?)
-                .ok_or(Error::ArgumentMismatch)?;
+            let binding_id = document_binding(document.class)?;
             let state = session.automatic.state.borrow().clone();
             let state = state.borrow();
             let (key, binding) = state
@@ -126,7 +124,27 @@ impl OwnedSession {
         Ok(())
     }
 }
+fn document_binding(class: usize) -> Result<i32, Error> {
+    i32::MIN
+        .checked_add(i32::try_from(class).map_err(|_| Error::ArgumentMismatch)?)
+        .ok_or(Error::ArgumentMismatch)
+}
+
 impl Session<'_> {
+    pub(crate) fn document_command_receiver(&self, class: usize) -> Result<Variant, Error> {
+        let unit = self.module.reference_programs.len();
+        let id = document_binding(class)?;
+        let state = self.automatic.state.borrow().clone();
+        let state = state.borrow();
+        state
+            .bindings
+            .iter()
+            .find(|(key, _)| key.0 == unit && key.2 == id)
+            .and_then(|(_, binding)| binding.owner.clone())
+            .map(Variant::from_object_ref)
+            .ok_or_else(|| self.typed_error(91))
+    }
+
     fn detach_document(&self, module: &str) -> Result<(), Error> {
         if self.typed_depth.get() != 0 || self.suspended.get() != 0 {
             return Err(Error::Reentry);
@@ -573,9 +591,7 @@ impl Session<'_> {
             )
         }
         .map_err(|n| self.typed_error(n))?;
-        let binding = i32::MIN
-            .checked_add(i32::try_from(document.class).map_err(|_| Error::ArgumentMismatch)?)
-            .ok_or(Error::ArgumentMismatch)?;
+        let binding = document_binding(document.class)?;
         self.automatic
             .set(
                 unit,

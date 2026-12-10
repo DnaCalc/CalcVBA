@@ -402,10 +402,12 @@ impl api::RuntimeProvider for Provider {
                 api::Backend::Jit => crate::Backend::Jit,
             })
             .map_err(error)?;
-        let procedures = catalogue(&session);
+        let procedures = catalogue(&session, session.procedures());
+        let document_procedures = catalogue(&session, session.document_procedures());
         Ok(Box::new(Session {
             session,
             procedures,
+            document_procedures,
             provider,
             graph: Some(graph.clone()),
         }))
@@ -463,10 +465,12 @@ impl api::RuntimeProvider for Provider {
                 api::Backend::Jit => crate::Backend::Jit,
             })
             .map_err(error)?;
-        let procedures = catalogue(&session);
+        let procedures = catalogue(&session, session.procedures());
+        let document_procedures = catalogue(&session, session.document_procedures());
         Ok(Box::new(Session {
             session,
             procedures,
+            document_procedures,
             graph: None,
             provider: Self {
                 host: self.host.clone(),
@@ -484,6 +488,7 @@ struct Session {
     session: OwnedSession,
     graph: Option<api::ProjectGraph>,
     procedures: Vec<api::Procedure>,
+    document_procedures: Vec<api::Procedure>,
     provider: Provider,
 }
 struct TypedBound(crate::BoundProcedure);
@@ -512,7 +517,8 @@ impl api::Session for Session {
     fn reload_graph(&mut self, graph: &api::ProjectGraph) -> Result<(), api::Error> {
         let module = self.provider.compile_graph(graph)?;
         self.session.reload(module).map_err(error)?;
-        self.procedures = catalogue(&self.session);
+        self.procedures = catalogue(&self.session, self.session.procedures());
+        self.document_procedures = catalogue(&self.session, self.session.document_procedures());
         self.graph = Some(graph.clone());
         Ok(())
     }
@@ -608,6 +614,9 @@ impl api::Session for Session {
     }
     fn procedures(&self) -> &[api::Procedure] {
         &self.procedures
+    }
+    fn document_procedures(&self) -> &[api::Procedure] {
+        &self.document_procedures
     }
     fn bind(
         &self,
@@ -714,7 +723,8 @@ impl api::Session for Session {
         }
         let module = self.provider.compile(project)?;
         self.session.reload(module).map_err(error)?;
-        self.procedures = catalogue(&self.session);
+        self.procedures = catalogue(&self.session, self.session.procedures());
+        self.document_procedures = catalogue(&self.session, self.session.document_procedures());
         Ok(())
     }
 }
@@ -751,9 +761,11 @@ fn kind_to_engine(v: api::ProcedureKind) -> crate::ProcedureKind {
         api::ProcedureKind::PropertySet => crate::ProcedureKind::PropertySet,
     }
 }
-fn catalogue(session: &OwnedSession) -> Vec<api::Procedure> {
-    session
-        .procedures()
+fn catalogue<'a>(
+    session: &OwnedSession,
+    procedures: impl Iterator<Item = &'a crate::Procedure>,
+) -> Vec<api::Procedure> {
+    procedures
         .map(|p| api::Procedure {
             project: p.project.clone(),
             module: p.module.clone(),

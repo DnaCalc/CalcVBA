@@ -166,20 +166,31 @@ impl TypeLibResolver for TwoLibResolver {
             };
             let (members, events) = match coclass.to_ascii_lowercase().as_str() {
                 "root" => (
-                    vec![disp_member(
-                        IID_ROOT,
-                        "Lookup",
-                        10,
-                        K::PropertyGet,
-                        &[("Key", P::String, false, D::Required)],
-                        Some((
-                            P::Object,
-                            W::InterfacePointer {
-                                name: "AlphaLib.Item".into(),
-                            },
-                        )),
-                        false,
-                    )],
+                    vec![
+                        disp_member(
+                            IID_ROOT,
+                            "Lookup",
+                            10,
+                            K::PropertyGet,
+                            &[("Key", P::String, false, D::Required)],
+                            Some((
+                                P::Object,
+                                W::InterfacePointer {
+                                    name: "AlphaLib.Item".into(),
+                                },
+                            )),
+                            false,
+                        ),
+                        disp_member(
+                            IID_ROOT,
+                            "Run",
+                            11,
+                            K::Method,
+                            &[("Macro", P::String, false, D::Required)],
+                            Some((P::Variant, W::Automation(P::Variant))),
+                            false,
+                        ),
+                    ],
                     vec![],
                 ),
                 "sheetdoc" => (
@@ -1368,5 +1379,126 @@ fn typed_interface_slot_accepts_a_document_module() {
             };
             assert_eq!(text.as_str(), "Main", "{backend:?} {name}");
         }
+    }
+}
+
+#[test]
+fn qualified_document_command_uses_the_attached_me_for_host_and_reentrant_calls() {
+    // mac1's authored Sheet1.Go is run by a shape and by Application.Run.
+    // AlphaLib's worksheet and cells give the command an observable receiver on Linux.
+    use api::RuntimeProvider;
+
+    struct RunTarget {
+        session: Rc<dyn api::Session>,
+        target: api::BoundProcedure,
+    }
+    impl HostObjectServices for RunTarget {
+        fn invoke_early(
+            &self,
+            call: &EarlyMemberCall<'_>,
+            args: &mut [Variant],
+            _: &mut api::TypedContext,
+        ) -> Result<Variant, api::TypedFault> {
+            assert_eq!(call.name, "Run");
+            assert_eq!(args[0].as_bstr().unwrap().as_str(), "Sheet1.Go");
+            Ok(self
+                .session
+                .call_bound_reentrant(&self.target, &[])
+                .unwrap())
+        }
+    }
+
+    let mut project = api::Project::module(
+        "Api",
+        r#"
+Public Trace As String
+Public Function ReadTrace() As String
+    ReadTrace = Trace
+End Function
+Public Sub Probe(ByVal app As AlphaLib.Root)
+    app.Run "Sheet1.Go"
+End Sub
+"#,
+    );
+    project.modules.push(api::SourceModule {
+        name: "Sheet1".into(),
+        source: "Public Sub Go()\n    Me.Lookup(\"A1\").Value = 17\n    Trace = Trace & Me.Name\nEnd Sub\n\
+            Private Sub Hidden()\nEnd Sub\n"
+            .into(),
+    });
+    project
+        .references
+        .push(api::TypeLibraryReference::named("AlphaLib"));
+    let host = Arc::new(TestHost {
+        base: HostBuilder::new().build(),
+        root: std::sync::Mutex::new(None),
+    });
+    let provider = Provider::with_host(host)
+        .with_type_libraries(Rc::new(TwoLibResolver))
+        .with_document_modules(vec![("Sheet1".into(), "AlphaLib.SheetDoc".into())]);
+    for backend in [api::Backend::Interpreter, api::Backend::Jit]
+        .into_iter()
+        .filter(|backend| *backend != api::Backend::Jit || cfg!(feature = "jit"))
+    {
+        let session: Rc<dyn api::Session> =
+            Rc::from(provider.load(&project, backend, api::HOST_API_ABI).unwrap());
+        let go = session
+            .bind("Sheet1", "Go", api::ProcedureKind::Sub)
+            .unwrap();
+        assert!(session.bind("Api", "Go", api::ProcedureKind::Sub).is_err());
+        assert!(
+            session
+                .bind("Sheet1", "Hidden", api::ProcedureKind::Sub)
+                .is_err()
+        );
+        assert!(session.procedures().iter().all(|p| p.module == "Api"));
+        let [command] = session.document_procedures() else {
+            panic!("expected one public worksheet command");
+        };
+        assert_eq!((&*command.module, &*command.name), ("Sheet1", "Go"));
+        assert!(command.parameters.is_empty());
+        assert!(matches!(
+            session.call_bound(&go, &[], 10_000),
+            Err(api::Error::Runtime { number: 91, .. })
+        ));
+        let world = Rc::new(World::default());
+        let sheet = make_object(world.clone(), NodeKind::Sheet("Main".into()));
+        session.attach_document("Sheet1", &sheet).unwrap();
+        session.call_bound(&go, &[], 10_000).unwrap();
+        assert_eq!(world.cells.borrow()["A1"].as_i16(), Some(17));
+
+        let callback = Rc::new(RunTarget {
+            session: Rc::clone(&session),
+            target: go.clone(),
+        });
+        // SAFETY: payload and services retain this same owned Rc identity.
+        let app = unsafe {
+            HostObject::new_with_services(
+                IID_ROOT,
+                vec![],
+                callback.clone(),
+                Rc::as_ptr(&callback).cast(),
+                callback.clone(),
+            )
+        };
+        let probe = session
+            .bind("Api", "Probe", api::ProcedureKind::Sub)
+            .unwrap();
+        session
+            .call_bound(
+                &probe,
+                &[Variant::from_object_ref(app.object_ref())],
+                10_000,
+            )
+            .unwrap();
+        let read = session
+            .bind("Api", "ReadTrace", api::ProcedureKind::Function)
+            .unwrap();
+        let trace = session.call_bound(&read, &[], 10_000).unwrap();
+        assert_eq!(trace.as_bstr().unwrap().as_str(), "MainMain");
+        session.reset().unwrap();
+        session.call_bound(&go, &[], 10_000).unwrap();
+        let trace = session.call_bound(&read, &[], 10_000).unwrap();
+        assert_eq!(trace.as_bstr().unwrap().as_str(), "Main");
     }
 }

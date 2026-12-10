@@ -206,7 +206,14 @@ pub fn bind_program_with_procedures_located(
     mode: Mode,
     source_map: bool,
 ) -> Result<(CoreProgram, Vec<ModuleProcedure>), LocatedBindError> {
-    bind_program_with_procedures_on_pass(manifest, typelibs, mode, source_map, BindPass::Compile)
+    bind_program_with_procedures_on_pass(
+        manifest,
+        typelibs,
+        mode,
+        source_map,
+        BindPass::Compile,
+        false,
+    )
 }
 
 /// Bind a workbook for execution. A missing member in a procedure's body is
@@ -223,7 +230,28 @@ pub fn bind_workbook_for_execution(
         Mode::WindowsFaithful,
         source_map,
         BindPass::WorkbookExecution,
+        false,
     )
+}
+
+/// Bind a host project and collect its standard and document module procedures.
+pub fn bind_host_project(
+    manifest: &SymbolProjectManifest,
+    typelibs: &dyn TypeLibResolver,
+    mode: Mode,
+    source_map: bool,
+) -> Result<(CoreProgram, Vec<ModuleProcedure>), LocatedBindError> {
+    let pass = if mode == Mode::WindowsFaithful
+        && manifest
+            .modules
+            .iter()
+            .any(|module| module.module_kind == ModuleKind::Document)
+    {
+        BindPass::WorkbookExecution
+    } else {
+        BindPass::Compile
+    };
+    bind_program_with_procedures_on_pass(manifest, typelibs, mode, source_map, pass, true)
 }
 
 fn bind_program_with_procedures_on_pass(
@@ -232,6 +260,7 @@ fn bind_program_with_procedures_on_pass(
     mode: Mode,
     source_map: bool,
     pass: BindPass<'_>,
+    include_documents: bool,
 ) -> Result<(CoreProgram, Vec<ModuleProcedure>), LocatedBindError> {
     bind_located_with(
         manifest,
@@ -241,7 +270,8 @@ fn bind_program_with_procedures_on_pass(
         pass,
         |core, env, effective| {
             let procedures = module_procedures(env, effective, &core, |_, kind| {
-                kind == &ModuleKind::Procedural
+                *kind == ModuleKind::Procedural
+                    || (include_documents && *kind == ModuleKind::Document)
             });
             (core, procedures)
         },

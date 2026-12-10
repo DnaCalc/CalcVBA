@@ -8,6 +8,7 @@ use calcvba_runtime::ObjectRefExt;
 use calcvba_runtime::Variant;
 use calcvba_symbol::{TypeLibResolver, manifest as sym};
 use std::{
+    borrow::Cow,
     cell::{Cell, Ref, RefCell},
     marker::PhantomData,
     rc::Rc,
@@ -64,6 +65,7 @@ pub struct Procedure {
     pub parameters: Vec<Parameter>,
     pub return_type: Option<CalcTy>,
     id: FuncId,
+    document_class: Option<usize>,
 }
 
 #[derive(Debug, Clone, thiserror::Error)]
@@ -107,6 +109,7 @@ pub struct Module {
     program: CalcProgram,
     reference_programs: Vec<CalcProgram>,
     procedures: Vec<Procedure>,
+    standard_procedure_count: usize,
     host: Arc<dyn HostServices>,
     documents: Vec<DocumentModule>,
     codepage: Option<u16>,
@@ -240,22 +243,9 @@ impl Module {
         // A debug compilation keeps its type libraries ([`Self::load_project_for_debugging`]).
         debug: Option<Arc<dyn TypeLibResolver>>,
     ) -> Result<Self, Error> {
-        let workbook_execution = mode == portability::Mode::WindowsFaithful
-            && manifest
-                .modules
-                .iter()
-                .any(|module| module.module_kind == sym::ModuleKind::Document);
-        let (core, catalogue) = if workbook_execution {
-            calcvba_bind::bind_workbook_for_execution(manifest, resolver, debug.is_some())
-        } else {
-            calcvba_bind::bind_program_with_procedures_located(
-                manifest,
-                resolver,
-                mode,
-                debug.is_some(),
-            )
-        }
-        .map_err(|e| Error::Compile(e.to_diagnostic().render_human()))?;
+        let (core, catalogue) =
+            calcvba_bind::bind_host_project(manifest, resolver, mode, debug.is_some())
+                .map_err(|e| Error::Compile(e.to_diagnostic().render_human()))?;
         // The host's typed-stack interpreter has no `VT_BYREF` cells yet (step 10 of the
         // VARIANT-layout programme moves it onto the shared session): elements and fields passed
         // ByRef keep copy-in and copy-out here, as in native builds.
@@ -306,44 +296,7 @@ impl Module {
                 at.join("; ")
             ))
         })?;
-        let procedures = catalogue
-            .into_iter()
-            .filter(|p| {
-                manifest.modules.iter().any(|m| {
-                    m.module_name.eq_ignore_ascii_case(&p.module)
-                        && m.module_kind == sym::ModuleKind::Procedural
-                })
-            })
-            .map(|p| {
-                let func = &program.funcs[p.index];
-                Procedure {
-                    project: manifest.project_name.clone(),
-                    module: p.module,
-                    name: p.name,
-                    kind: func.kind,
-                    visibility: p.visibility,
-                    option_private_module: p.option_private_module,
-                    parameters: func
-                        .locals
-                        .iter()
-                        .take(func.param_count)
-                        .zip(&core.procs[p.index].params)
-                        .map(|(local, param)| Parameter {
-                            name: local.name.clone(),
-                            ty: local.ty.clone(),
-                            array_element: local.array_element.clone(),
-                            by_ref: param.by_ref,
-                            optional: param.optional,
-                            param_array: param.variadic,
-                            default: param.default.clone(),
-                        })
-                        .collect(),
-                    return_type: func.return_local.map(|id| func.locals[id.0].ty.clone()),
-                    id: FuncId(p.index),
-                }
-            })
-            .collect();
-        let documents = manifest
+        let documents: Vec<_> = manifest
             .modules
             .iter()
             .filter(|m| m.module_kind == sym::ModuleKind::Document)
@@ -358,11 +311,73 @@ impl Module {
                 })
             })
             .collect();
+        let mut procedures: Vec<_> = catalogue
+            .into_iter()
+            .filter_map(|p| {
+                let module = manifest
+                    .modules
+                    .iter()
+                    .find(|module| module.module_name.eq_ignore_ascii_case(&p.module))?;
+                let func = &program.funcs[p.index];
+                let document_class = match module.module_kind {
+                    sym::ModuleKind::Procedural => None,
+                    sym::ModuleKind::Document
+                        if p.visibility == Visibility::Public
+                            && matches!(
+                                func.kind,
+                                ProcedureKind::Sub | ProcedureKind::Function
+                            ) =>
+                    {
+                        Some(
+                            documents
+                                .iter()
+                                .find(|document| document.name.eq_ignore_ascii_case(&p.module))?
+                                .class,
+                        )
+                    }
+                    _ => return None,
+                };
+                let hidden_parameters = usize::from(document_class.is_some());
+                Some(Procedure {
+                    project: manifest.project_name.clone(),
+                    module: p.module,
+                    name: p.name,
+                    kind: func.kind,
+                    visibility: p.visibility,
+                    option_private_module: p.option_private_module,
+                    parameters: func
+                        .locals
+                        .iter()
+                        .take(func.param_count)
+                        .zip(&core.procs[p.index].params)
+                        .skip(hidden_parameters)
+                        .map(|(local, param)| Parameter {
+                            name: local.name.clone(),
+                            ty: local.ty.clone(),
+                            array_element: local.array_element.clone(),
+                            by_ref: param.by_ref,
+                            optional: param.optional,
+                            param_array: param.variadic,
+                            default: param.default.clone(),
+                        })
+                        .collect(),
+                    return_type: func.return_local.map(|id| func.locals[id.0].ty.clone()),
+                    id: FuncId(p.index),
+                    document_class,
+                })
+            })
+            .collect();
+        procedures.sort_by_key(|procedure| procedure.document_class.is_some());
+        let standard_procedure_count = procedures
+            .iter()
+            .take_while(|procedure| procedure.document_class.is_none())
+            .count();
         Ok(Self {
             program,
             reference_programs: vec![],
             reference_debug: vec![],
             procedures,
+            standard_procedure_count,
             host: HostBuilder::new().build(),
             documents,
             codepage: manifest.codepage,
@@ -433,7 +448,11 @@ impl Module {
         self
     }
     pub fn procedures(&self) -> impl ExactSizeIterator<Item = &Procedure> {
-        self.procedures.iter()
+        self.procedures[..self.standard_procedure_count].iter()
+    }
+    /// Document commands are reached by their code name and procedure name.
+    pub fn document_procedures(&self) -> impl ExactSizeIterator<Item = &Procedure> {
+        self.procedures[self.standard_procedure_count..].iter()
     }
     pub fn com_interfaces(&self) -> &[calcvba_ir::ComInterface] {
         &self.program.com_interfaces
@@ -742,6 +761,9 @@ impl<'a> Session<'a> {
     pub fn procedures(&self) -> impl ExactSizeIterator<Item = &Procedure> {
         self.module.procedures()
     }
+    pub fn document_procedures(&self) -> impl ExactSizeIterator<Item = &Procedure> {
+        self.module.document_procedures()
+    }
     pub fn com_interfaces(&self) -> &[calcvba_ir::ComInterface] {
         self.module.com_interfaces()
     }
@@ -795,6 +817,18 @@ impl<'a> Session<'a> {
         }
         Ok(())
     }
+    fn validate_typed(&self, handle: &BoundProcedure) -> Result<(), Error> {
+        self.validate(handle)?;
+        if self.module.procedures[handle.metadata]
+            .document_class
+            .is_some()
+        {
+            return Err(Error::UnsupportedSignature(
+                "use a bound document command call".into(),
+            ));
+        }
+        Ok(())
+    }
     pub fn bind_typed<A: Arguments, R: Scalar>(
         &self,
         module: &str,
@@ -808,7 +842,7 @@ impl<'a> Session<'a> {
         &self,
         bound: &BoundProcedure,
     ) -> Result<TypedProcedure<A, R>, Error> {
-        self.validate(bound)?;
+        self.validate_typed(bound)?;
         let typed = self.typed[bound.id.0]
             .as_ref()
             .map_err(|e| Error::UnsupportedSignature(e.clone()))?;
@@ -938,7 +972,7 @@ impl<'a> Session<'a> {
         arguments: &[ScalarType],
         result: ScalarType,
     ) -> Result<(), Error> {
-        self.validate(bound)?;
+        self.validate_typed(bound)?;
         let layout = self.typed[bound.id.0]
             .as_ref()
             .or(self.owning_typed.last().expect("root entries")[bound.id.0].as_ref())
@@ -971,7 +1005,7 @@ impl<'a> Session<'a> {
         args: &[calcvba_host_api::Slot<'_>],
         context: &mut calcvba_host_api::TypedContext,
     ) -> Result<calcvba_host_api::ScalarBits, Error> {
-        self.validate(bound)?;
+        self.validate_typed(bound)?;
         let _activation = self.enter_typed(context)?;
         let typed = self.typed[bound.id.0]
             .as_ref()
@@ -1020,7 +1054,7 @@ impl<'a> Session<'a> {
         arguments: &[calcvba_host_api::ValueType],
         result: calcvba_host_api::ValueType,
     ) -> Result<(), Error> {
-        self.validate(bound)?;
+        self.validate_typed(bound)?;
         let layout = self.owning_typed.last().expect("root entries")[bound.id.0]
             .as_ref()
             .map_err(|e| Error::UnsupportedSignature(e.clone()))?
@@ -1081,7 +1115,7 @@ impl<'a> Session<'a> {
         args: &[calcvba_host_api::ValueSlot<'_>],
         context: &mut TypedContext,
     ) -> Result<calcvba_host_api::Value, Error> {
-        self.validate(bound)?;
+        self.validate_typed(bound)?;
         let _activation = self.enter_typed(context)?;
         let mut frame = self.new_value_activation(bound, args)?;
         if self.execute_frame(&mut frame, context, u64::MAX)? != 0 {
@@ -1095,7 +1129,7 @@ impl<'a> Session<'a> {
         args: &mut [calcvba_host_api::Value],
         context: &mut TypedContext,
     ) -> Result<calcvba_host_api::Value, Error> {
-        self.validate(bound)?;
+        self.validate_typed(bound)?;
         let _activation = self.enter_typed(context)?;
         let inputs = args
             .iter()
@@ -1122,7 +1156,7 @@ impl<'a> Session<'a> {
         context: &mut TypedContext,
     ) -> Result<calcvba_host_api::Value, Error> {
         use calcvba_host_api::ValueArg;
-        self.validate(bound)?;
+        self.validate_typed(bound)?;
         let _activation = self.enter_typed(context)?;
         // A reentrant call cannot alias a cell an outer frame holds: that frame may
         // still have borrowed its value. One call may name a cell twice (F x, x).
@@ -1286,7 +1320,7 @@ impl<'a> Session<'a> {
         operations: u64,
         resuming: bool,
     ) -> Result<i32, Error> {
-        self.validate(bound)?;
+        self.validate_typed(bound)?;
         let _activation = self.enter_activation(context, resuming)?;
         self.execute_frame(frame, context, operations)
     }
@@ -1327,13 +1361,13 @@ impl<'a> Session<'a> {
         args: &[Variant],
     ) -> Result<Variant, Error> {
         self.validate(handle)?;
-        self.check_dynamic_arguments(handle, args)?;
+        let args = self.dynamic_arguments(handle, args)?;
         let unit = self.module.programs().len() - 1;
         match calcvba_runtime::events::call_project_procedure_for(
             self.object_owner.borrow().id(),
             unit,
             handle.id.0,
-            args.to_vec(),
+            args.into_owned(),
         ) {
             None => Err(Error::Reentry),
             Some(Ok(value)) => Ok(value),
@@ -1348,12 +1382,12 @@ impl<'a> Session<'a> {
             }),
         }
     }
-    /// Exact-arity prepared arguments, and no project object owned by another session.
-    fn check_dynamic_arguments(
+    /// Check host arguments and supply the attached document instance as Me.
+    fn dynamic_arguments<'args>(
         &self,
         handle: &BoundProcedure,
-        args: &[Variant],
-    ) -> Result<(), Error> {
+        args: &'args [Variant],
+    ) -> Result<Cow<'args, [Variant]>, Error> {
         let procedure = &self.module.procedures[handle.metadata];
         let owner = self.object_owner.borrow().id();
         if args.len() != procedure.parameters.len()
@@ -1366,7 +1400,15 @@ impl<'a> Session<'a> {
         {
             return Err(Error::ArgumentMismatch);
         }
-        Ok(())
+        if let Some(class) = procedure.document_class {
+            let receiver = self.document_command_receiver(class)?;
+            let mut values = Vec::with_capacity(args.len() + 1);
+            values.push(receiver);
+            values.extend_from_slice(args);
+            Ok(Cow::Owned(values))
+        } else {
+            Ok(Cow::Borrowed(args))
+        }
     }
     /// Explicit dynamic adapter: exact-arity arguments already prepared by host.
     pub fn call_bound(
@@ -1386,7 +1428,7 @@ impl<'a> Session<'a> {
             .executing
             .try_borrow_mut()
             .map_err(|_| Error::Reentry)?;
-        self.check_dynamic_arguments(handle, args)?;
+        let args = self.dynamic_arguments(handle, args)?;
         let (value, ended) = match &self.executable {
             Executable::Interpreter(state) => {
                 let mut state = state.try_borrow_mut().map_err(|_| Error::Reentry)?;
@@ -1395,7 +1437,7 @@ impl<'a> Session<'a> {
                 state.debug_take_terminated();
                 state.take_ended();
                 let value = state
-                    .invoke_function_values(handle.id, args.to_vec())
+                    .invoke_function_values(handle.id, args.into_owned())
                     .map_err(vm_error);
                 let ended = state.take_ended();
                 // The debugger's Reset: the debugging host resets the project.
@@ -1409,7 +1451,7 @@ impl<'a> Session<'a> {
                 let mut state = state.try_borrow_mut().map_err(|_| Error::Reentry)?;
                 state.take_ended();
                 let value = image
-                    .invoke_in_session(&mut state, handle.id, args, max_steps)
+                    .invoke_in_session(&mut state, handle.id, &args, max_steps)
                     .map_err(jit_error)
                     .and_then(|mut result| {
                         if result.raised {

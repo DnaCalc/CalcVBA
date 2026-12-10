@@ -101,6 +101,13 @@ impl OwnedSession {
             .borrow_owner()
             .procedures()
     }
+    pub fn document_procedures(&self) -> impl ExactSizeIterator<Item = &Procedure> {
+        self.cell
+            .borrow_owner()
+            .prepared
+            .borrow_owner()
+            .document_procedures()
+    }
     pub fn com_interfaces(&self) -> &[calcvba_ir::ComInterface] {
         self.cell
             .borrow_owner()

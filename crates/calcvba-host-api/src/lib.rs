@@ -404,6 +404,11 @@ pub trait Session {
         ))
     }
     fn procedures(&self) -> &[Procedure];
+    /// Public Subs and Functions reached by document code name through `bind`.
+    /// `call_bound` and `call_bound_reentrant` supply the attached document as `Me`.
+    fn document_procedures(&self) -> &[Procedure] {
+        &[]
+    }
     fn bind(&self, module: &str, name: &str, kind: ProcedureKind) -> Result<BoundProcedure, Error>;
     fn call_bound(
         &self,

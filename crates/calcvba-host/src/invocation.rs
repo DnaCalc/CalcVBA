@@ -12,7 +12,7 @@ impl OwnedSession {
     ) -> Result<Box<dyn api::Invocation>, Error> {
         self.ensure_event_dispatcher();
         let activation = self.cell.with_dependent(|_, session| {
-            session.validate(bound)?;
+            session.validate_typed(bound)?;
             let result = session.owning_typed.last().expect("root entries")[bound.id.0]
                 .as_ref()
                 .map_err(|e| Error::UnsupportedSignature(e.clone()))?
@@ -159,7 +159,7 @@ impl OwnedSession {
     ) -> Result<Box<dyn api::ValueInvocation>, Error> {
         self.ensure_event_dispatcher();
         let activation = self.cell.with_dependent(|_, session| {
-            session.validate(bound)?;
+            session.validate_typed(bound)?;
             if session.suspended.get() != 0 {
                 return Err(Error::Reentry);
             }

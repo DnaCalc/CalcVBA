@@ -904,7 +904,7 @@ fn private_profile_answer(
     key: Option<String>,
     default: Option<String>,
     file: Option<String>,
-) -> Result<(super::win32_profile::Answer, Option<i32>), crate::HalError> {
+) -> Result<(super::win32_profile::Answer, i32), crate::HalError> {
     use super::win32_profile::{Profile, missing_file_lookup};
     let refused = || {
         host.unsupported(
@@ -927,13 +927,13 @@ fn private_profile_answer(
     match read {
         Ok(Some((text, _))) => Profile::parse(&text)
             .and_then(|profile| profile.lookup(section, key, default))
-            .map(|(answer, found)| (answer, (!found).then_some(2)))
+            .map(|(answer, found)| (answer, if found { 0 } else { 2 }))
             .ok_or_else(refused),
         Ok(None) => missing_file_lookup(section, key, default)
-            .map(|answer| (answer, Some(2)))
+            .map(|answer| (answer, 2))
             .ok_or_else(refused),
         Err(code) => missing_file_lookup(section, key, default)
-            .map(|answer| (answer, Some(code)))
+            .map(|answer| (answer, code))
             .ok_or_else(refused),
     }
 }
@@ -980,15 +980,21 @@ unsafe extern "C" fn get_private_profile_string_ansi(
                     "get_private_profile_string",
                 ));
             }
-            Ok((bytes, count, if cut { Some(ERROR_MORE_DATA) } else { code }))
+            Ok((
+                bytes,
+                count,
+                if cut && code == 0 {
+                    ERROR_MORE_DATA
+                } else {
+                    code
+                },
+            ))
         });
     match filled {
         Ok((bytes, count, code)) => {
             // SAFETY: the caller's nSize says the buffer holds `size` bytes; `bytes` is no longer.
             unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), buffer, bytes.len()) };
-            if let Some(code) = code {
-                host.last_dll_error.set(code);
-            }
+            host.last_dll_error.set(code);
             count as u32
         }
         Err(error) => {
@@ -1033,7 +1039,15 @@ unsafe extern "C" fn get_private_profile_string_wide(
                 |text| text.encode_utf16().collect(),
                 0u16,
             );
-            Ok((units, count, if cut { Some(ERROR_MORE_DATA) } else { code }))
+            Ok((
+                units,
+                count,
+                if cut && code == 0 {
+                    ERROR_MORE_DATA
+                } else {
+                    code
+                },
+            ))
         });
     match filled {
         Ok((units, count, code)) => {
@@ -1042,9 +1056,7 @@ unsafe extern "C" fn get_private_profile_string_wide(
                 // longer.
                 unsafe { buffer.add(index).write_unaligned(unit) };
             }
-            if let Some(code) = code {
-                host.last_dll_error.set(code);
-            }
+            host.last_dll_error.set(code);
             count as u32
         }
         Err(error) => {

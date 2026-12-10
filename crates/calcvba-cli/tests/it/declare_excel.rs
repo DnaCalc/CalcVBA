@@ -309,6 +309,33 @@ fn ini1v_profile_strings_answer_as_excel() {
     assert_matches_excel("ini1v", &[], &[]);
 }
 
+#[test]
+fn decl5_profile_strings_match_the_excel_capture() {
+    let source =
+        include_str!("../../../../conformance/excel-measurements/portable-host-fb1/decl5.bas");
+    let answers = include_str!(
+        "../../../../conformance/excel-measurements/portable-host-fb1/excel-answers.tsv"
+    );
+    let excel = answers
+        .lines()
+        .find_map(|line| line.strip_prefix("decl5safe\tcompile=ok\t"))
+        .and_then(|line| line.split('\t').next())
+        .unwrap();
+    let excel = fields(excel);
+    for backend in ["vm3", "jit"] {
+        let output = run("decl5-profile", source, backend, &[]);
+        let actual = fields(&output);
+        let entries = |fields: Vec<(String, String)>| {
+            fields
+                .into_iter()
+                .skip_while(|(name, _)| name != "defaultCut")
+                .take_while(|(name, _)| name != "createdDuring")
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(entries(actual), entries(excel.clone()), "{backend}");
+    }
+}
+
 /// FindFirstFile, FindNextFile and FindClose (A, W and Ex): `.` and `..` come first and the
 /// rest in NTFS order; `*.*` lists every name and `*.` those with no period; `*.htm` finds
 /// page.html through its 8.3 name, which cAlternateFileName gives; a name ending in a

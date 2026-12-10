@@ -1,7 +1,6 @@
 //! Initialization files for the GetPrivateProfileString and WritePrivateProfileString shims:
 //! `[section]` lines, each followed by `key=string` lines (Win32 reference), read and edited as
-//! Excel 16.0.20625 answered ini1v.bas (vbe2) where the reference stops. A line, a name or an
-//! edit those answers do not cover gives `None`, which the shim refuses.
+//! Excel 16.0.20625 answered ini1v.bas and Decl5Safe (vbe2) where the reference stops.
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Kind<'a> {
@@ -52,9 +51,8 @@ fn asked_key(key: Option<&str>) -> bool {
 }
 
 fn kind(raw: &str) -> Option<Kind<'_>> {
-    let edge_tab = |text: &str| text.starts_with('\t') || text.ends_with('\t');
-    let line = raw.trim_matches(' ');
-    if raw.contains(['\0', '\r']) || edge_tab(line) {
+    let line = raw.trim_matches([' ', '\t']);
+    if raw.contains(['\0', '\r']) {
         return None;
     }
     if line.is_empty() {
@@ -64,20 +62,23 @@ fn kind(raw: &str) -> Option<Kind<'_>> {
         return Some(Kind::Other);
     }
     if let Some(inner) = line.strip_prefix('[') {
-        let name = inner.strip_suffix(']')?.trim_matches(' ');
-        return (!name.is_empty() && !name.contains(']') && !edge_tab(name))
-            .then_some(Kind::Section(name));
+        let name = inner.split_once(']').map_or(inner, |(name, _)| name);
+        return Some(Kind::Section(name.trim_matches([' ', '\t'])));
     }
     let Some((key, value)) = line.split_once('=') else {
         return Some(Kind::Other);
     };
-    let (key, value) = (key.trim_matches(' '), value.trim_matches(' '));
-    (!key.is_empty() && !edge_tab(key) && !edge_tab(value)).then_some(Kind::Entry(key, value))
+    let key = key.trim_matches([' ', '\t']);
+    let value = value.trim_matches([' ', '\t']);
+    Some(if key.is_empty() {
+        Kind::Other
+    } else {
+        Kind::Entry(key, value)
+    })
 }
 
 impl<'a> Profile<'a> {
-    /// The file's lines, or `None` when one has a shape Excel was not asked about (a tab at an
-    /// edge, a header without its closing bracket or with no name, an entry with no key).
+    /// The file's lines, retaining their original text and line endings for writes.
     pub(super) fn parse(text: &'a str) -> Option<Self> {
         let mut lines = Vec::new();
         let mut rest = text;
@@ -150,9 +151,11 @@ impl<'a> Profile<'a> {
                     _ => None,
                 })
                 .collect();
-            return (!names.is_empty()).then_some((Answer::Names(names), true));
+            return Some((Answer::Names(names), true));
         };
-        if !asked(section, ']') || !asked_key(key) {
+        let section = section.trim_matches([' ', '\t']);
+        let key = key.map(|key| key.trim_matches([' ', '\t']));
+        if !asked(section, ']') || key.is_some_and(|key| !asked(key, '=')) {
             return None;
         }
         let Some(range) = self.section(section) else {
@@ -186,8 +189,7 @@ impl<'a> Profile<'a> {
         key: Option<&str>,
         value: Option<&str>,
     ) -> Option<String> {
-        if section.is_empty()
-            || !asked(section, ']')
+        if !asked(section, ']')
             || !asked_key(key)
             || value.is_some_and(|value| value.contains(['\r', '\n', '\0']))
         {
@@ -197,11 +199,12 @@ impl<'a> Profile<'a> {
         // The lines that go, and the text that takes their place.
         let (range, new) = match (self.section(section), key, value) {
             (None, Some(key), Some(value)) => {
-                if self.lines.last().is_some_and(|line| line.end.is_empty()) {
-                    return None;
-                }
                 let end = self.lines.len();
-                (end..end, format!("[{section}]\r\n{key}={value}\r\n"))
+                let separator = self.insertion_separator(end);
+                (
+                    end..end,
+                    format!("{separator}[{section}]\r\n{key}={value}\r\n"),
+                )
             }
             (None, ..) => unchanged,
             (Some(found), None, _) => (found.0..self.last_line(found) + 1, String::new()),
@@ -212,25 +215,21 @@ impl<'a> Profile<'a> {
             (Some(found), Some(key), Some(value)) => match self.entry(found, key) {
                 Some(index) => {
                     let line = self.lines[index];
-                    let Kind::Entry(name, _) = line.kind else {
-                        return None;
-                    };
-                    // Blanks before the name or the equals sign were not asked.
-                    let direct = line
-                        .raw
-                        .strip_prefix(name)
-                        .is_some_and(|rest| rest.starts_with('='));
-                    if line.end.is_empty() || !direct {
-                        return None;
-                    }
-                    (index..index + 1, format!("{name}={value}{}", line.end))
+                    let (key_text, old_value) = line.raw.split_once('=')?;
+                    let trailing = &old_value[old_value.trim_end_matches([' ', '\t']).len()..];
+                    (
+                        index..index + 1,
+                        format!("{key_text}={value}{trailing}{}", line.end),
+                    )
                 }
                 None => {
-                    let last = self.last_line(found);
-                    if self.lines[last].end.is_empty() {
-                        return None;
-                    }
-                    (last + 1..last + 1, format!("{key}={value}\r\n"))
+                    let at = (found.0 + 1..found.1)
+                        .rev()
+                        .find(|&index| matches!(self.lines[index].kind, Kind::Entry(..)))
+                        .unwrap_or(found.0)
+                        + 1;
+                    let separator = self.insertion_separator(at);
+                    (at..at, format!("{separator}{key}={value}\r\n"))
                 }
             },
         };
@@ -247,7 +246,20 @@ impl<'a> Profile<'a> {
         if range.start == self.lines.len() {
             text.push_str(&new);
         }
+        if (!new.is_empty() || !range.is_empty()) && !text.is_empty() && !text.ends_with('\n') {
+            text.push_str("\r\n");
+        }
         Some(text)
+    }
+
+    fn insertion_separator(&self, index: usize) -> &str {
+        match index
+            .checked_sub(1)
+            .and_then(|previous| self.lines.get(previous))
+        {
+            Some(line) if line.end.is_empty() => "\r\n",
+            _ => "",
+        }
     }
 }
 
@@ -265,7 +277,10 @@ pub(super) fn missing_file_lookup(
 ) -> Option<Answer> {
     let known = match (section, key) {
         (None, key) => key.is_none(),
-        (Some(section), key) => asked(section, ']') && asked_key(key),
+        (Some(section), key) => {
+            asked(section.trim_matches([' ', '\t']), ']')
+                && key.is_none_or(|key| asked(key.trim_matches([' ', '\t']), '='))
+        }
     };
     known.then(|| Answer::Text(default_text(default)))
 }
@@ -399,31 +414,44 @@ mod tests {
     }
 
     #[test]
-    fn leaves_what_excel_was_not_asked() {
-        for file in [
-            "[s\r\n",
-            "[]\r\n",
-            "[s]\r\n=v\r\n",
-            "[s]\r\n\tk=v\r\n",
-            "[s]\r\nk=v\t\r\n",
-        ] {
-            assert!(Profile::parse(file).is_none(), "{file:?}");
-        }
-        let profile = Profile::parse("k=v\r\n[s]\r\n a=1\r\nb=2").unwrap();
-        assert!(
-            Profile::parse("k=v\r\n")
+    fn loose_profile_syntax_and_edits_match_decl5() {
+        let loose = "[S] ; note\r\n\tk\t=\tv\t\r\n[T\r\na=1\r\n=2\r\n[U]x\r\nb=3\r\n";
+        let profile = Profile::parse(loose).unwrap();
+        let look = |section, key| text(profile.lookup(Some(section), Some(key), Some("dflt")));
+        assert_eq!(look("S", " k"), ("v".into(), true));
+        assert_eq!(look("S", "a"), ("dflt".into(), false));
+        assert_eq!(look("S", ""), ("dflt".into(), false));
+        assert_eq!(look("T", "a"), ("1".into(), true));
+        assert_eq!(look("U", "b"), ("3".into(), true));
+        assert_eq!(
+            profile.lookup(None, None, None),
+            Some((names(&["S", "T", "U"]), true))
+        );
+        assert_eq!(
+            Profile::parse("k=v\r\n").unwrap().lookup(None, None, None),
+            Some((names(&[]), true))
+        );
+
+        let write = |file: &str, section, key, value| {
+            Profile::parse(file)
                 .unwrap()
-                .lookup(None, None, None)
-                .is_none()
+                .write(section, Some(key), Some(value))
+                .unwrap()
+        };
+        let file = write("[A]\r\n k = 1 \r\n; c\r\n\r\n[B]\r\nz=1", "A", "k", "2");
+        assert_eq!(file, "[A]\r\n k =2 \r\n; c\r\n\r\n[B]\r\nz=1\r\n");
+        assert_eq!(
+            write(&file, "A", "n", "3"),
+            "[A]\r\n k =2 \r\nn=3\r\n; c\r\n\r\n[B]\r\nz=1\r\n"
+        );
+        assert_eq!(write("[B]\r\nz=1", "B", "y", "4"), "[B]\r\nz=1\r\ny=4\r\n");
+        assert_eq!(write("[B]\r\ny=4", "B", "y", "5"), "[B]\r\ny=5\r\n");
+        assert_eq!(
+            write("[B]\r\nz=1", "", "y", "6"),
+            "[B]\r\nz=1\r\n[]\r\ny=6\r\n"
         );
         assert!(profile.lookup(None, Some("k"), None).is_none());
-        assert!(profile.lookup(Some(" s"), Some("k"), None).is_none());
-        assert!(profile.lookup(Some("s"), Some(""), None).is_none());
-        assert!(profile.write("s", Some("a"), Some("2")).is_none());
-        assert!(profile.write("s", Some("b"), Some("3")).is_none());
-        assert!(profile.write("s", Some("c"), Some("3")).is_none());
-        assert!(profile.write("t", Some("c"), Some("3")).is_none());
-        assert!(profile.write("", Some("c"), Some("3")).is_none());
+        assert!(Profile::parse("[S]\r\nk=a\0b").is_none());
     }
 
     /// Excel 16.0.20625 (vbe2, ini1v.bas), the writes to w.ini in the probe's order.

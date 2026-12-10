@@ -70,7 +70,7 @@ const NUMBER_WEIGHT: u32 = 0x0d00;
 fn sort_key(units: &[u16], numbers: bool) -> (WordSortKey, Vec<usize>) {
     let mut key = WordSortKey::default();
     let mut zeros = Vec::new();
-    let points = fold(units);
+    let points = fold(units, numbers);
     let mut at = 0;
     while at < points.len() {
         let point = points[at];
@@ -185,12 +185,19 @@ const COMBINING_WEIGHTS: [u32; 112] = [
 
 /// The code points text compare orders by: width and kana type folded away, lower case, and the
 /// expansions of linguistic compare. An unpaired surrogate stays as its unit.
-fn fold(units: &[u16]) -> Vec<u32> {
+fn fold(units: &[u16], logical: bool) -> Vec<u32> {
     let mut result = Vec::with_capacity(units.len());
     for decoded in char::decode_utf16(units.iter().copied()) {
         match decoded {
             Ok(value) => {
                 let folded = fold_width_and_kana(value);
+                // In Excel StrComp the composed voiced iteration mark compares
+                // as the unvoiced mark. A following combining mark still sorts
+                // after the single mark (smc8 ProbeKana, Excel build 20625).
+                if !logical && folded == '\u{309e}' {
+                    result.push(0x309d);
+                    continue;
+                }
                 // A voiced or semi-voiced kana as its letter and combining mark, the one
                 // spelling of its halfwidth, fullwidth and hiragana forms.
                 if let Ok(unit) = u16::try_from(u32::from(folded))
@@ -326,6 +333,33 @@ mod tests {
     /// mark are one spelling, as `NORM_IGNOREWIDTH | NORM_IGNOREKANATYPE` make them on Windows
     /// (cvr1 12:19 finding 11). The marks still tell voiced kana from plain ones.
     #[test]
+    fn text_compare_matches_excels_voiced_iteration_marks() {
+        // Excel 16.0.20625.20174, smc8 ProbeKana under en-ZA.
+        let voiced_katakana = [0x30fe];
+        let voiced_hiragana = [0x309e];
+        let unvoiced_katakana = [0x30fd];
+        let unvoiced_hiragana = [0x309d];
+        let decomposed = [0x309d, 0x3099];
+        for (left, right, expected) in [
+            (&voiced_katakana[..], &voiced_hiragana[..], Ordering::Equal),
+            (&voiced_katakana, &decomposed, Ordering::Less),
+            (&voiced_hiragana, &decomposed, Ordering::Less),
+            (&unvoiced_katakana, &unvoiced_hiragana, Ordering::Equal),
+            (&voiced_katakana, &unvoiced_katakana, Ordering::Equal),
+        ] {
+            assert_eq!(
+                word_sort_key(left).cmp(&word_sort_key(right)),
+                expected,
+                "{left:x?} vs {right:x?}"
+            );
+        }
+        assert_eq!(
+            compare_utf16(&voiced_katakana, &decomposed, false),
+            Ordering::Greater
+        );
+    }
+
+    #[test]
     fn portable_text_compare_ignores_width_of_voiced_kana() {
         let units = |text: &str| text.encode_utf16().collect::<Vec<_>>();
         let portable = |left: &str, right: &str| {
@@ -356,8 +390,6 @@ mod tests {
             ],
             // VA
             &["\u{FF9C}\u{FF9E}", "\u{30F7}", "\u{30EF}\u{3099}"],
-            // The voiced iteration mark
-            &["\u{30FE}", "\u{309E}", "\u{309D}\u{3099}"],
             // In a word: GAKKOU
             &[
                 "\u{FF76}\u{FF9E}\u{FF6F}\u{FF7A}\u{FF73}",

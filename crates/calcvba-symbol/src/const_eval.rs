@@ -24,7 +24,7 @@ use crate::model::{
 };
 use crate::provider::Provider;
 use crate::providers::vba_library;
-use crate::scanner::{normalize_identifier_token, parameter_name_token};
+use crate::scanner::{first_identifier_token, normalize_identifier_token, parameter_name_token};
 use crate::signature::{BuiltinType, SignatureId, VarTypeRef};
 
 #[derive(Debug, Clone)]
@@ -746,20 +746,31 @@ fn fold_enums(
     enum_policy: EnumInitializerPolicy,
     invalid: &mut InvalidConsts,
 ) -> Result<(), SymbolModelError> {
-    if node.kind() == SyntaxKind::EnumBlock {
+    if node.kind() == SyntaxKind::EnumBlock
+        && let Some(enum_name) = first_identifier_token(node)
+    {
+        let enum_name = normalize_identifier_token(enum_name.text);
         let mut next = 0i32;
         for member in node.enum_members() {
             let Some(name_tok) = member.declarator_name() else {
                 continue;
             };
             // A hidden member (`[_opMin]`) is declared without its brackets.
-            let Ok(Some(sym)) = symbols.find_in_scope(
+            let Some(sym) = symbols.enum_member_in_scope(
                 module_scope,
-                SymbolNamespace::Local,
+                enum_name,
                 normalize_identifier_token(name_tok.text),
             ) else {
                 continue;
             };
+            // Editor recovery may retain a later, rejected declaration of this member.
+            if symbols
+                .symbol(sym)
+                .and_then(|symbol| symbol.provenance.span)
+                .is_some_and(|span| span.start != name_tok.offset)
+            {
+                continue;
+            }
             let value = match member.first_expr_child() {
                 Some(init) => {
                     match eval_const_expr(symbols, module_scope, init, values, external, mode) {
@@ -1289,30 +1300,6 @@ fn qualified_const_visible(
     target_module == declaring_module || symbol.visibility == Some(Visibility::Public)
 }
 
-fn enum_member_symbol(
-    symbols: &SymbolTable,
-    module_scope: ScopeId,
-    enum_name: &str,
-    member_name: &str,
-) -> Option<SymbolId> {
-    let enum_sym = symbols
-        .find_in_scope(module_scope, SymbolNamespace::Type, enum_name)
-        .ok()
-        .flatten()?;
-    if symbols.symbol(enum_sym)?.kind != crate::model::SymbolKind::Enum {
-        return None;
-    }
-    symbols
-        .find_in_scope(module_scope, SymbolNamespace::Local, member_name)
-        .ok()
-        .flatten()
-        .filter(|sym| {
-            symbols
-                .symbol(*sym)
-                .is_some_and(|s| s.kind == crate::model::SymbolKind::EnumMember)
-        })
-}
-
 fn project_enum_member_symbol(
     symbols: &SymbolTable,
     project_scope: ScopeId,
@@ -1325,7 +1312,7 @@ fn project_enum_member_symbol(
         if !enum_type_visible(symbols, module_scope, declaring_module, enum_name) {
             continue;
         }
-        if let Some(sym) = enum_member_symbol(symbols, module_scope, enum_name, member_name)
+        if let Some(sym) = symbols.enum_member_in_scope(module_scope, enum_name, member_name)
             && enum_member_visible(symbols, module_scope, declaring_module, sym)
         {
             matches.push(sym);

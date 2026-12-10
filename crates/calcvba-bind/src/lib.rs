@@ -2598,9 +2598,11 @@ impl<'a> ProcLower<'a> {
     }
 
     fn has_ambiguous_unqualified_name(&self, name: &str) -> bool {
+        let name = unbracket_identifier(name);
         self.g
             .env
-            .has_ambiguous_unqualified_name(unbracket_identifier(name))
+            .has_ambiguous_source_enum_member(self.info.proc_scope, name)
+            || self.g.env.has_ambiguous_unqualified_name(name)
     }
 }
 

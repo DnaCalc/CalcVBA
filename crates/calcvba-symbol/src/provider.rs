@@ -355,8 +355,41 @@ impl ResolutionEnvironment {
     /// The single source-agnostic lookup site: source scope chain, then providers
     /// in chain order (first hit wins → positional shadowing).
     pub fn resolve(&self, ctx: &ResolutionContext, name: &str) -> Option<Binding> {
-        self.resolve_source(ctx, name, |_| true)
-            .or_else(|| self.resolve_in_libraries(name))
+        self.resolve_source(ctx, name, |_| true).or_else(|| {
+            if self.has_ambiguous_source_enum_member(ctx.scope, name) {
+                return None;
+            }
+            self.resolve_in_libraries(name)
+        })
+    }
+
+    pub fn has_ambiguous_source_enum_member(&self, scope: ScopeId, name: &str) -> bool {
+        let Some(name) = self.symbols.lookup_name(name) else {
+            return false;
+        };
+        let mut current = Some(scope);
+        while let Some(scope) = current {
+            if self
+                .symbols
+                .enum_members_named(scope, name)
+                .nth(1)
+                .is_some()
+            {
+                return true;
+            }
+            current = self.symbols.scope(scope).ok().and_then(|s| s.parent);
+        }
+        false
+    }
+
+    pub fn resolve_enum_member_in_scope(
+        &self,
+        scope: ScopeId,
+        owner: &str,
+        name: &str,
+    ) -> Option<Binding> {
+        let symbol = self.symbols.enum_member_in_scope(scope, owner, name)?;
+        Some(self.binding_for_symbol(symbol))
     }
 
     /// `name` resolved where a type is written (`As name`, `New name`): a variable or

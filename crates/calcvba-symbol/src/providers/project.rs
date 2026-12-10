@@ -261,10 +261,10 @@ fn has_competing_owners(candidates: &[MemberEntry]) -> bool {
     let Some(first) = candidates.first() else {
         return false;
     };
-    candidates
-        .iter()
-        .skip(1)
-        .any(|candidate| candidate.owner != first.owner)
+    candidates.iter().skip(1).any(|candidate| {
+        candidate.owner != first.owner
+            || (first.kind == SymbolKind::EnumMember && candidate.kind == SymbolKind::EnumMember)
+    })
 }
 
 fn is_public_member_kind(kind: SymbolKind) -> bool {

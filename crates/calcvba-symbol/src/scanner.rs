@@ -329,12 +329,13 @@ impl ScanCtx<'_> {
                     )?;
                 }
                 if node.kind() == SyntaxKind::EnumBlock {
-                    let enum_name = first_identifier_token(node)
-                        .map(|t| normalize_identifier_token(t.text).to_string());
-                    for member in node.enum_members() {
+                    let enum_name =
+                        first_identifier_token(node).map(|t| normalize_identifier_token(t.text));
+                    let members = node.enum_members();
+                    for (index, member) in members.iter().enumerate() {
                         if let Some(token) = member.declarator_name() {
                             let name = normalize_identifier_token(token.text);
-                            self.declare(
+                            let declaration = self.declare(
                                 scope,
                                 SymbolNamespace::Local,
                                 SymbolKind::EnumMember,
@@ -343,8 +344,28 @@ impl ScanCtx<'_> {
                                 SymbolImpl::None,
                                 module_level,
                                 vis,
-                                enum_name.as_deref(),
-                            )?;
+                                enum_name,
+                            );
+                            if let Err(error @ SymbolModelError::AmbiguousName { .. }) = declaration
+                            {
+                                let first = members[..index].iter().find_map(|member| {
+                                    let first = member.declarator_name()?;
+                                    if !normalize_identifier_token(first.text)
+                                        .eq_ignore_ascii_case(name)
+                                    {
+                                        return None;
+                                    }
+                                    let last = member
+                                        .child_tokens()
+                                        .into_iter()
+                                        .find(|token| token.kind == SyntaxKind::Eq)
+                                        .unwrap_or(first);
+                                    Some((first.offset, last.offset + last.text.len() as u32))
+                                });
+                                self.errors.reject(error, first)?;
+                            } else {
+                                declaration?;
+                            }
                         }
                     }
                 }
@@ -1438,7 +1459,6 @@ impl ScanCtx<'_> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    #[allow(clippy::too_many_arguments)]
     fn declare(
         &mut self,
         scope: ScopeId,
@@ -1451,14 +1471,14 @@ impl ScanCtx<'_> {
         visibility: Visibility,
         enum_name: Option<&str>,
     ) -> Result<(), SymbolModelError> {
-        let symbol = self.symbols.declare_symbol(
-            scope,
-            namespace,
-            kind,
-            name,
-            provenance(self.module_name, token),
-            imp,
-        )?;
+        let provenance = provenance(self.module_name, token);
+        let symbol = if let Some(enum_name) = enum_name {
+            self.symbols
+                .declare_enum_member(scope, enum_name, name, provenance)?
+        } else {
+            self.symbols
+                .declare_symbol(scope, namespace, kind, name, provenance, imp)?
+        };
         self.symbols
             .update_visibility(symbol, module_level.then_some(visibility));
         if module_level {
@@ -2142,7 +2162,7 @@ pub(crate) fn normalize_identifier_token(text: &str) -> &str {
         .unwrap_or(text)
 }
 
-fn first_identifier_token(node: SyntaxNode<'_>) -> Option<SyntaxToken<'_>> {
+pub(crate) fn first_identifier_token(node: SyntaxNode<'_>) -> Option<SyntaxToken<'_>> {
     node.child_tokens()
         .into_iter()
         .find(|token| is_identifier_like(token.kind))

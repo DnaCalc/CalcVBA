@@ -152,6 +152,41 @@ End Sub
 }
 
 #[test]
+fn enum_qualification_keeps_each_repeated_member_value() {
+    // Excel 16.0.20625.20174, smc7 ProbeEnum. SecondMode can be Public or Private.
+    for visibility in ["Public", "Private"] {
+        let source = format!(
+            r#"Option Explicit
+Public Enum FirstMode
+    [_shared] = 4
+    FirstNext
+End Enum
+{visibility} Enum SecondMode
+    [_shared] = 20
+    SecondNext
+End Enum
+Public Observed As String
+Public Sub Main()
+    Observed = FirstMode.[_shared] & "|" & SecondMode.[_shared]
+    Observed = Observed & "|" & FirstNext & "|" & SecondNext
+End Sub
+"#
+        );
+        let comparison = compare_entry(&[compile_plain(&source)]);
+        assert!(comparison.differences().is_empty(), "{comparison:?}");
+        let expected = Canon::StringBytes(
+            "4|20|5|21"
+                .encode_utf16()
+                .flat_map(u16::to_le_bytes)
+                .collect(),
+        );
+        for run in [&comparison.vm3, &comparison.jit] {
+            assert_eq!(run.outcome.result.as_ref().unwrap()[0], expected, "{run:?}");
+        }
+    }
+}
+
+#[test]
 fn let_assigns_through_a_variant_function_result() {
     // Excel 16.0.20625.20174, smc7 AssignVariant and NeedsArg(3) controls.
     let programs = [compile_excel(

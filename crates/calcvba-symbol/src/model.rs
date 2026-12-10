@@ -585,7 +585,7 @@ impl SymbolModelError {
             SymbolModelError::AmbiguousName { name } => Diagnostic::error(
                 "SYM-E-AMBIGUOUS-NAME",
                 DiagnosticPhase::Symbol,
-                format!("ambiguous name detected: {name}"),
+                format!("Ambiguous name detected: {name}"),
             )
             .with_help("Qualify the type name with its module name, or rename one of the public declarations."),
             SymbolModelError::UnknownScope(scope) => Diagnostic::error(
@@ -611,6 +611,9 @@ pub struct SymbolTable {
     scopes: Vec<Scope>,
     symbols: Vec<Symbol>,
     symbols_by_key: BTreeMap<SymbolKey, SymbolId>,
+    // Enum members share the module's value namespace. Keep their enum name
+    // in the key so both qualified and bare lookup can use the same index.
+    enum_members: BTreeMap<(ScopeId, InternedNameId, InternedNameId), SymbolId>,
     symbols_by_scope: Vec<Vec<SymbolId>>,
 }
 
@@ -622,6 +625,7 @@ impl Default for SymbolTable {
             scopes: Vec::new(),
             symbols: Vec::new(),
             symbols_by_key: BTreeMap::new(),
+            enum_members: BTreeMap::new(),
             symbols_by_scope: vec![Vec::new()],
         };
         table.scopes.push(Scope {
@@ -706,17 +710,71 @@ impl SymbolTable {
             name: name_id,
             namespace,
         };
-        if self.symbols_by_key.contains_key(&key) {
+        if self.symbols_by_key.contains_key(&key)
+            || (namespace == SymbolNamespace::Local
+                && self.enum_members_named(scope, name_id).next().is_some())
+        {
             let interned = self.name(name_id).expect("name was just interned");
             return Err(SymbolModelError::DuplicateSymbol {
                 name: interned.first_spelling.clone(),
                 namespace,
             });
         }
+        let id = self.insert_symbol(scope, namespace, kind, name_id, provenance, imp);
+        self.symbols_by_key.insert(key, id);
+        Ok(id)
+    }
+
+    pub(crate) fn declare_enum_member(
+        &mut self,
+        scope: ScopeId,
+        enum_name: &str,
+        name: &str,
+        provenance: SourceProvenance,
+    ) -> Result<SymbolId, SymbolModelError> {
+        self.scope(scope)?;
+        let enum_name = self.intern_name(enum_name);
+        let name_id = self.intern_name(name);
+        let namespace = SymbolNamespace::Local;
+        if self.symbols_by_key.contains_key(&SymbolKey {
+            scope,
+            name: name_id,
+            namespace,
+        }) {
+            return Err(SymbolModelError::DuplicateSymbol {
+                name: name.into(),
+                namespace,
+            });
+        }
+        let key = (scope, name_id, enum_name);
+        if self.enum_members.contains_key(&key) {
+            return Err(SymbolModelError::AmbiguousName { name: name.into() });
+        }
+        let id = self.insert_symbol(
+            scope,
+            namespace,
+            SymbolKind::EnumMember,
+            name_id,
+            provenance,
+            SymbolImpl::None,
+        );
+        self.enum_members.insert(key, id);
+        Ok(id)
+    }
+
+    fn insert_symbol(
+        &mut self,
+        scope: ScopeId,
+        namespace: SymbolNamespace,
+        kind: SymbolKind,
+        name: InternedNameId,
+        provenance: SourceProvenance,
+        imp: SymbolImpl,
+    ) -> SymbolId {
         let id = SymbolId(self.symbols.len() as u32);
         self.symbols.push(Symbol {
             id,
-            name: name_id,
+            name,
             kind,
             namespace,
             scope,
@@ -724,9 +782,8 @@ impl SymbolTable {
             provenance,
             imp,
         });
-        self.symbols_by_key.insert(key, id);
         self.symbols_by_scope[scope.0 as usize].push(id);
-        Ok(id)
+        id
     }
 
     pub fn symbol(&self, id: SymbolId) -> Option<&Symbol> {
@@ -789,6 +846,34 @@ impl SymbolTable {
                 namespace,
             })
             .copied()
+            .or_else(|| {
+                if namespace != SymbolNamespace::Local {
+                    return None;
+                }
+                let mut members = self.enum_members_named(scope, name);
+                let first = members.next()?;
+                members.next().is_none().then_some(first)
+            })
+    }
+
+    pub(crate) fn enum_member_in_scope(
+        &self,
+        scope: ScopeId,
+        owner: &str,
+        name: &str,
+    ) -> Option<SymbolId> {
+        let key = (scope, self.lookup_name(name)?, self.lookup_name(owner)?);
+        self.enum_members.get(&key).copied()
+    }
+
+    pub(crate) fn enum_members_named(
+        &self,
+        scope: ScopeId,
+        name: InternedNameId,
+    ) -> impl Iterator<Item = SymbolId> + '_ {
+        self.enum_members
+            .range((scope, name, InternedNameId(0))..=(scope, name, InternedNameId(u32::MAX)))
+            .map(|(_, symbol)| *symbol)
     }
 
     /// Walk the parent chain from `scope` upward, returning the nearest match.

@@ -188,6 +188,38 @@ fn malformed_procedure_sources_match_the_vbe_selection() {
 }
 
 #[test]
+fn repeated_enum_members_match_the_vbe_selections() {
+    let source = "Option Explicit\n\
+                  Public Enum FirstMode\n    [_shared] = 4\n    FirstNext\nEnd Enum\n\
+                  Public Enum SecondMode\n    [_shared] = 20\n    SecondNext\nEnd Enum\n\
+                  Public Sub ProbeEnum()\n    Debug.Print [_shared]; \"|\"; SecondMode.[_shared]\n\
+                      Debug.Print FirstNext; \"|\"; SecondNext\nEnd Sub\n";
+    for (source, line, start, end, selected) in [
+        (source.to_string(), 11, 17, 26, "[_shared]"),
+        (
+            source.replace("FirstNext\nEnd Enum", "[_shared] = 5\nEnd Enum"),
+            3,
+            5,
+            16,
+            "[_shared] =",
+        ),
+    ] {
+        // The VBE selects the first occurrence when both declarations are in one Enum.
+        let (ws, project) = one_module("Probe", ModuleKind::Procedural, &source);
+        assert_eq!(
+            compile_error(&ws, project),
+            (
+                "Ambiguous name detected: _shared".into(),
+                line,
+                start,
+                end,
+                selected.into(),
+            )
+        );
+    }
+}
+
+#[test]
 fn an_end_if_inside_an_open_with_selects_the_mismatched_closer() {
     // VBE Debug > Compile, smc6 answer 6b.
     let source = "Sub Probe()\n    If True Then\n        With Sheet1.Range(\"A1\")\n            .Value2 = 1\n    End If\n    End With\nEnd Sub\n";

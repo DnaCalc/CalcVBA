@@ -215,7 +215,7 @@ impl BindError {
             BindError::AmbiguousName { name } => Diagnostic::error(
                 "BIND-E-AMBIGUOUS-NAME",
                 DiagnosticPhase::Bind,
-                format!("ambiguous name detected: {name}"),
+                format!("Ambiguous name detected: {name}"),
             )
             .with_help(
                 "Qualify the member with its module name, or rename one of the public declarations.",
@@ -456,7 +456,7 @@ mod tests {
         }
         .to_diagnostic();
         assert_eq!(diagnostic.code.as_str(), "BIND-E-AMBIGUOUS-NAME");
-        assert!(diagnostic.message.contains("ambiguous name detected: Dup"));
+        assert!(diagnostic.message.contains("Ambiguous name detected: Dup"));
     }
 
     #[test]

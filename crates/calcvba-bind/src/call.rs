@@ -3349,11 +3349,11 @@ impl<'a> ProcLower<'a> {
         if owner_kind != SymbolKind::Enum {
             return None;
         }
-        let member_binding = self.resolve(member)?;
-        let (SymbolKind::EnumMember, member_scope) = kind_of(&member_binding)? else {
-            return None;
-        };
-        (member_scope == enum_scope).then_some(member_binding)
+        self.g.env.resolve_enum_member_in_scope(
+            enum_scope,
+            crate::unbracket_identifier(owner),
+            crate::unbracket_identifier(member),
+        )
     }
 
     fn qualified_namespace_member_parts<'n>(

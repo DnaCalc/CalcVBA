@@ -103,6 +103,30 @@ fn excel_project(source: &str) -> (Workspace, ProjectId) {
 }
 
 #[test]
+fn a_mismatched_byref_array_selects_the_argument() {
+    // Excel 16.0.20625.20174, visible Debug > Compile, smc7 ProbeByRefArray.
+    let source = "Option Explicit\n\
+                  Private Sub TakeDoubles(ByRef values() As Double)\n\
+                  End Sub\n\
+                  Public Sub ProbeByRefArray()\n    \
+                      Dim values() As Variant\n    \
+                      ReDim values(0 To 0)\n    \
+                      TakeDoubles values\n\
+                  End Sub\n";
+    let (ws, project) = one_module("Probe", ModuleKind::Procedural, source);
+    assert_eq!(
+        compile_error(&ws, project),
+        (
+            "Type mismatch: array or user-defined type expected".into(),
+            7,
+            17,
+            23,
+            "values".into()
+        ),
+    );
+}
+
+#[test]
 fn an_end_if_inside_an_open_with_selects_the_mismatched_closer() {
     // VBE Debug > Compile, smc6 answer 6b.
     let source = "Sub Probe()\n    If True Then\n        With Sheet1.Range(\"A1\")\n            .Value2 = 1\n    End If\n    End With\nEnd Sub\n";

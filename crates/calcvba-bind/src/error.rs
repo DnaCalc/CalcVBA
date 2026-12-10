@@ -96,6 +96,9 @@ pub enum BindError {
     /// A ByRef argument l-value has a different declared type than its parameter.
     #[error("ByRef argument type mismatch: expected {expected}, got {actual}")]
     ByRefTypeMismatch { expected: String, actual: String },
+    /// An actual argument cannot alias the declared array parameter.
+    #[error("Type mismatch: array or user-defined type expected")]
+    ByRefArrayTypeMismatch,
     /// VBA's generic compile-time type mismatch diagnostic.
     #[error("Type mismatch")]
     TypeMismatch,
@@ -267,6 +270,12 @@ impl BindError {
             .with_help(
                 "Pass a variable with the exact declared type, or parenthesize the argument to pass a coerced temporary.",
             ),
+            BindError::ByRefArrayTypeMismatch => Diagnostic::error(
+                "BIND-E-BYREF-TYPE-MISMATCH",
+                DiagnosticPhase::Bind,
+                self.to_string(),
+            )
+            .with_help("Pass an array variable with the declared element type."),
             BindError::TypeMismatch => Diagnostic::error(
                 "BIND-E-TYPE-MISMATCH",
                 DiagnosticPhase::Bind,

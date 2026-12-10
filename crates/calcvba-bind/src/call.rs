@@ -988,7 +988,12 @@ impl<'a> ProcLower<'a> {
         {
             self.reject_udt_variant_arg(param, &place_ty, udt_ok)?;
             if let Some(param) = param {
-                self.ensure_byref_type_compatible(&param.ty, &place_ty)?;
+                self.ensure_byref_type_compatible(&param.ty, &place_ty)
+                    .inspect_err(|error| {
+                        if matches!(error, BindError::ByRefArrayTypeMismatch) {
+                            self.g.sites.note_node(expr, error);
+                        }
+                    })?;
             }
             return Ok(CoreArg::ByRef(place));
         }
@@ -1091,6 +1096,9 @@ impl<'a> ProcLower<'a> {
         let actual = canonical_byref_type(self.g.resolve_udt_type(actual.clone()));
         if expected == actual || byref_variant_accepts(&expected, &actual) {
             return Ok(());
+        }
+        if matches!(expected, VarTypeRef::Array(_)) {
+            return Err(BindError::ByRefArrayTypeMismatch);
         }
         Err(BindError::ByRefTypeMismatch {
             expected: types::type_name(&expected),

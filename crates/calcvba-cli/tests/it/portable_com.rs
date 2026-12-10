@@ -608,10 +608,13 @@ fn faithful_mode_adodb_stream_charsets_lines_and_errors() {
 
 #[test]
 fn faithful_mode_adodb_stream_advances_past_the_original_bytes() {
+    // Excel 16.0.20625: the bad GB2312 trail is read separately, and the valid one
+    // is part of U+4E02. ReadText and CopyTo advance by the same number of bytes.
     assert_probe(
         "ado-stream-partial",
         include_str!("../fixtures/portable-adodb-stream-partial.bas"),
-        "?|2\nA|3\nB|4\n?|2\nA|3",
+        "3F|1\n21|2\n41|3\n42|4\n3F|1\n21|2\n41|3\n42|4\n\
+         4E02|2\n41|3\n42|4\n|4\n4E02|2\n41|3\n42|4\n|4",
     );
 }
 

@@ -48,13 +48,14 @@ pub fn decode_codepage(bytes: &[u8], codepage: u16, strict: bool) -> Option<Stri
 
 /// Decode up to `limit` UTF-16 units and return the number of input bytes consumed.
 /// Supports single-byte pages and the Windows double-byte tables in this module.
+/// A malformed double-byte sequence consumes its lead byte only.
 pub fn decode_codepage_prefix(
     bytes: &[u8],
     codepage: u16,
     limit: usize,
 ) -> Option<(Vec<u16>, usize)> {
     if let Some(page) = windows_page(codepage) {
-        return page.decode_prefix(bytes, limit, false);
+        return page.decode_prefix(bytes, limit, InvalidSequence::ReplaceLead);
     }
     if codepage != DEFAULT_CODEPAGE && !configured::encoding_for(codepage)?.is_single_byte() {
         return None;
@@ -254,6 +255,12 @@ impl DoubleByte {
     }
 }
 
+enum InvalidSequence {
+    Reject,
+    ReplacePair,
+    ReplaceLead,
+}
+
 impl WindowsPage {
     fn is_lead(self, byte: u8) -> bool {
         match self {
@@ -294,13 +301,21 @@ impl WindowsPage {
     }
 
     fn decode_units(self, bytes: &[u8], strict: bool) -> Option<Vec<u16>> {
-        self.decode_prefix(bytes, usize::MAX, strict)
+        let invalid = if strict {
+            InvalidSequence::Reject
+        } else {
+            InvalidSequence::ReplacePair
+        };
+        self.decode_prefix(bytes, usize::MAX, invalid)
             .map(|(units, _)| units)
     }
 
-    /// Strict decoding refuses a lead byte without a trail byte and a pair that is no
-    /// character of the page. Otherwise the page's default character stands for them.
-    fn decode_prefix(self, bytes: &[u8], limit: usize, strict: bool) -> Option<(Vec<u16>, usize)> {
+    fn decode_prefix(
+        self,
+        bytes: &[u8],
+        limit: usize,
+        invalid: InvalidSequence,
+    ) -> Option<(Vec<u16>, usize)> {
         let page = match self {
             WindowsPage::Single(page) => {
                 let used = bytes.len().min(limit);
@@ -319,13 +334,14 @@ impl WindowsPage {
             used += 1;
             if !page.is_lead(byte) {
                 units.push(page.single[usize::from(byte)]);
-            } else if let Some(trail) = bytes.get(used).copied().filter(|&byte| byte != 0) {
-                if strict && !page.pair_is_character(byte, trail) {
-                    return None;
-                }
+            } else if let Some(trail) = bytes.get(used).copied().filter(|&trail| {
+                trail != 0
+                    && (matches!(invalid, InvalidSequence::ReplacePair)
+                        || page.pair_is_character(byte, trail))
+            }) {
                 used += 1;
                 units.push(page.decode_pair(byte, trail));
-            } else if strict {
+            } else if matches!(invalid, InvalidSequence::Reject) {
                 return None;
             } else {
                 // Windows leaves a NUL after a lead byte for the next unit to decode

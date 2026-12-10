@@ -52,6 +52,34 @@ fn all_four_native_workbook_formats_keep_documents_forms_and_control_references(
     }
 }
 #[test]
+fn an_excel_container_supplies_its_reference_without_document_type_attributes() {
+    use calcvba_symbol::manifest::ProjectReference;
+
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/formats");
+    let has_excel = |project: &Project| {
+        project.to_manifest().unwrap().references.iter().any(|reference| {
+            matches!(reference, ProjectReference::TypeLibrary { name, .. } if name == "Excel")
+        })
+    };
+    for extension in ["xlsm", "xlsb", "xls", "xlam"] {
+        let office = OfficeFile::open(root.join(format!("FormsWorkbook.{extension}"))).unwrap();
+        let mut project = office.project;
+        // The container still identifies Excel when the module metadata has no
+        // document type to identify its host.
+        project
+            .modules
+            .retain(|module| module.kind != ModuleKind::Document);
+        project
+            .references
+            .retain(|reference| reference.name != "Excel");
+        assert!(has_excel(&project), "{extension}");
+
+        let standalone = Project::read_bin(&project.to_bin().unwrap()).unwrap();
+        assert!(!has_excel(&standalone), "{extension} vbaProject.bin");
+    }
+}
+
+#[test]
 fn generated_form_pair_preserves_the_vbe_designer_storage_and_source() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/formats");
     let office = OfficeFile::open(root.join("FormsWorkbook.xlsm")).unwrap();

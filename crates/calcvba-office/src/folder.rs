@@ -534,6 +534,7 @@ impl Project {
             project_stream,
             root: "/".into(),
             original: cfb.into_bytes()?,
+            excel_host: false,
         };
         project.validate()?;
         Ok(project)

@@ -239,6 +239,7 @@ pub struct Project {
     pub project_stream: String,
     pub(crate) root: String,
     pub(crate) original: Vec<u8>,
+    pub(crate) excel_host: bool,
 }
 impl Project {
     /// Reads a `vbaProject.bin` blob: the compound storage, the `dir` stream, the code page,
@@ -405,28 +406,41 @@ impl Project {
                 source: module.source.clone(),
             });
         }
-        let mut references = Vec::new();
+        let mut references = self
+            .references
+            .iter()
+            .map(Reference::compiler_reference)
+            .collect::<Result<Vec<_>>>()?;
         // The VBA library is built into the compiler. The Office host library
-        // is intrinsic and is absent from dir's explicit reference records.
-        // VB_Base identifies the Excel document interfaces; version selection
-        // belongs to the host's resolver, not to the saved performance cache.
-        if modules.iter().any(|m| {
-            m.attributes
-                .host_document_type
-                .as_deref()
-                .is_some_and(|s| s.starts_with("Excel."))
-        }) {
-            references.push(sym::ProjectReference::TypeLibrary {
-                name: "Excel".into(),
-                guid: Some("00020813-0000-0000-C000-000000000046".into()),
-                version_major: None,
-                version_minor: None,
-                lcid: None,
-                import_lib: None,
+        // is intrinsic and absent from dir's explicit references. A workbook
+        // identifies Excel even when its modules carry no Excel VB_Base.
+        const EXCEL_GUID: &str = "00020813-0000-0000-C000-000000000046";
+        let excel = self.excel_host
+            || modules.iter().any(|module| {
+                module
+                    .attributes
+                    .host_document_type
+                    .as_deref()
+                    .is_some_and(|name| name.starts_with("Excel."))
             });
-        }
-        for reference in &self.references {
-            references.push(reference.compiler_reference()?);
+        if excel {
+            // The host chooses the Excel version and supplies it before other
+            // references, including in files that saved an explicit Excel reference.
+            references.retain(|reference| {
+                !matches!(reference, sym::ProjectReference::TypeLibrary { guid: Some(guid), .. }
+                    if guid.eq_ignore_ascii_case(EXCEL_GUID))
+            });
+            references.insert(
+                0,
+                sym::ProjectReference::TypeLibrary {
+                    name: "Excel".into(),
+                    guid: Some(EXCEL_GUID.into()),
+                    version_major: None,
+                    version_minor: None,
+                    lcid: None,
+                    import_lib: None,
+                },
+            );
         }
         Ok(sym::SymbolProjectManifest {
             project_name: self.properties.name.clone(),

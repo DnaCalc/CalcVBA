@@ -87,10 +87,11 @@ impl OfficeFile {
             };
             let rels = zip_bytes(&mut zip, &rels_name, limits.directory_bytes)?;
             let part = relationship(&rels, "vbaProject", parent)?.ok_or(Error::NoProject)?;
-            let project = Project::read_bin_with_limits(
+            let mut project = Project::read_bin_with_limits(
                 &zip_bytes(&mut zip, &part, limits.project_bytes)?,
                 limits,
             )?;
+            project.excel_host = excel_workbook_part(&mut zip, &workbook, limits.directory_bytes);
             let documents = documents(&project);
             Ok(Self {
                 project,
@@ -111,7 +112,8 @@ impl OfficeFile {
             } else {
                 extract_project(&cfb, &root, limits.project_bytes)?
             };
-            let project = Project::read_bin_with_limits(&bin, limits)?;
+            let mut project = Project::read_bin_with_limits(&bin, limits)?;
+            project.excel_host = cfb.find("Workbook").is_some();
             let container = if root == "/" {
                 Container::Project
             } else {
@@ -210,6 +212,53 @@ fn zip_bytes<R: Read + std::io::Seek>(
     }
     Ok(bytes)
 }
+#[cfg(feature = "files")]
+fn excel_workbook_part<R: Read + std::io::Seek>(
+    zip: &mut zip::ZipArchive<R>,
+    part: &str,
+    limit: usize,
+) -> bool {
+    use quick_xml::events::Event;
+
+    let standard_path = matches!(part, "xl/workbook.xml" | "xl/workbook.bin");
+    let Ok(types) = zip_bytes(zip, "[Content_Types].xml", limit) else {
+        return standard_path;
+    };
+    let mut reader = quick_xml::Reader::from_reader(types.as_slice());
+    while let Ok(event) = reader.read_event() {
+        let item = match event {
+            Event::Empty(item) | Event::Start(item)
+                if item.local_name().as_ref() == b"Override" =>
+            {
+                item
+            }
+            Event::Eof => break,
+            _ => continue,
+        };
+        let (mut workbook, mut excel) = (false, false);
+        for attr in item.attributes().flatten() {
+            let Ok(value) = attr.unescape_value() else {
+                continue;
+            };
+            match attr.key.as_ref() {
+                b"PartName" => workbook = value.trim_start_matches('/') == part,
+                b"ContentType" => {
+                    let value = value.to_ascii_lowercase();
+                    excel = value.starts_with("application/vnd.ms-excel.")
+                        || value.starts_with(
+                            "application/vnd.openxmlformats-officedocument.spreadsheetml.",
+                        );
+                }
+                _ => {}
+            }
+        }
+        if workbook {
+            return excel;
+        }
+    }
+    standard_path
+}
+
 #[cfg(feature = "files")]
 fn relationship(bytes: &[u8], suffix: &str, parent: &str) -> Result<Option<String>> {
     let mut reader = quick_xml::Reader::from_reader(bytes);
@@ -543,6 +592,7 @@ pub(crate) fn read_project(
         project_stream,
         root,
         original: bytes.to_vec(),
+        excel_host: false,
     };
     project.validate()?;
     Ok(project)

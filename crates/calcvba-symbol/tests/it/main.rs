@@ -3,4 +3,5 @@
 //! `cargo test -p calcvba-symbol --test it <module>::`.
 
 mod portability;
+mod reference_order;
 mod vba_library_census;

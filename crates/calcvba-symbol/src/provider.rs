@@ -2420,9 +2420,29 @@ fn build_environment(
         &signatures,
         Some(&optional_defaults),
     );
+    // VBA searches directly referenced projects in their References order, wherever each
+    // surface comes from (source, an open project or the captured Solver contract).
+    let mut project_surfaces: Vec<&ProjectExportSurface> = referenced_surfaces
+        .iter()
+        .chain(external_surfaces.clone())
+        .collect();
+    project_surfaces.sort_by_key(|surface| {
+        manifest
+            .references
+            .iter()
+            .position(|reference| match reference {
+                ProjectReference::Project {
+                    referenced_project_name,
+                } => referenced_project_name.eq_ignore_ascii_case(&surface.project_name),
+                ProjectReference::ExcelSolver => {
+                    surface.project_name.eq_ignore_ascii_case("Solver")
+                }
+                _ => false,
+            })
+            .unwrap_or(usize::MAX)
+    });
     let mut surfaces = vec![active_surface];
-    surfaces.extend(referenced_surfaces.iter().cloned());
-    surfaces.extend(external_surfaces.clone().cloned());
+    surfaces.extend(project_surfaces.iter().copied().cloned());
 
     // The cross-module index is the ACTIVE project only — a referenced project is
     // reached through its export-surface provider, not by flattening its modules
@@ -2430,16 +2450,13 @@ fn build_environment(
     let project_provider =
         ProjectProvider::build(&manifest.project_name, &symbols, &active_scans, &[]);
 
-    // Chain order: active project → referenced-project surfaces → VBA library →
+    // Chain order: active project → referenced-project surfaces (References order) → VBA library →
     // host → COM typelibs. Active names shadow referenced ones (active-wins on a
     // collision); a referenced project's surface is consulted before the library.
     let mut providers: Vec<Box<dyn Provider>> = Vec::new();
     providers.push(Box::new(project_provider));
-    for surface in &referenced_surfaces {
-        providers.push(Box::new(SurfaceProvider::new(surface.clone())));
-    }
-    for surface in external_surfaces.clone() {
-        providers.push(Box::new(SurfaceProvider::new(surface.clone())));
+    for surface in &project_surfaces {
+        providers.push(Box::new(SurfaceProvider::new((*surface).clone())));
     }
     providers.push(Box::new(VbaLibraryProvider));
     if crate::portability::is_mac_dialect(manifest) {

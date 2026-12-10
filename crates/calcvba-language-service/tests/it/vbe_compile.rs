@@ -359,6 +359,20 @@ fn inches_to_points_without_its_argument_selects_the_member() {
 }
 
 #[test]
+fn excel_legacy_menu_bar_chains_bind_with_the_default_members() {
+    let _offline = calcvba_com::ComPolicyScope::enter(|_, _| Err("offline test".into()));
+    // Excel 16.0.20625.20174 accepted both forms through visible Debug > Compile.
+    for name in ["MenuBars", "Application.MenuBars"] {
+        let source = format!(
+            "Option Explicit\nPublic Sub ProbeLegacyMenu()\n    \
+             {name}(xlWorksheet).Menus(\"Edit\").MenuItems(\"Undo\").MenuItems(1).Caption = \"LaneProbe\"\nEnd Sub\n"
+        );
+        let (ws, project) = excel_project(&source);
+        compiles(&ws, project);
+    }
+}
+
+#[test]
 fn excel_range_sort_keeps_the_first_repeated_constant_order_argument() {
     use calcvba_bundle::coreir::{CoreArg, CoreCallee, CoreConst, CoreStmt, CoreValue};
 

@@ -95371,6 +95371,2432 @@
      "return": "AllowEditRanges*"
     }
    ]
+  },
+  {
+   "name": "MenuBars",
+   "kind": "dispatch",
+   "guid": "{00020863-0000-0000-C000-000000000046}",
+   "dual": false,
+   "flags": [
+    "hidden",
+    "dispatchable"
+   ],
+   "base": "IDispatch",
+   "vtable_slots": 7,
+   "dispatch_only": true,
+   "members": [
+    {
+     "name": "Application",
+     "dispid": 148,
+     "invoke": "get",
+     "slot": null,
+     "hidden": false,
+     "restricted": false,
+     "params": [],
+     "return": "Application*"
+    },
+    {
+     "name": "Creator",
+     "dispid": 149,
+     "invoke": "get",
+     "slot": null,
+     "hidden": false,
+     "restricted": false,
+     "params": [],
+     "return": "enum:XlCreator[I4]"
+    },
+    {
+     "name": "Parent",
+     "dispid": 150,
+     "invoke": "get",
+     "slot": null,
+     "hidden": false,
+     "restricted": false,
+     "params": [],
+     "return": "IDispatch*"
+    },
+    {
+     "name": "Add",
+     "dispid": 181,
+     "invoke": "method",
+     "slot": null,
+     "hidden": false,
+     "restricted": false,
+     "params": [
+      {
+       "name": "Name",
+       "type": "VARIANT",
+       "flags": [
+        "in",
+        "optional"
+       ]
+      }
+     ],
+     "return": "MenuBar*",
+     "optional_count": 1
+    },
+    {
+     "name": "Count",
+     "dispid": 118,
+     "invoke": "get",
+     "slot": null,
+     "hidden": false,
+     "restricted": false,
+     "params": [],
+     "return": "I4"
+    },
+    {
+     "name": "_Default",
+     "dispid": 0,
+     "invoke": "get",
+     "slot": null,
+     "hidden": false,
+     "restricted": false,
+     "params": [
+      {
+       "name": "Index",
+       "type": "VARIANT",
+       "flags": [
+        "in"
+       ]
+      }
+     ],
+     "return": "MenuBar*"
+    },
+    {
+     "name": "Item",
+     "dispid": 170,
+     "invoke": "get",
+     "slot": null,
+     "hidden": false,
+     "restricted": false,
+     "params": [
+      {
+       "name": "Index",
+       "type": "VARIANT",
+       "flags": [
+        "in"
+       ]
+      }
+     ],
+     "return": "MenuBar*"
+    },
+    {
+     "name": "_NewEnum",
+     "dispid": -4,
+     "invoke": "get",
+     "slot": null,
+     "hidden": false,
+     "restricted": false,
+     "params": [],
+     "return": "IUnknown*"
+    }
+   ]
+  },
+  {
+   "name": "MenuBar",
+   "kind": "dispatch",
+   "guid": "{00020864-0000-0000-C000-000000000046}",
+   "dual": false,
+   "flags": [
+    "hidden",
+    "dispatchable"
+   ],
+   "base": "IDispatch",
+   "vtable_slots": 7,
+   "dispatch_only": true,
+   "members": [
+    {
+     "name": "Application",
+     "dispid": 148,
+     "invoke": "get",
+     "slot": null,
+     "hidden": false,
+     "restricted": false,
+     "params": [],
+     "return": "Application*"
+    },
+    {
+     "name": "Creator",
+     "dispid": 149,
+     "invoke": "get",
+     "slot": null,
+     "hidden": false,
+     "restricted": false,
+     "params": [],
+     "return": "enum:XlCreator[I4]"
+    },
+    {
+     "name": "Parent",
+     "dispid": 150,
+     "invoke": "get",
+     "slot": null,
+     "hidden": false,
+     "restricted": false,
+     "params": [],
+     "return": "IDispatch*"
+    },
+    {
+     "name": "Activate",
+     "dispid": 304,
+     "invoke": "method",
+     "slot": null,
+     "hidden": false,
+     "restricted": false,
+     "params": [],
+     "return": "VOID"
+    },
+    {
+     "name": "BuiltIn",
+     "dispid": 553,
+     "invoke": "get",
+     "slot": null,
+     "hidden": false,
+     "restricted": false,
+     "params": [],
+     "return": "BOOL"
+    },
+    {
+     "name": "Caption",
+     "dispid": 139,
+     "invoke": "get",
+     "slot": null,
+     "hidden": false,
+     "restricted": false,
+     "params": [],
+     "return": "BSTR"
+    },
+    {
+     "name": "Caption",
+     "dispid": 139,
+     "invoke": "put",
+     "slot": null,
+     "hidden": false,
+     "restricted": false,
+     "params": [
+      {
+       "name": null,
+       "type": "BSTR",
+       "flags": [
+        "in"
+       ]
+      }
+     ],
+     "return": "VOID"
+    },
+    {
+     "name": "Delete",
+     "dispid": 117,
+     "invoke": "method",
+     "slot": null,
+     "hidden": false,
+     "restricted": false,
+     "params": [],
+     "return": "VOID"
+    },
+    {
+     "name": "Index",
+     "dispid": 486,
+     "invoke": "get",
+     "slot": null,
+     "hidden": false,
+     "restricted": false,
+     "params": [],
+     "return": "I4"
+    },
+    {
+     "name": "Menus",
+     "dispid": 591,
+     "invoke": "get",
+     "slot": null,
+     "hidden": false,
+     "restricted": false,
+     "params": [],
+     "return": "Menus*"
+    },
+    {
+     "name": "Reset",
+     "dispid": 555,
+     "invoke": "method",
+     "slot": null,
+     "hidden": false,
+     "restricted": false,
+     "params": [],
+     "return": "VOID"
+    }
+   ]
+  },
+  {
+   "name": "Menus",
+   "kind": "dispatch",
+   "guid": "{00020865-0000-0000-C000-000000000046}",
+   "dual": false,
+   "flags": [
+    "hidden",
+    "dispatchable"
+   ],
+   "base": "IDispatch",
+   "vtable_slots": 7,
+   "dispatch_only": true,
+   "members": [
+    {
+     "name": "Application",
+     "dispid": 148,
+     "invoke": "get",
+     "slot": null,
+     "hidden": false,
+     "restricted": false,
+     "params": [],
+     "return": "Application*"
+    },
+    {
+     "name": "Creator",
+     "dispid": 149,
+     "invoke": "get",
+     "slot": null,
+     "hidden": false,
+     "restricted": false,
+     "params": [],
+     "return": "enum:XlCreator[I4]"
+    },
+    {
+     "name": "Parent",
+     "dispid": 150,
+     "invoke": "get",
+     "slot": null,
+     "hidden": false,
+     "restricted": false,
+     "params": [],
+     "return": "IDispatch*"
+    },
+    {
+     "name": "Add",
+     "dispid": 181,
+     "invoke": "method",
+     "slot": null,
+     "hidden": false,
+     "restricted": false,
+     "params": [
+      {
+       "name": "Caption",
+       "type": "BSTR",
+       "flags": [
+        "in"
+       ]
+      },
+      {
+       "name": "Before",
+       "type": "VARIANT",
+       "flags": [
+        "in",
+        "optional"
+       ]
+      },
+      {
+       "name": "Restore",
+       "type": "VARIANT",
+       "flags": [
+        "in",
+        "optional"
+       ]
+      }
+     ],
+     "return": "Menu*",
+     "optional_count": 2
+    },
+    {
+     "name": "Count",
+     "dispid": 118,
+     "invoke": "get",
+     "slot": null,
+     "hidden": false,
+     "restricted": false,
+     "params": [],
+     "return": "I4"
+    },
+    {
+     "name": "_Default",
+     "dispid": 0,
+     "invoke": "get",
+     "slot": null,
+     "hidden": false,
+     "restricted": false,
+     "params": [
+      {
+       "name": "Index",
+       "type": "VARIANT",
+       "flags": [
+        "in"
+       ]
+      }
+     ],
+     "return": "Menu*"
+    },
+    {
+     "name": "Item",
+     "dispid": 170,
+     "invoke": "get",
+     "slot": null,
+     "hidden": false,
+     "restricted": false,
+     "params": [
+      {
+       "name": "Index",
+       "type": "VARIANT",
+       "flags": [
+        "in"
+       ]
+      }
+     ],
+     "return": "Menu*"
+    },
+    {
+     "name": "_NewEnum",
+     "dispid": -4,
+     "invoke": "get",
+     "slot": null,
+     "hidden": false,
+     "restricted": false,
+     "params": [],
+     "return": "IUnknown*"
+    }
+   ]
+  },
+  {
+   "name": "Menu",
+   "kind": "dispatch",
+   "guid": "{00020866-0000-0000-C000-000000000046}",
+   "dual": false,
+   "flags": [
+    "hidden",
+    "dispatchable"
+   ],
+   "base": "IDispatch",
+   "vtable_slots": 7,
+   "dispatch_only": true,
+   "members": [
+    {
+     "name": "Application",
+     "dispid": 148,
+     "invoke": "get",
+     "slot": null,
+     "hidden": false,
+     "restricted": false,
+     "params": [],
+     "return": "Application*"
+    },
+    {
+     "name": "Creator",
+     "dispid": 149,
+     "invoke": "get",
+     "slot": null,
+     "hidden": false,
+     "restricted": false,
+     "params": [],
+     "return": "enum:XlCreator[I4]"
+    },
+    {
+     "name": "Parent",
+     "dispid": 150,
+     "invoke": "get",
+     "slot": null,
+     "hidden": false,
+     "restricted": false,
+     "params": [],
+     "return": "IDispatch*"
+    },
+    {
+     "name": "Caption",
+     "dispid": 139,
+     "invoke": "get",
+     "slot": null,
+     "hidden": false,
+     "restricted": false,
+     "params": [],
+     "return": "BSTR"
+    },
+    {
+     "name": "Caption",
+     "dispid": 139,
+     "invoke": "put",
+     "slot": null,
+     "hidden": false,
+     "restricted": false,
+     "params": [
+      {
+       "name": null,
+       "type": "BSTR",
+       "flags": [
+        "in"
+       ]
+      }
+     ],
+     "return": "VOID"
+    },
+    {
+     "name": "Delete",
+     "dispid": 117,
+     "invoke": "method",
+     "slot": null,
+     "hidden": false,
+     "restricted": false,
+     "params": [],
+     "return": "VOID"
+    },
+    {
+     "name": "Enabled",
+     "dispid": 600,
+     "invoke": "get",
+     "slot": null,
+     "hidden": false,
+     "restricted": false,
+     "params": [],
+     "return": "BOOL"
+    },
+    {
+     "name": "Enabled",
+     "dispid": 600,
+     "invoke": "put",
+     "slot": null,
+     "hidden": false,
+     "restricted": false,
+     "params": [
+      {
+       "name": null,
+       "type": "BOOL",
+       "flags": [
+        "in"
+       ]
+      }
+     ],
+     "return": "VOID"
+    },
+    {
+     "name": "Index",
+     "dispid": 486,
+     "invoke": "get",
+     "slot": null,
+     "hidden": false,
+     "restricted": false,
+     "params": [],
+     "return": "I4"
+    },
+    {
+     "name": "MenuItems",
+     "dispid": 593,
+     "invoke": "get",
+     "slot": null,
+     "hidden": false,
+     "restricted": false,
+     "params": [],
+     "return": "MenuItems*"
+    }
+   ]
+  },
+  {
+   "name": "MenuItems",
+   "kind": "dispatch",
+   "guid": "{00020867-0000-0000-C000-000000000046}",
+   "dual": false,
+   "flags": [
+    "hidden",
+    "dispatchable"
+   ],
+   "base": "IDispatch",
+   "vtable_slots": 7,
+   "dispatch_only": true,
+   "members": [
+    {
+     "name": "Application",
+     "dispid": 148,
+     "invoke": "get",
+     "slot": null,
+     "hidden": false,
+     "restricted": false,
+     "params": [],
+     "return": "Application*"
+    },
+    {
+     "name": "Creator",
+     "dispid": 149,
+     "invoke": "get",
+     "slot": null,
+     "hidden": false,
+     "restricted": false,
+     "params": [],
+     "return": "enum:XlCreator[I4]"
+    },
+    {
+     "name": "Parent",
+     "dispid": 150,
+     "invoke": "get",
+     "slot": null,
+     "hidden": false,
+     "restricted": false,
+     "params": [],
+     "return": "IDispatch*"
+    },
+    {
+     "name": "Add",
+     "dispid": 181,
+     "invoke": "method",
+     "slot": null,
+     "hidden": false,
+     "restricted": false,
+     "params": [
+      {
+       "name": "Caption",
+       "type": "BSTR",
+       "flags": [
+        "in"
+       ]
+      },
+      {
+       "name": "OnAction",
+       "type": "VARIANT",
+       "flags": [
+        "in",
+        "optional"
+       ]
+      },
+      {
+       "name": "ShortcutKey",
+       "type": "VARIANT",
+       "flags": [
+        "in",
+        "optional"
+       ]
+      },
+      {
+       "name": "Before",
+       "type": "VARIANT",
+       "flags": [
+        "in",
+        "optional"
+       ]
+      },
+      {
+       "name": "Restore",
+       "type": "VARIANT",
+       "flags": [
+        "in",
+        "optional"
+       ]
+      },
+      {
+       "name": "StatusBar",
+       "type": "VARIANT",
+       "flags": [
+        "in",
+        "optional"
+       ]
+      },
+      {
+       "name": "HelpFile",
+       "type": "VARIANT",
+       "flags": [
+        "in",
+        "optional"
+       ]
+      },
+      {
+       "name": "HelpContextID",
+       "type": "VARIANT",
+       "flags": [
+        "in",
+        "optional"
+       ]
+      }
+     ],
+     "return": "MenuItem*",
+     "optional_count": 7
+    },
+    {
+     "name": "AddMenu",
+     "dispid": 598,
+     "invoke": "method",
+     "slot": null,
+     "hidden": false,
+     "restricted": false,
+     "params": [
+      {
+       "name": "Caption",
+       "type": "BSTR",
+       "flags": [
+        "in"
+       ]
+      },
+      {
+       "name": "Before",
+       "type": "VARIANT",
+       "flags": [
+        "in",
+        "optional"
+       ]
+      },
+      {
+       "name": "Restore",
+       "type": "VARIANT",
+       "flags": [
+        "in",
+        "optional"
+       ]
+      }
+     ],
+     "return": "Menu*",
+     "optional_count": 2
+    },
+    {
+     "name": "Count",
+     "dispid": 118,
+     "invoke": "get",
+     "slot": null,
+     "hidden": false,
+     "restricted": false,
+     "params": [],
+     "return": "I4"
+    },
+    {
+     "name": "_Default",
+     "dispid": 0,
+     "invoke": "get",
+     "slot": null,
+     "hidden": false,
+     "restricted": false,
+     "params": [
+      {
+       "name": "Index",
+       "type": "VARIANT",
+       "flags": [
+        "in"
+       ]
+      }
+     ],
+     "return": "IDispatch*"
+    },
+    {
+     "name": "Item",
+     "dispid": 170,
+     "invoke": "get",
+     "slot": null,
+     "hidden": false,
+     "restricted": false,
+     "params": [
+      {
+       "name": "Index",
+       "type": "VARIANT",
+       "flags": [
+        "in"
+       ]
+      }
+     ],
+     "return": "IDispatch*"
+    },
+    {
+     "name": "_NewEnum",
+     "dispid": -4,
+     "invoke": "get",
+     "slot": null,
+     "hidden": false,
+     "restricted": false,
+     "params": [],
+     "return": "IUnknown*"
+    }
+   ]
+  },
+  {
+   "name": "MenuItem",
+   "kind": "dispatch",
+   "guid": "{00020868-0000-0000-C000-000000000046}",
+   "dual": false,
+   "flags": [
+    "hidden",
+    "dispatchable"
+   ],
+   "base": "IDispatch",
+   "vtable_slots": 7,
+   "dispatch_only": true,
+   "members": [
+    {
+     "name": "Application",
+     "dispid": 148,
+     "invoke": "get",
+     "slot": null,
+     "hidden": false,
+     "restricted": false,
+     "params": [],
+     "return": "Application*"
+    },
+    {
+     "name": "Creator",
+     "dispid": 149,
+     "invoke": "get",
+     "slot": null,
+     "hidden": false,
+     "restricted": false,
+     "params": [],
+     "return": "enum:XlCreator[I4]"
+    },
+    {
+     "name": "Parent",
+     "dispid": 150,
+     "invoke": "get",
+     "slot": null,
+     "hidden": false,
+     "restricted": false,
+     "params": [],
+     "return": "IDispatch*"
+    },
+    {
+     "name": "Caption",
+     "dispid": 139,
+     "invoke": "get",
+     "slot": null,
+     "hidden": false,
+     "restricted": false,
+     "params": [],
+     "return": "BSTR"
+    },
+    {
+     "name": "Caption",
+     "dispid": 139,
+     "invoke": "put",
+     "slot": null,
+     "hidden": false,
+     "restricted": false,
+     "params": [
+      {
+       "name": null,
+       "type": "BSTR",
+       "flags": [
+        "in"
+       ]
+      }
+     ],
+     "return": "VOID"
+    },
+    {
+     "name": "Checked",
+     "dispid": 599,
+     "invoke": "get",
+     "slot": null,
+     "hidden": false,
+     "restricted": false,
+     "params": [],
+     "return": "BOOL"
+    },
+    {
+     "name": "Checked",
+     "dispid": 599,
+     "invoke": "put",
+     "slot": null,
+     "hidden": false,
+     "restricted": false,
+     "params": [
+      {
+       "name": null,
+       "type": "BOOL",
+       "flags": [
+        "in"
+       ]
+      }
+     ],
+     "return": "VOID"
+    },
+    {
+     "name": "Delete",
+     "dispid": 117,
+     "invoke": "method",
+     "slot": null,
+     "hidden": false,
+     "restricted": false,
+     "params": [],
+     "return": "VOID"
+    },
+    {
+     "name": "Enabled",
+     "dispid": 600,
+     "invoke": "get",
+     "slot": null,
+     "hidden": false,
+     "restricted": false,
+     "params": [],
+     "return": "BOOL"
+    },
+    {
+     "name": "Enabled",
+     "dispid": 600,
+     "invoke": "put",
+     "slot": null,
+     "hidden": false,
+     "restricted": false,
+     "params": [
+      {
+       "name": null,
+       "type": "BOOL",
+       "flags": [
+        "in"
+       ]
+      }
+     ],
+     "return": "VOID"
+    },
+    {
+     "name": "HelpContextID",
+     "dispid": 355,
+     "invoke": "get",
+     "slot": null,
+     "hidden": false,
+     "restricted": false,
+     "params": [],
+     "return": "I4"
+    },
+    {
+     "name": "HelpContextID",
+     "dispid": 355,
+     "invoke": "put",
+     "slot": null,
+     "hidden": false,
+     "restricted": false,
+     "params": [
+      {
+       "name": null,
+       "type": "I4",
+       "flags": [
+        "in"
+       ]
+      }
+     ],
+     "return": "VOID"
+    },
+    {
+     "name": "HelpFile",
+     "dispid": 360,
+     "invoke": "get",
+     "slot": null,
+     "hidden": false,
+     "restricted": false,
+     "params": [],
+     "return": "BSTR"
+    },
+    {
+     "name": "HelpFile",
+     "dispid": 360,
+     "invoke": "put",
+     "slot": null,
+     "hidden": false,
+     "restricted": false,
+     "params": [
+      {
+       "name": null,
+       "type": "BSTR",
+       "flags": [
+        "in"
+       ]
+      }
+     ],
+     "return": "VOID"
+    },
+    {
+     "name": "Index",
+     "dispid": 486,
+     "invoke": "get",
+     "slot": null,
+     "hidden": false,
+     "restricted": false,
+     "params": [],
+     "return": "I4"
+    },
+    {
+     "name": "OnAction",
+     "dispid": 596,
+     "invoke": "get",
+     "slot": null,
+     "hidden": false,
+     "restricted": false,
+     "params": [],
+     "return": "BSTR"
+    },
+    {
+     "name": "OnAction",
+     "dispid": 596,
+     "invoke": "put",
+     "slot": null,
+     "hidden": false,
+     "restricted": false,
+     "params": [
+      {
+       "name": null,
+       "type": "BSTR",
+       "flags": [
+        "in"
+       ]
+      }
+     ],
+     "return": "VOID"
+    },
+    {
+     "name": "StatusBar",
+     "dispid": 386,
+     "invoke": "get",
+     "slot": null,
+     "hidden": false,
+     "restricted": false,
+     "params": [],
+     "return": "BSTR"
+    },
+    {
+     "name": "StatusBar",
+     "dispid": 386,
+     "invoke": "put",
+     "slot": null,
+     "hidden": false,
+     "restricted": false,
+     "params": [
+      {
+       "name": null,
+       "type": "BSTR",
+       "flags": [
+        "in"
+       ]
+      }
+     ],
+     "return": "VOID"
+    }
+   ]
+  },
+  {
+   "name": "IMenuBars",
+   "kind": "interface",
+   "guid": "{00020863-0001-0000-C000-000000000046}",
+   "dual": false,
+   "flags": [
+    "hidden",
+    "dispatchable"
+   ],
+   "base": "IDispatch",
+   "vtable_slots": 15,
+   "dispatch_only": false,
+   "members": [
+    {
+     "name": "Application",
+     "dispid": 148,
+     "invoke": "get",
+     "slot": 7,
+     "hidden": false,
+     "restricted": false,
+     "params": [
+      {
+       "name": "RHS",
+       "type": "Application**",
+       "flags": [
+        "out",
+        "retval"
+       ]
+      }
+     ],
+     "return": "HRESULT"
+    },
+    {
+     "name": "Creator",
+     "dispid": 149,
+     "invoke": "get",
+     "slot": 8,
+     "hidden": false,
+     "restricted": false,
+     "params": [
+      {
+       "name": "RHS",
+       "type": "enum:XlCreator[I4]*",
+       "flags": [
+        "out",
+        "retval"
+       ]
+      }
+     ],
+     "return": "HRESULT"
+    },
+    {
+     "name": "Parent",
+     "dispid": 150,
+     "invoke": "get",
+     "slot": 9,
+     "hidden": false,
+     "restricted": false,
+     "params": [
+      {
+       "name": "RHS",
+       "type": "IDispatch**",
+       "flags": [
+        "out",
+        "retval"
+       ]
+      }
+     ],
+     "return": "HRESULT"
+    },
+    {
+     "name": "Add",
+     "dispid": 181,
+     "invoke": "method",
+     "slot": 10,
+     "hidden": false,
+     "restricted": false,
+     "params": [
+      {
+       "name": "Name",
+       "type": "VARIANT",
+       "flags": [
+        "in",
+        "optional"
+       ]
+      },
+      {
+       "name": "RHS",
+       "type": "MenuBar**",
+       "flags": [
+        "out",
+        "retval"
+       ]
+      }
+     ],
+     "return": "HRESULT",
+     "optional_count": 1
+    },
+    {
+     "name": "Count",
+     "dispid": 118,
+     "invoke": "get",
+     "slot": 11,
+     "hidden": false,
+     "restricted": false,
+     "params": [
+      {
+       "name": "RHS",
+       "type": "I4*",
+       "flags": [
+        "out",
+        "retval"
+       ]
+      }
+     ],
+     "return": "HRESULT"
+    },
+    {
+     "name": "_Default",
+     "dispid": 0,
+     "invoke": "get",
+     "slot": 12,
+     "hidden": false,
+     "restricted": false,
+     "params": [
+      {
+       "name": "Index",
+       "type": "VARIANT",
+       "flags": [
+        "in"
+       ]
+      },
+      {
+       "name": "RHS",
+       "type": "MenuBar**",
+       "flags": [
+        "out",
+        "retval"
+       ]
+      }
+     ],
+     "return": "HRESULT"
+    },
+    {
+     "name": "Item",
+     "dispid": 170,
+     "invoke": "get",
+     "slot": 13,
+     "hidden": false,
+     "restricted": false,
+     "params": [
+      {
+       "name": "Index",
+       "type": "VARIANT",
+       "flags": [
+        "in"
+       ]
+      },
+      {
+       "name": "RHS",
+       "type": "MenuBar**",
+       "flags": [
+        "out",
+        "retval"
+       ]
+      }
+     ],
+     "return": "HRESULT"
+    },
+    {
+     "name": "_NewEnum",
+     "dispid": -4,
+     "invoke": "get",
+     "slot": 14,
+     "hidden": false,
+     "restricted": false,
+     "params": [
+      {
+       "name": "RHS",
+       "type": "IUnknown**",
+       "flags": [
+        "out",
+        "retval"
+       ]
+      }
+     ],
+     "return": "HRESULT"
+    }
+   ]
+  },
+  {
+   "name": "IMenuBar",
+   "kind": "interface",
+   "guid": "{00020864-0001-0000-C000-000000000046}",
+   "dual": false,
+   "flags": [
+    "hidden",
+    "dispatchable"
+   ],
+   "base": "IDispatch",
+   "vtable_slots": 18,
+   "dispatch_only": false,
+   "members": [
+    {
+     "name": "Application",
+     "dispid": 148,
+     "invoke": "get",
+     "slot": 7,
+     "hidden": false,
+     "restricted": false,
+     "params": [
+      {
+       "name": "RHS",
+       "type": "Application**",
+       "flags": [
+        "out",
+        "retval"
+       ]
+      }
+     ],
+     "return": "HRESULT"
+    },
+    {
+     "name": "Creator",
+     "dispid": 149,
+     "invoke": "get",
+     "slot": 8,
+     "hidden": false,
+     "restricted": false,
+     "params": [
+      {
+       "name": "RHS",
+       "type": "enum:XlCreator[I4]*",
+       "flags": [
+        "out",
+        "retval"
+       ]
+      }
+     ],
+     "return": "HRESULT"
+    },
+    {
+     "name": "Parent",
+     "dispid": 150,
+     "invoke": "get",
+     "slot": 9,
+     "hidden": false,
+     "restricted": false,
+     "params": [
+      {
+       "name": "RHS",
+       "type": "IDispatch**",
+       "flags": [
+        "out",
+        "retval"
+       ]
+      }
+     ],
+     "return": "HRESULT"
+    },
+    {
+     "name": "Activate",
+     "dispid": 304,
+     "invoke": "method",
+     "slot": 10,
+     "hidden": false,
+     "restricted": false,
+     "params": [],
+     "return": "HRESULT"
+    },
+    {
+     "name": "BuiltIn",
+     "dispid": 553,
+     "invoke": "get",
+     "slot": 11,
+     "hidden": false,
+     "restricted": false,
+     "params": [
+      {
+       "name": "RHS",
+       "type": "BOOL*",
+       "flags": [
+        "out",
+        "retval"
+       ]
+      }
+     ],
+     "return": "HRESULT"
+    },
+    {
+     "name": "Caption",
+     "dispid": 139,
+     "invoke": "get",
+     "slot": 12,
+     "hidden": false,
+     "restricted": false,
+     "params": [
+      {
+       "name": "RHS",
+       "type": "BSTR*",
+       "flags": [
+        "out",
+        "retval"
+       ]
+      }
+     ],
+     "return": "HRESULT"
+    },
+    {
+     "name": "Caption",
+     "dispid": 139,
+     "invoke": "put",
+     "slot": 13,
+     "hidden": false,
+     "restricted": false,
+     "params": [
+      {
+       "name": "RHS",
+       "type": "BSTR",
+       "flags": [
+        "in"
+       ]
+      }
+     ],
+     "return": "HRESULT"
+    },
+    {
+     "name": "Delete",
+     "dispid": 117,
+     "invoke": "method",
+     "slot": 14,
+     "hidden": false,
+     "restricted": false,
+     "params": [],
+     "return": "HRESULT"
+    },
+    {
+     "name": "Index",
+     "dispid": 486,
+     "invoke": "get",
+     "slot": 15,
+     "hidden": false,
+     "restricted": false,
+     "params": [
+      {
+       "name": "RHS",
+       "type": "I4*",
+       "flags": [
+        "out",
+        "retval"
+       ]
+      }
+     ],
+     "return": "HRESULT"
+    },
+    {
+     "name": "Menus",
+     "dispid": 591,
+     "invoke": "get",
+     "slot": 16,
+     "hidden": false,
+     "restricted": false,
+     "params": [
+      {
+       "name": "RHS",
+       "type": "Menus**",
+       "flags": [
+        "out",
+        "retval"
+       ]
+      }
+     ],
+     "return": "HRESULT"
+    },
+    {
+     "name": "Reset",
+     "dispid": 555,
+     "invoke": "method",
+     "slot": 17,
+     "hidden": false,
+     "restricted": false,
+     "params": [],
+     "return": "HRESULT"
+    }
+   ]
+  },
+  {
+   "name": "IMenus",
+   "kind": "interface",
+   "guid": "{00020865-0001-0000-C000-000000000046}",
+   "dual": false,
+   "flags": [
+    "hidden",
+    "dispatchable"
+   ],
+   "base": "IDispatch",
+   "vtable_slots": 15,
+   "dispatch_only": false,
+   "members": [
+    {
+     "name": "Application",
+     "dispid": 148,
+     "invoke": "get",
+     "slot": 7,
+     "hidden": false,
+     "restricted": false,
+     "params": [
+      {
+       "name": "RHS",
+       "type": "Application**",
+       "flags": [
+        "out",
+        "retval"
+       ]
+      }
+     ],
+     "return": "HRESULT"
+    },
+    {
+     "name": "Creator",
+     "dispid": 149,
+     "invoke": "get",
+     "slot": 8,
+     "hidden": false,
+     "restricted": false,
+     "params": [
+      {
+       "name": "RHS",
+       "type": "enum:XlCreator[I4]*",
+       "flags": [
+        "out",
+        "retval"
+       ]
+      }
+     ],
+     "return": "HRESULT"
+    },
+    {
+     "name": "Parent",
+     "dispid": 150,
+     "invoke": "get",
+     "slot": 9,
+     "hidden": false,
+     "restricted": false,
+     "params": [
+      {
+       "name": "RHS",
+       "type": "IDispatch**",
+       "flags": [
+        "out",
+        "retval"
+       ]
+      }
+     ],
+     "return": "HRESULT"
+    },
+    {
+     "name": "Add",
+     "dispid": 181,
+     "invoke": "method",
+     "slot": 10,
+     "hidden": false,
+     "restricted": false,
+     "params": [
+      {
+       "name": "Caption",
+       "type": "BSTR",
+       "flags": [
+        "in"
+       ]
+      },
+      {
+       "name": "Before",
+       "type": "VARIANT",
+       "flags": [
+        "in",
+        "optional"
+       ]
+      },
+      {
+       "name": "Restore",
+       "type": "VARIANT",
+       "flags": [
+        "in",
+        "optional"
+       ]
+      },
+      {
+       "name": "RHS",
+       "type": "Menu**",
+       "flags": [
+        "out",
+        "retval"
+       ]
+      }
+     ],
+     "return": "HRESULT",
+     "optional_count": 2
+    },
+    {
+     "name": "Count",
+     "dispid": 118,
+     "invoke": "get",
+     "slot": 11,
+     "hidden": false,
+     "restricted": false,
+     "params": [
+      {
+       "name": "RHS",
+       "type": "I4*",
+       "flags": [
+        "out",
+        "retval"
+       ]
+      }
+     ],
+     "return": "HRESULT"
+    },
+    {
+     "name": "_Default",
+     "dispid": 0,
+     "invoke": "get",
+     "slot": 12,
+     "hidden": false,
+     "restricted": false,
+     "params": [
+      {
+       "name": "Index",
+       "type": "VARIANT",
+       "flags": [
+        "in"
+       ]
+      },
+      {
+       "name": "RHS",
+       "type": "Menu**",
+       "flags": [
+        "out",
+        "retval"
+       ]
+      }
+     ],
+     "return": "HRESULT"
+    },
+    {
+     "name": "Item",
+     "dispid": 170,
+     "invoke": "get",
+     "slot": 13,
+     "hidden": false,
+     "restricted": false,
+     "params": [
+      {
+       "name": "Index",
+       "type": "VARIANT",
+       "flags": [
+        "in"
+       ]
+      },
+      {
+       "name": "RHS",
+       "type": "Menu**",
+       "flags": [
+        "out",
+        "retval"
+       ]
+      }
+     ],
+     "return": "HRESULT"
+    },
+    {
+     "name": "_NewEnum",
+     "dispid": -4,
+     "invoke": "get",
+     "slot": 14,
+     "hidden": false,
+     "restricted": false,
+     "params": [
+      {
+       "name": "RHS",
+       "type": "IUnknown**",
+       "flags": [
+        "out",
+        "retval"
+       ]
+      }
+     ],
+     "return": "HRESULT"
+    }
+   ]
+  },
+  {
+   "name": "IMenu",
+   "kind": "interface",
+   "guid": "{00020866-0001-0000-C000-000000000046}",
+   "dual": false,
+   "flags": [
+    "hidden",
+    "dispatchable"
+   ],
+   "base": "IDispatch",
+   "vtable_slots": 17,
+   "dispatch_only": false,
+   "members": [
+    {
+     "name": "Application",
+     "dispid": 148,
+     "invoke": "get",
+     "slot": 7,
+     "hidden": false,
+     "restricted": false,
+     "params": [
+      {
+       "name": "RHS",
+       "type": "Application**",
+       "flags": [
+        "out",
+        "retval"
+       ]
+      }
+     ],
+     "return": "HRESULT"
+    },
+    {
+     "name": "Creator",
+     "dispid": 149,
+     "invoke": "get",
+     "slot": 8,
+     "hidden": false,
+     "restricted": false,
+     "params": [
+      {
+       "name": "RHS",
+       "type": "enum:XlCreator[I4]*",
+       "flags": [
+        "out",
+        "retval"
+       ]
+      }
+     ],
+     "return": "HRESULT"
+    },
+    {
+     "name": "Parent",
+     "dispid": 150,
+     "invoke": "get",
+     "slot": 9,
+     "hidden": false,
+     "restricted": false,
+     "params": [
+      {
+       "name": "RHS",
+       "type": "IDispatch**",
+       "flags": [
+        "out",
+        "retval"
+       ]
+      }
+     ],
+     "return": "HRESULT"
+    },
+    {
+     "name": "Caption",
+     "dispid": 139,
+     "invoke": "get",
+     "slot": 10,
+     "hidden": false,
+     "restricted": false,
+     "params": [
+      {
+       "name": "RHS",
+       "type": "BSTR*",
+       "flags": [
+        "out",
+        "retval"
+       ]
+      }
+     ],
+     "return": "HRESULT"
+    },
+    {
+     "name": "Caption",
+     "dispid": 139,
+     "invoke": "put",
+     "slot": 11,
+     "hidden": false,
+     "restricted": false,
+     "params": [
+      {
+       "name": "RHS",
+       "type": "BSTR",
+       "flags": [
+        "in"
+       ]
+      }
+     ],
+     "return": "HRESULT"
+    },
+    {
+     "name": "Delete",
+     "dispid": 117,
+     "invoke": "method",
+     "slot": 12,
+     "hidden": false,
+     "restricted": false,
+     "params": [],
+     "return": "HRESULT"
+    },
+    {
+     "name": "Enabled",
+     "dispid": 600,
+     "invoke": "get",
+     "slot": 13,
+     "hidden": false,
+     "restricted": false,
+     "params": [
+      {
+       "name": "RHS",
+       "type": "BOOL*",
+       "flags": [
+        "out",
+        "retval"
+       ]
+      }
+     ],
+     "return": "HRESULT"
+    },
+    {
+     "name": "Enabled",
+     "dispid": 600,
+     "invoke": "put",
+     "slot": 14,
+     "hidden": false,
+     "restricted": false,
+     "params": [
+      {
+       "name": "RHS",
+       "type": "BOOL",
+       "flags": [
+        "in"
+       ]
+      }
+     ],
+     "return": "HRESULT"
+    },
+    {
+     "name": "Index",
+     "dispid": 486,
+     "invoke": "get",
+     "slot": 15,
+     "hidden": false,
+     "restricted": false,
+     "params": [
+      {
+       "name": "RHS",
+       "type": "I4*",
+       "flags": [
+        "out",
+        "retval"
+       ]
+      }
+     ],
+     "return": "HRESULT"
+    },
+    {
+     "name": "MenuItems",
+     "dispid": 593,
+     "invoke": "get",
+     "slot": 16,
+     "hidden": false,
+     "restricted": false,
+     "params": [
+      {
+       "name": "RHS",
+       "type": "MenuItems**",
+       "flags": [
+        "out",
+        "retval"
+       ]
+      }
+     ],
+     "return": "HRESULT"
+    }
+   ]
+  },
+  {
+   "name": "IMenuItems",
+   "kind": "interface",
+   "guid": "{00020867-0001-0000-C000-000000000046}",
+   "dual": false,
+   "flags": [
+    "hidden",
+    "dispatchable"
+   ],
+   "base": "IDispatch",
+   "vtable_slots": 16,
+   "dispatch_only": false,
+   "members": [
+    {
+     "name": "Application",
+     "dispid": 148,
+     "invoke": "get",
+     "slot": 7,
+     "hidden": false,
+     "restricted": false,
+     "params": [
+      {
+       "name": "RHS",
+       "type": "Application**",
+       "flags": [
+        "out",
+        "retval"
+       ]
+      }
+     ],
+     "return": "HRESULT"
+    },
+    {
+     "name": "Creator",
+     "dispid": 149,
+     "invoke": "get",
+     "slot": 8,
+     "hidden": false,
+     "restricted": false,
+     "params": [
+      {
+       "name": "RHS",
+       "type": "enum:XlCreator[I4]*",
+       "flags": [
+        "out",
+        "retval"
+       ]
+      }
+     ],
+     "return": "HRESULT"
+    },
+    {
+     "name": "Parent",
+     "dispid": 150,
+     "invoke": "get",
+     "slot": 9,
+     "hidden": false,
+     "restricted": false,
+     "params": [
+      {
+       "name": "RHS",
+       "type": "IDispatch**",
+       "flags": [
+        "out",
+        "retval"
+       ]
+      }
+     ],
+     "return": "HRESULT"
+    },
+    {
+     "name": "Add",
+     "dispid": 181,
+     "invoke": "method",
+     "slot": 10,
+     "hidden": false,
+     "restricted": false,
+     "params": [
+      {
+       "name": "Caption",
+       "type": "BSTR",
+       "flags": [
+        "in"
+       ]
+      },
+      {
+       "name": "OnAction",
+       "type": "VARIANT",
+       "flags": [
+        "in",
+        "optional"
+       ]
+      },
+      {
+       "name": "ShortcutKey",
+       "type": "VARIANT",
+       "flags": [
+        "in",
+        "optional"
+       ]
+      },
+      {
+       "name": "Before",
+       "type": "VARIANT",
+       "flags": [
+        "in",
+        "optional"
+       ]
+      },
+      {
+       "name": "Restore",
+       "type": "VARIANT",
+       "flags": [
+        "in",
+        "optional"
+       ]
+      },
+      {
+       "name": "StatusBar",
+       "type": "VARIANT",
+       "flags": [
+        "in",
+        "optional"
+       ]
+      },
+      {
+       "name": "HelpFile",
+       "type": "VARIANT",
+       "flags": [
+        "in",
+        "optional"
+       ]
+      },
+      {
+       "name": "HelpContextID",
+       "type": "VARIANT",
+       "flags": [
+        "in",
+        "optional"
+       ]
+      },
+      {
+       "name": "RHS",
+       "type": "MenuItem**",
+       "flags": [
+        "out",
+        "retval"
+       ]
+      }
+     ],
+     "return": "HRESULT",
+     "optional_count": 7
+    },
+    {
+     "name": "AddMenu",
+     "dispid": 598,
+     "invoke": "method",
+     "slot": 11,
+     "hidden": false,
+     "restricted": false,
+     "params": [
+      {
+       "name": "Caption",
+       "type": "BSTR",
+       "flags": [
+        "in"
+       ]
+      },
+      {
+       "name": "Before",
+       "type": "VARIANT",
+       "flags": [
+        "in",
+        "optional"
+       ]
+      },
+      {
+       "name": "Restore",
+       "type": "VARIANT",
+       "flags": [
+        "in",
+        "optional"
+       ]
+      },
+      {
+       "name": "RHS",
+       "type": "Menu**",
+       "flags": [
+        "out",
+        "retval"
+       ]
+      }
+     ],
+     "return": "HRESULT",
+     "optional_count": 2
+    },
+    {
+     "name": "Count",
+     "dispid": 118,
+     "invoke": "get",
+     "slot": 12,
+     "hidden": false,
+     "restricted": false,
+     "params": [
+      {
+       "name": "RHS",
+       "type": "I4*",
+       "flags": [
+        "out",
+        "retval"
+       ]
+      }
+     ],
+     "return": "HRESULT"
+    },
+    {
+     "name": "_Default",
+     "dispid": 0,
+     "invoke": "get",
+     "slot": 13,
+     "hidden": false,
+     "restricted": false,
+     "params": [
+      {
+       "name": "Index",
+       "type": "VARIANT",
+       "flags": [
+        "in"
+       ]
+      },
+      {
+       "name": "RHS",
+       "type": "IDispatch**",
+       "flags": [
+        "out",
+        "retval"
+       ]
+      }
+     ],
+     "return": "HRESULT"
+    },
+    {
+     "name": "Item",
+     "dispid": 170,
+     "invoke": "get",
+     "slot": 14,
+     "hidden": false,
+     "restricted": false,
+     "params": [
+      {
+       "name": "Index",
+       "type": "VARIANT",
+       "flags": [
+        "in"
+       ]
+      },
+      {
+       "name": "RHS",
+       "type": "IDispatch**",
+       "flags": [
+        "out",
+        "retval"
+       ]
+      }
+     ],
+     "return": "HRESULT"
+    },
+    {
+     "name": "_NewEnum",
+     "dispid": -4,
+     "invoke": "get",
+     "slot": 15,
+     "hidden": false,
+     "restricted": false,
+     "params": [
+      {
+       "name": "RHS",
+       "type": "IUnknown**",
+       "flags": [
+        "out",
+        "retval"
+       ]
+      }
+     ],
+     "return": "HRESULT"
+    }
+   ]
+  },
+  {
+   "name": "IMenuItem",
+   "kind": "interface",
+   "guid": "{00020868-0001-0000-C000-000000000046}",
+   "dual": false,
+   "flags": [
+    "hidden",
+    "dispatchable"
+   ],
+   "base": "IDispatch",
+   "vtable_slots": 26,
+   "dispatch_only": false,
+   "members": [
+    {
+     "name": "Application",
+     "dispid": 148,
+     "invoke": "get",
+     "slot": 7,
+     "hidden": false,
+     "restricted": false,
+     "params": [
+      {
+       "name": "RHS",
+       "type": "Application**",
+       "flags": [
+        "out",
+        "retval"
+       ]
+      }
+     ],
+     "return": "HRESULT"
+    },
+    {
+     "name": "Creator",
+     "dispid": 149,
+     "invoke": "get",
+     "slot": 8,
+     "hidden": false,
+     "restricted": false,
+     "params": [
+      {
+       "name": "RHS",
+       "type": "enum:XlCreator[I4]*",
+       "flags": [
+        "out",
+        "retval"
+       ]
+      }
+     ],
+     "return": "HRESULT"
+    },
+    {
+     "name": "Parent",
+     "dispid": 150,
+     "invoke": "get",
+     "slot": 9,
+     "hidden": false,
+     "restricted": false,
+     "params": [
+      {
+       "name": "RHS",
+       "type": "IDispatch**",
+       "flags": [
+        "out",
+        "retval"
+       ]
+      }
+     ],
+     "return": "HRESULT"
+    },
+    {
+     "name": "Caption",
+     "dispid": 139,
+     "invoke": "get",
+     "slot": 10,
+     "hidden": false,
+     "restricted": false,
+     "params": [
+      {
+       "name": "RHS",
+       "type": "BSTR*",
+       "flags": [
+        "out",
+        "retval"
+       ]
+      }
+     ],
+     "return": "HRESULT"
+    },
+    {
+     "name": "Caption",
+     "dispid": 139,
+     "invoke": "put",
+     "slot": 11,
+     "hidden": false,
+     "restricted": false,
+     "params": [
+      {
+       "name": "RHS",
+       "type": "BSTR",
+       "flags": [
+        "in"
+       ]
+      }
+     ],
+     "return": "HRESULT"
+    },
+    {
+     "name": "Checked",
+     "dispid": 599,
+     "invoke": "get",
+     "slot": 12,
+     "hidden": false,
+     "restricted": false,
+     "params": [
+      {
+       "name": "RHS",
+       "type": "BOOL*",
+       "flags": [
+        "out",
+        "retval"
+       ]
+      }
+     ],
+     "return": "HRESULT"
+    },
+    {
+     "name": "Checked",
+     "dispid": 599,
+     "invoke": "put",
+     "slot": 13,
+     "hidden": false,
+     "restricted": false,
+     "params": [
+      {
+       "name": "RHS",
+       "type": "BOOL",
+       "flags": [
+        "in"
+       ]
+      }
+     ],
+     "return": "HRESULT"
+    },
+    {
+     "name": "Delete",
+     "dispid": 117,
+     "invoke": "method",
+     "slot": 14,
+     "hidden": false,
+     "restricted": false,
+     "params": [],
+     "return": "HRESULT"
+    },
+    {
+     "name": "Enabled",
+     "dispid": 600,
+     "invoke": "get",
+     "slot": 15,
+     "hidden": false,
+     "restricted": false,
+     "params": [
+      {
+       "name": "RHS",
+       "type": "BOOL*",
+       "flags": [
+        "out",
+        "retval"
+       ]
+      }
+     ],
+     "return": "HRESULT"
+    },
+    {
+     "name": "Enabled",
+     "dispid": 600,
+     "invoke": "put",
+     "slot": 16,
+     "hidden": false,
+     "restricted": false,
+     "params": [
+      {
+       "name": "RHS",
+       "type": "BOOL",
+       "flags": [
+        "in"
+       ]
+      }
+     ],
+     "return": "HRESULT"
+    },
+    {
+     "name": "HelpContextID",
+     "dispid": 355,
+     "invoke": "get",
+     "slot": 17,
+     "hidden": false,
+     "restricted": false,
+     "params": [
+      {
+       "name": "RHS",
+       "type": "I4*",
+       "flags": [
+        "out",
+        "retval"
+       ]
+      }
+     ],
+     "return": "HRESULT"
+    },
+    {
+     "name": "HelpContextID",
+     "dispid": 355,
+     "invoke": "put",
+     "slot": 18,
+     "hidden": false,
+     "restricted": false,
+     "params": [
+      {
+       "name": "RHS",
+       "type": "I4",
+       "flags": [
+        "in"
+       ]
+      }
+     ],
+     "return": "HRESULT"
+    },
+    {
+     "name": "HelpFile",
+     "dispid": 360,
+     "invoke": "get",
+     "slot": 19,
+     "hidden": false,
+     "restricted": false,
+     "params": [
+      {
+       "name": "RHS",
+       "type": "BSTR*",
+       "flags": [
+        "out",
+        "retval"
+       ]
+      }
+     ],
+     "return": "HRESULT"
+    },
+    {
+     "name": "HelpFile",
+     "dispid": 360,
+     "invoke": "put",
+     "slot": 20,
+     "hidden": false,
+     "restricted": false,
+     "params": [
+      {
+       "name": "RHS",
+       "type": "BSTR",
+       "flags": [
+        "in"
+       ]
+      }
+     ],
+     "return": "HRESULT"
+    },
+    {
+     "name": "Index",
+     "dispid": 486,
+     "invoke": "get",
+     "slot": 21,
+     "hidden": false,
+     "restricted": false,
+     "params": [
+      {
+       "name": "RHS",
+       "type": "I4*",
+       "flags": [
+        "out",
+        "retval"
+       ]
+      }
+     ],
+     "return": "HRESULT"
+    },
+    {
+     "name": "OnAction",
+     "dispid": 596,
+     "invoke": "get",
+     "slot": 22,
+     "hidden": false,
+     "restricted": false,
+     "params": [
+      {
+       "name": "RHS",
+       "type": "BSTR*",
+       "flags": [
+        "out",
+        "retval"
+       ]
+      }
+     ],
+     "return": "HRESULT"
+    },
+    {
+     "name": "OnAction",
+     "dispid": 596,
+     "invoke": "put",
+     "slot": 23,
+     "hidden": false,
+     "restricted": false,
+     "params": [
+      {
+       "name": "RHS",
+       "type": "BSTR",
+       "flags": [
+        "in"
+       ]
+      }
+     ],
+     "return": "HRESULT"
+    },
+    {
+     "name": "StatusBar",
+     "dispid": 386,
+     "invoke": "get",
+     "slot": 24,
+     "hidden": false,
+     "restricted": false,
+     "params": [
+      {
+       "name": "RHS",
+       "type": "BSTR*",
+       "flags": [
+        "out",
+        "retval"
+       ]
+      }
+     ],
+     "return": "HRESULT"
+    },
+    {
+     "name": "StatusBar",
+     "dispid": 386,
+     "invoke": "put",
+     "slot": 25,
+     "hidden": false,
+     "restricted": false,
+     "params": [
+      {
+       "name": "RHS",
+       "type": "BSTR",
+       "flags": [
+        "in"
+       ]
+      }
+     ],
+     "return": "HRESULT"
+    }
+   ]
   }
  ],
  "enums": [

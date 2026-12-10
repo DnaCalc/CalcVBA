@@ -1,5 +1,6 @@
 //! Offline binding against DNA Calc's Excel and Office descriptor exports
 //! (`DnaCalc` 8d7970875, `crates/calc-object-model/descriptor`).
+//! The legacy Excel menu types come from the smc7 Excel 16.0.20625.20174 capture.
 //! The export uses LoadRegTypeLib and ITypeLib. A registered library takes priority.
 
 use std::collections::HashSet;

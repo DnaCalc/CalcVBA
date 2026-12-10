@@ -86,6 +86,38 @@ fn put_module_replaces_code_and_adds_standard_and_class_modules() {
 }
 
 #[test]
+fn project_document_name_matches_dir_ignoring_case() {
+    let mut authored = Project::read_bin(&part("strings")).unwrap();
+    authored.add_worksheet_document("ProbeSheet").unwrap();
+    let mut compound = cfb::CompoundFile::open(Cursor::new(authored.to_bin().unwrap())).unwrap();
+    let mut metadata = String::new();
+    compound
+        .open_stream("/PROJECT")
+        .unwrap()
+        .read_to_string(&mut metadata)
+        .unwrap();
+    assert!(metadata.contains("Document=ProbeSheet/"));
+    let metadata = metadata.replace("Document=ProbeSheet/", "Document=PROBEsheet/");
+    compound
+        .create_stream("/PROJECT")
+        .unwrap()
+        .write_all(metadata.as_bytes())
+        .unwrap();
+
+    let project = Project::read_bin(&compound.into_inner().into_inner()).unwrap();
+    let module = project
+        .modules
+        .iter()
+        .find(|module| module.name == "ProbeSheet")
+        .unwrap();
+    assert_eq!(module.kind, ModuleKind::Document);
+    assert_eq!(
+        module.host_document_type().unwrap().as_deref(),
+        Some("Excel.Worksheet")
+    );
+}
+
+#[test]
 fn writing_a_new_worksheet_document_preserves_the_original_document() {
     let mut project = Project::read_bin(&part("dictionary")).unwrap();
     project

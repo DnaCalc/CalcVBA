@@ -558,8 +558,8 @@ pub(crate) fn read_project(
                 // PROJECT names a module in MBCS: the dir's MBCS name read the same way, or the
                 // dir's Unicode name in another Windows code page (corpus 96f97327 declares 1252,
                 // its dir MBCS names are ????????, PROJECT holds ЭтаКнига in CP-1251; dc-ienkc).
-                if name == module.name
-                    || name == ansi_name
+                if name.eq_ignore_ascii_case(&module.name)
+                    || name.eq_ignore_ascii_case(ansi_name)
                     || other_code_page(name, &module.name, properties.codepage)
                 {
                     module.kind = ModuleKind::Document;

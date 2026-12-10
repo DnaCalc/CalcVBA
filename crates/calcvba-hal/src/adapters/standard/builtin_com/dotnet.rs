@@ -215,32 +215,36 @@ fn int_variant(host: &StandardHostServices, value: usize) -> HalResult<Variant> 
 }
 
 impl DotNet {
-    pub fn new(class: DotNetClass) -> Self {
+    pub fn new(host: &StandardHostServices, class: DotNetClass) -> HalResult<Self> {
         use DotNetClass as C;
-        let hash = |algorithm, keyed: bool| {
-            State::Hash(Hash {
+        let hash = |algorithm, keyed: bool| -> HalResult<State> {
+            let key = keyed
+                .then(|| random_key(host))
+                .transpose()?
+                .map(RefCell::new);
+            Ok(State::Hash(Hash {
                 algorithm,
-                key: keyed.then(|| RefCell::new(random_key())),
+                key,
                 value: RefCell::default(),
                 disposed: Cell::default(),
-            })
+            }))
         };
         let state = match class {
             C::ArrayList => State::List(RefCell::default(), Cell::default()),
             C::StringBuilder => State::Text(RefCell::default()),
             C::AsciiEncoding | C::UnicodeEncoding | C::Utf8Encoding => State::Encoding,
-            C::Md5CryptoServiceProvider => hash(Algorithm::Md5, false),
-            C::Sha1CryptoServiceProvider | C::Sha1Managed => hash(Algorithm::Sha1, false),
-            C::Sha256Managed => hash(Algorithm::Sha256, false),
-            C::Sha384Managed => hash(Algorithm::Sha384, false),
-            C::Sha512Managed => hash(Algorithm::Sha512, false),
-            C::HmacMd5 => hash(Algorithm::Md5, true),
-            C::HmacSha1 => hash(Algorithm::Sha1, true),
-            C::HmacSha256 => hash(Algorithm::Sha256, true),
-            C::HmacSha384 => hash(Algorithm::Sha384, true),
-            C::HmacSha512 => hash(Algorithm::Sha512, true),
+            C::Md5CryptoServiceProvider => hash(Algorithm::Md5, false)?,
+            C::Sha1CryptoServiceProvider | C::Sha1Managed => hash(Algorithm::Sha1, false)?,
+            C::Sha256Managed => hash(Algorithm::Sha256, false)?,
+            C::Sha384Managed => hash(Algorithm::Sha384, false)?,
+            C::Sha512Managed => hash(Algorithm::Sha512, false)?,
+            C::HmacMd5 => hash(Algorithm::Md5, true)?,
+            C::HmacSha1 => hash(Algorithm::Sha1, true)?,
+            C::HmacSha256 => hash(Algorithm::Sha256, true)?,
+            C::HmacSha384 => hash(Algorithm::Sha384, true)?,
+            C::HmacSha512 => hash(Algorithm::Sha512, true)?,
         };
-        Self { class, state }
+        Ok(Self { class, state })
     }
 
     pub fn name(&self) -> &'static str {
@@ -363,12 +367,35 @@ impl DotNet {
     }
 }
 
-/// A new HMAC's key: 64 random bytes.
-fn random_key() -> Vec<u8> {
-    use std::hash::{BuildHasher, RandomState};
-    (0..8u8)
-        .flat_map(|part| RandomState::new().hash_one(part).to_le_bytes())
-        .collect()
+fn random_key(host: &StandardHostServices) -> HalResult<Vec<u8>> {
+    let mut key = vec![0; 64];
+    let filled = if host.runtime_class == crate::model::HalRuntimeClass::WasmBrowserSandbox {
+        host.callbacks
+            .as_ref()
+            .is_some_and(|callbacks| callbacks.fill_secure_random(&mut key))
+    } else {
+        fill_os_random(&mut key)
+    };
+    if filled {
+        Ok(key)
+    } else {
+        Err(HalError::capability_unavailable(
+            host.profile,
+            CapabilityId::ComActivationDispatch,
+            "create_hmac_key",
+        )
+        .with_host_error_code(429))
+    }
+}
+
+#[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
+fn fill_os_random(bytes: &mut [u8]) -> bool {
+    getrandom::fill(bytes).is_ok()
+}
+
+#[cfg(all(target_family = "wasm", target_os = "unknown"))]
+fn fill_os_random(_bytes: &mut [u8]) -> bool {
+    false
 }
 
 impl Hash {
@@ -949,4 +976,70 @@ fn text_order(left: &[u16], right: &[u16]) -> Ordering {
                 }
             })
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        callbacks::{DefaultHostCallbacks, HostCallbacks},
+        error::HalErrorKind,
+        model::{HalProfileId, HalRuntimeClass, HostPolicy},
+    };
+    use std::sync::Arc;
+
+    const HMAC: &str = "System.Security.Cryptography.HMACSHA256";
+
+    struct FixtureEntropy;
+
+    impl HostCallbacks for FixtureEntropy {
+        fn on_msg_box(&self, _prompt: &str, _style: i32) -> i32 {
+            1
+        }
+
+        fn on_input_box(&self, _prompt: &str, default: &str) -> String {
+            default.into()
+        }
+
+        fn on_status_bar(&self, _text: &str) {}
+        fn on_debug_print(&self, _text: &str) {}
+
+        fn fill_secure_random(&self, bytes: &mut [u8]) -> bool {
+            bytes.fill(0xa6);
+            true
+        }
+    }
+
+    fn browser(callbacks: Arc<dyn HostCallbacks>) -> StandardHostServices {
+        StandardHostServices::new_with_runtime_class(
+            HalProfileId::Wasm,
+            HalRuntimeClass::WasmBrowserSandbox,
+            HostPolicy::default(),
+        )
+        .with_callbacks(callbacks)
+    }
+
+    #[test]
+    fn browser_hmac_constructor_uses_host_entropy() {
+        let host = browser(Arc::new(FixtureEntropy));
+        let value = BuiltinObject::create(&host, HMAC).unwrap().unwrap();
+        let object = value.as_object_ref().unwrap();
+        let state = object.local_state::<BuiltinObject>().unwrap();
+        let BuiltinObject::DotNet(DotNet {
+            state: State::Hash(hash),
+            ..
+        }) = &*state
+        else {
+            panic!("expected a keyed hash");
+        };
+        assert!(hash.key.as_ref().unwrap().borrow().as_slice() == [0xa6; 64]);
+    }
+
+    #[test]
+    fn browser_hmac_constructor_requires_secure_entropy() {
+        let host = browser(Arc::new(DefaultHostCallbacks));
+        let error = BuiltinObject::create(&host, HMAC).unwrap_err();
+        assert_eq!(error.kind, HalErrorKind::CapabilityUnavailable);
+        assert_eq!(error.host_error_code, Some(429));
+    }
 }

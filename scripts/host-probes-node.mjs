@@ -7,6 +7,7 @@
 //       module); the job is { source, options }. The worker runs in a Node worker thread with
 //       stand-ins for what a browser gives it: postMessage, fetch of its own module, IndexedDB.
 import { readFileSync } from "node:fs";
+import { webcrypto } from "node:crypto";
 import { pathToFileURL } from "node:url";
 import { Worker as Thread, isMainThread, parentPort, workerData } from "node:worker_threads";
 
@@ -92,6 +93,7 @@ function memoryIndexedDB() {
 
 async function workerThread() {
     globalThis.self = globalThis;
+    self.crypto ??= webcrypto;
     self.postMessage = (data, transfer) => parentPort.postMessage(data, transfer);
     self.fetch = async url => new Response(readFileSync(new URL(url)));
     self.indexedDB = memoryIndexedDB();

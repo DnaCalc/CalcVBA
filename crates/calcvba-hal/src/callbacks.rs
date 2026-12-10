@@ -20,6 +20,11 @@ pub trait HostCallbacks {
     fn on_local_time_serial(&self) -> Option<f64> {
         None
     }
+    /// Fill the entire buffer with cryptographically secure random bytes.
+    /// Returns false when the host cannot provide them.
+    fn fill_secure_random(&self, _bytes: &mut [u8]) -> bool {
+        false
+    }
     /// Whether the host has a clipboard that VBA's DataObject reads and writes. Without one the
     /// engine keeps a clipboard of its own for the run.
     fn has_clipboard(&self) -> bool {

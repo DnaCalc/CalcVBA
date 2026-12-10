@@ -91,6 +91,15 @@ self.onmessage = async ({ data }) => {
                     return Date.UTC(parts.year, parts.month - 1, parts.day,
                         parts.hour, parts.minute, parts.second, date.getMilliseconds());
                 },
+                fill_random(ptr, len) {
+                    if (!globalThis.crypto?.getRandomValues) return 0;
+                    try {
+                        globalThis.crypto.getRandomValues(new Uint8Array(wasm.memory.buffer, ptr >>> 0, len));
+                        return 1;
+                    } catch {
+                        return 0;
+                    }
+                },
             },
         };
         const response = await fetch(new URL("./calcvba_host.wasm", import.meta.url));

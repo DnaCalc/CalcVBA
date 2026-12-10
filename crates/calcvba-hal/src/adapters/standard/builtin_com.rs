@@ -120,7 +120,7 @@ impl BuiltinObject {
             }
             Some(BuiltinProgId::XmlDocument) => Self::Xml(XmlObject::document(false)),
             Some(BuiltinProgId::XmlDocument60) => Self::Xml(XmlObject::document(true)),
-            Some(BuiltinProgId::DotNet(class)) => Self::DotNet(DotNet::new(class)),
+            Some(BuiltinProgId::DotNet(class)) => Self::DotNet(DotNet::new(host, class)?),
             Some(BuiltinProgId::DataObject) => Self::DataObject(RefCell::default()),
             _ => return Ok(None),
         };

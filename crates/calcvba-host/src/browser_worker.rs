@@ -23,6 +23,7 @@ unsafe extern "C" {
         capacity: usize,
     ) -> usize;
     fn local_time_millis() -> f64;
+    fn fill_random(bytes: *mut u8, len: usize) -> i32;
 }
 
 fn emit(kind: u32, text: &str) {
@@ -68,6 +69,11 @@ impl HostCallbacks for BrowserCallbacks {
 
     fn on_local_time_serial(&self) -> Option<f64> {
         Some(browser_local_time_serial())
+    }
+
+    fn fill_secure_random(&self, bytes: &mut [u8]) -> bool {
+        // SAFETY: the synchronous import writes inside the live slice.
+        unsafe { fill_random(bytes.as_mut_ptr(), bytes.len()) == 1 }
     }
 }
 

@@ -20,6 +20,9 @@ md-5 = "0.10"
 sha1 = "0.10"
 sha2 = "0.10"
 
+[target.'cfg(all(not(windows), not(all(target_family = "wasm", target_os = "unknown"))))'.dependencies]
+getrandom = "0.4"
+
 [target.'cfg(target_os = "windows")'.dependencies]
 windows-sys = { version = "0.59", features = [
     "Win32_Foundation",

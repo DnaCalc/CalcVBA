@@ -34,6 +34,13 @@ fn browser_output(source: &str) -> String {
             let now = std::time::UNIX_EPOCH.elapsed().unwrap();
             Some(25569.0 + now.as_secs_f64() / 86_400.0)
         }
+        fn fill_secure_random(&self, bytes: &mut [u8]) -> bool {
+            use std::io::Read;
+
+            fs::File::open("/dev/urandom")
+                .and_then(|mut source| source.read_exact(bytes))
+                .is_ok()
+        }
     }
 
     let manifest = manifest::SymbolProjectManifest {

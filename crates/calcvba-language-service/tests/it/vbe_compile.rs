@@ -103,23 +103,42 @@ fn excel_project(source: &str) -> (Workspace, ProjectId) {
 }
 
 #[test]
+fn excel_range_returning_properties_assign_through_the_default_member() {
+    let _offline = calcvba_com::ComPolicyScope::enter(|_, _| Err("offline test".into()));
+    // Application.ActiveCell returns a Range. Range's default member without
+    // index arguments forwards to Value, including assignments.
+    for body in [
+        "    ActiveCell = 17",
+        "    Application.ActiveCell = 19",
+        "    With Application\n        .ActiveCell = 23\n    End With",
+    ] {
+        let source = format!("Option Explicit\nPublic Sub Probe()\n{body}\nEnd Sub\n");
+        let (ws, project) = excel_project(&source);
+        compiles(&ws, project);
+    }
+}
+
+#[test]
 fn saved_excel_references_check_required_arguments_and_read_only_members() {
     let _offline = calcvba_com::ComPolicyScope::enter(|_, _| Err("offline test".into()));
     // Both shapes were refused by Debug > Compile in Excel 16.0.20625.20174.
-    for (source, code) in [
+    for (source, code, message) in [
         (
             "Sub ProbeRange()\n    Range.FormulaR1C1 = \"=1\"\nEnd Sub\n",
             "BIND-E-ARGUMENT-NOT-OPTIONAL",
+            "Argument not optional: Cell1",
         ),
         (
             "Sub ProbeCreator()\n    Dim books As Workbooks\n    Set books = Application.Workbooks\n    With books\n        .Creator = \"Example\"\n    End With\nEnd Sub\n",
             "BIND-E-INVALID-ASSIGNMENT",
+            "Can't assign to read-only property",
         ),
     ] {
         let (ws, project) = excel_project(source);
         let diagnostics = ws.compile_diagnostics(project);
         assert_eq!(diagnostics.len(), 1, "{diagnostics:#?}");
         assert_eq!(diagnostics[0].diagnostic.code.as_str(), code);
+        assert_eq!(diagnostics[0].diagnostic.message, message);
     }
 }
 

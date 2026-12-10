@@ -11,6 +11,7 @@ use calcvba_bundle::native::NativeImplId;
 use calcvba_bundle::{
     ArrayElementType, AssignmentIntent, BundleImport, ExportToken, NumericMode, ProjectMemberKind,
 };
+use calcvba_com::TypeLibMemberInvokeKind;
 use calcvba_symbol::binding::{Binding, DispatchRoute};
 use calcvba_symbol::model::{SymbolId, SymbolKind, fold_identifier};
 use calcvba_symbol::signature::{BuiltinType, Signature, VarTypeRef};
@@ -586,6 +587,12 @@ impl<'a> ProcLower<'a> {
                 {
                     return self.bind_default_member_property_let(name, &ty, default_binding, &rhs);
                 }
+                if matches!(
+                    binding.route,
+                    DispatchRoute::AppObjectMember { .. } | DispatchRoute::ComMember { .. }
+                ) {
+                    return self.bind_call_result_default_let(target, kind, &rhs);
+                }
                 if !is_property_route(&binding.route) {
                     return Ok(None);
                 }
@@ -661,6 +668,11 @@ impl<'a> ProcLower<'a> {
                     );
                     Ok(Some(vec![CoreStmt::Eval(call)]))
                 };
+                let read_only = |this: &mut Self| {
+                    this.bind_call_result_default_let(target, kind, &rhs)?
+                        .map(Some)
+                        .ok_or(BindError::ReadOnlyProperty)
+                };
                 match self.resolve_member(&recv.ty, member, Some(kind)) {
                     // A project class/interface property must have the requested
                     // accessor. The project symbol provider resolves the property
@@ -689,10 +701,14 @@ impl<'a> ProcLower<'a> {
                             DispatchRoute::ComMember {
                                 interface_name,
                                 member: com_member,
+                                invoke_kind,
                                 ..
                             },
                         ..
                     }) => {
+                        if invoke_kind == TypeLibMemberInvokeKind::PropertyGet {
+                            return read_only(self);
+                        }
                         let call = self.early_com_call(
                             ComCallSelector::Named(member),
                             kind,
@@ -720,16 +736,36 @@ impl<'a> ProcLower<'a> {
                     Some(binding) if is_property_route(&binding.route) => setter(self, recv.value),
                     // A field/method member → an l-value place store (handled upstream).
                     Some(_) => Ok(None),
-                    // An untyped/foreign receiver → a late-bound property put. The call
-                    // goes by the dispatch name; the name as written is the one a reader
-                    // points at.
-                    None if self.binds_unknown_member_late(&recv.ty) => {
-                        if let Some(collector) = self.g.collector {
-                            collector.link_late_bound(member);
+                    None => {
+                        let read = self.document_member_receiver(
+                            recv.clone(),
+                            member,
+                            Some(ProjectMemberKind::PropertyGet),
+                        );
+                        if matches!(
+                            self.resolve_member(
+                                &read.ty,
+                                member,
+                                Some(ProjectMemberKind::PropertyGet)
+                            ),
+                            Some(Binding {
+                                route: DispatchRoute::ComMember {
+                                    invoke_kind: TypeLibMemberInvokeKind::PropertyGet,
+                                    ..
+                                },
+                                ..
+                            })
+                        ) {
+                            return read_only(self);
                         }
-                        setter(self, recv.value)
+                        if self.binds_unknown_member_late(&recv.ty) {
+                            if let Some(collector) = self.g.collector {
+                                collector.link_late_bound(member);
+                            }
+                            return setter(self, recv.value);
+                        }
+                        Ok(None)
                     }
-                    None => Ok(None),
                 }
             }
             _ => Ok(None),

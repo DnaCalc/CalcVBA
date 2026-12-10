@@ -78,6 +78,9 @@ pub enum BindError {
     /// An assignment target/intent is invalid (e.g. `Set` on a scalar).
     #[error("invalid assignment: {0}")]
     InvalidAssignment(String),
+    /// A property with no setter used as a target instead of a default member.
+    #[error("Can't assign to read-only property")]
+    ReadOnlyProperty,
     /// A parameter declared as an array cannot be explicitly `ByVal` in VBA.
     #[error("Array argument must be ByRef")]
     ArrayArgumentMustBeByRef,
@@ -223,6 +226,11 @@ impl BindError {
                 format!("invalid assignment: {message}"),
             )
             .with_help("Check whether the target is assignable and whether Set/Let semantics match the value."),
+            BindError::ReadOnlyProperty => Diagnostic::error(
+                "BIND-E-INVALID-ASSIGNMENT",
+                DiagnosticPhase::Bind,
+                "Can't assign to read-only property",
+            ),
             BindError::ArrayArgumentMustBeByRef => Diagnostic::error(
                 "BIND-E-ARRAY-ARGUMENT-MUST-BYREF",
                 DiagnosticPhase::Bind,

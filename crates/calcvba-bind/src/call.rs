@@ -2202,10 +2202,10 @@ impl<'a> ProcLower<'a> {
         }
     }
 
-    /// `f(args) = rhs` where `f` is a library function or method returning an object:
+    /// An assignment to the result of a library call or property get:
     /// a Let of the returned object's default member (`Range("B2") = 50` sets `.Value`).
     /// `None` when the call does not produce an object or Variant, or for a Set.
-    fn bind_call_result_default_let(
+    pub(crate) fn bind_call_result_default_let(
         &mut self,
         target: SyntaxNode<'_>,
         kind: ProjectMemberKind,
@@ -2218,9 +2218,10 @@ impl<'a> ProcLower<'a> {
         if !matches!(call.ty, VarTypeRef::Object(_) | VarTypeRef::Variant) {
             return Ok(None);
         }
-        let receiver = target
-            .index_base()
-            .and_then(|base| base.member_name_token().or_else(|| base.ident_name_token()))
+        let base = target.index_base().unwrap_or(target);
+        let receiver = base
+            .member_name_token()
+            .or_else(|| base.ident_name_token())
             .map_or("", |token| token.text);
         if let Some(binding) = self.resolve_default_member_kind(&call.ty, Some(kind))
             && matches!(binding.route, DispatchRoute::ComMember { .. })

@@ -2647,7 +2647,23 @@ impl ScalarLayout {
                                 | calcvba_ir::CalcCallArg::ByRef(_)
                                 | calcvba_ir::CalcCallArg::Named { .. }
                         );
-                    if from != ty.carrier() && !boxed_native_input {
+                    let converted_native_value = plan.native.is_some()
+                        && from == ScalarType::Variant
+                        && matches!(
+                            ty.carrier(),
+                            ScalarType::Long
+                                | ScalarType::Double
+                                | ScalarType::Boolean
+                                | ScalarType::String
+                                | ScalarType::HostObject
+                        )
+                        && matches!(
+                            arg,
+                            calcvba_ir::CalcCallArg::Operand(_)
+                                | calcvba_ir::CalcCallArg::ByValOverride(_)
+                                | calcvba_ir::CalcCallArg::Named { by_ref: None, .. }
+                        );
+                    if from != ty.carrier() && !boxed_native_input && !converted_native_value {
                         return Err("typed host argument carrier mismatch".into());
                     }
                 }
@@ -3114,7 +3130,7 @@ mod tests {
         };
         use std::rc::Rc;
 
-        struct Application;
+        struct Application(Option<TypeLibParamType>);
         impl api::HostObjectServices for Application {
             fn invoke_early(
                 &self,
@@ -3123,13 +3139,43 @@ mod tests {
                 _: &mut api::TypedContext,
             ) -> Result<api::Variant, api::TypedFault> {
                 assert_eq!(call.name, "Name");
-                assert!(args.is_empty());
-                Ok(api::Variant::from_string("Probe application"))
+                Ok(match self.0 {
+                    Some(TypeLibParamType::String) => {
+                        assert!(args[0].as_bstr().is_some());
+                        args[0].clone()
+                    }
+                    Some(TypeLibParamType::Long) => {
+                        api::Variant::from_string(args[0].as_i32().unwrap().to_string().as_str())
+                    }
+                    None => api::Variant::from_string("Probe application"),
+                    _ => unreachable!(),
+                })
             }
         }
 
         #[test]
         fn owning_early_call_can_read_an_object_from_a_variant_receiver() {
+            assert!(
+                matches!(read_name(true, None), Value::String(name) if name.as_str() == "Probe application")
+            );
+        }
+
+        #[test]
+        fn owning_early_call_coerces_variant_value_arguments_to_the_com_signature() {
+            for (parameter, value) in [
+                (TypeLibParamType::String, api::Variant::from_i32(17)),
+                (TypeLibParamType::Long, api::Variant::from_string("17")),
+            ] {
+                assert!(
+                    matches!(read_name(false, Some((parameter, value))), Value::String(name) if name.as_str() == "17")
+                );
+            }
+        }
+
+        fn read_name(
+            variant_receiver: bool,
+            key: Option<(TypeLibParamType, api::Variant)>,
+        ) -> Value {
             let iid = ComInterfaceIid {
                 data1: 0x30303030,
                 data2: 0x3030,
@@ -3137,7 +3183,8 @@ mod tests {
                 data4: [0x30; 8],
             };
             let interface_id = [0x30; 16];
-            let member = TypeLibMemberMetadata {
+            let has_key = key.is_some();
+            let mut member = TypeLibMemberMetadata {
                 name: "Name".into(),
                 token: 1,
                 vtable_slot: None,
@@ -3158,6 +3205,19 @@ mod tests {
                 source_typekind: Some(SourceTypeKind::Dispatch),
                 vtable_slot_bound: Some(7),
             };
+            if let Some((parameter_type, _)) = &key {
+                member.requires_argument = true;
+                member.parameter_names.push("Key".into());
+                member.parameter_optional.push(false);
+                member
+                    .parameter_optional_defaults
+                    .push(calcvba_com::OptionalParamDefault::Required);
+                member.parameter_types.push(*parameter_type);
+                member
+                    .parameter_wire_types
+                    .push(TypeLibWireType::Automation(*parameter_type));
+                member.parameter_iids.push(None);
+            }
             let interface = calcvba_com::TypeLibInterfaceMetadata {
                 name: "Control".into(),
                 iid: Some(iid),
@@ -3170,40 +3230,49 @@ mod tests {
                 param,
                 escaped: false,
             };
+            let parameter = CalcParamInfo {
+                optional: false,
+                by_ref: false,
+                variadic: false,
+                default: None,
+            };
+            let receiver_type = if variant_receiver {
+                CalcTy::Variant
+            } else {
+                CalcTy::Object(calcvba_ir::ObjClass::Untyped)
+            };
+            let mut locals = vec![local("Receiver", receiver_type, Some(parameter.clone()))];
+            let mut args = Vec::new();
+            if has_key {
+                locals.push(local("Key", CalcTy::Variant, Some(parameter)));
+                args.push(calcvba_ir::CalcCallArg::Operand(CalcOperand::local(
+                    LocalId(1),
+                )));
+            }
+            let return_local = LocalId(locals.len());
+            locals.push(local("Result", CalcTy::Str, None));
             let program = CalcProgram {
                 com_interfaces: vec![ComInterface::Com(interface)],
                 funcs: vec![CalcFunc {
                     name: "GetName".into(),
                     kind: calcvba_bundle::ProcedureKind::Function,
-                    locals: vec![
-                        local(
-                            "Receiver",
-                            CalcTy::Variant,
-                            Some(CalcParamInfo {
-                                optional: false,
-                                by_ref: false,
-                                variadic: false,
-                                default: None,
-                            }),
-                        ),
-                        local("Result", CalcTy::Str, None),
-                    ],
+                    locals,
                     temps: vec![],
-                    param_count: 1,
-                    return_local: Some(LocalId(1)),
+                    param_count: return_local.0,
+                    return_local: Some(return_local),
                     entry: BlockId(0),
                     blocks: vec![CalcBlock {
                         id: BlockId(0),
                         fault_target: None,
                         instrs: vec![CalcInst::ComCallEarly {
-                            dst: Some(CalcPlace::Local(LocalId(1))),
+                            dst: Some(CalcPlace::Local(return_local)),
                             recv: CalcOperand::local(LocalId(0)),
                             method: ComMethodRef {
                                 iface: IfaceId(0),
                                 member: 0,
                             },
                             invoke_kind: TypeLibMemberInvokeKind::PropertyGet,
-                            args: vec![],
+                            args,
                         }],
                         terminator: CalcTerminator::Return,
                     }],
@@ -3212,7 +3281,7 @@ mod tests {
             };
             let function = &program.funcs[0];
             let layout = ScalarLayout::with_program(function, &program).unwrap();
-            let application = Rc::new(Application);
+            let application = Rc::new(Application(key.as_ref().map(|(ty, _)| *ty)));
             // SAFETY: the retained application keeps the supplied identity live.
             let object = unsafe {
                 api::HostObject::new_with_services(
@@ -3224,17 +3293,18 @@ mod tests {
                 )
             };
             let receiver = api::Variant::from_object_ref(object.object_ref());
-            // SAFETY: the function has no project globals and the input remains live.
-            let mut activation = unsafe {
-                Activation::new_values(
-                    &layout,
-                    &[api::ValueSlot::Variant(&receiver)],
-                    std::ptr::null_mut(),
-                    0,
-                    0,
-                )
+            let mut inputs = vec![if variant_receiver {
+                api::ValueSlot::Variant(&receiver)
+            } else {
+                api::ValueSlot::Object(object.argument())
+            }];
+            if let Some((_, key)) = &key {
+                inputs.push(api::ValueSlot::Variant(key));
             }
-            .unwrap();
+            // SAFETY: the function has no project globals and the input remains live.
+            let mut activation =
+                unsafe { Activation::new_values(&layout, &inputs, std::ptr::null_mut(), 0, 0) }
+                    .unwrap();
             let mut context = api::TypedContext {
                 remaining_blocks: 10,
             };
@@ -3249,9 +3319,7 @@ mod tests {
                 },
                 0
             );
-            assert!(
-                matches!(activation.take_result(), Value::String(name) if name.as_str() == "Probe application")
-            );
+            activation.take_result()
         }
     }
 

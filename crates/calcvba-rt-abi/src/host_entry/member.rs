@@ -301,6 +301,28 @@ pub(super) unsafe fn invoke(
                 alias,
             });
             targets.push(target_slot);
+            let value_operand = match arg {
+                CalcCallArg::Operand(operand)
+                | CalcCallArg::ByValOverride(operand)
+                | CalcCallArg::Named {
+                    value: operand,
+                    by_ref: None,
+                    ..
+                } => Some(operand),
+                _ => None,
+            };
+            let value = if value_operand
+                .is_some_and(|operand| layout.operand_type(operand) == Ok(ScalarType::Variant))
+                && value.as_error_code() != Some(0x8002_0004u32 as i32)
+                && let Some(carrier) = native_index.and_then(|index| {
+                    calcvba_com::typed_slots::plan::carrier(descriptor.parameter_types[index])
+                })
+                && carrier != ScalarType::Variant
+            {
+                to_variant(from_variant(carrier, value)?)
+            } else {
+                value
+            };
             values.push(value);
         }
         let call = calcvba_host_api::object::EarlyMemberCall {

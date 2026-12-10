@@ -123,6 +123,9 @@ pub fn owning_builtin(id: calcvba_bundle::NativeImplId) -> bool {
             | Tan
             | Calendar
             | CalendarLet
+            | DateNow
+            | Now
+            | Timer
             | DateSerial
             | TimeSerial
             | DateValue
@@ -153,6 +156,7 @@ pub fn owning_builtin(id: calcvba_bundle::NativeImplId) -> bool {
             | IsEmpty
             | TypeName
             | Rgb
+            | MsgBox
             | CreateObject
             | AppObject
     )

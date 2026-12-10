@@ -888,6 +888,109 @@ End Sub
 }
 
 #[test]
+fn owning_document_handler_calls_dialog_and_clock_services() {
+    use calcvba_hal::{
+        callbacks::HostCallbacks,
+        model::{HalRuntimeClass, UiVirtualizationMode},
+    };
+    use std::{
+        sync::atomic::{AtomicUsize, Ordering},
+        thread::{self, ThreadId},
+    };
+
+    struct Callbacks {
+        owner: ThreadId,
+        prompts: AtomicUsize,
+    }
+    impl HostCallbacks for Callbacks {
+        fn on_msg_box(&self, prompt: &str, _style: i32) -> i32 {
+            assert_eq!(thread::current().id(), self.owner);
+            assert_eq!(prompt, "lane probe");
+            self.prompts.fetch_add(1, Ordering::Relaxed);
+            1
+        }
+
+        fn on_local_time_serial(&self) -> Option<f64> {
+            assert_eq!(thread::current().id(), self.owner);
+            Some(45_000.5)
+        }
+
+        fn on_input_box(&self, _prompt: &str, default: &str) -> String {
+            default.into()
+        }
+
+        fn on_status_bar(&self, _text: &str) {}
+        fn on_debug_print(&self, _text: &str) {}
+    }
+
+    let mut project = api::Project::module(
+        "Api",
+        "Public Checked As Boolean\nPublic Function ReadChecked() As Boolean\n    ReadChecked = Checked\nEnd Function\n",
+    );
+    project.modules.push(api::SourceModule {
+        name: "Doc1".into(),
+        source: r#"
+Private Sub SheetDoc_Changed(ByVal Target As AlphaLib.Item)
+    MsgBox "lane probe"
+    Checked = CDbl(Date) = 45000 And CDbl(Now) = 45000.5 And CLng(Timer) = 43200
+End Sub
+"#
+        .into(),
+    });
+    project.references = vec![api::TypeLibraryReference::named("AlphaLib")];
+
+    for backend in [Backend::Interpreter, Backend::Jit]
+        .into_iter()
+        .filter(|b| *b != Backend::Jit || cfg!(feature = "jit"))
+    {
+        let callbacks = Arc::new(Callbacks {
+            owner: thread::current().id(),
+            prompts: AtomicUsize::new(0),
+        });
+        let base = HostBuilder::new()
+            .profile(HalProfileId::Wasm)
+            .runtime_class(HalRuntimeClass::WasmBrowserSandbox)
+            .policy(HostPolicy {
+                allow_interaction: true,
+                ui_virtualization: UiVirtualizationMode::HostCallback,
+                ..HostPolicy::default()
+            })
+            .callbacks(callbacks.clone())
+            .build();
+        let host = Arc::new(TestHost {
+            base,
+            root: Default::default(),
+        });
+        let module = Provider::with_host(host)
+            .with_type_libraries(Rc::new(TwoLibResolver))
+            .with_document_modules(vec![("Doc1".into(), "AlphaLib.SheetDoc".into())])
+            .compile(&project)
+            .unwrap();
+        let session = module.into_session(backend).unwrap();
+        let world = Rc::new(World::default());
+        let sheet = make_object(world.clone(), NodeKind::Sheet("Main".into()));
+        session.attach_document("Doc1", &sheet).unwrap();
+        let callback = world.callbacks.borrow()[0].clone();
+        let target = make_object(world.clone(), NodeKind::Item("A1".into()));
+        let mut budget = api::TypedContext {
+            remaining_blocks: 100_000,
+        };
+        api::with_native_call(&mut budget, || {
+            callback(&mut [api::Value::Object(Some(target))])
+        })
+        .unwrap();
+        let bound = session
+            .bind("Api", "ReadChecked", ProcedureKind::Function)
+            .unwrap();
+        assert!(matches!(
+            session.call_values(&bound, &[], &mut budget).unwrap(),
+            api::Value::Boolean(true)
+        ));
+        assert_eq!(callbacks.prompts.load(Ordering::Relaxed), 1);
+    }
+}
+
+#[test]
 fn returned_com_object_uses_its_default_property_let() {
     let source = r#"
 Public Function WriteReturnedItem() As Long

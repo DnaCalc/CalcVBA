@@ -5,6 +5,8 @@
 
 use std::cell::{Cell, RefCell};
 use std::cmp::Ordering;
+use std::ops::Range;
+use std::rc::Rc;
 
 use calcvba_com::DynamicCallArg;
 use calcvba_com::call::ComFault;
@@ -29,12 +31,104 @@ pub struct DotNet {
 }
 
 enum State {
-    /// An ArrayList's items, and its capacity.
-    List(RefCell<Vec<Variant>>, Cell<usize>),
+    List(ArrayList),
     /// StringBuilder's UTF-16 text.
     Text(RefCell<Vec<u16>>),
     Encoding,
     Hash(Hash),
+}
+
+struct ArrayList {
+    backing: Rc<ListStorage>,
+    view: Option<Rc<ListView>>,
+}
+
+struct ListStorage {
+    items: RefCell<Vec<Variant>>,
+    capacity: Cell<usize>,
+    version: Cell<u64>,
+}
+
+struct ListView {
+    start: usize,
+    count: Cell<usize>,
+    version: Cell<u64>,
+    parent: Option<Rc<ListView>>,
+}
+
+impl ArrayList {
+    fn new(items: Vec<Variant>) -> Self {
+        Self {
+            backing: Rc::new(ListStorage {
+                capacity: Cell::new(items.len()),
+                items: RefCell::new(items),
+                version: Cell::new(0),
+            }),
+            view: None,
+        }
+    }
+
+    fn bounds(&self, host: &StandardHostServices) -> HalResult<Range<usize>> {
+        let Some(view) = &self.view else {
+            return Ok(0..self.backing.items.borrow().len());
+        };
+        if view.version.get() != self.backing.version.get() {
+            return Err(exception(
+                host,
+                INVALID_OPERATION,
+                "This range in the underlying list is invalid. A possible cause is that elements were removed.",
+            ));
+        }
+        Ok(view.start..view.start + view.count.get())
+    }
+
+    fn subrange_bounds(
+        &self,
+        host: &StandardHostServices,
+        start: &Variant,
+        count: &Variant,
+    ) -> HalResult<Range<usize>> {
+        let window = self.bounds(host)?;
+        let part = range(host, start, count, window.len())?;
+        Ok(window.start + part.start..window.start + part.end)
+    }
+
+    fn subrange(&self, bounds: Range<usize>) -> Self {
+        Self {
+            backing: self.backing.clone(),
+            view: Some(Rc::new(ListView {
+                start: bounds.start,
+                count: Cell::new(bounds.len()),
+                version: Cell::new(self.backing.version.get()),
+                parent: self.view.clone(),
+            })),
+        }
+    }
+
+    // A successful edit keeps this view and its ancestors usable. Any other
+    // view of the same storage still holds the old version.
+    fn change<T>(&self, edit: impl FnOnce(&mut Vec<Variant>) -> T) -> T {
+        let (result, delta) = {
+            let mut items = self.backing.items.borrow_mut();
+            let before = items.len();
+            let result = edit(&mut items);
+            (result, items.len() as isize - before as isize)
+        };
+        let version = self.backing.version.get().wrapping_add(1);
+        self.backing.version.set(version);
+        let mut current = self.view.as_deref();
+        while let Some(view) = current {
+            view.version.set(version);
+            view.count.set(
+                view.count
+                    .get()
+                    .checked_add_signed(delta)
+                    .expect("an edit adjusts only the size of its own range"),
+            );
+            current = view.parent.as_deref();
+        }
+        result
+    }
 }
 
 struct Hash {
@@ -108,6 +202,7 @@ impl Algorithm {
 const ARGUMENT: i32 = 0x8007_0057_u32 as i32;
 const ARGUMENT_OUT_OF_RANGE: i32 = 0x8013_1502_u32 as i32;
 const INVALID_OPERATION: i32 = 0x8013_1509_u32 as i32;
+const NOT_SUPPORTED: i32 = 0x8013_1515_u32 as i32;
 const OBJECT_DISPOSED: i32 = 0x8013_1622_u32 as i32;
 
 fn exception(host: &StandardHostServices, number: i32, message: &str) -> HalError {
@@ -230,7 +325,7 @@ impl DotNet {
             }))
         };
         let state = match class {
-            C::ArrayList => State::List(RefCell::default(), Cell::default()),
+            C::ArrayList => State::List(ArrayList::new(Vec::new())),
             C::StringBuilder => State::Text(RefCell::default()),
             C::AsciiEncoding | C::UnicodeEncoding | C::Utf8Encoding => State::Encoding,
             C::Md5CryptoServiceProvider => hash(Algorithm::Md5, false)?,
@@ -261,11 +356,12 @@ impl DotNet {
     }
 
     /// The items `For Each` visits.
-    pub fn items(&self) -> Option<Vec<Variant>> {
-        match &self.state {
-            State::List(items, _) => Some(items.borrow().clone()),
-            _ => None,
-        }
+    pub fn items(&self, host: &StandardHostServices) -> HalResult<Option<Vec<Variant>>> {
+        let State::List(list) = &self.state else {
+            return Ok(None);
+        };
+        let bounds = list.bounds(host)?;
+        Ok(Some(list.backing.items.borrow()[bounds].to_vec()))
     }
 
     /// `member` called on this object, which is `this`.
@@ -278,7 +374,7 @@ impl DotNet {
         args: &[DynamicCallArg],
     ) -> HalResult<Variant> {
         let found = match &self.state {
-            State::List(items, capacity) => list(host, items, capacity, member, put, args)?,
+            State::List(state) => list(host, state, member, put, args)?,
             State::Text(units) => builder(host, this, units, member, put, args)?,
             State::Encoding if !put => self.encoding(host, member, args)?,
             State::Hash(hash) => hash.call(host, member, put, args)?,
@@ -621,38 +717,45 @@ fn builder(
 /// ArrayList's members.
 fn list(
     host: &StandardHostServices,
-    items: &RefCell<Vec<Variant>>,
-    capacity: &Cell<usize>,
+    array: &ArrayList,
     member: &str,
     put: bool,
     args: &[DynamicCallArg],
 ) -> HalResult<Option<Variant>> {
-    let index = |value: &Variant, length: usize| {
+    let items = &array.backing.items;
+    let capacity = &array.backing.capacity;
+    let index = |value: &Variant| {
+        let window = array.bounds(host)?;
         usize::try_from(int(host, value)?)
             .ok()
-            .filter(|&index| index < length)
+            .filter(|&index| index < window.len())
+            .map(|index| window.start + index)
             .ok_or_else(|| index_error(host))
     };
     if put {
         match member {
             "item" => {
                 let [at, value] = all(host, args, ["index", "value"])?;
-                let at = index(at, items.borrow().len())?;
-                let old = std::mem::replace(&mut items.borrow_mut()[at], stored(value));
+                let at = index(at)?;
+                let value = stored(value);
+                let old = array.change(|items| std::mem::replace(&mut items[at], value));
                 // Releasing an item may run the project's code, which may use the list.
                 drop(old);
             }
             "capacity" => {
                 let [value] = all(host, args, ["value"])?;
                 let wanted = usize::try_from(int(host, value)?).ok();
-                let wanted = wanted.filter(|&wanted| wanted >= items.borrow().len());
-                capacity.set(wanted.ok_or_else(|| {
+                let count = array.bounds(host)?.len();
+                let wanted = wanted.filter(|&wanted| wanted >= count).ok_or_else(|| {
                     exception(
                         host,
                         ARGUMENT_OUT_OF_RANGE,
                         "capacity was less than the current size.\r\nParameter name: value",
                     )
-                })?);
+                })?;
+                if array.view.is_none() {
+                    capacity.set(wanted);
+                }
             }
             _ => return Ok(None),
         }
@@ -661,41 +764,60 @@ fn list(
     Ok(Some(match member {
         "add" => {
             let [value] = all(host, args, ["value"])?;
-            items.borrow_mut().push(stored(value));
-            int_variant(host, items.borrow().len() - 1)?
+            let window = array.bounds(host)?;
+            let value = stored(value);
+            array.change(|items| items.insert(window.end, value));
+            int_variant(host, window.len())?
         }
         "addrange" => {
             let [added] = all(host, args, ["c"])?;
             let added = elements(host, added)?;
-            items.borrow_mut().extend(added);
+            let end = array.bounds(host)?.end;
+            if !added.is_empty() {
+                array.change(|items| {
+                    items.splice(end..end, added);
+                });
+            }
             Variant::empty()
         }
         "insert" => {
             let [at, value] = all(host, args, ["index", "value"])?;
-            let at = insertion_index(host, at, items.borrow().len())?;
-            items.borrow_mut().insert(at, stored(value));
+            let at = insertion_index(host, at, array.bounds(host)?)?;
+            let value = stored(value);
+            array.change(|items| items.insert(at, value));
             Variant::empty()
         }
         "insertrange" => {
             let [at, added] = all(host, args, ["index", "c"])?;
             let added = elements(host, added)?;
-            let at = insertion_index(host, at, items.borrow().len())?;
-            items.borrow_mut().splice(at..at, added);
+            let at = insertion_index(host, at, array.bounds(host)?)?;
+            if !added.is_empty() {
+                array.change(|items| {
+                    items.splice(at..at, added);
+                });
+            }
             Variant::empty()
         }
         "item" => {
             let [at] = all(host, args, ["index"])?;
-            let items = items.borrow();
-            items[index(at, items.len())?].clone()
+            let at = index(at)?;
+            items.borrow()[at].clone()
         }
-        "count" if args.is_empty() => int_variant(host, items.borrow().len())?,
+        "count" if args.is_empty() => int_variant(host, array.bounds(host)?.len())?,
         "contains" => {
             let [value] = all(host, args, ["item"])?;
             let value = stored(value);
-            Variant::from_bool(items.borrow().iter().any(|item| equals(item, &value)))
+            let window = array.bounds(host)?;
+            Variant::from_bool(
+                items.borrow()[window]
+                    .iter()
+                    .any(|item| equals(item, &value)),
+            )
         }
         "indexof" | "indexof_2" | "indexof_3" => {
-            let items = items.borrow();
+            let window = array.bounds(host)?;
+            let borrowed = items.borrow();
+            let items = &borrowed[window];
             let (value, start, count) = match member {
                 "indexof" => {
                     let [value, start] = all(host, args, ["value", "startIndex"])?;
@@ -734,7 +856,11 @@ fn list(
         "lastindexof" => {
             let [value] = all(host, args, ["value"])?;
             let value = stored(value);
-            match items.borrow().iter().rposition(|item| equals(item, &value)) {
+            let window = array.bounds(host)?;
+            match items.borrow()[window]
+                .iter()
+                .rposition(|item| equals(item, &value))
+            {
                 Some(found) => int_variant(host, found)?,
                 None => Variant::from_i32(-1),
             }
@@ -742,43 +868,55 @@ fn list(
         "remove" => {
             let [value] = all(host, args, ["obj"])?;
             let value = stored(value);
-            let found = items.borrow().iter().position(|item| equals(item, &value));
-            let removed = found.map(|found| items.borrow_mut().remove(found));
+            let window = array.bounds(host)?;
+            let start = window.start;
+            let found = items.borrow()[window]
+                .iter()
+                .position(|item| equals(item, &value));
+            let removed = found.map(|found| array.change(|items| items.remove(start + found)));
             drop(removed);
             Variant::empty()
         }
         "removeat" => {
             let [at] = all(host, args, ["index"])?;
-            let at = index(at, items.borrow().len())?;
-            let removed = items.borrow_mut().remove(at);
+            let at = index(at)?;
+            let removed = array.change(|items| items.remove(at));
             drop(removed);
             Variant::empty()
         }
         "removerange" => {
             let [start, count] = all(host, args, ["index", "count"])?;
-            let part = range(host, start, count, items.borrow().len())?;
-            let removed: Vec<_> = items.borrow_mut().drain(part).collect();
-            drop(removed);
+            let part = array.subrange_bounds(host, start, count)?;
+            if !part.is_empty() {
+                let removed: Vec<_> = array.change(|items| items.drain(part).collect());
+                drop(removed);
+            }
             Variant::empty()
         }
         "clear" if args.is_empty() => {
-            drop(items.take());
+            let window = array.bounds(host)?;
+            if array.view.is_none() || !window.is_empty() {
+                let removed: Vec<_> = array.change(|items| items.drain(window).collect());
+                drop(removed);
+            }
             Variant::empty()
         }
         "reverse" if args.is_empty() => {
-            items.borrow_mut().reverse();
+            let window = array.bounds(host)?;
+            array.change(|items| items[window].reverse());
             Variant::empty()
         }
         "reverse" | "reverse_2" => {
             let [start, count] = all(host, args, ["index", "count"])?;
-            let mut items = items.borrow_mut();
-            let part = range(host, start, count, items.len())?;
-            items[part].reverse();
+            let part = array.subrange_bounds(host, start, count)?;
+            array.change(|items| items[part].reverse());
             Variant::empty()
         }
         "sort" if args.is_empty() => {
-            let mut items = items.borrow_mut();
-            if items.len() > 1 {
+            let window = array.bounds(host)?;
+            if window.len() > 1 {
+                let borrowed = items.borrow();
+                let items = &borrowed[window.clone()];
                 let kind = items
                     .iter()
                     .map(Variant::vtype)
@@ -794,19 +932,30 @@ fn list(
                         "Failed to compare two elements in the array.",
                     ));
                 }
-                items.sort_by(order);
             }
+            array.change(|items| items[window].sort_by(order));
             Variant::empty()
         }
         "toarray" if args.is_empty() => {
-            Variant::from_safearray(SafeArray::from_variants(items.borrow().clone()))
+            let window = array.bounds(host)?;
+            Variant::from_safearray(SafeArray::from_variants(items.borrow()[window].to_vec()))
         }
-        "clone" if args.is_empty() => new_list(host, items.borrow().clone())?,
+        "clone" if args.is_empty() => {
+            let window = array.bounds(host)?;
+            let copy = ArrayList::new(items.borrow().clone());
+            retain_list(
+                host,
+                if array.view.is_some() {
+                    copy.subrange(window)
+                } else {
+                    copy
+                },
+            )?
+        }
         "getrange" => {
             let [start, count] = all(host, args, ["index", "count"])?;
-            let items = items.borrow();
-            let part = range(host, start, count, items.len())?;
-            new_list(host, items[part].to_vec())?
+            let part = array.subrange_bounds(host, start, count)?;
+            retain_list(host, array.subrange(part))?
         }
         "capacity" if args.is_empty() => {
             let count = items.borrow().len();
@@ -825,6 +974,13 @@ fn list(
             Variant::from_bool(false)
         }
         "trimtosize" if args.is_empty() => {
+            if array.view.is_some() {
+                return Err(exception(
+                    host,
+                    NOT_SUPPORTED,
+                    "The specified operation is not supported on Ranges.",
+                ));
+            }
             capacity.set(items.borrow().len());
             Variant::empty()
         }
@@ -835,11 +991,10 @@ fn list(
     }))
 }
 
-fn new_list(host: &StandardHostServices, items: Vec<Variant>) -> HalResult<Variant> {
-    let capacity = Cell::new(items.len());
+fn retain_list(host: &StandardHostServices, list: ArrayList) -> HalResult<Variant> {
     BuiltinObject::DotNet(DotNet {
         class: DotNetClass::ArrayList,
-        state: State::List(RefCell::new(items), capacity),
+        state: State::List(list),
     })
     .retain(host)
 }
@@ -847,11 +1002,12 @@ fn new_list(host: &StandardHostServices, items: Vec<Variant>) -> HalResult<Varia
 fn insertion_index(
     host: &StandardHostServices,
     value: &Variant,
-    length: usize,
+    window: Range<usize>,
 ) -> HalResult<usize> {
     usize::try_from(int(host, value)?)
         .ok()
-        .filter(|&index| index <= length)
+        .filter(|&index| index <= window.len())
+        .map(|index| window.start + index)
         .ok_or_else(|| {
             exception(
                 host,
@@ -877,14 +1033,13 @@ fn stored(value: &Variant) -> Variant {
 
 /// The items of an ArrayList, which an array or a Collection is not.
 fn elements(host: &StandardHostServices, value: &Variant) -> HalResult<Vec<Variant>> {
-    value
+    let state = value
         .as_object_ref()
-        .and_then(|object| object.local_state::<BuiltinObject>())
-        .and_then(|state| match &*state {
-            BuiltinObject::DotNet(object) => object.items(),
-            _ => None,
-        })
-        .ok_or_else(|| fault(host, 5))
+        .and_then(|object| object.local_state::<BuiltinObject>());
+    match state.as_deref() {
+        Some(BuiltinObject::DotNet(object)) => object.items(host)?.ok_or_else(|| fault(host, 5)),
+        _ => Err(fault(host, 5)),
+    }
 }
 
 /// `Object.Equals`: values of one type that are equal, or one object.

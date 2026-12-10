@@ -239,7 +239,7 @@ impl BuiltinObject {
             Some(Self::Entries { folders, path }) => fso::entries(host, *folders, path).map(Some),
             Some(Self::Drives) => drive::items(host).map(Some),
             Some(Self::Xml(object)) => object.items(host),
-            Some(Self::DotNet(object)) => Ok(object.items()),
+            Some(Self::DotNet(object)) => object.items(host),
             _ => Ok(None),
         }
     }

@@ -564,6 +564,44 @@ fn faithful_mode_copies_and_moves_folders() {
 }
 
 #[test]
+fn portable_array_list_ranges_update_the_source_and_invalidate_other_views() {
+    assert_probe(
+        "array-list-range",
+        r#"Option Explicit
+Public Sub Main()
+    Dim root As Object, view As Object, child As Object, sibling As Object
+    Set root = CreateObject("System.Collections.ArrayList")
+    root.Add 10
+    root.Add 20
+    root.Add 30
+    root.Add 40
+    Set sibling = root.GetRange(0, 1)
+    Set view = root.GetRange(1, 2)
+    Set child = view.GetRange(1, 1)
+    child.Item(0) = 77
+    child.Add 88
+
+    Dim item As Variant, total As Long
+    For Each item In view
+        total = total + item
+    Next
+    Debug.Print root.Count & "|" & view.Count & "|" & child.Count & "|" & root.Item(2) & "|" & root.Item(3) & "|" & total
+
+    Dim count As Long
+    On Error Resume Next
+    count = sibling.Count
+    Debug.Print CStr(Err.Number)
+    Err.Clear
+    root.Item(0) = 11
+    count = child.Count
+    Debug.Print CStr(Err.Number)
+End Sub
+"#,
+        "5|3|2|77|88|185\n-2146233079\n-2146233079",
+    );
+}
+
+#[test]
 fn faithful_mode_adodb_stream_saves_utf8_and_reads_binary() {
     assert_probe(
         "ado-stream",

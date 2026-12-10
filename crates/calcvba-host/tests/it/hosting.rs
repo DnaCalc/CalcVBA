@@ -1609,3 +1609,64 @@ End Sub
         );
     }
 }
+
+#[test]
+fn portable_vbide_reference_binds_documented_types_and_properties() {
+    use calcvba_host::provider::Provider;
+    use calcvba_host_api::{Project, SourceModule, TypeLibraryReference};
+
+    let mut project = Project::module(
+        "Inspection",
+        r#"
+Option Explicit
+
+Public Function IsProtected(ByVal target As VBIDE.VBProject) As Boolean
+    IsProtected = target.Protection = vbext_pp_locked
+End Function
+Public Function ProjectsInView(ByVal ide As VBIDE.VBE) As Long
+    ProjectsInView = ide.VBProjects.Count
+End Function
+Public Function FirstProjectName(ByVal ide As VBIDE.VBE) As String
+    FirstProjectName = ide.VBProjects(1).Name
+End Function
+"#,
+    );
+    project.references.push(TypeLibraryReference {
+        name: "VBIDE".into(),
+        libid: Some("{0002E157-0000-0000-C000-000000000046}".into()),
+        major: Some(5),
+        minor: Some(3),
+        lcid: Some(0),
+        import_library: None,
+    });
+    project.modules.push(SourceModule {
+        name: "MenuObserver".into(),
+        source: r#"
+Option Explicit
+Private WithEvents clicks As VBIDE.CommandBarEvents
+Public Sub Listen(ByVal editor As VBIDE.VBE, ByVal control As Object)
+    Set clicks = editor.Events.CommandBarEvents(control)
+End Sub
+Private Sub clicks_Click(ByVal control As Object, ByRef handled As Boolean, ByRef cancelDefault As Boolean)
+    handled = True
+    cancelDefault = False
+End Sub
+"#.into(),
+    });
+    let module = Provider::default()
+        .with_class_modules(vec!["MenuObserver".into()])
+        .compile(&project)
+        .unwrap();
+    let project = module
+        .com_interfaces()
+        .iter()
+        .find(|interface| interface.name().eq_ignore_ascii_case("VBIDE.VBProject"))
+        .unwrap();
+    assert!(
+        project
+            .com_members()
+            .unwrap()
+            .iter()
+            .any(|member| member.name == "Protection" && member.token == 131)
+    );
+}

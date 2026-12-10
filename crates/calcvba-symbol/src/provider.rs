@@ -239,9 +239,17 @@ pub trait TypeLibResolver {
     /// with an explicit type descriptor can retain even a memberless interface.
     fn interface_iid(
         &self,
-        _request: &calcvba_com::TypeLibResolveRequest,
+        request: &calcvba_com::TypeLibResolveRequest,
         blob: &calcvba_com::TypeLibMetadataBlob,
     ) -> Option<calcvba_com::ComInterfaceIid> {
+        if blob.members.is_empty() && !blob.events.is_empty() {
+            let name = request.requested_coclass.as_deref()?;
+            return calcvba_com::resolve_typelib_interface_metadata_from_identity(
+                &blob.identity,
+                name,
+            )?
+            .iid;
+        }
         let iid = blob.members.first()?.interface_iid?;
         blob.members
             .iter()

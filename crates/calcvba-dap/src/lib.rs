@@ -2078,24 +2078,38 @@ mod tests {
         );
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
-        let peer = std::thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            let mut input = BufReader::new(stream.try_clone().unwrap());
-            assert!(matches!(
-                read_message(&mut input).unwrap(),
-                Some(Message::Attach { protocol: 1, .. })
-            ));
+        // The adapter signals once it has answered the watch; the peer then looks for bytes
+        // without blocking, so neither side waits on a socket read with no bound.
+        let (handled, answered) = mpsc::channel::<()>();
+        let peer = std::thread::spawn(move || -> Result<Vec<u8>, String> {
+            let (mut stream, _) = listener.accept().map_err(|e| e.to_string())?;
+            let mut input = BufReader::new(stream.try_clone().map_err(|e| e.to_string())?);
+            let attach = read_message(&mut input).map_err(|e| e.to_string())?;
+            if !matches!(attach, Some(Message::Attach { protocol: 1, .. })) {
+                return Err(format!("expected a protocol 1 attach, got {attach:?}"));
+            }
             writeln!(
                 stream,
                 "{}",
                 json!({"type": "hello", "protocol": 1, "pid": 7, "host": "older",
                     "program": "Probe", "state": "idle", "modules": []})
             )
-            .unwrap();
-            stream
-                .set_read_timeout(Some(Duration::from_millis(250)))
-                .unwrap();
-            read_message(&mut input).ok().flatten()
+            .map_err(|e| e.to_string())?;
+            answered
+                .recv_timeout(Duration::from_secs(30))
+                .map_err(|e| format!("adapter did not answer: {e}"))?;
+            stream.set_nonblocking(true).map_err(|e| e.to_string())?;
+            let mut forwarded = input.buffer().to_vec();
+            let mut chunk = [0u8; 512];
+            loop {
+                match input.get_mut().read(&mut chunk) {
+                    Ok(0) => break,
+                    Ok(count) => forwarded.extend_from_slice(&chunk[..count]),
+                    Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
+                    Err(error) => return Err(error.to_string()),
+                }
+            }
+            Ok(forwarded)
         });
         for (seq, command, arguments) in [
             (1, "initialize", json!({})),
@@ -2110,9 +2124,12 @@ mod tests {
                 .dap(json!({"seq": seq, "type": "request", "command": command, "arguments": arguments}))
                 .unwrap();
         }
+        handled.send(()).unwrap();
+        let forwarded = peer.join().unwrap().unwrap();
         assert!(
-            peer.join().unwrap().is_none(),
-            "forwarded a scoped watch to an older agent"
+            forwarded.is_empty(),
+            "forwarded bytes to an older agent: {:?}",
+            String::from_utf8_lossy(&forwarded)
         );
         let mut output = Cursor::new(adapter.out);
         let messages: Vec<Value> = std::iter::from_fn(|| read_dap(&mut output).unwrap()).collect();

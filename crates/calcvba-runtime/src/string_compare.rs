@@ -350,6 +350,12 @@ mod tests {
                 expected,
                 "{left:x?} vs {right:x?}"
             );
+            // The production route: CompareStringW on Windows, the sort key elsewhere.
+            assert_eq!(
+                compare_utf16(left, right, true),
+                expected,
+                "text compare {left:x?} vs {right:x?}"
+            );
         }
         assert_eq!(
             compare_utf16(&voiced_katakana, &decomposed, false),

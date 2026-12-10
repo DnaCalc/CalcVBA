@@ -343,3 +343,69 @@ fn an_executable_project_opens_as_its_own_modules_and_knows_where_it_starts() {
     }
     std::fs::remove_dir_all(&folder).unwrap();
 }
+
+#[test]
+fn a_saved_reference_whose_path_is_refused_does_not_bind_an_unrelated_open_project() {
+    // cvr2 finding 7: the saved reference leaves the workbook's folder, so it stays
+    // unresolved instead of binding another open project with the same name.
+    use calcvba_office::{ModuleKind as OfficeKind, OfficeFile, Reference, ReferenceKind};
+
+    let files = std::env::temp_dir().join(format!("calcvba-ls-refused-ref-{}", std::process::id()));
+    std::fs::create_dir_all(files.join("Book")).unwrap();
+    std::fs::create_dir_all(files.join("Unrelated")).unwrap();
+    let main_file = files.join("Book/Main.xlsm");
+    let unrelated_file = files.join("Unrelated/JuliaExcel.xlsm");
+    let blank = || {
+        let mut office = OfficeFile::open(fixture("collection")).unwrap();
+        office
+            .project
+            .modules
+            .retain(|module| module.kind == OfficeKind::Document);
+        office.project.references.clear();
+        office
+    };
+    let mut unrelated = blank();
+    unrelated.project.properties.name = "JuliaExcel".into();
+    unrelated
+        .project
+        .put_module(
+            "Helpers",
+            OfficeKind::Standard,
+            "Public Sub JuliaLaunch()\r\nEnd Sub\r\n",
+        )
+        .unwrap();
+    std::fs::write(&unrelated_file, unrelated.to_bytes().unwrap()).unwrap();
+
+    let mut main = blank();
+    main.project.properties.name = "MainProject".into();
+    main.project.references.push(Reference {
+        name: "JuliaExcel".into(),
+        kind: ReferenceKind::Project {
+            absolute: r"*\CC:\original\Elsewhere\JuliaExcel.xlsm".into(),
+            relative: r"*\C..\Elsewhere\JuliaExcel.xlsm".into(),
+            major: unrelated.project.properties.version_major,
+            minor: unrelated.project.properties.version_minor,
+        },
+    });
+    main.project
+        .put_module(
+            "Probe",
+            OfficeKind::Standard,
+            "Option Explicit\r\nPublic Sub Main()\r\n    JuliaLaunch\r\nEnd Sub\r\n",
+        )
+        .unwrap();
+    std::fs::write(&main_file, main.to_bytes().unwrap()).unwrap();
+
+    let mut ws = Workspace::new();
+    let open = ws.load_office_file(&unrelated_file).unwrap();
+    let loaded = ws.load_office_file(&main_file).unwrap();
+    assert_eq!(ws.project_closure(loaded), [loaded]);
+    let errors = ws.compile_diagnostics(loaded);
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert_eq!(
+        errors[0].diagnostic.message,
+        "Can't find project or library"
+    );
+    assert_eq!(ws.project_closure(open), [open]);
+    std::fs::remove_dir_all(files).unwrap();
+}

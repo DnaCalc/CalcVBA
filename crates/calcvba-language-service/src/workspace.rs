@@ -138,7 +138,9 @@ pub(crate) struct ProjectState {
     /// The project file each of its file-backed project references names
     /// (folded project name, canonical path): the reference binds only the
     /// project read from that file (cvr1 0249 finding 4).
-    pub(crate) reference_origins: Vec<(String, PathBuf)>,
+    /// Each saved project reference (folded name) and its file; `None` when the saved
+    /// path could not be resolved, so the reference binds nothing.
+    pub(crate) reference_origins: Vec<(String, Option<PathBuf>)>,
     /// The startup procedure its project file resolves to, `Module.Procedure`.
     pub(crate) entry_point: Option<String>,
 }
@@ -444,7 +446,7 @@ impl Solution {
         mut manifest: SymbolProjectManifest,
         origin: Option<PathBuf>,
         mut documents: HashMap<String, (PathBuf, String)>,
-        referenced: Vec<(String, PathBuf)>,
+        referenced: Vec<(String, Option<PathBuf>)>,
     ) -> Result<ProjectId, WorkspaceError> {
         if let Some(open) = self.project_by_name(&manifest.project_name) {
             return Err(match origin {
@@ -468,7 +470,7 @@ impl Solution {
         // workspace, its current text, for as long as it is open. The
         // loader's copy of it is not kept: closed, the reference finds
         // nothing, as the project's run closure does (cvr1 finding 12).
-        let reference_origins: Vec<(String, PathBuf)> = referenced
+        let reference_origins: Vec<(String, Option<PathBuf>)> = referenced
             .into_iter()
             .map(|(name, path)| (fold_identifier(&name), path))
             .collect();
@@ -502,11 +504,19 @@ impl Solution {
         self.reference_target(&self.projects[project.0 as usize].reference_origins, name)
     }
 
-    fn reference_target(&self, origins: &[(String, PathBuf)], name: &str) -> Option<ProjectId> {
+    fn reference_target(
+        &self,
+        origins: &[(String, Option<PathBuf>)],
+        name: &str,
+    ) -> Option<ProjectId> {
         let open = self.project_by_name(name)?;
         let folded = fold_identifier(name);
         match origins.iter().find(|(n, _)| *n == folded) {
-            Some((_, file)) => (self.project_origin(open) == Some(file.as_path())).then_some(open),
+            Some((_, Some(file))) => {
+                (self.project_origin(open) == Some(file.as_path())).then_some(open)
+            }
+            // A saved reference whose path was refused binds no open project of its name.
+            Some((_, None)) => None,
             None => Some(open),
         }
     }
@@ -551,7 +561,11 @@ impl Solution {
                 project.manifest,
                 Some(project.path),
                 documents,
-                project.referenced,
+                project
+                    .referenced
+                    .into_iter()
+                    .map(|(name, file)| (name, Some(file)))
+                    .collect(),
             )?;
             Arc::make_mut(&mut self.projects[id.0 as usize]).entry_point = project.entry_point;
             ids.push(id);
@@ -662,6 +676,9 @@ impl Solution {
         let mut pending = VecDeque::from(self.projects[root.0 as usize].reference_origins.clone());
         let mut tried = HashSet::new();
         while let Some((name, file)) = pending.pop_front() {
+            let Some(file) = file else {
+                continue;
+            };
             if self.project_by_origin(&file).is_none()
                 && tried.insert((name.clone(), file.clone()))
                 && file.is_file()
@@ -706,7 +723,7 @@ impl Solution {
                 else {
                     return None;
                 };
-                let file = saved_office_reference_path(relative, path, scope)?;
+                let file = saved_office_reference_path(relative, path, scope);
                 Some((reference.name.clone(), file))
             })
             .collect();

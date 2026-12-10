@@ -1060,8 +1060,13 @@ impl Values<'_> {
                 self.object_type(module, b, object, type_name, false, Some(*dst));
                 return true;
             }
-            // The native lane takes no array locks, so the loop's end has nothing to release.
-            CalcInst::ForEachEnd { .. } => return true,
+            // Exit For and the loop's end release the iterator, and with it a foreign
+            // IEnumVARIANT, before control reaches an enclosing loop's next fetch.
+            CalcInst::ForEachEnd { iter } => {
+                let key = self.address(b, layout.slot(*iter).unwrap());
+                self.call(module, b, "cvb_iter_clear", &[self.lower.runtime, key]);
+                return true;
+            }
             CalcInst::ForEachInit { iter, source } => {
                 let key = self.address(b, layout.slot(*iter).unwrap());
                 let source_cell = self.cell(module, b, source);

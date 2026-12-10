@@ -1095,6 +1095,8 @@ struct Listener {
     /// The enumerators it handed out that are still alive.
     enumerators: std::cell::Cell<i32>,
     fetches: std::cell::Cell<usize>,
+    /// How many of its enumerators were alive at each fetch.
+    live_at_fetch: std::cell::RefCell<Vec<i32>>,
     fail_on_fetch: std::cell::Cell<Option<usize>>,
     /// The objects `Owner` and `Keep` were given, each with a reference of the listener's.
     held: std::cell::RefCell<Vec<*mut c_void>>,
@@ -1124,6 +1126,7 @@ impl Listener {
             seen: std::cell::RefCell::new(Vec::new()),
             enumerators: std::cell::Cell::new(0),
             fetches: std::cell::Cell::new(0),
+            live_at_fetch: std::cell::RefCell::new(Vec::new()),
             fail_on_fetch: std::cell::Cell::new(None),
             held: std::cell::RefCell::new(Vec::new()),
             cells: std::cell::RefCell::new(Vec::new()),
@@ -1198,6 +1201,10 @@ unsafe extern "C" fn items_next(
         let owner = &*this.owner;
         let fetch = owner.fetches.get() + 1;
         owner.fetches.set(fetch);
+        owner
+            .live_at_fetch
+            .borrow_mut()
+            .push(owner.enumerators.get());
         if owner.fail_on_fetch.get() == Some(fetch) {
             if !fetched.is_null() {
                 fetched.write(0);
@@ -1712,6 +1719,16 @@ Public Function Total(ByVal source As Object) As Long
         Total = Total + item
     Next
 End Function
+
+Public Function Nested(ByVal source As Object) As Long
+    Dim outer As Variant, inner As Variant
+    For Each outer In source
+        For Each inner In source
+            Nested = Nested + inner
+            Exit For
+        Next
+    Next
+End Function
 "#,
     )
     .unwrap();
@@ -1749,6 +1766,22 @@ End Function
     assert_eq!(listener.fetches.get(), 2);
     assert_eq!(listener.enumerators.get(), 0);
     assert_eq!(listener.references.get(), 1);
+
+    // Exit For releases the inner enumerator before the outer loop fetches again.
+    listener.fail_on_fetch.set(None);
+    listener.live_at_fetch.borrow_mut().clear();
+    let nested = server
+        .invoke(
+            account,
+            "Nested",
+            METHOD | GET,
+            vec![Arg::object(object)],
+            &[],
+        )
+        .unwrap();
+    assert_eq!(nested.as_i32(), Some(3 * LISTENER_ITEMS[0]));
+    assert_eq!(*listener.live_at_fetch.borrow(), [1, 2, 1, 2, 1, 2, 1]);
+    assert_eq!(listener.enumerators.get(), 0);
     // SAFETY: release the account and shut down its image on the owning thread.
     unsafe {
         assert_eq!(release(account), 0);

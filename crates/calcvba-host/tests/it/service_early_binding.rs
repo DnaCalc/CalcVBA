@@ -899,6 +899,66 @@ End Sub
 }
 
 #[test]
+fn a_macro_write_delivers_change_synchronously_on_the_owning_run() {
+    // mac1 (dc-zz1mw): the B2 write raises Change, and H1 is already set
+    // when the write returns. AlphaLib supplies the two worksheet cells.
+    let mut project = api::Project::module(
+        "Api",
+        r#"
+Public Function Go() As String
+    Sheet1.Lookup("B2").Value = "macro entry"
+    Go = Sheet1.Lookup("H1").Value
+End Function
+"#,
+    );
+    project.modules.push(api::SourceModule {
+        name: "Sheet1".into(),
+        source: r#"
+Private Sub SheetDoc_Changed(ByVal Target As AlphaLib.Item)
+    If Target.Format(Fourth:=True) = "[EXT]B2" Then
+        Me.Lookup("H1").Value = Target.Value
+    End If
+End Sub
+"#
+        .into(),
+    });
+    project.references = vec![
+        api::TypeLibraryReference::named("AlphaLib"),
+        api::TypeLibraryReference::named("BetaLib"),
+    ];
+    let host = Arc::new(TestHost {
+        base: HostBuilder::new().build(),
+        root: Default::default(),
+    });
+    let module = Provider::with_host(host)
+        .with_type_libraries(Rc::new(TwoLibResolver))
+        .with_document_modules(vec![("Sheet1".into(), "AlphaLib.SheetDoc".into())])
+        .compile(&project)
+        .unwrap();
+    for backend in [Backend::Interpreter, Backend::Jit]
+        .into_iter()
+        .filter(|backend| *backend != Backend::Jit || cfg!(feature = "jit"))
+    {
+        let session = module.clone().into_session(backend).unwrap();
+        let world = Rc::new(World::default());
+        world.raise_on_write.set(true);
+        let sheet = make_object(world.clone(), NodeKind::Sheet("Main".into()));
+        session.attach_document("Sheet1", &sheet).unwrap();
+        let go = session.bind("Api", "Go", ProcedureKind::Function).unwrap();
+
+        let result = session
+            .call_bound(&go, &[], 100_000)
+            .unwrap_or_else(|error| panic!("{backend:?}: {error:?}"));
+        assert_eq!(
+            result.as_bstr().unwrap().as_str(),
+            "macro entry",
+            "{backend:?}"
+        );
+        assert!(session.take_event_error().is_none(), "{backend:?}");
+    }
+}
+
+#[test]
 fn owning_document_handler_calls_dialog_and_clock_services() {
     use calcvba_hal::{
         callbacks::HostCallbacks,

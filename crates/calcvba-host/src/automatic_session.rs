@@ -290,7 +290,8 @@ impl Session<'_> {
         args: &mut [Value],
         context: &mut api::TypedContext,
     ) -> Result<(), i32> {
-        if self.handlers_on_run() {
+        let owner_id = self.object_owner.borrow().id();
+        if self.handlers_on_run() || calcvba_runtime::events::has_project_executor(owner_id) {
             return self.call_event_on_run(unit, procedure, owner, args, context);
         }
         let _activation = self.enter_typed(context).map_err(number)?;

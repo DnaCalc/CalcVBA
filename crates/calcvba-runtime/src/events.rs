@@ -275,12 +275,7 @@ pub fn call_project_procedure_for(
     proc: usize,
     args: Vec<Variant>,
 ) -> Option<Result<Variant, MemberFault>> {
-    let executor = EXECUTORS.with(|stack| {
-        stack.borrow().iter().rev().find_map(|entry| match *entry {
-            ActiveExecutor::Event(executor, id) if id == owner => Some(executor),
-            _ => None,
-        })
-    })?;
+    let executor = project_executor(owner)?;
     // SAFETY: as for `call_project_procedure`.
     Some(unsafe { (*executor.as_ptr()).call_project_procedure(unit, proc, args) })
 }
@@ -294,14 +289,23 @@ pub fn call_project_handler_for(
     me: Variant,
     args: &mut [Variant],
 ) -> Option<Result<(), EventFault>> {
-    let executor = EXECUTORS.with(|stack| {
+    let executor = project_executor(owner)?;
+    // SAFETY: as for `call_project_procedure`.
+    Some(unsafe { (*executor.as_ptr()).call_project_handler(unit, proc, me, args) })
+}
+
+fn project_executor(owner: u64) -> Option<NonNull<dyn EventExecutor>> {
+    EXECUTORS.with(|stack| {
         stack.borrow().iter().rev().find_map(|entry| match *entry {
             ActiveExecutor::Event(executor, id) if id == owner => Some(executor),
             _ => None,
         })
-    })?;
-    // SAFETY: as for `call_project_procedure`.
-    Some(unsafe { (*executor.as_ptr()).call_project_handler(unit, proc, me, args) })
+    })
+}
+
+/// Whether this thread is inside a host call of the given project's run.
+pub fn has_project_executor(owner: u64) -> bool {
+    project_executor(owner).is_some()
 }
 
 /// Whether an event executor is registered on this thread.

@@ -859,6 +859,14 @@ fn bind_one_seeded(
             object_names.insert(iface.clone());
         }
     }
+    // WithEvents bindings keep their sources outside the instance's field table.
+    for symbol in ids.withevents_binding_of.keys() {
+        if let Some(SymbolImpl::DeclaredType(ty)) =
+            env.symbols.symbol(*symbol).map(|symbol| &symbol.imp)
+        {
+            collect_object_names(ty, &mut object_names);
+        }
+    }
     let mut object_interfaces: Vec<calcvba_com::TypeLibInterfaceMetadata> = object_names
         .iter()
         .map(|name| name.to_ascii_lowercase())

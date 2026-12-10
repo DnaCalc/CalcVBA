@@ -714,6 +714,61 @@ End Function
 }
 
 #[test]
+fn owning_withevents_assignment_retains_declared_interface() {
+    let mut project = calcvba_host_api::Project::module(
+        "Entry",
+        "
+Public Function ClearWatch() As Long
+    Dim watcher As SheetWatcher
+    Set watcher = New SheetWatcher
+    watcher.ClearSource
+    ClearWatch = 17
+End Function
+",
+    );
+    project.modules.push(calcvba_host_api::SourceModule {
+        name: "SheetWatcher".into(),
+        source: "
+Private WithEvents source As Excel.Worksheet
+Public Sub ClearSource()
+    Set source = Nothing
+End Sub
+"
+        .into(),
+    });
+    project
+        .references
+        .push(calcvba_host_api::TypeLibraryReference {
+            name: "Excel".into(),
+            libid: Some("00020813-0000-0000-C000-000000000046".into()),
+            major: Some(1),
+            minor: Some(9),
+            lcid: Some(0),
+            import_library: None,
+        });
+    let module = calcvba_host::provider::Provider::default()
+        .with_class_modules(vec!["SheetWatcher".into()])
+        .compile(&project)
+        .unwrap();
+    for backend in backends() {
+        let session = module.clone().into_session(backend).unwrap();
+        let entry = session
+            .bind("Entry", "ClearWatch", ProcedureKind::Function)
+            .unwrap();
+        let value = session
+            .call_values(
+                &entry,
+                &[],
+                &mut calcvba_host_api::TypedContext {
+                    remaining_blocks: 1_000,
+                },
+            )
+            .unwrap();
+        assert!(matches!(value, calcvba_host_api::Value::Long(17)));
+    }
+}
+
+#[test]
 fn typed_loop_uses_unboxed_locals_and_consumes_its_block_budget() {
     let source = "Public Function SumTo(ByVal count As Long) As Long\nDim total As Long\nDo While count > 0\ntotal = total + count\ncount = count - 1\nLoop\nSumTo = total\nEnd Function\n";
     for backend in backends() {

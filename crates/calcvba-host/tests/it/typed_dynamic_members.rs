@@ -1,4 +1,4 @@
-use calcvba_host::{Backend, Module, ProcedureKind};
+use calcvba_host::{Backend, Error, Module, ProcedureKind};
 use calcvba_host_api::{
     self as api,
     object::{DynamicMemberCall, DynamicMemberKind as K},
@@ -104,5 +104,90 @@ End Function
             "{backend:?}"
         );
         assert_eq!(calls.get(), 5);
+    }
+}
+
+struct Control(Cell<i32>);
+impl api::HostObjectServices for Control {
+    fn invoke_dynamic(
+        &self,
+        call: &DynamicMemberCall,
+        args: &mut [api::Variant],
+        _: &mut api::TypedContext,
+    ) -> Result<api::Variant, api::TypedFault> {
+        assert_eq!(call.name.as_deref(), Some("Value"));
+        match call.kind {
+            K::Get => Ok(api::Variant::from_i32(self.0.get())),
+            K::Let => {
+                assert!(!call.arguments[0].by_ref);
+                self.0.set(args[0].as_i32().unwrap());
+                Ok(api::Variant::empty())
+            }
+            other => panic!("unexpected call kind {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn owning_call_by_name_uses_runtime_name_and_accessor() {
+    let source = r#"
+Public Function GetControl(ByVal target As Object, ByVal member As String, ByVal kind As Long) As Variant
+    GetControl = VBA.CallByName(target, member, kind)
+End Function
+Public Sub SetControl(ByVal target As Object, ByVal member As String, ByVal kind As Long, ByVal number As Long)
+    VBA.CallByName target, member, kind, number
+End Sub
+"#;
+    for backend in [Backend::Interpreter, Backend::Jit]
+        .into_iter()
+        .filter(|backend| *backend != Backend::Jit || cfg!(feature = "jit"))
+    {
+        let session = Module::load("Accessors", source)
+            .unwrap()
+            .into_session(backend)
+            .unwrap();
+        let get = session
+            .bind("Accessors", "GetControl", ProcedureKind::Function)
+            .unwrap();
+        let set = session
+            .bind("Accessors", "SetControl", ProcedureKind::Sub)
+            .unwrap();
+        let control = Rc::new(Control(Cell::new(0)));
+        // SAFETY: the control is retained as the identity owner for the service.
+        let object = unsafe {
+            api::HostObject::new_with_services(
+                api::object::IDISPATCH,
+                vec![],
+                control.clone(),
+                Rc::as_ptr(&control).cast(),
+                control,
+            )
+        };
+        let name = api::value::BStr::from("Value");
+        let value = api::ValueSlot::Object(object.argument());
+        let name = api::ValueSlot::String(&name);
+        let mut ctx = api::TypedContext {
+            remaining_blocks: 1000,
+        };
+        session
+            .call_values(
+                &set,
+                &[
+                    value,
+                    name,
+                    api::ValueSlot::Long(4),
+                    api::ValueSlot::Long(17),
+                ],
+                &mut ctx,
+            )
+            .unwrap();
+        let result = session
+            .call_values(&get, &[value, name, api::ValueSlot::Long(2)], &mut ctx)
+            .unwrap();
+        assert!(matches!(result, api::Value::Variant(v) if v.as_i32() == Some(17)));
+        assert!(matches!(
+            session.call_values(&get, &[value, name, api::ValueSlot::Long(3)], &mut ctx),
+            Err(Error::Runtime { number: 438, .. })
+        ));
     }
 }

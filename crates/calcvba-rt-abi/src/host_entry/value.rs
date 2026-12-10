@@ -173,6 +173,7 @@ pub fn needs_helper(inst: &CalcInst, layout: &ScalarLayout) -> bool {
     };
     match inst {
         CalcInst::ComCallLate { .. } => !super::stack_instruction(inst, layout),
+        CalcInst::CallByName { .. } => true,
         CalcInst::ValidateAssignment { .. } => true,
         CalcInst::Not { dst, src } => !layout.operand_type(src).is_ok_and(|from| {
             matches!(from, ScalarType::Long | ScalarType::Boolean)
@@ -269,6 +270,11 @@ pub unsafe extern "C" fn evaluate(
         if let CalcInst::ComCallLate { .. } = inst {
             // SAFETY: same admitted frame and original dynamic call descriptor.
             return unsafe { super::member::invoke_dynamic(raw, inst, &mut *context) }
+                .map_or_else(|e| e, |()| 0);
+        }
+        if let CalcInst::CallByName { .. } = inst {
+            // SAFETY: same admitted frame and uniquely executing context as a named call.
+            return unsafe { super::member::invoke_by_name(raw, inst, &mut *context) }
                 .map_or_else(|e| e, |()| 0);
         }
         // SAFETY: short operand reads retain their carriers in stable scratch.

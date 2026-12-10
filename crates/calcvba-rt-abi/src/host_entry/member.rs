@@ -23,6 +23,61 @@ pub(super) fn host_view(
 }
 
 /// # Safety
+/// The caller retains the admitted frame and uniquely executing context.
+pub(super) unsafe fn invoke_by_name(
+    raw: *mut RawActivation,
+    inst: &CalcInst,
+    context: &mut TypedContext,
+) -> Result<(), i32> {
+    use calcvba_com::TypeLibMemberInvokeKind as K;
+    use calcvba_eval::arith;
+    let CalcInst::CallByName {
+        dst,
+        object,
+        name,
+        calltype,
+        args,
+    } = inst
+    else {
+        return Err(5);
+    };
+    // SAFETY: short operand reads through the original admitted layout.
+    let layout = unsafe { &*(*raw).layout };
+    let read = |operand| {
+        // SAFETY: the retained call supplies the admitted operand and frame.
+        unsafe { super::value::operand_value(raw, layout, operand) }
+    };
+    let receiver = read(object)?;
+    let name = arith::as_string(&read(name)?);
+    let kind = match arith::int(&read(calltype)?).map_err(|error| error.code)? {
+        1 => K::Method,
+        2 => K::PropertyGet,
+        4 => K::PropertyPut,
+        8 => K::PropertyPutRef,
+        _ => return Err(438),
+    };
+    if receiver.vtype() == calcvba_runtime::VarType::Object {
+        let reference = receiver.as_object_ref().ok_or(5)?;
+        if reference.is_nothing_placeholder() {
+            return Err(5);
+        }
+        if reference.native_collection_snapshot().is_some() && kind != K::Method {
+            return Err(438);
+        }
+    }
+    let call = CalcInst::ComCallLate {
+        dst: *dst,
+        recv: object.clone(),
+        name,
+        default_member: false,
+        invoke_kind: kind,
+        args: args.clone(),
+    };
+    // SAFETY: the constructed call uses the original instruction's admitted slots.
+    unsafe { invoke_dynamic(raw, &call, context) }
+}
+
+/// # Safety
 /// Identical leased frame/context contract to invoke. Only untyped receivers
 /// reach this operation; a declared interface continues to use its static plan.
 pub(super) unsafe fn invoke_dynamic(

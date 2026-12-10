@@ -2037,38 +2037,49 @@ impl ScalarLayout {
         }
     }
     fn check(&self, inst: &CalcInst) -> Result<(), String> {
-        if self.native_numbers {
-            match inst {
-                CalcInst::CallByName {
-                    dst,
-                    object,
-                    name,
-                    calltype,
-                    args,
-                } => {
-                    for operand in [object, name, calltype] {
+        if self.owning
+            && let CalcInst::CallByName {
+                dst,
+                object,
+                name,
+                calltype,
+                args,
+            } = inst
+        {
+            for operand in [object, name, calltype] {
+                self.operand_type(operand)?;
+            }
+            if let Some(dst) = dst {
+                self.slot(*dst)?;
+            }
+            if args.len() > 32 {
+                return Err("CallByName exceeds 32 arguments".into());
+            }
+            for argument in args {
+                match argument {
+                    calcvba_ir::CalcCallArg::Operand(operand)
+                    | calcvba_ir::CalcCallArg::ByValOverride(operand)
+                    | calcvba_ir::CalcCallArg::Named {
+                        value: operand,
+                        by_ref: None,
+                        ..
+                    } => {
                         self.operand_type(operand)?;
                     }
-                    if let Some(dst) = dst {
-                        self.slot(*dst)?;
+                    calcvba_ir::CalcCallArg::ByRef(place)
+                    | calcvba_ir::CalcCallArg::Named {
+                        by_ref: Some(place),
+                        ..
+                    } => {
+                        self.slot(*place)?;
                     }
-                    if args.len() > 32 {
-                        return Err("native CallByName exceeds 32 arguments".into());
-                    }
-                    for argument in args {
-                        match argument {
-                            calcvba_ir::CalcCallArg::Operand(operand)
-                            | calcvba_ir::CalcCallArg::Named { value: operand, .. } => {
-                                self.operand_type(operand)?;
-                            }
-                            calcvba_ir::CalcCallArg::ByRef(place) => {
-                                self.slot(*place)?;
-                            }
-                            _ => {}
-                        }
-                    }
-                    return Ok(());
+                    calcvba_ir::CalcCallArg::Omitted | calcvba_ir::CalcCallArg::Const(_) => {}
                 }
+            }
+            return Ok(());
+        }
+        if self.native_numbers {
+            match inst {
                 CalcInst::AsNew { place, .. } => {
                     if self.slots[self.slot(*place)?] != ScalarType::HostObject {
                         return Err("As New requires an Object cell".into());

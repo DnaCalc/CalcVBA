@@ -249,7 +249,24 @@ pub fn declare_support(
     host: Host,
     mac_dialect: bool,
 ) -> (FeatureClass, Support) {
+    let has_shim = !ordinal_alias
+        && matches!(host, Host::Linux | Host::MacOs)
+        && entry.is_some_and(|entry| {
+            calcvba_runtime::win32_declare::Win32Declare::resolve(library, entry, params, result)
+                .is_some()
+        });
+    declare_support_with_shim(library, host, mac_dialect, has_shim, ordinal_alias)
+}
+
+fn declare_support_with_shim(
+    library: &str,
+    host: Host,
+    mac_dialect: bool,
+    has_shim: bool,
+    ordinal_alias: bool,
+) -> (FeatureClass, Support) {
     let lib = library.to_ascii_lowercase();
+    let stem = lib.strip_suffix(".dll").unwrap_or(&lib);
     if lib.ends_with(".dylib") {
         (
             FeatureClass::Pure,
@@ -262,7 +279,7 @@ pub fn declare_support(
     } else if lib.ends_with(".so") || lib.contains(".so.") {
         (
             FeatureClass::Shim,
-            if host == Host::Linux {
+            if host == Host::Linux && !ordinal_alias {
                 Support::Native
             } else {
                 Support::Reject
@@ -273,16 +290,23 @@ pub fn declare_support(
             Support::Reject
         } else if host == Host::Windows {
             Support::Native
-        } else if !ordinal_alias
-            && matches!(host, Host::Linux | Host::MacOs)
-            && entry.is_some_and(|entry| {
-                calcvba_runtime::win32_declare::Win32Declare::resolve(
-                    library, entry, params, result,
-                )
-                .is_some()
-            })
-        {
+        } else if has_shim {
             Support::Replace
+        } else if host == Host::Linux
+            && !ordinal_alias
+            && !library.is_empty()
+            && !library.contains(['/', '\\', ':'])
+            && (lib.ends_with(".dll") || !lib.contains('.'))
+            // Built-in Win32 libraries still need a shim for the particular entry.
+            && !matches!(
+                stem,
+                "advapi32" | "crypt32" | "dbghelp" | "imagehlp" | "kernel32" | "mpr"
+                    | "ole32" | "oleaut32" | "shlwapi" | "user32" | "winmm"
+            )
+        {
+            // CalcVBA can resolve a recompiled Linux library with this logical name.
+            // Actual availability depends on the invoking host's configured directories.
+            Support::Native
         } else {
             Support::Reject
         };
@@ -842,14 +866,6 @@ impl<'a> Scanner<'a> {
         host_support(row, self.report.host, self.browser)
     }
 
-    fn windows_native(&self) -> Support {
-        if self.report.host == Host::Windows && !self.mac_dialect {
-            Support::Native
-        } else {
-            Support::Reject
-        }
-    }
-
     fn declare(
         &mut self,
         offset: Option<u32>,
@@ -857,40 +873,19 @@ impl<'a> Scanner<'a> {
         entry: Option<&str>,
         node: Option<SyntaxNode<'_>>,
     ) {
-        let lib = library.to_ascii_lowercase();
-        let (class, support) = if lib.ends_with(".dylib") {
-            (
-                FeatureClass::Pure,
-                if self.report.host == Host::MacOs {
-                    Support::Native
-                } else {
-                    Support::Reject
-                },
-            )
-        } else if lib.ends_with(".so") || lib.contains(".so.") {
-            (
-                FeatureClass::Shim,
-                if self.report.host == Host::Linux {
-                    Support::Native
-                } else {
-                    Support::Reject
-                },
-            )
-        } else {
-            (
-                FeatureClass::Windows,
-                if matches!(self.report.host, Host::Linux | Host::MacOs)
-                    && !self.mac_dialect
-                    && entry
-                        .zip(node)
-                        .is_some_and(|(entry, node)| has_win32_shim(library, entry, node))
-                {
-                    Support::Replace
-                } else {
-                    self.windows_native()
-                },
-            )
-        };
+        let ordinal_alias = entry.is_some_and(|entry| entry.starts_with('#'));
+        let has_shim = !ordinal_alias
+            && matches!(self.report.host, Host::Linux | Host::MacOs)
+            && entry
+                .zip(node)
+                .is_some_and(|(entry, node)| has_win32_shim(library, entry, node));
+        let (class, support) = declare_support_with_shim(
+            library,
+            self.report.host,
+            self.mac_dialect,
+            has_shim,
+            ordinal_alias,
+        );
         let detail = match entry {
             Some(entry) => format!("{library}!{entry}"),
             None => library.to_owned(),
@@ -1574,4 +1569,43 @@ pub fn looks_like_windows_path(text: &str) -> bool {
             && text
                 .split_once('\\')
                 .is_some_and(|(head, tail)| !head.is_empty() && !tail.is_empty()))
+}
+#[cfg(test)]
+mod native_library_support_tests {
+    use super::{FeatureClass, Host, Support, declare_support};
+
+    #[test]
+    fn a_logical_windows_name_can_resolve_to_a_local_linux_library() {
+        for (host, expected) in [
+            (Host::Windows, Support::Native),
+            (Host::Linux, Support::Native),
+            (Host::Browser, Support::Reject),
+            (Host::Wasi, Support::Reject),
+        ] {
+            assert_eq!(
+                declare_support(
+                    "ProjectPlugin.dll",
+                    Some("Twice"),
+                    &[("Long", false)],
+                    Some("Long"),
+                    false,
+                    host,
+                    false
+                ),
+                (FeatureClass::Windows, expected)
+            );
+        }
+        assert_eq!(
+            declare_support(
+                "kernel32",
+                Some("GetLastError"),
+                &[],
+                Some("Long"),
+                false,
+                Host::Linux,
+                false
+            ),
+            (FeatureClass::Windows, Support::Replace)
+        );
+    }
 }

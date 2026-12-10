@@ -4,9 +4,15 @@
 //! The VM supplies the executor implementation and decides how a proc token maps
 //! to executable VBA code.
 
-#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+#[cfg(any(
+    all(target_os = "windows", target_arch = "x86_64"),
+    all(target_os = "linux", target_arch = "x86_64")
+))]
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::{cell::RefCell, fmt, ptr::NonNull};
+use std::{cell::RefCell, fmt, marker::PhantomData, ptr::NonNull, rc::Rc};
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod linux;
 
 const MAX_CALLBACK_SLOTS: usize = 32;
 
@@ -22,6 +28,7 @@ pub trait CallbackExecutor {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CallbackThunkError {
     UnsupportedPlatform,
+    UnsupportedSignature,
     Exhausted,
 }
 
@@ -31,37 +38,64 @@ impl fmt::Display for CallbackThunkError {
             CallbackThunkError::UnsupportedPlatform => {
                 write!(f, "native callback thunks are unsupported on this platform")
             }
+            CallbackThunkError::UnsupportedSignature => {
+                write!(f, "native callback signature is unsupported")
+            }
             CallbackThunkError::Exhausted => write!(f, "native callback thunk table exhausted"),
         }
     }
 }
 
-#[derive(Clone, Copy)]
+/// Supported integer-width callback parameters and results.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CallbackType {
+    Byte,
+    Integer,
+    Long,
+    LongLong,
+}
+
+/// Native types of a synchronous callback, as determined by the compiled procedure.
+#[derive(Debug, Clone)]
+pub struct CallbackSignature {
+    pub arguments: Vec<CallbackType>,
+    pub result: Option<CallbackType>,
+}
+
 struct CallbackSlot {
     owner: usize,
     proc_token: usize,
     #[cfg_attr(
-        not(all(target_os = "windows", target_arch = "x86_64")),
+        not(any(
+            all(target_os = "windows", target_arch = "x86_64"),
+            all(target_os = "linux", target_arch = "x86_64")
+        )),
         expect(
             dead_code,
-            reason = "Only Windows x64 thunks invoke the stored executor."
+            reason = "Only supported native callbacks invoke the stored executor."
         )
     )]
     executor: NonNull<()>,
     #[cfg_attr(
-        not(all(target_os = "windows", target_arch = "x86_64")),
+        not(any(
+            all(target_os = "windows", target_arch = "x86_64"),
+            all(target_os = "linux", target_arch = "x86_64")
+        )),
         expect(
             dead_code,
-            reason = "Only Windows x64 thunks invoke the stored executor."
+            reason = "Only supported native callbacks invoke the stored executor."
         )
     )]
     invoke: unsafe fn(NonNull<()>, usize, &[isize]) -> isize,
     ref_count: u32,
+    address: usize,
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    _thunk: linux::Thunk,
 }
 
 thread_local! {
     static CALLBACK_SLOTS: RefCell<[Option<CallbackSlot>; MAX_CALLBACK_SLOTS]> =
-        const { RefCell::new([None; MAX_CALLBACK_SLOTS]) };
+        const { RefCell::new([const { None }; MAX_CALLBACK_SLOTS]) };
 }
 
 /// A scoped native callback registration. Dropping it releases its thunk slot.
@@ -71,6 +105,7 @@ pub struct CallbackRegistration {
     owner: usize,
     proc_token: usize,
     address: usize,
+    _owning_thread: PhantomData<Rc<()>>,
 }
 
 impl CallbackRegistration {
@@ -109,6 +144,23 @@ pub unsafe fn register_callback<T: CallbackExecutor>(
     proc_token: usize,
     executor: NonNull<T>,
 ) -> Result<CallbackRegistration, CallbackThunkError> {
+    // SAFETY: this entry forwards the executor lifetime and thread contract unchanged.
+    unsafe { register_callback_with_signature(owner, proc_token, executor, None) }
+}
+
+/// Register a synchronous callback with the procedure's ABI types on Linux.
+///
+/// # Safety
+/// The executor follows the same contract as [register_callback]. The supplied signature must
+/// match the native caller, which may call the address only while its registration is live.
+pub unsafe fn register_callback_with_signature<T: CallbackExecutor>(
+    owner: usize,
+    proc_token: usize,
+    executor: NonNull<T>,
+    signature: Option<&CallbackSignature>,
+) -> Result<CallbackRegistration, CallbackThunkError> {
+    #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+    let _ = signature;
     unsafe fn invoke_executor<T: CallbackExecutor>(
         executor: NonNull<()>,
         proc_token: usize,
@@ -132,13 +184,20 @@ pub unsafe fn register_callback<T: CallbackExecutor>(
                     && entry.owner == owner
                     && entry.proc_token == proc_token
                 {
-                    let address = callback_address(index)?;
                     entry.ref_count = entry.ref_count.saturating_add(1);
-                    return Ok(Some((index, address)));
+                    return Ok(Some((index, entry.address)));
                 }
             }
             for (index, entry) in slots.iter_mut().enumerate() {
                 if entry.is_none() {
+                    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+                    let thunk = linux::Thunk::new(
+                        index,
+                        signature.ok_or(CallbackThunkError::UnsupportedPlatform)?,
+                    )?;
+                    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+                    let address = thunk.address();
+                    #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
                     let address = callback_address(index)?;
                     *entry = Some(CallbackSlot {
                         owner,
@@ -146,6 +205,9 @@ pub unsafe fn register_callback<T: CallbackExecutor>(
                         executor: executor.cast(),
                         invoke: invoke_executor::<T>,
                         ref_count: 1,
+                        address,
+                        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+                        _thunk: thunk,
                     });
                     return Ok(Some((index, address)));
                 }
@@ -158,6 +220,7 @@ pub unsafe fn register_callback<T: CallbackExecutor>(
         owner,
         proc_token,
         address,
+        _owning_thread: PhantomData,
     })
 }
 
@@ -169,21 +232,33 @@ fn callback_address(slot: usize) -> Result<usize, CallbackThunkError> {
         .ok_or(CallbackThunkError::Exhausted)
 }
 
-#[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
+#[cfg(not(any(
+    all(target_os = "windows", target_arch = "x86_64"),
+    all(target_os = "linux", target_arch = "x86_64")
+)))]
 fn callback_address(_slot: usize) -> Result<usize, CallbackThunkError> {
     Err(CallbackThunkError::UnsupportedPlatform)
 }
 
-#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-fn invoke_slot(slot: usize, args: [isize; 4]) -> isize {
-    let entry = CALLBACK_SLOTS.with(|slots| slots.borrow().get(slot).copied().flatten());
-    let Some(entry) = entry else {
+#[cfg(any(
+    all(target_os = "windows", target_arch = "x86_64"),
+    all(target_os = "linux", target_arch = "x86_64")
+))]
+fn invoke_slot(slot: usize, args: &[isize]) -> isize {
+    let entry = CALLBACK_SLOTS.with(|slots| {
+        slots
+            .borrow()
+            .get(slot)?
+            .as_ref()
+            .map(|entry| (entry.executor, entry.proc_token, entry.invoke))
+    });
+    let Some((executor, proc_token, invoke)) = entry else {
         return 0;
     };
     let result = catch_unwind(AssertUnwindSafe(|| {
         // SAFETY: register_callback's caller guarantees the executor remains
         // valid and uniquely mutable while the scoped registration is alive.
-        unsafe { (entry.invoke)(entry.executor, entry.proc_token, &args) }
+        unsafe { invoke(executor, proc_token, args) }
     }));
     result.unwrap_or(0)
 }
@@ -193,7 +268,7 @@ macro_rules! define_callback_thunks {
     ($($name:ident => $slot:expr),+ $(,)?) => {
         $(
             extern "system" fn $name(a0: isize, a1: u32, a2: usize, a3: isize) -> isize {
-                invoke_slot($slot, [a0, a1 as isize, a2 as isize, a3])
+                invoke_slot($slot, &[a0, a1 as isize, a2 as isize, a3])
             }
         )+
 

@@ -73,7 +73,7 @@ use calcvba_runtime::object_ref::{
 use calcvba_runtime::safe_array::{SafeArray, SafeArrayBound};
 use calcvba_runtime::variant::VarType;
 use calcvba_runtime::{
-    CallbackExecutor, CallbackRegistration, Variant, VbaRecord, register_callback,
+    CallbackExecutor, CallbackRegistration, Variant, VbaRecord, register_callback_with_signature,
 };
 
 /// `DISP_E_PARAMNOTFOUND` — the sentinel an omitted optional argument carries into a
@@ -8600,28 +8600,48 @@ impl<'h> Vm3<'h> {
                     what: "AddressOf proc passed to an unsupported Declare parameter",
                 });
             }
-            if !Self::is_synchronous_native_callback_descriptor(descriptor) {
+            let linux = cfg!(all(target_os = "linux", target_arch = "x86_64"));
+            if !linux && !Self::is_synchronous_native_callback_descriptor(descriptor) {
                 return Err(Vm3Error::Unimplemented {
                     what: "AddressOf proc passed to a non-synchronous Declare callback parameter",
                 });
             }
+            let signature = if linux {
+                Some(
+                    self.exec
+                        .programs
+                        .get(self.cur)
+                        .and_then(|program| program.program.funcs.get(proc_token))
+                        .and_then(calcvba_rt_abi::native_callback::signature)
+                        .ok_or_else(|| {
+                            Vm3Error::Fault(Fault::new(
+                                5,
+                                "native callback signature is unsupported",
+                            ))
+                        })?,
+                )
+            } else {
+                None
+            };
             let owner = self as *mut Self as usize;
             let executor = NonNull::from(&mut *self);
-            // SAFETY: the returned registration is kept alive until the native Declare
-            // call returns, and this VM remains the same-thread callback executor for
-            // the bounded synchronous CallWindowProc callback shape.
-            let registration = unsafe { register_callback(owner, proc_token, executor) }.map_err(
-                |err| match err {
-                    calcvba_runtime::CallbackThunkError::Exhausted => {
-                        Vm3Error::Fault(Fault::new(7, err.to_string()))
+            // SAFETY: the registration survives this synchronous Declare. The VM stays on this thread.
+            let registration = unsafe {
+                register_callback_with_signature(owner, proc_token, executor, signature.as_ref())
+            }
+            .map_err(|err| match err {
+                calcvba_runtime::CallbackThunkError::Exhausted => {
+                    Vm3Error::Fault(Fault::new(7, err.to_string()))
+                }
+                calcvba_runtime::CallbackThunkError::UnsupportedPlatform => {
+                    Vm3Error::Unimplemented {
+                        what: "AddressOf native callback thunks on this platform",
                     }
-                    calcvba_runtime::CallbackThunkError::UnsupportedPlatform => {
-                        Vm3Error::Unimplemented {
-                            what: "AddressOf native callback thunks on this platform",
-                        }
-                    }
-                },
-            )?;
+                }
+                calcvba_runtime::CallbackThunkError::UnsupportedSignature => {
+                    Vm3Error::Fault(Fault::new(5, err.to_string()))
+                }
+            })?;
             *value = Variant::from_i64(registration.address() as i64);
             registrations.push(registration);
         }

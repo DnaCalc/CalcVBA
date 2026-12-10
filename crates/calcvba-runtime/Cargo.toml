@@ -26,6 +26,9 @@ windows-sys = { version = "0.59", features = [
     "Win32_System_Variant",
 ] }
 
+[target.'cfg(all(target_os = "linux", target_arch = "x86_64"))'.dependencies]
+libffi = "5.1.0"
+
 [dev-dependencies]
 proptest.workspace = true
 calcvba-automation = { workspace = true, features = ["live-counters"] }

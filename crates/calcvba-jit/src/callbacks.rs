@@ -4,7 +4,7 @@
 //! runs the procedure on this run, with its raw arguments read as the parameters' types.
 use super::*;
 use crate::helpers::after_jit_frame_pop;
-use calcvba_runtime::{CallbackExecutor, CallbackRegistration, register_callback};
+use calcvba_runtime::{CallbackExecutor, CallbackRegistration, register_callback_with_signature};
 use std::ptr::NonNull;
 
 /// Runs `AddressOf` procedures on a JIT run.
@@ -65,20 +65,37 @@ pub(crate) unsafe fn register_callbacks(
         let long_ptr =
             descriptor.param_types.get(index) == Some(&calcvba_bundle::DeclareParamType::LongPtr);
         let by_ref = descriptor.param_by_ref.get(index).copied().unwrap_or(false);
-        if !long_ptr || by_ref || !is_synchronous_callback_descriptor(descriptor) {
+        let linux = cfg!(all(target_os = "linux", target_arch = "x86_64"));
+        if !long_ptr || by_ref || (!linux && !is_synchronous_callback_descriptor(descriptor)) {
             return Err(Fault::internal(
                 "AddressOf proc passed to an unsupported Declare parameter",
             ));
         }
+        let signature = if linux {
+            // SAFETY: the run and its installed program stay live throughout this Declare call.
+            let signature = current_program_image(unsafe { &*run })
+                .and_then(|(_, image)| unsafe { image.program.as_ref() })
+                .and_then(|program| program.funcs.get(proc_token))
+                .and_then(calcvba_rt_abi::native_callback::signature)
+                .ok_or_else(|| Fault::new(5, "native callback signature is unsupported"))?;
+            Some(signature)
+        } else {
+            None
+        };
         // SAFETY: the registration lives until the Declare call returns (`JitCallbacks`), and
         // the boxed executor outlives it.
-        let registration = unsafe { register_callback(run as usize, proc_token, pointer) }
-            .map_err(|error| match error {
-                calcvba_runtime::CallbackThunkError::Exhausted => Fault::new(7, error.to_string()),
-                calcvba_runtime::CallbackThunkError::UnsupportedPlatform => {
-                    Fault::internal("AddressOf native callback thunks on this platform")
-                }
-            })?;
+        let registration = unsafe {
+            register_callback_with_signature(run as usize, proc_token, pointer, signature.as_ref())
+        }
+        .map_err(|error| match error {
+            calcvba_runtime::CallbackThunkError::Exhausted => Fault::new(7, error.to_string()),
+            calcvba_runtime::CallbackThunkError::UnsupportedPlatform => {
+                Fault::internal("AddressOf native callback thunks on this platform")
+            }
+            calcvba_runtime::CallbackThunkError::UnsupportedSignature => {
+                Fault::new(5, error.to_string())
+            }
+        })?;
         *value = Variant::from_i64(registration.address() as i64);
         registrations.push(registration);
     }
@@ -157,11 +174,15 @@ unsafe fn run_callback(
             *slot = callback_arg(raw, &local.ty);
         }
     }
-    let mut saved_err = RtSavedErrState::default();
-    // SAFETY: the live state and initialized output storage.
-    if unsafe { rt_err_enter_activation(state, &mut saved_err) } != ST_OK {
-        return 0;
-    }
+    let saved_err = {
+        // SAFETY: the live runtime state, borrowed only until the activation is entered.
+        let Some(exec) = (unsafe { jit_exec_state_mut(state) }) else {
+            return 0;
+        };
+        let saved = (*exec.err_engine).clone();
+        exec.err_engine.enter_activation();
+        saved
+    };
     // SAFETY: no other typed run borrow is live; it ends before entry.
     unsafe { &mut *run }.push_frame(frame);
     // SAFETY: bounds were checked above.
@@ -184,8 +205,10 @@ unsafe fn run_callback(
             None => 0,
         }
     };
-    // SAFETY: as above; `saved_err` came from the successful enter.
-    let _ = unsafe { rt_err_restore_activation(state, &saved_err) };
+    // SAFETY: entry and frame cleanup have finished, so the state can be borrowed again.
+    if let Some(exec) = unsafe { jit_exec_state_mut(state) } {
+        *exec.err_engine = saved_err;
+    }
     if status == ST_HALT {
         // SAFETY: the live state, not borrowed across this call.
         if let Some(exec) = unsafe { jit_exec_state_mut(state) } {

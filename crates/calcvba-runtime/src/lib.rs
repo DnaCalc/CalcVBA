@@ -45,7 +45,8 @@ pub use call_frame::{
     RuntimeCallSource, RuntimeNamedArgument,
 };
 pub use callback_thunks::{
-    CallbackExecutor, CallbackRegistration, CallbackThunkError, register_callback,
+    CallbackExecutor, CallbackRegistration, CallbackSignature, CallbackThunkError, CallbackType,
+    register_callback, register_callback_with_signature,
 };
 pub use class_descriptor::{
     RuntimeClassActivationSpec, RuntimeClassAsNewFieldSpec, RuntimeClassFieldSpec,

@@ -22,15 +22,21 @@ impl Fixture {
     }
 
     fn build(&self, directory: &str, name: &str, marker: i32) -> PathBuf {
+        self.compile("native_declare.c", directory, name, marker)
+    }
+
+    fn compile(&self, filename: &str, directory: &str, name: &str, marker: i32) -> PathBuf {
         let directory = self.0.join(directory);
         std::fs::create_dir_all(&directory).expect("create fixture library directory");
         let output = directory
             .join(name)
             .with_extension(std::env::consts::DLL_EXTENSION);
-        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support/native_declare.c");
+        let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/support")
+            .join(filename);
         let compile = Command::new(std::env::var_os("CC").unwrap_or_else(|| "cc".into()))
             .args([
-                "-shared", "-fPIC", "-std=c11", "-Wall", "-Wextra", "-Werror",
+                "-shared", "-fPIC", "-pthread", "-std=c11", "-Wall", "-Wextra", "-Werror",
             ])
             .arg(format!("-DPROBE_MARKER={marker}"))
             .arg(source)
@@ -173,5 +179,44 @@ fn native_declare_passes_vba_storage_and_keeps_native_results() {
         },
         PolicyMode::Full,
         "1|1:Abc:deF|1:21|1:77|True|3:19|42:1234|453|53",
+    );
+}
+
+#[test]
+fn native_callbacks_sort_enumerate_and_keep_the_caller_error() {
+    let fixture = Fixture::new();
+    let library = fixture.compile("native_callbacks.c", "", "nat1_callbacks", 0);
+    let source = include_str!("../support/native_callbacks.bas")
+        .replace("NAT1_LIBRARY", library.to_str().expect("fixture path"));
+    assert_result(
+        &source,
+        faithful_policy(),
+        PolicyMode::Full,
+        "-2,1,4,4|3:-2:4294967303;-1:4294967303;0:4294967303;|17|0:0",
+    );
+}
+
+#[test]
+fn native_callback_on_another_thread_cannot_enter_vba() {
+    let fixture = Fixture::new();
+    let library = fixture.compile("native_callbacks.c", "", "nat1_callbacks", 0);
+    let source = r#"Private Declare PtrSafe Function OtherThread Lib "NAT1_LIBRARY" Alias "ProbeOtherThread" (ByVal visit As LongPtr) As Long
+Public result As String
+Private calls As Long
+Private Function VisitItem(ByVal item As Long, ByVal context As LongPtr) As Long
+    calls = calls + 1
+    VisitItem = item
+End Function
+Public Sub Main()
+    Dim value As Long
+    value = OtherThread(AddressOf VisitItem)
+    result = CStr(value) & ":" & CStr(calls)
+End Sub
+"#;
+    assert_result(
+        &source.replace("NAT1_LIBRARY", library.to_str().expect("fixture path")),
+        faithful_policy(),
+        PolicyMode::Full,
+        "0:0",
     );
 }

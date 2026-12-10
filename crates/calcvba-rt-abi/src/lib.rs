@@ -66,6 +66,7 @@ pub fn ox_const_variant(c: &CalcConst) -> Variant {
 
 pub mod automatic_events;
 pub mod library;
+pub mod native_callback;
 pub mod native_export;
 pub mod object_types;
 pub mod stack_budget;

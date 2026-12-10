@@ -7310,9 +7310,8 @@ impl<'h> Vm3<'h> {
         .map_err(Vm3Error::Fault)
     }
 
-    /// The class name of a project instance (else the host's COM name) — the
-    /// `TypeName`-of-object resolution mirroring vm2's `object_type_name`.
-    fn object_type_name(&self, object: &ObjectRef) -> Option<String> {
+    /// Resolve type names stored in the VM. Foreign type names are read by the library.
+    fn local_object_type_name(&self, object: &ObjectRef) -> Option<String> {
         // A built-in `Collection` (reserved sentinel route key) reports `TypeName` "Collection".
         if object.route_key() == VBA_COLLECTION_ROUTE_KEY {
             return Some("Collection".to_string());
@@ -7328,12 +7327,7 @@ impl<'h> Vm3<'h> {
                 .and_then(|lp| lp.program.classes.get(object.route_key() as usize))
                 .map(|c| c.type_name().to_owned());
         }
-        self.exec
-            .host
-            .com()
-            .object_type_name(object.clone())
-            .ok()
-            .flatten()
+        None
     }
 
     fn project_call_args(
@@ -8368,11 +8362,8 @@ impl<'h> Vm3<'h> {
         }
         if id == NativeImplId::TypeName
             && let Some(object) = argv.first().and_then(|a| a.as_object_ref())
-            && let Some(name) = self.object_type_name(&object)
+            && let Some(name) = self.local_object_type_name(&object)
         {
-            // A project instance resolves its class name from the program's class table; a COM
-            // object is named by the host. Only if neither names it do we fall through to the
-            // pure body (which yields the generic "Object"), exactly as vm2 does.
             return Ok(Variant::from_string(name));
         }
         if calcvba_lib::is_contextual(id) {

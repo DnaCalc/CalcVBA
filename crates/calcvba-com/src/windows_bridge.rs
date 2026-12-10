@@ -623,9 +623,9 @@ impl WindowsComBridge {
             }
             // A foreign object is its interface pointer: its class from its own type information.
             // SAFETY: the ObjectRef retains a live IUnknown for the call.
-            return Ok(unsafe {
+            return unsafe {
                 crate::windows_typelib_loader::live_object_class_name(object.raw_iunknown().cast())
-            });
+            };
         }
         let (prog_id_name, dispatch) = {
             let state = self.lock_state("object_type_name")?;
@@ -639,7 +639,11 @@ impl WindowsComBridge {
             // this handle (W1-com-009) and bindings are released only from the VM
             // thread that is currently inside this call, so the pointer stays live
             // for the GetTypeInfo lookup.
-            unsafe { crate::live_object_typeinfo_name(dispatch as *mut RawIDispatch) }
+            unsafe {
+                crate::windows_typelib_loader::try_live_object_typeinfo_name(
+                    dispatch as *mut RawIDispatch,
+                )
+            }?
         } else {
             None
         };

@@ -1151,6 +1151,10 @@ impl ComHal for StandardHostServices {
         }
         #[cfg(target_os = "windows")]
         if self.native_com_enabled() {
+            // HostObject tables provide their own ABI and do not expose IDispatch metadata.
+            if calcvba_host_api::HostObject::from_object_ref(&object).is_some() {
+                return Ok(None);
+            }
             self.ensure_thread_com_apartment("object_default_value")?;
             let Ok(dispatch) = self
                 .com_bridge
@@ -1159,7 +1163,8 @@ impl ComHal for StandardHostServices {
                 return Ok(None);
             };
             // SAFETY: the bridge retains this dispatch on the current COM apartment.
-            let kind = unsafe { calcvba_com::live_object_default_vartype(dispatch) };
+            let kind = unsafe { calcvba_com::try_live_object_default_vartype(dispatch) }
+                .map_err(|message| self.com_dispatch_adapter_fault(message))?;
             if kind == Some(12) {
                 return self
                     .dispatch_invoke_dynamic_variant(&calcvba_com::DynamicCallRequest {
@@ -1192,6 +1197,9 @@ impl ComHal for StandardHostServices {
         }
         #[cfg(target_os = "windows")]
         if self.native_com_enabled() {
+            if calcvba_host_api::HostObject::from_object_ref(&object).is_some() {
+                return Ok(None);
+            }
             self.ensure_thread_com_apartment("object_type_name")?;
             return self
                 .com_bridge

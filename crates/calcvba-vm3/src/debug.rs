@@ -1121,7 +1121,11 @@ impl<'h> Vm3<'h> {
         if object.is_nothing_placeholder() {
             return None;
         }
-        self.object_type_name(&object)
+        let name = self.local_object_type_name(&object);
+        if name.is_some() || object.is_project_instance() {
+            return name;
+        }
+        self.exec.host.com().object_type_name(object).ok().flatten()
     }
 
     fn set_debug_mode(&mut self, step: DebugStep) {

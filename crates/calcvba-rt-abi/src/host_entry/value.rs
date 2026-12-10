@@ -404,8 +404,12 @@ pub unsafe extern "C" fn evaluate(
                         } else if let Some(iid) =
                             layout.assignment_iids.get(type_name).copied().flatten()
                         {
-                            super::member::host_view(&reference)
-                                .is_some_and(|host| host.resolve_interface(iid).is_ok())
+                            match super::member::host_view(&reference) {
+                                Some(host) => {
+                                    crate::object_types::matches_host_interface(&host, iid)?
+                                }
+                                None => false,
+                            }
                         } else {
                             false
                         }

@@ -36,7 +36,7 @@ pub use pure::{
 };
 
 use calcvba_bundle::NativeImplId;
-use calcvba_hal::{HalError, HostServices};
+use calcvba_hal::{HalError, HalErrorKind, HostServices};
 use calcvba_runtime::calendar::{self, Calendar as CalendarMode};
 use calcvba_runtime::variant::VarType as Vt;
 use calcvba_runtime::{
@@ -525,9 +525,14 @@ pub fn invoke_context_free(
             }
             if let Some(object) = args.first().and_then(Variant::as_object_ref)
                 && !object.is_project_instance()
-                && let Ok(Some(name)) = host.com().object_type_name(object)
             {
-                return Ok(Variant::from_string(name));
+                match host.com().object_type_name(object) {
+                    Ok(Some(name)) => return Ok(Variant::from_string(name)),
+                    Err(error) if error.kind == HalErrorKind::PolicyDenied => {
+                        return Err(ContextFreeInvokeError::Library(error.into()));
+                    }
+                    Ok(None) | Err(_) => {}
+                }
             }
             pure::type_name(args)
         }

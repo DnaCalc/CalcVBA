@@ -42,17 +42,19 @@ pub fn matches_type(
             && let Some(prepared) = calcvba_host_api::HostObject::from_object_ref(&native_ref)
             && let Some(iid) = iid
         {
-            return Ok(prepared.resolve_interface(iid).is_ok());
+            return matches_host_interface(&prepared, iid).map_err(Fault::standard);
         }
         return Ok(false);
     }
     if let Some(prepared) = calcvba_host_api::HostObject::from_object_ref(object)
         && let Some(iid) = iid
     {
-        return Ok(prepared.resolve_interface(iid).is_ok());
+        return matches_host_interface(&prepared, iid).map_err(Fault::standard);
     }
     #[cfg(all(windows, target_arch = "x86_64"))]
     if let Some(iid) = iid {
+        calcvba_com::authorize_native_com("com.interface", name)
+            .map_err(|_| Fault::standard(429))?;
         let pointer = if object.is_compat_object() {
             host.com()
                 .retain_native_dispatch_object(object.clone())
@@ -90,6 +92,17 @@ pub fn matches_type(
                 || actual.eq_ignore_ascii_case(bare)
                 || portable::class_is_type(&actual, bare) == Some(true)
         }))
+}
+
+pub(crate) fn matches_host_interface(
+    object: &calcvba_host_api::HostObject,
+    iid: [u8; 16],
+) -> Result<bool, i32> {
+    match object.resolve_interface(iid) {
+        Ok(_) => Ok(true),
+        Err(429) => Err(429),
+        Err(_) => Ok(false),
+    }
 }
 
 /// The route key of a built-in `Collection` instance.

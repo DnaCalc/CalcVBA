@@ -216,7 +216,9 @@ pub(super) unsafe fn invoke(
         let target = if receiver.header().iid == plan.iid {
             receiver
         } else {
-            receiver.resolve_interface(plan.iid).map_err(|_| 438)?
+            receiver
+                .resolve_interface(plan.iid)
+                .map_err(|number| if number == 429 { 429 } else { 438 })?
         };
         let has_named = args.iter().any(|a| matches!(a, CalcCallArg::Named { .. }));
         let mapped_indices = calcvba_com::typed_slots::plan::service_param_indices(

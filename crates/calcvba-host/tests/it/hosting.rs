@@ -885,6 +885,62 @@ fn end_closes_the_files_open_opened() {
     std::fs::remove_dir_all(&directory).unwrap();
 }
 
+#[test]
+fn guarded_end_refuses_to_flush_a_preopened_file() {
+    use calcvba_hal::{Capability, Decision, HalProfileId, HostPolicy, PolicyHost};
+
+    let path = std::env::temp_dir().join(format!("calcvba-guarded-end-{}.txt", std::process::id()));
+    let profile = if cfg!(windows) {
+        HalProfileId::Windows
+    } else if cfg!(target_os = "macos") {
+        HalProfileId::MacOs
+    } else {
+        HalProfileId::Linux
+    };
+    let module = Module::load("Files", "Public Sub StopNow()\n    End\nEnd Sub\n").unwrap();
+    for backend in backends() {
+        std::fs::write(&path, "original").unwrap();
+        let host = calcvba_hal::adapters::builder::HostBuilder::new()
+            .profile(profile)
+            .policy(HostPolicy::native())
+            .build();
+        let file = host
+            .fs()
+            .open_variant(
+                Variant::from_string(path.to_str().unwrap()),
+                Variant::from_i32((1 << 16) | 2),
+            )
+            .unwrap();
+        host.fs()
+            .print_line_variant(file, Variant::from_string("pending"))
+            .unwrap();
+        let policy = PolicyHost::safe(host);
+        let audit = policy.audit();
+        let session = module
+            .clone()
+            .with_host(policy.into_host())
+            .into_session(backend)
+            .unwrap();
+        let stop = session
+            .bind("Files", "StopNow", ProcedureKind::Sub)
+            .unwrap();
+        let result = session.call_bound(&stop, &[], 10_000);
+        let content = std::fs::read_to_string(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert!(
+            matches!(&result, Err(Error::Runtime { number: 70, description, .. })
+                if description == "Permission denied"),
+            "{backend:?}: {result:?}"
+        );
+        assert_eq!(content, "original", "{backend:?}");
+        let records = audit.drain().records;
+        assert_eq!(records.len(), 1, "{backend:?}: {records:?}");
+        assert_eq!(records[0].capability, Capability::FsWrite);
+        assert_eq!(records[0].decision, Decision::Denied);
+        assert_eq!(records[0].err_number, Some(70));
+    }
+}
+
 #[derive(Default)]
 struct Printed(std::sync::Mutex<Vec<String>>);
 

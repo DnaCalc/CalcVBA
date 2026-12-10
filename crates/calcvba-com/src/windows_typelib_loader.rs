@@ -1509,10 +1509,20 @@ unsafe fn qualified_typeinfo_binding_name(ptinfo: *mut c_void) -> Option<String>
 pub unsafe fn live_object_typeinfo_name(
     dispatch: *mut crate::windows_client::RawIDispatch,
 ) -> Option<String> {
-    crate::authorize_native_com("com.typeinfo", "live_object_typeinfo_name").ok()?;
+    // SAFETY: the caller keeps the same dispatch alive for this lookup.
+    unsafe { try_live_object_typeinfo_name(dispatch) }
+        .ok()
+        .flatten()
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) unsafe fn try_live_object_typeinfo_name(
+    dispatch: *mut crate::windows_client::RawIDispatch,
+) -> Result<Option<String>, String> {
     if dispatch.is_null() {
-        return None;
+        return Ok(None);
     }
+    crate::authorize_native_com("com.typeinfo", "live_object_typeinfo_name")?;
     // SAFETY: `dispatch` is a live IDispatch per this function's contract; its
     // first field is the IDispatch vtable (RawIDispatchVtbl).
     let vtbl = unsafe { (*dispatch).vtbl };
@@ -1521,7 +1531,7 @@ pub unsafe fn live_object_typeinfo_name(
     // retained ITypeInfo* into `ptinfo` on success (lcid 0x0400 = LOCALE_SYSTEM).
     let hr = unsafe { ((*vtbl).get_type_info)(dispatch.cast(), 0, 0x0400, &mut ptinfo) };
     if hr != COM_S_OK || ptinfo.is_null() {
-        return None;
+        return Ok(None);
     }
     // SAFETY: `ptinfo` is the S_OK/non-null retained ITypeInfo from GetTypeInfo;
     // `typeinfo_name` only reads its documentation and `release` below balances
@@ -1533,7 +1543,7 @@ pub unsafe fn live_object_typeinfo_name(
         let ti_vtbl = *(ptinfo as *const *const ITypeInfoVtbl);
         ((*ti_vtbl).release)(ptinfo);
     }
-    name
+    Ok(name)
 }
 
 /// `IProvideClassInfo` — `{B196B283-BAB4-101A-B69C-00AA00341D07}`.
@@ -1553,11 +1563,11 @@ const IID_IPROVIDECLASSINFO: windows_sys::core::GUID = windows_sys::core::GUID {
 /// # Safety
 /// `object` is a live IUnknown-derived pointer for the duration of the call.
 #[cfg(target_os = "windows")]
-pub unsafe fn live_object_class_name(object: *mut c_void) -> Option<String> {
-    crate::authorize_native_com("com.typeinfo", "live_object_class_name").ok()?;
+pub(crate) unsafe fn live_object_class_name(object: *mut c_void) -> Result<Option<String>, String> {
     if object.is_null() {
-        return None;
+        return Ok(None);
     }
+    crate::authorize_native_com("com.typeinfo", "live_object_class_name")?;
     // SAFETY: forwarded; a successful QueryInterface hands one reference, released below.
     if let Ok(provider) = unsafe { crate::query_interface_pointer(object, &IID_IPROVIDECLASSINFO) }
     {
@@ -1578,7 +1588,7 @@ pub unsafe fn live_object_class_name(object: *mut c_void) -> Option<String> {
             // SAFETY: as above.
             unsafe { release_typeinfo(class_info) };
             if name.is_some() {
-                return name;
+                return Ok(name);
             }
         }
     }
@@ -1586,7 +1596,7 @@ pub unsafe fn live_object_class_name(object: *mut c_void) -> Option<String> {
     // reference, released below.
     let dispatch = match unsafe { crate::query_interface_pointer(object, &crate::IID_IDISPATCH) } {
         Ok(dispatch) => dispatch,
-        Err(_) => return None,
+        Err(_) => return Ok(None),
     };
     let mut ptinfo: *mut c_void = null_mut();
     // SAFETY: a live IDispatch from the QueryInterface; GetTypeInfo retains one ITypeInfo.
@@ -1597,14 +1607,14 @@ pub unsafe fn live_object_class_name(object: *mut c_void) -> Option<String> {
     // SAFETY: the reference the QueryInterface returned.
     unsafe { crate::release_unknown(dispatch) };
     if hr != COM_S_OK || ptinfo.is_null() {
-        return None;
+        return Ok(None);
     }
     // SAFETY: `ptinfo` is a retained interface ITypeInfo, released below.
     let name =
         unsafe { coclass_name_for_default_interface(ptinfo).or_else(|| typeinfo_name(ptinfo)) };
     // SAFETY: as above.
     unsafe { release_typeinfo(ptinfo) };
-    name
+    Ok(name)
 }
 
 /// The name of member `memid` of a live object, from `IDispatch::GetTypeInfo` and
@@ -1764,10 +1774,24 @@ unsafe fn coclass_name_for_default_interface(interface: *mut c_void) -> Option<S
 pub unsafe fn live_object_default_vartype(
     dispatch: *mut crate::windows_client::RawIDispatch,
 ) -> Option<u16> {
-    crate::authorize_native_com("com.typeinfo", "live_object_default_vartype").ok()?;
+    // SAFETY: the caller keeps the same dispatch alive for this lookup.
+    unsafe { try_live_object_default_vartype(dispatch) }
+        .ok()
+        .flatten()
+}
+
+/// Reflect the default property's type, propagating policy refusal.
+///
+/// # Safety
+/// Dispatch must retain a live same-apartment IDispatch through this lookup.
+#[cfg(target_os = "windows")]
+pub unsafe fn try_live_object_default_vartype(
+    dispatch: *mut crate::windows_client::RawIDispatch,
+) -> Result<Option<u16>, String> {
     if dispatch.is_null() {
-        return None;
+        return Ok(None);
     }
+    crate::authorize_native_com("com.typeinfo", "live_object_default_vartype")?;
     // SAFETY: the caller retains dispatch; GetTypeInfo supplies one owned reference,
     // released after extracting independently owned member metadata.
     let members = unsafe {
@@ -1776,36 +1800,38 @@ pub unsafe fn live_object_default_vartype(
         if ((*table).get_type_info)(dispatch.cast(), 0, 0x0400, &mut info) != COM_S_OK
             || info.is_null()
         {
-            return None;
+            return Ok(None);
         }
         let members = extract_members_from_typeinfo(info);
         let info_table = *info.cast::<*const ITypeInfoVtbl>();
         ((*info_table).release)(info);
-        members.ok()?
+        members
     };
-    let member = members.into_iter().find(|member| {
-        member.token == 0
-            && member.invoke_kind == TypeLibMemberInvokeKind::PropertyGet
-            && (!member.requires_argument
-                || member.parameter_optional.len() == member.parameter_types.len()
-                    && member.parameter_optional.iter().all(|optional| *optional))
-    })?;
-    Some(match member.return_type? {
-        TypeLibParamType::Variant => 12,
-        TypeLibParamType::Integer => 2,
-        TypeLibParamType::Long => 3,
-        TypeLibParamType::Single => 4,
-        TypeLibParamType::Double => 5,
-        TypeLibParamType::Currency => 6,
-        TypeLibParamType::Date => 7,
-        TypeLibParamType::String => 8,
-        TypeLibParamType::Object => 9,
-        TypeLibParamType::Boolean => 11,
-        TypeLibParamType::Decimal => 14,
-        TypeLibParamType::Byte => 17,
-        TypeLibParamType::LongLong | TypeLibParamType::LongPtr => 20,
-        _ => return None,
-    })
+    Ok(members.ok().and_then(|members| {
+        let member = members.into_iter().find(|member| {
+            member.token == 0
+                && member.invoke_kind == TypeLibMemberInvokeKind::PropertyGet
+                && (!member.requires_argument
+                    || member.parameter_optional.len() == member.parameter_types.len()
+                        && member.parameter_optional.iter().all(|optional| *optional))
+        })?;
+        Some(match member.return_type? {
+            TypeLibParamType::Variant => 12,
+            TypeLibParamType::Integer => 2,
+            TypeLibParamType::Long => 3,
+            TypeLibParamType::Single => 4,
+            TypeLibParamType::Double => 5,
+            TypeLibParamType::Currency => 6,
+            TypeLibParamType::Date => 7,
+            TypeLibParamType::String => 8,
+            TypeLibParamType::Object => 9,
+            TypeLibParamType::Boolean => 11,
+            TypeLibParamType::Decimal => 14,
+            TypeLibParamType::Byte => 17,
+            TypeLibParamType::LongLong | TypeLibParamType::LongPtr => 20,
+            _ => return None,
+        })
+    }))
 }
 
 // ── Typelib shape audit ──

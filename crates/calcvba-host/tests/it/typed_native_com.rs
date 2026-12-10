@@ -99,6 +99,12 @@ Public Function Named(ByVal receiver As Object) As Long
     value = CallByName(receiver, "Count", vbGet)
     Named = Err.Number
 End Function
+Public Function DefaultValue(ByVal receiver As Object) As Long
+    On Error Resume Next
+    Dim value As Long
+    value = receiver
+    DefaultValue = Err.Number
+End Function
 Public Function Enumerate(ByVal receiver As Object) As Long
     On Error Resume Next
     Dim value As Variant
@@ -149,7 +155,14 @@ End Sub
             .into_session(backend)
             .unwrap();
         audit.drain();
-        for name in ["Early", "Late", "Named", "Enumerate", "Subscribe"] {
+        for name in [
+            "Early",
+            "Late",
+            "Named",
+            "DefaultValue",
+            "Enumerate",
+            "Subscribe",
+        ] {
             let function = session.bind("Api", name, ProcedureKind::Function).unwrap();
             let result = session
                 .call_bound(&function, std::slice::from_ref(&raw), 10_000)
@@ -162,6 +175,191 @@ End Sub
         }
         assert_eq!(observed.calls.get(), 0);
         assert_eq!(observed.invokes.get(), 0);
+    }
+}
+
+#[test]
+fn guarded_type_inspection_refuses_native_com_metadata() {
+    let source = r#"
+Public Function ProbeName(ByVal receiver As Object) As String
+    On Error Resume Next
+    Dim value As String
+    value = TypeName(receiver)
+    ProbeName = CStr(Err.Number) & "/" & value
+End Function
+Public Function ProbeType(ByVal receiver As Object) As String
+    On Error Resume Next
+    Dim value As String
+    value = CStr(VarType(receiver))
+    ProbeType = CStr(Err.Number) & "/" & value
+End Function
+Public Function ProbeClass(ByVal receiver As Object) As String
+    On Error Resume Next
+    Dim value As String
+    value = CStr(TypeOf receiver Is Collection)
+    ProbeClass = CStr(Err.Number) & "/" & value
+End Function
+Public Function ProbeInterface(ByVal receiver As Object) As String
+    On Error Resume Next
+    Dim value As String
+    value = CStr(TypeOf receiver Is NativeFixture.Calculator)
+    ProbeInterface = CStr(Err.Number) & "/" & value
+End Function
+Public Function ProbeTypedInterface(ByVal receiver As Object) As Boolean
+    ProbeTypedInterface = TypeOf receiver Is NativeFixture.Calculator
+End Function
+Public Function ProbeTypedAssignment(ByVal receiver As Object) As Boolean
+    Dim target As NativeFixture.Calculator
+    Set target = receiver
+    ProbeTypedAssignment = True
+End Function
+Public Function ProbeEarlyTyped(ByVal receiver As NativeFixture.Calculator) As Long
+    ProbeEarlyTyped = receiver.Count
+End Function
+"#;
+    let mut project = api::Project::module("Api", source);
+    project
+        .references
+        .push(api::TypeLibraryReference::named("NativeFixture"));
+    for backend in backends() {
+        let native = host();
+        let (pointer, observed) = native_identity::create();
+        // SAFETY: the fixture transfers one owned same-apartment IDispatch reference.
+        let raw = unsafe {
+            native
+                .com()
+                .bind_native_dispatch_object_variant("", pointer.cast())
+        }
+        .unwrap();
+        let prepared = native
+            .com()
+            .prepare_dynamic_object(raw.as_object_ref().unwrap())
+            .unwrap();
+        let prepared_value = calcvba_runtime::Variant::from_object_ref(prepared.object_ref());
+        for mode in [calcvba_hal::PolicyMode::Safe, calcvba_hal::PolicyMode::Full] {
+            let policy = calcvba_hal::PolicyHost::with_mode(native.clone(), mode);
+            let audit = policy.audit();
+            let module = Provider::with_host(policy.into_host())
+                .with_type_libraries(Rc::new(FixtureTypes))
+                .compile(&project)
+                .unwrap();
+            let count = module
+                .com_interfaces()
+                .iter()
+                .filter_map(|interface| interface.com_members())
+                .flatten()
+                .find(|member| member.name == "Count")
+                .unwrap();
+            let typed = prepare(
+                native.as_ref(),
+                raw.as_object_ref().unwrap(),
+                std::slice::from_ref(count),
+            )
+            .unwrap();
+            let session = module.into_session(backend).unwrap();
+            audit.drain();
+            for (name, receiver, value, operation) in [
+                ("ProbeName", &raw, "Object", "com.typeinfo"),
+                ("ProbeType", &raw, "9", "com.typeinfo"),
+                ("ProbeClass", &raw, "False", "com.typeinfo"),
+                ("ProbeInterface", &raw, "True", "com.interface"),
+                ("ProbeInterface", &prepared_value, "False", "com.interface"),
+            ] {
+                let queries_before = observed.queries.get();
+                let metadata_calls_before = observed.dynamic.get();
+                let function = session.bind("Api", name, ProcedureKind::Function).unwrap();
+                let result = session
+                    .call_bound(&function, std::slice::from_ref(receiver), 10_000)
+                    .unwrap_or_else(|error| panic!("{backend:?} {mode:?} {name}: {error:?}"));
+                let result = result.as_bstr().unwrap();
+                let records = audit.drain().records;
+                let label = format!("{backend:?} {mode:?} {name}");
+                let expected = if mode == calcvba_hal::PolicyMode::Safe {
+                    "429/".to_owned()
+                } else {
+                    format!("0/{value}")
+                };
+                assert_eq!(result.as_str(), expected, "{label}");
+                assert_eq!(records.len(), 1, "{label}: {records:?}");
+                assert_eq!(records[0].capability, calcvba_hal::Capability::ComActivate);
+                assert_eq!(records[0].op, operation);
+                if mode == calcvba_hal::PolicyMode::Safe {
+                    assert_eq!(records[0].decision, calcvba_hal::Decision::Denied);
+                    assert_eq!(records[0].err_number, Some(429));
+                    assert_eq!(observed.queries.get(), queries_before, "{label}");
+                    assert_eq!(observed.dynamic.get(), metadata_calls_before, "{label}");
+                } else {
+                    assert_eq!(records[0].decision, calcvba_hal::Decision::Allowed);
+                    if operation == "com.typeinfo" {
+                        assert!(observed.dynamic.get() > metadata_calls_before, "{label}");
+                    }
+                }
+            }
+            for (name, expected) in [("ProbeName", "0/Object"), ("ProbeType", "0/9")] {
+                let function = session.bind("Api", name, ProcedureKind::Function).unwrap();
+                let result = session
+                    .call_bound(&function, std::slice::from_ref(&prepared_value), 10_000)
+                    .unwrap();
+                assert_eq!(
+                    result.as_bstr().unwrap().as_str(),
+                    expected,
+                    "{backend:?} {mode:?} {name} on host ABI object"
+                );
+                assert!(audit.drain().records.is_empty());
+            }
+            if mode == calcvba_hal::PolicyMode::Safe {
+                for (name, receiver, result_type, operation) in [
+                    (
+                        "ProbeTypedInterface",
+                        &prepared,
+                        api::ValueType::Boolean,
+                        "com.interface",
+                    ),
+                    (
+                        "ProbeTypedAssignment",
+                        &prepared,
+                        api::ValueType::Boolean,
+                        "com.interface",
+                    ),
+                    (
+                        "ProbeEarlyTyped",
+                        &typed,
+                        api::ValueType::Long,
+                        "com.invoke",
+                    ),
+                ] {
+                    let label = format!("{backend:?} {name}");
+                    let function = session.bind("Api", name, ProcedureKind::Function).unwrap();
+                    let args = [api::ValueSlot::Object(receiver.argument())];
+                    session
+                        .bind_values(&function, &[args[0].ty()], result_type)
+                        .unwrap_or_else(|error| panic!("{label}: {error:?}"));
+                    let mut call = session
+                        .begin_values(
+                            &function,
+                            &args,
+                            api::InvocationFrame::new(1, None, Rc::new(())),
+                            10_000,
+                        )
+                        .unwrap_or_else(|error| panic!("{label}: {error:?}"));
+                    let result = loop {
+                        match call.resume(1) {
+                            Ok(api::ValueProgress::Suspended) => {}
+                            Ok(api::ValueProgress::Returned(value)) => break Ok(value),
+                            Err(error) => break Err(error),
+                        }
+                    };
+                    assert!(
+                        matches!(result, Err(api::Error::Runtime { number: 429, .. })),
+                        "{label}: {result:?}"
+                    );
+                    let records = audit.drain().records;
+                    assert_eq!(records.len(), 1, "{label}: {records:?}");
+                    assert_eq!(records[0].op, operation, "{label}");
+                    assert_eq!(records[0].decision, calcvba_hal::Decision::Denied);
+                }
+            }
+        }
     }
 }
 

@@ -1428,7 +1428,11 @@ impl<'a> Session<'a> {
     pub(crate) fn end_run(&self) -> Result<(), Error> {
         self.reset()?;
         // `Reset`'s close of every file; a host without file I/O has none open.
-        let _ = self.host.fs().close_variant(Variant::from_i32(0));
+        if let Err(error) = self.host.fs().close_variant(Variant::from_i32(0))
+            && error.kind == calcvba_hal::HalErrorKind::PolicyDenied
+        {
+            return Err(runtime_error(calcvba_rt_abi::Fault::from_hal(error)));
+        }
         Ok(())
     }
 }
@@ -1456,14 +1460,21 @@ fn prepared_argument_matches(value: &Variant, ty: &CalcTy) -> bool {
     }
 }
 
+fn runtime_error(fault: calcvba_rt_abi::Fault) -> Error {
+    Error::Runtime {
+        number: fault.code,
+        description: fault.message.to_string_lossy(),
+        vba_source: fault
+            .source
+            .map(|s| s.to_string_lossy())
+            .unwrap_or_default(),
+    }
+}
+
 fn vm_error(error: calcvba_vm3::Vm3Error) -> Error {
     match error {
         calcvba_vm3::Vm3Error::BudgetExceeded => Error::BudgetExceeded,
-        calcvba_vm3::Vm3Error::Fault(f) => Error::Runtime {
-            number: f.code,
-            description: f.message.to_string_lossy(),
-            vba_source: f.source.map(|s| s.to_string_lossy()).unwrap_or_default(),
-        },
+        calcvba_vm3::Vm3Error::Fault(f) => runtime_error(f),
         other => Error::Backend(other.to_string()),
     }
 }

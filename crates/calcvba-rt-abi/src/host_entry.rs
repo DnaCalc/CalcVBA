@@ -409,6 +409,7 @@ pub struct ScalarLayout {
     pub return_slot: usize,
     boxed_numeric_result: Option<ScalarType>,
     boxed_integer_locals: Vec<usize>,
+    boxed_event_parameters: Vec<(usize, ScalarType)>,
     pub specialized_variant_temps: Vec<usize>,
     literal_integer_temps: std::collections::HashSet<usize>,
     pub host_calls: std::collections::HashMap<calcvba_ir::ComMethodRef, HostCallPlan>,
@@ -703,6 +704,16 @@ impl ScalarLayout {
         };
         let globals = program.map_or(&[][..], |p| &p.globals);
         let functions = program.map_or(&[][..], |p| &p.funcs);
+        let owning_event_handler = owning
+            && !native_numbers
+            && program.is_some_and(|program| {
+                program.event_routes.iter().any(|route| {
+                    program
+                        .funcs
+                        .get(route.handler)
+                        .is_some_and(|handler| std::ptr::eq(handler, func))
+                })
+            });
         let record_layouts = program.map_or(&[][..], |p| &p.record_layouts);
         let classes = program.map_or(&[][..], |p| &p.classes);
         use calcvba_com::{TypeLibParamType as P, TypeLibWireType};
@@ -992,7 +1003,8 @@ impl ScalarLayout {
         } else {
             frame_slots
         };
-        if func.param_count > argument_limit
+        // Automatic callbacks receive Me in addition to the event source's arguments.
+        if (func.param_count > argument_limit && !owning_event_handler)
             || func.param_count > func.locals.len()
             || slot_count > slot_limit
         {
@@ -1285,6 +1297,7 @@ impl ScalarLayout {
             }
         }
         let mut boxed_integer_locals = Vec::new();
+        let mut boxed_event_parameters = Vec::new();
         let mut physical = func
             .locals
             .iter()
@@ -1298,6 +1311,17 @@ impl ScalarLayout {
                     && local.ty == CalcTy::Integer
                 {
                     boxed_integer_locals.push(index);
+                    Ok(Some(ScalarType::Variant))
+                } else if owning_event_handler
+                    && index < func.param_count
+                    && matches!(local.ty, CalcTy::Integer | CalcTy::Single)
+                {
+                    let carrier = if local.ty == CalcTy::Integer {
+                        ScalarType::Integer
+                    } else {
+                        ScalarType::Single
+                    };
+                    boxed_event_parameters.push((index, carrier));
                     Ok(Some(ScalarType::Variant))
                 } else {
                     scalar(&local.ty).map(Some)
@@ -1811,6 +1835,7 @@ impl ScalarLayout {
                 .and_then(|id| func.locals.get(id.0))
                 .and_then(|local| boxed_numeric(&local.ty)),
             boxed_integer_locals,
+            boxed_event_parameters,
             specialized_variant_temps,
             literal_integer_temps,
             host_calls,

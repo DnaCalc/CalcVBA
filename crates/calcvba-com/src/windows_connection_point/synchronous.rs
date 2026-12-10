@@ -15,6 +15,9 @@ pub enum SynchronousEventArgument {
     Object(Option<IncomingEventObject>),
     Boolean(bool),
     BooleanByRef(Cell<bool>),
+    Integer(i16),
+    IntegerByRef(Cell<i16>),
+    Single(f32),
 }
 pub type SynchronousEventCallback = Rc<dyn Fn(&[SynchronousEventArgument]) -> Result<(), i32>>;
 #[derive(Clone)]
@@ -23,7 +26,7 @@ pub struct SynchronousEventSinkConfig {
     callback: SynchronousEventCallback,
 }
 impl SynchronousEventSinkConfig {
-    /// Only imported Object inputs and one incoming Boolean ByRef are admitted.
+    /// Admit Object, Boolean, Integer, and Single values, with ByRef Boolean and Integer.
     /// # Safety
     /// metadata is the unchanged trusted source-interface descriptor selected
     /// by the compiler/host for the source's exact declared event interface.
@@ -41,6 +44,9 @@ impl SynchronousEventSinkConfig {
                     TypeLibParamType::Object
                         | TypeLibParamType::Boolean
                         | TypeLibParamType::ByRefBoolean
+                        | TypeLibParamType::Integer
+                        | TypeLibParamType::ByRefInteger
+                        | TypeLibParamType::Single
                 )
             })
             || metadata
@@ -86,9 +92,11 @@ pub(super) unsafe fn invoke(
     rgvarg: *mut VARIANT,
     arg_error: *mut u32,
 ) -> i32 {
-    use windows_sys::Win32::System::Variant::{VT_BOOL, VT_BYREF, VT_DISPATCH, VT_UNKNOWN};
+    use windows_sys::Win32::System::Variant::{
+        VT_BOOL, VT_BYREF, VT_DISPATCH, VT_I2, VT_R4, VT_UNKNOWN,
+    };
     let mut values = Vec::with_capacity(indices.len());
-    let mut writeback = None;
+    let mut writeback = Vec::new();
     for (index, (&raw_index, ty)) in indices
         .iter()
         .zip(&config.metadata.parameter_types)
@@ -124,12 +132,34 @@ pub(super) unsafe fn invoke(
             TypeLibParamType::ByRefBoolean if tag == (VT_BYREF | VT_BOOL) => {
                 // SAFETY: exact BYREF BOOL tag selects one borrowed i16 pointer.
                 let pointer = unsafe { variant.Anonymous.Anonymous.Anonymous.pboolVal };
-                if pointer.is_null() {
+                if pointer.is_null() || writeback.iter().any(|&(_, prior)| prior == pointer) {
                     return COM_E_INVALIDARG;
                 }
-                writeback = Some((index, pointer));
+                writeback.push((index, pointer));
                 // SAFETY: incoming Invoke owns this live Boolean cell until return.
                 SynchronousEventArgument::BooleanByRef(Cell::new(unsafe { *pointer != 0 }))
+            }
+            TypeLibParamType::Single if tag == VT_R4 => {
+                // SAFETY: the checked VT_R4 tag selects the initialized f32 union member.
+                SynchronousEventArgument::Single(unsafe {
+                    variant.Anonymous.Anonymous.Anonymous.fltVal
+                })
+            }
+            TypeLibParamType::Integer if tag == VT_I2 => {
+                // SAFETY: the checked VT_I2 tag selects the initialized i16 union member.
+                SynchronousEventArgument::Integer(unsafe {
+                    variant.Anonymous.Anonymous.Anonymous.iVal
+                })
+            }
+            TypeLibParamType::ByRefInteger if tag == (VT_BYREF | VT_I2) => {
+                // SAFETY: the checked BYREF I2 tag selects a borrowed i16 pointer.
+                let pointer = unsafe { variant.Anonymous.Anonymous.Anonymous.piVal };
+                if pointer.is_null() || writeback.iter().any(|&(_, prior)| prior == pointer) {
+                    return COM_E_INVALIDARG;
+                }
+                writeback.push((index, pointer));
+                // SAFETY: the incoming Invoke retains the Integer cell until return.
+                SynchronousEventArgument::IntegerByRef(Cell::new(unsafe { *pointer }))
             }
             _ => {
                 if !arg_error.is_null() {
@@ -146,14 +176,20 @@ pub(super) unsafe fn invoke(
     // Contain handler panics at the COM boundary. Mutations already made still
     // copy back, as on an ordinary VBA handler error.
     let result = catch_unwind(AssertUnwindSafe(|| (config.callback)(&values)));
-    if let Some((index, pointer)) = writeback {
-        let SynchronousEventArgument::BooleanByRef(value) = &values[index] else {
-            unreachable!()
+    for (index, pointer) in writeback {
+        let value = match &values[index] {
+            SynchronousEventArgument::BooleanByRef(value) => {
+                if value.get() {
+                    -1
+                } else {
+                    0
+                }
+            }
+            SynchronousEventArgument::IntegerByRef(value) => value.get(),
+            _ => unreachable!(),
         };
         // SAFETY: the pointer never escaped this synchronous incoming Invoke.
-        unsafe {
-            *pointer = if value.get() { -1 } else { 0 };
-        }
+        unsafe { *pointer = value };
     }
     match result {
         Ok(Ok(())) => COM_S_OK,
@@ -170,7 +206,7 @@ pub(super) unsafe fn invoke(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use windows_sys::Win32::System::Variant::{VT_BOOL, VT_BYREF, VT_DISPATCH};
+    use windows_sys::Win32::System::Variant::{VT_BOOL, VT_BYREF, VT_DISPATCH, VT_I2, VT_R4};
 
     fn metadata(parameters: Vec<TypeLibParamType>) -> TypeLibEventMetadata {
         TypeLibEventMetadata {
@@ -271,6 +307,45 @@ mod tests {
             release(sink);
         }
     }
+    #[test]
+    fn native_numeric_event_keeps_argument_order_and_integer_copyback() {
+        let sink = sink(
+            vec![
+                TypeLibParamType::ByRefInteger,
+                TypeLibParamType::Integer,
+                TypeLibParamType::Single,
+            ],
+            Rc::new(|args| {
+                let [
+                    SynchronousEventArgument::IntegerByRef(cancel),
+                    SynchronousEventArgument::Integer(reason),
+                    SynchronousEventArgument::Single(position),
+                ] = args
+                else {
+                    panic!("wrong numeric event shape");
+                };
+                assert_eq!((*reason, *position), (2, 2.5));
+                cancel.set(17);
+                Err(5)
+            }),
+        );
+        let mut cancel = 0i16;
+        // SAFETY: zeroed VARIANT is VT_EMPTY; the next writes set each tag and value.
+        let mut arguments: [VARIANT; 3] = unsafe { std::mem::zeroed() };
+        arguments[0].Anonymous.Anonymous.vt = VT_R4;
+        arguments[0].Anonymous.Anonymous.Anonymous.fltVal = 2.5;
+        arguments[1].Anonymous.Anonymous.vt = VT_I2;
+        arguments[1].Anonymous.Anonymous.Anonymous.iVal = 2;
+        arguments[2].Anonymous.Anonymous.vt = VT_BYREF | VT_I2;
+        arguments[2].Anonymous.Anonymous.Anonymous.piVal = &mut cancel;
+        // SAFETY: the source's borrowed Integer cell and sink remain live through Invoke.
+        let actual = unsafe { call(sink, &mut arguments) };
+        assert_eq!(actual, windows_sys::Win32::Foundation::E_FAIL);
+        assert_eq!(cancel, 17);
+        // SAFETY: the test transfers its sole sink reference to the releaser.
+        unsafe { release(sink) };
+    }
+
     #[test]
     fn invalid_shape_and_wrong_thread_refuse_before_handler_effects() {
         let calls = Rc::new(Cell::new(0));

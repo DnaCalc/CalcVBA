@@ -1562,3 +1562,67 @@ End Sub
         assert_eq!(trace.as_bstr().unwrap().as_str(), "Main");
     }
 }
+
+struct NumericEventResolver;
+impl TypeLibResolver for NumericEventResolver {
+    fn resolve(&self, request: &TypeLibResolveRequest) -> Option<TypeLibMetadataBlob> {
+        let mut blob = TwoLibResolver.resolve(request)?;
+        for event in &mut blob.events {
+            if event.name == "Changed" {
+                event.callback_arity = 4;
+                event.parameter_types =
+                    vec![P::ByRefInteger, P::Integer, P::Single, P::ByRefInteger];
+                event.parameter_iids.clear();
+            }
+        }
+        Some(blob)
+    }
+
+    fn interface_iid(
+        &self,
+        request: &TypeLibResolveRequest,
+        blob: &TypeLibMetadataBlob,
+    ) -> Option<ComInterfaceIid> {
+        TwoLibResolver.interface_iid(request, blob)
+    }
+}
+
+#[test]
+fn automatic_events_keep_numeric_types_and_write_back_integer_arguments() {
+    let mut project = api::Project::module(
+        "ClosingSheet",
+        "
+Private Sub SheetDoc_Changed(ByRef Cancel As Integer, ByVal Reason As Integer, ByVal Position As Single, ByRef Mode As Integer)
+    If Reason = 2 And Mode = 1 And Position = 2.5 Then Cancel = 17
+    Mode = -3
+    Reason = 9
+End Sub
+",
+    );
+    project.references = vec![api::TypeLibraryReference::named("AlphaLib")];
+    let module = Provider::default()
+        .with_type_libraries(Rc::new(NumericEventResolver))
+        .with_document_modules(vec![("ClosingSheet".into(), "AlphaLib.SheetDoc".into())])
+        .compile(&project)
+        .unwrap();
+    for backend in [Backend::Interpreter, Backend::Jit]
+        .into_iter()
+        .filter(|backend| *backend != Backend::Jit || cfg!(feature = "jit"))
+    {
+        let session = module.clone().into_session(backend).unwrap();
+        let world = Rc::new(World::default());
+        let sheet = make_object(world.clone(), NodeKind::Sheet("Main".into()));
+        session.attach_document("ClosingSheet", &sheet).unwrap();
+        let callback = world.callbacks.borrow()[0].clone();
+        let mut args = [
+            api::Value::Variant(Variant::from_i16(0)),
+            api::Value::Variant(Variant::from_i16(2)),
+            api::Value::Variant(Variant::from_f32(2.5)),
+            api::Value::Variant(Variant::from_i16(1)),
+        ];
+        callback(&mut args).unwrap();
+        assert!(matches!(&args[0], api::Value::Variant(value) if value.as_i16() == Some(17)));
+        assert!(matches!(&args[1], api::Value::Variant(value) if value.as_i16() == Some(2)));
+        assert!(matches!(&args[3], api::Value::Variant(value) if value.as_i16() == Some(-3)));
+    }
+}

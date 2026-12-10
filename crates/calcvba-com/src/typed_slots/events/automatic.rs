@@ -28,6 +28,9 @@ pub(in crate::typed_slots) fn subscribe(
                 EventParameter::Object(_) => crate::TypeLibParamType::Object,
                 EventParameter::Boolean => crate::TypeLibParamType::Boolean,
                 EventParameter::BooleanByRef => crate::TypeLibParamType::ByRefBoolean,
+                EventParameter::Integer => crate::TypeLibParamType::Integer,
+                EventParameter::Single => crate::TypeLibParamType::Single,
+                EventParameter::IntegerByRef => crate::TypeLibParamType::ByRefInteger,
             })
             .collect(),
         dispatch_path: crate::TypeLibEventDispatchPath::Dispatch,
@@ -72,6 +75,15 @@ pub(in crate::typed_slots) fn subscribe(
                 }
                 (SynchronousEventArgument::BooleanByRef(value), EventParameter::BooleanByRef) => {
                     Value::Boolean(value.get())
+                }
+                (SynchronousEventArgument::Single(value), EventParameter::Single) => {
+                    Value::Variant(calcvba_host_api::Variant::from_f32(*value))
+                }
+                (SynchronousEventArgument::Integer(value), EventParameter::Integer) => {
+                    Value::Variant(calcvba_host_api::Variant::from_i16(*value))
+                }
+                (SynchronousEventArgument::IntegerByRef(value), EventParameter::IntegerByRef) => {
+                    Value::Variant(calcvba_host_api::Variant::from_i16(value.get()))
                 }
                 (SynchronousEventArgument::Object(pointer), EventParameter::Object(iid)) => {
                     let object = pointer
@@ -121,10 +133,16 @@ pub(in crate::typed_slots) fn subscribe(
         }
         let result = callback(&mut values);
         for (argument, value) in arguments.iter().zip(&values) {
-            if let (SynchronousEventArgument::BooleanByRef(target), Value::Boolean(value)) =
-                (argument, value)
-            {
-                target.set(*value);
+            match (argument, value) {
+                (SynchronousEventArgument::BooleanByRef(target), Value::Boolean(value)) => {
+                    target.set(*value);
+                }
+                (SynchronousEventArgument::IntegerByRef(target), Value::Variant(value)) => {
+                    if let Some(value) = value.as_i16() {
+                        target.set(value);
+                    }
+                }
+                _ => {}
             }
         }
         result

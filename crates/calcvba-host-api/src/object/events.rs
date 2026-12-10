@@ -8,6 +8,12 @@ pub enum EventParameter {
     Object(Option<InterfaceId>),
     Boolean,
     BooleanByRef,
+    /// A signed 16-bit value carried by a Variant.
+    Integer,
+    /// A signed 16-bit Variant cell owned by the event source.
+    IntegerByRef,
+    /// A 32-bit floating-point value carried by a Variant.
+    Single,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EventDescriptor {

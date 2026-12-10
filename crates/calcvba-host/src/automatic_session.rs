@@ -380,8 +380,8 @@ impl Session<'_> {
     }
     /// [`Self::call_event`] on the session's run. With no call of this session running the
     /// handler is the run (a host edit's event); from a host call of a running procedure it runs
-    /// nested on that run (the event a macro's write raised). The event's ByRef Boolean
-    /// (`Cancel`) takes the handler's final value. `End` in a nested handler ends the macro's
+    /// nested on that run (the event a macro's write raised). The source's ByRef argument
+    /// cells retain the handler's final values. `End` in a nested handler ends the macro's
     /// run; in a handler that is the run it resets the project, as `End` in a call does
     /// ([`Session::call_bound`]), and the source sees the event handled (Excel probe
     /// events8end, for a WithEvents handler).
@@ -440,8 +440,12 @@ impl Session<'_> {
             }
         });
         for (arg, value) in args.iter_mut().zip(&values) {
-            if let Value::Boolean(b) = arg {
-                *b = value.as_bool().unwrap_or(*b);
+            match arg {
+                Value::Boolean(target) => *target = value.as_bool().unwrap_or(*target),
+                Value::Variant(target) if target.as_i16().is_some() && value.as_i16().is_some() => {
+                    *target = value.clone();
+                }
+                _ => {}
             }
         }
         match result {

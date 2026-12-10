@@ -3,7 +3,10 @@
 use super::{INLINE_TYPED_SLOTS, ScalarBits, ScalarLayout, ScalarType};
 use calcvba_host_api::{HostObject, Slot, Value, ValueSlot};
 use calcvba_runtime::Variant;
-use std::{ops::Deref, rc::Rc};
+use std::{
+    ops::{Deref, DerefMut},
+    rc::Rc,
+};
 
 pub const SUSPENDED: i32 = -2;
 /// Return to the shared activation-stack driver for a call/error-state operation.
@@ -22,7 +25,7 @@ pub struct RawActivation {
     pub pc: u32,
     pub global_base: usize,
     pub remaining_operations: u64,
-    aliases: [Alias; calcvba_host_api::MAX_TYPED_ARGS],
+    aliases: FrameAliases,
     globals: *mut Variant,
     global_len: usize,
     pub(crate) layout: *const ScalarLayout,
@@ -81,6 +84,39 @@ impl Alias {
         host: std::ptr::null_mut(),
     };
 }
+
+enum FrameAliases {
+    Inline([Alias; calcvba_host_api::MAX_TYPED_ARGS]),
+    Extended(Box<[Alias]>),
+}
+impl FrameAliases {
+    fn new(count: usize) -> Self {
+        if count <= calcvba_host_api::MAX_TYPED_ARGS {
+            Self::Inline([Alias::NONE; calcvba_host_api::MAX_TYPED_ARGS])
+        } else {
+            Self::Extended(vec![Alias::NONE; count].into_boxed_slice())
+        }
+    }
+}
+impl Deref for FrameAliases {
+    type Target = [Alias];
+
+    fn deref(&self) -> &[Alias] {
+        match self {
+            Self::Inline(aliases) => aliases,
+            Self::Extended(aliases) => aliases,
+        }
+    }
+}
+impl DerefMut for FrameAliases {
+    fn deref_mut(&mut self) -> &mut [Alias] {
+        match self {
+            Self::Inline(aliases) => aliases,
+            Self::Extended(aliases) => aliases,
+        }
+    }
+}
+
 /// The carrier bits a host cell holds, borrowed as a frame slot would hold them:
 /// primitives by value, a String as its BSTR, a Variant as the address of the cell's
 /// Variant, aggregates and objects as their owned pointers.
@@ -258,6 +294,18 @@ impl<'a> Activation<'a> {
         {
             return Err(13);
         }
+        for &(index, carrier) in &layout.boxed_event_parameters {
+            let ValueSlot::Variant(value) = args[index] else {
+                return Err(13);
+            };
+            if !matches!(
+                (carrier, value.vtype()),
+                (ScalarType::Integer, calcvba_runtime::VarType::Integer)
+                    | (ScalarType::Single, calcvba_runtime::VarType::Single)
+            ) {
+                return Err(13);
+            }
+        }
         if finite_inputs && args.iter().any(|a| !a.is_valid()) {
             return Err(6);
         }
@@ -330,7 +378,7 @@ impl<'a> Activation<'a> {
                 pc: entry_pc,
                 global_base: layout.global_base,
                 remaining_operations: 0,
-                aliases: [Alias::NONE; calcvba_host_api::MAX_TYPED_ARGS],
+                aliases: FrameAliases::new(layout.parameters.len()),
                 globals,
                 global_len,
                 layout: layout_pointer,

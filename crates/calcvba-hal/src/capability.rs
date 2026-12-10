@@ -24,7 +24,8 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use calcvba_runtime::{BindingHandle, DynLinkSymbol, RuntimeCallArgument, Variant};
+use calcvba_com::call::{ComArg, ComArgValue};
+use calcvba_runtime::{BindingHandle, DynLinkSymbol, RuntimeCallArgument, VarType, Variant};
 
 use crate::error::{HalError, HalResult, HostErrorInfo};
 use crate::file_open::FileOpenMode;
@@ -983,6 +984,9 @@ impl UiInteractionHal for PolicyHost {
 
 impl DynamicLinkHal for PolicyHost {
     fn bind_descriptor(&self, descriptor: &DynLinkDescriptorView<'_>) -> HalResult<BindingHandle> {
+        if is_workbook_memory_move(descriptor) {
+            return Err(workbook_memory_move_error(self.profile()));
+        }
         self.inner.dynlink().bind_descriptor(descriptor)
     }
 
@@ -1009,6 +1013,9 @@ impl DynamicLinkHal for PolicyHost {
             "invoke_descriptor_variants",
             declare_detail(descriptor),
         )?;
+        if is_workbook_memory_move(descriptor) {
+            return Err(workbook_memory_move_error(self.profile()));
+        }
         self.inner
             .dynlink()
             .invoke_descriptor_variants(descriptor, args)
@@ -1024,6 +1031,9 @@ impl DynamicLinkHal for PolicyHost {
             "invoke_descriptor_arguments",
             declare_detail(descriptor),
         )?;
+        if is_workbook_memory_move(descriptor) {
+            return Err(workbook_memory_move_error(self.profile()));
+        }
         self.inner
             .dynlink()
             .invoke_descriptor_arguments(descriptor, args)
@@ -1032,13 +1042,17 @@ impl DynamicLinkHal for PolicyHost {
     fn invoke_declare(
         &self,
         descriptor: &DynLinkDescriptorView<'_>,
-        args: &[calcvba_com::call::ComArg<'_>],
+        args: &[ComArg<'_>],
     ) -> HalResult<Variant> {
         self.check(
             Capability::Ffi,
             "invoke_declare",
             declare_detail(descriptor),
         )?;
+        if is_workbook_memory_move(descriptor) {
+            return move_workbook_memory(descriptor, args)
+                .ok_or_else(|| workbook_memory_move_error(self.profile()));
+        }
         self.inner.dynlink().invoke_declare(descriptor, args)
     }
 
@@ -1050,6 +1064,61 @@ impl DynamicLinkHal for PolicyHost {
     fn last_dll_error(&self) -> i32 {
         self.inner.dynlink().last_dll_error()
     }
+}
+
+fn is_workbook_memory_move(descriptor: &DynLinkDescriptorView<'_>) -> bool {
+    descriptor.alias.eq_ignore_ascii_case("RtlMoveMemory")
+}
+
+fn workbook_memory_move_error(profile: HalProfileId) -> HalError {
+    HalError::adapter_fault(
+        profile,
+        CapabilityId::DynamicLinking,
+        "RtlMoveMemory",
+        "RtlMoveMemory requires live ByRef scalar storage and a length within both operands",
+    )
+    .with_host_error_code(5)
+}
+
+fn move_workbook_memory(
+    descriptor: &DynLinkDescriptorView<'_>,
+    args: &[ComArg<'_>],
+) -> Option<Variant> {
+    let [destination, source, length] = args else {
+        return None;
+    };
+    if descriptor.param_by_ref != [true, true, false] || descriptor.return_type.is_some() {
+        return None;
+    }
+    let ComArgValue::Value(length) = length.value else {
+        return None;
+    };
+    let length = length
+        .as_i64()
+        .or_else(|| length.as_i32().map(i64::from))
+        .or_else(|| length.as_i16().map(i64::from))
+        .and_then(|length| usize::try_from(length).ok())?;
+    let destination = workbook_scalar_span(destination.value, length)?;
+    let source = workbook_scalar_span(source.value, length)?;
+    // SAFETY: both references are live until the call returns. Their scalar types contain
+    // no owned resources, both spans were checked, and copy permits overlapping storage.
+    unsafe { std::ptr::copy(source, destination, length) };
+    Some(Variant::empty())
+}
+
+fn workbook_scalar_span(value: ComArgValue<'_>, length: usize) -> Option<*mut u8> {
+    let ComArgValue::Reference(reference) = value else {
+        return None;
+    };
+    let (vt, address) = reference.byref_target()?;
+    let size = match VarType::from_u16(vt)? {
+        VarType::Byte => 1,
+        VarType::Integer | VarType::Boolean => 2,
+        VarType::Long | VarType::Single => 4,
+        VarType::LongLong | VarType::Double | VarType::Currency | VarType::Date => 8,
+        _ => return None,
+    };
+    (!address.is_null() && length <= size).then_some(address)
 }
 
 #[cfg(test)]
@@ -1431,6 +1500,91 @@ mod tests {
             calls: RefCell::new(Vec::new()),
             null: crate::adapters::null::NullHostServices::boxed(HostPolicy::default()),
         })
+    }
+
+    #[test]
+    fn workbook_memory_copy_refuses_unissued_addresses_before_native_dispatch() {
+        let inner = recorder();
+        let host = PolicyHost::full(inner.clone());
+        let param_types = ["LongPtr".into(), "LongPtr".into(), "LongPtr".into()];
+        let descriptor = DynLinkDescriptorView {
+            library: "kernel32",
+            alias: "rtlmovememory",
+            param_count: 3,
+            param_types: &param_types,
+            param_by_ref: &[false; 3],
+            ..view()
+        };
+        let released = {
+            let value = Box::new(0_i32);
+            Variant::from_i64((&raw const *value).addr() as i64)
+        };
+        let length = Variant::from_i64(4);
+        for address in [Variant::from_i64(123), released] {
+            assert!(
+                host.dynlink()
+                    .invoke_declare(
+                        &descriptor,
+                        &[
+                            ComArg::value(&address),
+                            ComArg::value(&address),
+                            ComArg::value(&length),
+                        ],
+                    )
+                    .is_err()
+            );
+        }
+        assert!(host.dynlink().bind_descriptor(&descriptor).is_err());
+        assert!(
+            host.dynlink()
+                .invoke_descriptor_variants(&descriptor, &[])
+                .is_err()
+        );
+        assert!(
+            host.dynlink()
+                .invoke_descriptor_arguments(&descriptor, &[])
+                .is_err()
+        );
+        assert!(inner.calls.borrow().is_empty());
+    }
+
+    #[test]
+    fn workbook_memory_copy_checks_live_scalar_bounds_before_copying() {
+        let inner = recorder();
+        let host = PolicyHost::full(inner.clone());
+        let param_types = ["Any".into(), "Any".into(), "LongPtr".into()];
+        let descriptor = DynLinkDescriptorView {
+            library: "kernel32",
+            alias: "RtlMoveMemory",
+            param_count: 3,
+            param_types: &param_types,
+            param_by_ref: &[true, true, false],
+            ..view()
+        };
+        let mut destination = 0_i32;
+        let mut source = 42_i32;
+        // SAFETY: both scalar slots live through both calls and match VT_I4.
+        let (destination_ref, source_ref) = unsafe {
+            (
+                Variant::by_ref(VarType::Long as u16, (&raw mut destination).cast()),
+                Variant::by_ref(VarType::Long as u16, (&raw mut source).cast()),
+            )
+        };
+        let copy = |length| {
+            host.dynlink().invoke_declare(
+                &descriptor,
+                &[
+                    ComArg::reference(&destination_ref),
+                    ComArg::reference(&source_ref),
+                    ComArg::value(&Variant::from_i64(length)),
+                ],
+            )
+        };
+        assert!(copy(5).is_err());
+        assert_eq!(destination, 0);
+        assert!(copy(4).is_ok());
+        assert_eq!(destination, 42);
+        assert!(inner.calls.borrow().is_empty());
     }
 
     type Call = Box<dyn Fn(&dyn HostServices) -> bool>;

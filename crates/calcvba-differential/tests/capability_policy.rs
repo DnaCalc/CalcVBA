@@ -493,6 +493,33 @@ fn a_denial_without_on_error_raises_the_policy_error_on_both_backends() {
 }
 
 #[test]
+fn workbook_memory_copy_accepts_live_scalar_references_on_both_backends() {
+    let program = r#"
+Private Declare PtrSafe Sub CopyScalar Lib "kernel32" Alias "RtlMoveMemory" (ByRef destination As Any, ByRef source As Any, ByVal length As LongPtr)
+Public Result As String
+
+Sub Main()
+    Dim destination As Long
+    Dim source As Long
+    source = 42
+    CopyScalar destination, source, 4
+    Result = CStr(destination)
+End Sub
+"#;
+    for executor in [Executor::Vm3, Executor::Jit] {
+        let (outcome, _) = run_policy(executor, program, &PolicyHost::full, true);
+        let values = outcome
+            .result
+            .unwrap_or_else(|error| panic!("{executor:?}: {error:?}"));
+        assert_eq!(
+            values.first(),
+            Some(&Canon::Str("42".into())),
+            "{executor:?}"
+        );
+    }
+}
+
+#[test]
 fn a_denial_carries_the_stable_code() {
     use calcvba_hal::traits::HostServices as _;
     use calcvba_hal::{HalErrorKind, POLICY_DENIED_CODE};

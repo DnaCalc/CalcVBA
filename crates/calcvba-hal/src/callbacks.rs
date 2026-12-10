@@ -25,8 +25,8 @@ pub trait HostCallbacks {
     fn fill_secure_random(&self, _bytes: &mut [u8]) -> bool {
         false
     }
-    /// Whether the host has a clipboard that VBA's DataObject reads and writes. Without one the
-    /// engine keeps a clipboard of its own for the run.
+    /// Whether this host supplies the text clipboard callbacks. Hosts without these callbacks
+    /// use a clipboard owned by the engine for the run.
     fn has_clipboard(&self) -> bool {
         false
     }

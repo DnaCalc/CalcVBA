@@ -19,6 +19,7 @@ enum Format {
 }
 
 const TEXT: Format = Format::Number(1);
+const INVALID_FORMAT: i32 = 0x8004_0064_u32 as i32; // DV_E_FORMATETC
 
 /// The text held, by format.
 #[derive(Clone, Default)]
@@ -73,8 +74,7 @@ pub(super) fn call(
                         description: Some(
                             "DataObject:GetText Invalid FORMATETC structure\r\n\0".into(),
                         ),
-                        // DV_E_FORMATETC.
-                        ..ComFault::number(0x8004_0064_u32 as i32)
+                        ..ComFault::number(INVALID_FORMAT)
                     },
                 )
             })?;
@@ -92,9 +92,21 @@ pub(super) fn call(
         "putinclipboard" if args.is_empty() => {
             authorize_host_operation(Capability::Clipboard, "data_object_put_clipboard", "")?;
             match host.callbacks.as_ref().filter(|host| host.has_clipboard()) {
-                Some(host) => {
+                Some(callbacks) => {
+                    if formats.0.iter().any(|(format, _)| format != &TEXT) {
+                        return Err(host.com_call_fault(
+                            "dispatch_invoke",
+                            ComFault {
+                                description: Some(
+                                    "DataObject:PutInClipboard the host clipboard supports only text format."
+                                        .into(),
+                                ),
+                                ..ComFault::number(INVALID_FORMAT)
+                            },
+                        ));
+                    }
                     if let Some(text) = formats.get(&TEXT) {
-                        host.on_set_clipboard_text(&String::from_utf16_lossy(text));
+                        callbacks.on_set_clipboard_text(&String::from_utf16_lossy(text));
                     }
                 }
                 None => *host.clipboard.borrow_mut() = formats.clone(),
@@ -174,5 +186,34 @@ mod tests {
         call("settext", Some("ours"));
         call("putinclipboard", None);
         assert_eq!(*desktop.0.lock().unwrap(), "ours");
+    }
+
+    #[test]
+    fn text_clipboard_refuses_custom_formats_before_any_write() {
+        let desktop = Arc::new(Desktop(Mutex::new("theirs".into())));
+        let host = StandardHostServices::new(HalProfileId::Linux, HostPolicy::native())
+            .with_callbacks(desktop.clone());
+        let mut formats = Formats::default();
+        let argument = |text| DynamicCallArg {
+            name: None,
+            value: Some(Variant::from_string(text).into()),
+            by_ref: None,
+        };
+        let expected = 0x8004_0064_u32 as i32;
+        super::call(
+            &host,
+            &mut formats,
+            "settext",
+            &[argument("custom data"), argument("LaneFormat")],
+        )
+        .unwrap();
+        let refused = super::call(&host, &mut formats, "putinclipboard", &[]).unwrap_err();
+        assert_eq!(refused.host_error_code, Some(expected));
+        assert_eq!(*desktop.0.lock().unwrap(), "theirs");
+
+        super::call(&host, &mut formats, "settext", &[argument("ours")]).unwrap();
+        let refused = super::call(&host, &mut formats, "putinclipboard", &[]).unwrap_err();
+        assert_eq!(refused.host_error_code, Some(expected));
+        assert_eq!(*desktop.0.lock().unwrap(), "theirs");
     }
 }

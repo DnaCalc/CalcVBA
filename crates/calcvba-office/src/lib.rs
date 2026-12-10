@@ -276,13 +276,24 @@ impl Project {
     /// The workbook host supplies the matching worksheet identity when it saves
     /// the package with the [`Self::to_bin`] result.
     pub fn add_worksheet_document(&mut self, name: &str) -> Result<()> {
+        self.add_excel_document(name, "worksheet", "00020820-0000-0000-C000-000000000046")
+    }
+
+    /// Adds an empty Excel workbook document module with the supplied code name.
+    /// The workbook host supplies the matching workbook identity when it saves
+    /// the package with the [`Self::to_bin`] result.
+    pub fn add_workbook_document(&mut self, name: &str) -> Result<()> {
+        self.add_excel_document(name, "workbook", "00020819-0000-0000-C000-000000000046")
+    }
+
+    fn add_excel_document(&mut self, name: &str, document: &str, base: &str) -> Result<()> {
         let mut chars = name.chars();
         if !chars.next().is_some_and(char::is_alphabetic)
             || !chars.all(|c| c.is_alphanumeric() || c == '_')
             || name.encode_utf16().count() > 31
             || name.eq_ignore_ascii_case("dir")
         {
-            return Err(invalid(format!("worksheet code name {name:?}")));
+            return Err(invalid(format!("{document} code name {name:?}")));
         }
         encode(name, self.properties.codepage)?;
 
@@ -295,7 +306,7 @@ impl Project {
             help_context: 0,
             read_only: false,
             private: false,
-            source: object_module_attributes(name, "00020820-0000-0000-C000-000000000046", true),
+            source: object_module_attributes(name, base, true),
             document_version: Some("&H00000000".into()),
             text_offset: 0,
         });

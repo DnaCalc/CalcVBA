@@ -146,6 +146,68 @@ fn writing_a_new_worksheet_document_preserves_the_original_document() {
 }
 
 #[test]
+fn writing_a_replacement_workbook_document_preserves_the_orphan() {
+    let mut project = Project::read_bin(&part("dictionary")).unwrap();
+    project.put_module("ThisWorkbook", ModuleKind::Document,
+        "Private Sub Workbook_Open()\n    Me.Worksheets(1).Range(\"C1\").Value2 = 31\nEnd Sub\n").unwrap();
+    let orphan = project
+        .modules
+        .iter()
+        .find(|module| module.name == "ThisWorkbook")
+        .unwrap()
+        .clone();
+
+    // mac1 cases 56 and 63, Excel 16.0.20625. A replacement has an empty body.
+    // The host chooses the next available workbook code name and keeps the old modules.
+    project.add_workbook_document("ThisWorkbook1").unwrap();
+    project.add_workbook_document("ThisWorkbook2").unwrap();
+    let before = project.modules.clone();
+    for duplicate in ["thisworkbook", "THISWORKBOOK1", "Sheet1"] {
+        assert!(
+            project.add_workbook_document(duplicate).is_err(),
+            "{duplicate}"
+        );
+    }
+    assert_eq!(project.modules, before);
+
+    let written = Project::read_bin(&project.to_bin().unwrap()).unwrap();
+    let find = |name| {
+        written
+            .modules
+            .iter()
+            .find(|module| module.name == name)
+            .unwrap()
+    };
+    let retained = find("ThisWorkbook");
+    assert_eq!(retained.kind, orphan.kind);
+    assert_eq!(retained.source, orphan.source);
+    assert_eq!(retained.stream_name, orphan.stream_name);
+    assert_eq!(retained.document_version, orphan.document_version);
+    let manifest = written.to_manifest().unwrap();
+    for name in ["ThisWorkbook1", "ThisWorkbook2"] {
+        let inserted = find(name);
+        assert_eq!(inserted.kind, ModuleKind::Document);
+        assert_eq!(inserted.stream_name, name);
+        assert!(inserted.code().is_empty());
+        assert_eq!(inserted.document_version.as_deref(), Some("&H00000000"));
+        assert_eq!(
+            inserted.attribute("VB_Base"),
+            Some("\"0{00020819-0000-0000-C000-000000000046}\"")
+        );
+        let unit = manifest
+            .modules
+            .iter()
+            .find(|module| module.module_name == name)
+            .unwrap();
+        assert_eq!(
+            unit.attributes.host_document_type.as_deref(),
+            Some("Excel.Workbook")
+        );
+        assert!(unit.attributes.vb_predeclared_id && unit.attributes.vb_exposed);
+    }
+}
+
+#[test]
 fn put_module_refuses_attributes_kind_changes_and_new_documents() {
     let mut project = Project::read_bin(&part("dictionary")).unwrap();
     assert!(

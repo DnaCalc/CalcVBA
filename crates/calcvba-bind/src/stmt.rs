@@ -489,24 +489,25 @@ impl<'a> ProcLower<'a> {
         mut val: crate::Bound,
         value_node: SyntaxNode<'_>,
     ) -> Result<Option<Vec<CoreStmt>>, BindError> {
-        if target.kind() != SyntaxKind::MemberExpr {
-            return Ok(None);
-        }
-        let Some(recv) = target.member_receiver() else {
+        let member = if intent == AssignmentIntent::Let && self.is_err_receiver(target) {
+            "Number"
+        } else if target.kind() == SyntaxKind::MemberExpr
+            && target
+                .member_receiver()
+                .is_some_and(|recv| self.is_err_receiver(recv))
+        {
+            if intent == AssignmentIntent::Set {
+                return Err(BindError::Unsupported(
+                    "Set assignment to Err property".into(),
+                ));
+            }
+            target
+                .member_name_token()
+                .ok_or_else(|| BindError::Malformed("Err member assignment".into()))?
+                .text
+        } else {
             return Ok(None);
         };
-        if !self.is_err_receiver(recv) {
-            return Ok(None);
-        }
-        if intent == AssignmentIntent::Set {
-            return Err(BindError::Unsupported(
-                "Set assignment to Err property".into(),
-            ));
-        }
-        let member = target
-            .member_name_token()
-            .ok_or_else(|| BindError::Malformed("Err member assignment".into()))?
-            .text;
         let Some((field, target_ty)) = err_field(member) else {
             return Ok(None);
         };

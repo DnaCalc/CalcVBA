@@ -255,6 +255,32 @@ End Function
 }
 
 #[test]
+fn bare_err_assignment_writes_number() {
+    // The VBA Err object exposes Number as its default property.
+    let source = r#"
+Option Explicit
+Public Function Probe() As String
+    Err.Description = "carried"
+    Let Err = "37"
+    Probe = CStr(Err.Number) & "/" & Err.Description
+End Function
+"#;
+    let module = Module::load("ErrDefault", source).unwrap();
+    for backend in backends() {
+        let session = module.prepare(backend).unwrap();
+        let probe = session
+            .bind("ErrDefault", "Probe", ProcedureKind::Function)
+            .unwrap();
+        let result = session.call_bound(&probe, &[], 1000).unwrap();
+        assert_eq!(
+            result.as_bstr().unwrap().as_str(),
+            "37/carried",
+            "{backend:?}"
+        );
+    }
+}
+
+#[test]
 fn dynamic_raise_preserves_runtime_number_and_explicit_text_and_help_fields() {
     let source = r#"
 Public Function DescribeFault(ByVal code As Long) As String

@@ -450,7 +450,7 @@ impl ScanCtx<'_> {
                     } else {
                         (SymbolNamespace::Member, SymbolKind::Field)
                     };
-                    self.declare(
+                    match self.declare(
                         scope,
                         ns,
                         kind,
@@ -460,7 +460,12 @@ impl ScanCtx<'_> {
                         module_level,
                         vis,
                         None,
-                    )?;
+                    ) {
+                        Err(error @ SymbolModelError::DuplicateSymbol { .. }) if !module_level => {
+                            self.errors.reject(error, declarator.significant_range())?;
+                        }
+                        result => result?,
+                    }
                 }
             }
             SyntaxKind::ImplementsStmt => {

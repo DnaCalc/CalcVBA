@@ -255,7 +255,7 @@ fn each_rejected_declaration_is_reported_with_its_place() {
         found,
         [
             (
-                "Dim x As String",
+                "x As String",
                 "symbol model error: duplicate symbol `x` in Local namespace"
             ),
             (
@@ -274,7 +274,7 @@ fn each_rejected_declaration_is_reported_with_its_place() {
     let site = compile.site.expect("a declaration error has a site");
     assert_eq!(
         &DUPLICATES[site.span.start as usize..site.span.end as usize],
-        "Dim x As String"
+        "x As String"
     );
 }
 

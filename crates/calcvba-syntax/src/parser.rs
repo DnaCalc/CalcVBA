@@ -375,6 +375,14 @@ impl<'a> Parser<'a> {
         });
     }
 
+    fn error_span(&mut self, message: &str, start: u32, end: u32) {
+        self.errors.push(ParseError {
+            offset: start,
+            message: message.to_string(),
+            kind: ParseErrorKind::OwnSpan { end },
+        });
+    }
+
     /// Wrap remaining tokens up to the next line boundary in an ErrorNode.
     fn error_recover(&mut self, message: &str) {
         self.error(message.to_string());
@@ -1291,6 +1299,7 @@ impl<'a> Parser<'a> {
     fn parse_sub_decl(&mut self) {
         self.start_node(SyntaxKind::SubDecl);
         self.eat_trivia();
+        let declaration_start = self.offset;
         self.eat_global_modifier();
 
         // Consume modifiers: Public/Private/Friend/Static
@@ -1314,6 +1323,7 @@ impl<'a> Parser<'a> {
                 self.bump();
             }
         }
+        let declaration_name_end = self.offset;
         self.eat_whitespace();
 
         // Parameter list
@@ -1325,10 +1335,29 @@ impl<'a> Parser<'a> {
         self.enter_proc_body();
 
         // Body
+        let body_pos = self.pos;
+        let mut body_start = self.offset;
         self.parse_block(&[SyntaxKind::KwEnd]);
 
         // End Sub
         self.eat_trivia();
+        if self.at_eof() || self.at_procedure_header() {
+            let first = self.tokens[body_pos..self.pos].iter().find(|(kind, text)| {
+                if kind.is_trivia() || *kind == SyntaxKind::Colon {
+                    body_start += text.len() as u32;
+                    false
+                } else {
+                    true
+                }
+            });
+            let (start, end) = first
+                .map_or((declaration_start, declaration_name_end), |(_, text)| {
+                    (body_start, body_start + text.len() as u32)
+                });
+            self.error_span("Expected End Sub", start, end);
+            self.finish_node();
+            return;
+        }
         self.expect(SyntaxKind::KwEnd);
         self.eat_whitespace();
         self.expect(SyntaxKind::KwSub);
@@ -1869,7 +1898,11 @@ impl<'a> Parser<'a> {
         }
 
         self.eat_trivia();
-        self.expect(SyntaxKind::RParen);
+        if self.at_eof() {
+            self.expect(SyntaxKind::RParen);
+        } else if !self.eat(SyntaxKind::RParen) {
+            self.error_own("Expected: list separator or )");
+        }
         self.finish_node(); // ParamList
     }
 
@@ -1984,7 +2017,7 @@ impl<'a> Parser<'a> {
             if self.pending_multinext_closures > 0 && terminators.contains(&SyntaxKind::KwNext) {
                 break;
             }
-            if self.is_block_terminator(kind, terminators) {
+            if self.is_block_terminator(kind, terminators) || self.at_procedure_header() {
                 break;
             }
 
@@ -2002,6 +2035,32 @@ impl<'a> Parser<'a> {
         }
 
         self.finish_node();
+    }
+
+    fn at_procedure_header(&self) -> bool {
+        let mut tokens = self.tokens[self.pos..]
+            .iter()
+            .map(|(kind, _)| *kind)
+            .filter(|kind| !matches!(kind, SyntaxKind::Whitespace | SyntaxKind::LineContinuation))
+            .skip_while(|kind| {
+                matches!(
+                    kind,
+                    SyntaxKind::KwPublic
+                        | SyntaxKind::KwPrivate
+                        | SyntaxKind::KwFriend
+                        | SyntaxKind::KwStatic
+                )
+            });
+        match tokens.next() {
+            Some(SyntaxKind::KwSub | SyntaxKind::KwFunction) => tokens
+                .next()
+                .is_some_and(|kind| kind == SyntaxKind::Ident || kind.is_keyword()),
+            Some(SyntaxKind::KwProperty) => matches!(
+                tokens.next(),
+                Some(SyntaxKind::KwGet | SyntaxKind::KwLet | SyntaxKind::KwSet)
+            ),
+            _ => false,
+        }
     }
 
     fn is_block_terminator(&self, kind: SyntaxKind, terminators: &[SyntaxKind]) -> bool {
@@ -2222,6 +2281,21 @@ impl<'a> Parser<'a> {
         // End If
         self.eat_trivia();
         if self.at(SyntaxKind::KwEnd) {
+            if matches!(
+                self.peek_next_non_trivia_before_statement_end(),
+                SyntaxKind::KwSub | SyntaxKind::KwFunction | SyntaxKind::KwProperty
+            ) {
+                let mut end = self.offset + self.tokens[self.pos].1.len() as u32;
+                for (kind, text) in &self.tokens[self.pos + 1..] {
+                    end += text.len() as u32;
+                    if !kind.is_trivia() {
+                        break;
+                    }
+                }
+                self.error_span("Block If without End If", self.offset, end);
+                self.finish_node();
+                return;
+            }
             self.bump();
             self.eat_whitespace();
             if self.at(SyntaxKind::KwIf) {
@@ -4141,7 +4215,7 @@ End Property
             (
                 "if",
                 "Sub T()\nIf x Then\n    y = 1\nEnd Sub\n",
-                "expected `End If`",
+                "Block If without End If",
             ),
             (
                 "for",

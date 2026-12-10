@@ -1736,6 +1736,9 @@ impl Lower<'_> {
                 VarTypeRef::Object(name.to_string()),
             ));
         }
+        if name.contains('.') && !self.env.is_known_object_type(name) {
+            return Err(BindError::UserDefinedTypeNotDefined { name: name.into() });
+        }
         Err(BindError::Unsupported(format!(
             "New {name} (only project classes are creatable)"
         )))

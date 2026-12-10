@@ -127,6 +127,67 @@ fn a_mismatched_byref_array_selects_the_argument() {
 }
 
 #[test]
+fn malformed_procedure_sources_match_the_vbe_selection() {
+    // Excel 16.0.20625.20174, visible Debug > Compile, smc7 rejected source shapes.
+    for (source, message, line, start, end, selected) in [
+        (
+            "Public Sub ProbeBlock()\n    If True Then\n        Debug.Print 1\nEnd Sub\n",
+            "Block If without End If",
+            4,
+            1,
+            8,
+            "End Sub",
+        ),
+        (
+            "Public Function ProbeHeader(value Long) As Long\n    ProbeHeader = value\nEnd Function\n",
+            "Expected: list separator or )",
+            1,
+            35,
+            39,
+            "Long",
+        ),
+        (
+            "Public Sub ProbeIncomplete()\n",
+            "Expected End Sub",
+            1,
+            1,
+            27,
+            "Public Sub ProbeIncomplete",
+        ),
+        (
+            "Public Sub ProbeFirst()\n    Debug.Print 1\nPublic Sub ProbeSecond()\nEnd Sub\n",
+            "Expected End Sub",
+            2,
+            5,
+            10,
+            "Debug",
+        ),
+        (
+            "Public Sub ProbeForeignType()\n    Dim result As Object\n    Set result = New com.sun.star.awt.KeyEvent\nEnd Sub\n",
+            "User-defined type not defined",
+            3,
+            18,
+            47,
+            "New com.sun.star.awt.KeyEvent",
+        ),
+        (
+            "Public Sub ProbeDuplicateLocal()\n    If True Then\n        Dim firstValue As Long\n    Else\n        Dim firstValue As Long\n    End If\nEnd Sub\n",
+            "Duplicate declaration in current scope",
+            5,
+            13,
+            31,
+            "firstValue As Long",
+        ),
+    ] {
+        let (ws, project) = one_module("Probe", ModuleKind::Procedural, source);
+        assert_eq!(
+            compile_error(&ws, project),
+            (message.into(), line, start, end, selected.into()),
+        );
+    }
+}
+
+#[test]
 fn an_end_if_inside_an_open_with_selects_the_mismatched_closer() {
     // VBE Debug > Compile, smc6 answer 6b.
     let source = "Sub Probe()\n    If True Then\n        With Sheet1.Range(\"A1\")\n            .Value2 = 1\n    End If\n    End With\nEnd Sub\n";

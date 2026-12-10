@@ -338,9 +338,9 @@ impl SymbolModelError {
             SymbolModelError::DuplicateSymbol { name, namespace } => Diagnostic::error(
                 "SYM-E-DUPLICATE-SYMBOL",
                 DiagnosticPhase::Symbol,
-                format!("duplicate symbol `{name}` in {namespace:?} namespace"),
+                "Duplicate declaration in current scope",
             )
-            .with_help("Rename one declaration or move it to a different namespace/scope."),
+            .with_help(format!("Rename `{name}` or move it to a different scope than the existing {namespace:?} declaration.")),
             SymbolModelError::DuplicateDefTypeLetter { letter } => Diagnostic::error(
                 "SYM-E-DUPLICATE-DEFTYPE-RANGE",
                 DiagnosticPhase::Symbol,

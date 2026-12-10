@@ -874,34 +874,56 @@ impl<'a> ProcLower<'a> {
                             member,
                             Some(ProjectMemberKind::PropertyGet),
                         );
-                        if let Some(Binding {
-                            route:
-                                DispatchRoute::ComMember {
-                                    interface_name,
-                                    member: getter,
-                                    invoke_kind: TypeLibMemberInvokeKind::PropertyGet,
-                                    ..
-                                },
-                            ..
-                        }) = self.resolve_member(
+                        match self.resolve_member(
                             &read.ty,
                             member,
                             Some(ProjectMemberKind::PropertyGet),
                         ) {
-                            return self
-                                .bind_com_property_assignment(
-                                    target,
+                            Some(Binding {
+                                route:
+                                    DispatchRoute::ComMember {
+                                        interface_name,
+                                        member: getter,
+                                        invoke_kind: TypeLibMemberInvokeKind::PropertyGet,
+                                        ..
+                                    },
+                                ..
+                            }) => {
+                                return self
+                                    .bind_com_property_assignment(
+                                        target,
+                                        member,
+                                        kind,
+                                        &rhs,
+                                        read.value,
+                                        (
+                                            &interface_name,
+                                            &getter,
+                                            TypeLibMemberInvokeKind::PropertyGet,
+                                        ),
+                                    )
+                                    .map(Some);
+                            }
+                            Some(Binding {
+                                route:
+                                    DispatchRoute::ProjectMember {
+                                        kind: ProjectMemberKind::PropertyGet,
+                                    },
+                                symbol: Some(property),
+                                ..
+                            }) if kind == ProjectMemberKind::PropertyLet => {
+                                let signature = self.project_property_accessor_signature(
+                                    property,
+                                    ProjectMemberKind::PropertyGet,
                                     member,
-                                    kind,
-                                    &rhs,
-                                    read.value,
-                                    (
-                                        &interface_name,
-                                        &getter,
-                                        TypeLibMemberInvokeKind::PropertyGet,
-                                    ),
-                                )
-                                .map(Some);
+                                )?;
+                                if matches!(signature.return_type, Some(VarTypeRef::Object(_))) {
+                                    // Let on a get-only object property writes the returned
+                                    // object's default member, as for a read-only COM getter.
+                                    return self.bind_call_result_default_let(target, kind, &rhs);
+                                }
+                            }
+                            _ => {}
                         }
                         if self.binds_unknown_member_late(&recv.ty) {
                             if let Some(collector) = self.g.collector {

@@ -1501,3 +1501,63 @@ End Sub
         }
     }
 }
+
+#[test]
+fn let_to_an_object_getter_updates_the_returned_default_property() {
+    use calcvba_host::provider::Provider;
+    use calcvba_host_api::{Project, SourceModule};
+
+    let mut project = Project::module(
+        "Entry",
+        r#"
+Public Function ReadNotice() As String
+    Dim panel As NoticePanel
+    Set panel = New NoticePanel
+    panel.Notice = "First"
+    With panel
+        .Notice = .Notice.Caption & " Ready"
+        ReadNotice = .Notice.Caption
+    End With
+End Function
+"#,
+    );
+    project.modules.extend([
+        SourceModule {
+            name: "NoticePanel".into(),
+            source: r#"
+Private stored As CaptionControl
+Public Property Get Notice() As Object
+    If stored Is Nothing Then Set stored = New CaptionControl
+    Set Notice = stored
+End Property
+"#
+            .into(),
+        },
+        SourceModule {
+            name: "CaptionControl".into(),
+            source: r#"
+Private current As String
+Public Property Get Caption() As String
+    Caption = current
+End Property
+Attribute Caption.VB_UserMemId = 0
+Public Property Let Caption(ByVal text As String)
+    current = text
+End Property
+"#
+            .into(),
+        },
+    ]);
+    let module = Provider::default()
+        .with_class_modules(vec!["NoticePanel".into(), "CaptionControl".into()])
+        .compile(&project)
+        .unwrap();
+    for backend in backends() {
+        let session = module.clone().into_session(backend).unwrap();
+        let entry = session
+            .bind("Entry", "ReadNotice", ProcedureKind::Function)
+            .unwrap();
+        let actual = session.call_bound(&entry, &[], 1_000).unwrap();
+        assert_eq!(actual.as_bstr().unwrap().as_str(), "First Ready");
+    }
+}

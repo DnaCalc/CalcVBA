@@ -261,6 +261,15 @@ impl<'a> ProcLower<'a> {
                         "`{name}` is a referenced coclass member; call it on a receiver"
                     )));
                 }
+                if unit == "VBA"
+                    && matches!(member.as_str(), "Left" | "Chr" | "Val")
+                    && arglist.is_none_or(|args| args.arg_items().is_empty())
+                    && let Some(parameter) = param_names.first()
+                {
+                    return Err(BindError::ArgumentNotOptional {
+                        parameter: parameter.clone(),
+                    });
+                }
                 if unit.eq_ignore_ascii_case("VBA")
                     && (member.eq_ignore_ascii_case("Len") || member.eq_ignore_ascii_case("LenB"))
                 {
@@ -1935,6 +1944,16 @@ impl<'a> ProcLower<'a> {
         let Some(binding) = self.resolve(name) else {
             return Ok(None);
         };
+        if kind == ProjectMemberKind::PropertyLet
+            && matches!(
+                binding.route,
+                DispatchRoute::ProjectMember {
+                    kind: ProjectMemberKind::Method
+                }
+            )
+        {
+            return self.bind_project_call_result_let(target, &binding, rhs);
+        }
         if let DispatchRoute::Value = binding.route
             && let Some(sym) = binding.symbol
             && let ty @ VarTypeRef::Object(_) = self.symbol_type(sym)
@@ -2228,6 +2247,25 @@ impl<'a> ProcLower<'a> {
         }
     }
 
+    pub(crate) fn bind_project_call_result_let(
+        &mut self,
+        target: SyntaxNode<'_>,
+        binding: &Binding,
+        rhs: &CoreValue,
+    ) -> Result<Option<Vec<CoreStmt>>, BindError> {
+        if let Some(sym) = binding.symbol
+            && let Some(signature) = self.proc_signature_for(sym, ProjectMemberKind::Method)
+            && signature.return_type.is_none()
+        {
+            // A Sub has no return value, but VBA diagnoses missing arguments first.
+            self.bind_proc_args(target.index_arg_list(), &signature, sym)?;
+            return Ok(None);
+        }
+        self.bind_call_result_default_let(target, ProjectMemberKind::PropertyLet, rhs)?
+            .map(Some)
+            .ok_or(BindError::FunctionAssignmentNeedsObject)
+    }
+
     /// An assignment to the result of a library call or property get:
     /// a Let of the returned object's default member (`Range("B2") = 50` sets `.Value`).
     /// `None` when the call does not produce an object or Variant, or for a Set.
@@ -2240,6 +2278,15 @@ impl<'a> ProcLower<'a> {
         if kind != ProjectMemberKind::PropertyLet {
             return Ok(None);
         }
+        self.bind_call_result_assignment(target, kind, rhs)
+    }
+
+    pub(crate) fn bind_call_result_assignment(
+        &mut self,
+        target: SyntaxNode<'_>,
+        kind: ProjectMemberKind,
+        rhs: &CoreValue,
+    ) -> Result<Option<Vec<CoreStmt>>, BindError> {
         let call = self.bind_expr(target)?;
         if !matches!(call.ty, VarTypeRef::Object(_) | VarTypeRef::Variant) {
             return Ok(None);

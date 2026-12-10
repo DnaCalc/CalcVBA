@@ -52,6 +52,86 @@ fn compile_excel(source: &str) -> calcvba_ir::CalcProgram {
 }
 
 #[test]
+fn let_assigns_through_a_variant_function_result() {
+    // Excel 16.0.20625.20174, smc7 AssignVariant and NeedsArg(3) controls.
+    let programs = [compile_excel(
+        r#"
+Option Explicit
+Public Observed As String
+
+Private Function NeedsArg(ByVal n As Long) As Variant
+    NeedsArg = n
+End Function
+
+Private Function ValueResult() As Variant
+    ValueResult = 1
+End Function
+
+Private Function ObjectResult() As Variant
+    Set ObjectResult = ThisWorkbook.Worksheets(1).Range("A1")
+End Function
+
+Public Sub Main()
+    On Error Resume Next
+    ValueResult = 17
+    Observed = CStr(Err.Number)
+    Err.Clear
+    ObjectResult = 19
+    Observed = Observed & "|" & Err.Number
+    Observed = Observed & "|" & ThisWorkbook.Worksheets(1).Range("A1").Value2
+    NeedsArg(3) = 17
+    Observed = Observed & "|" & Err.Number
+End Sub
+"#,
+    )];
+    let comparison = compare_entry_with_excel(&programs);
+    assert!(comparison.differences().is_empty(), "{comparison:?}");
+    let expected = Canon::StringBytes(
+        "424|0|19|424"
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect(),
+    );
+    for run in [&comparison.vm3, &comparison.jit] {
+        assert_eq!(run.outcome.result.as_ref().unwrap()[0], expected, "{run:?}");
+    }
+}
+
+#[test]
+fn now_assignment_calls_now_and_raises_object_required() {
+    // Excel 16.0.20625.20174, smc8 Now assignment capture.
+    for options in ["", "Option Explicit\n"] {
+        let programs = [compile_plain(&format!(
+            r#"{options}
+Public Observed As String
+Public Sub Main()
+    On Error Resume Next
+    Now = 17
+    Observed = CStr(Err.Number) & "|" & Err.Description & "|" & TypeName(Now)
+    Err.Clear
+    Now() = 17
+    Observed = Observed & "|" & Err.Number
+    Err.Clear
+    Set Now = Nothing
+    Observed = Observed & "|" & Err.Number
+End Sub
+"#,
+        ))];
+        let comparison = compare_entry(&programs);
+        assert!(comparison.differences().is_empty(), "{comparison:?}");
+        let expected = Canon::StringBytes(
+            "424|Object required|Date|424|424"
+                .encode_utf16()
+                .flat_map(u16::to_le_bytes)
+                .collect(),
+        );
+        for run in [&comparison.vm3, &comparison.jit] {
+            assert_eq!(run.outcome.result.as_ref().unwrap()[0], expected, "{run:?}");
+        }
+    }
+}
+
+#[test]
 fn power_operator_is_left_associative_like_excel_vba() {
     let programs = [compile_plain(
         r#"

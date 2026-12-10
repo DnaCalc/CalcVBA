@@ -150,6 +150,15 @@ impl Solution {
         let marked = |module: Option<ModuleId>,
                       range: Option<TextRange>,
                       error: &calcvba_bind::BindError| match (module, range) {
+            (Some(module), Some(range))
+                if matches!(error, calcvba_bind::BindError::SyntaxError) =>
+            {
+                self.module_parse(module).map(|parse| {
+                    let (start, end) =
+                        calcvba_syntax::logical_line_span(&parse.source, range.start);
+                    TextRange::new(start, end)
+                })
+            }
             (Some(module), Some(range)) if range.is_empty() => Some(match error {
                 calcvba_bind::BindError::Symbol(SymbolModelError::Parse { errors, .. }) => {
                     errors.iter().find(|e| e.offset == range.start).map_or_else(

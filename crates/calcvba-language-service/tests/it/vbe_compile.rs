@@ -251,6 +251,114 @@ fn vba_functions_with_scalar_results_cannot_be_let_targets() {
 }
 
 #[test]
+fn vba_intrinsic_assignment_uses_the_vbe_diagnostic_and_selection() {
+    // Excel 16.0.20625.20174, visible Debug > Compile, smc7 assignment controls.
+    for (name, message, start, end, selected) in [
+        ("Left", "Argument not optional", 5, 11, "Left ="),
+        ("Chr", "Argument not optional", 5, 10, "Chr ="),
+        ("Len", "Syntax error", 1, 13, "    Len = 17"),
+    ] {
+        let source =
+            format!("Public Sub Probe()\n    {name} = 17\n    Debug.Print {name}\nEnd Sub\n");
+        let (ws, project) = one_module("Probe", ModuleKind::Procedural, &source);
+        assert_eq!(
+            compile_error(&ws, project),
+            (message.into(), 2, start, end, selected.into()),
+        );
+    }
+}
+
+#[test]
+fn bare_val_requires_an_argument() {
+    let source = "Public Sub ProbeVal()\n    Debug.Print Val\nEnd Sub\n";
+    let (ws, project) = one_module("Probe", ModuleKind::Procedural, source);
+    assert_eq!(
+        compile_error(&ws, project),
+        ("Argument not optional".into(), 2, 17, 20, "Val".into()),
+    );
+}
+
+#[test]
+fn now_can_be_used_as_a_let_target() {
+    let source = "Public Sub Probe()\n    Now = 17\n    Debug.Print Now\nEnd Sub\n";
+    let (ws, project) = one_module("Probe", ModuleKind::Procedural, source);
+    compiles(&ws, project);
+}
+
+#[test]
+fn solver_without_a_reference_selects_the_unresolved_procedure() {
+    let _offline = calcvba_com::ComPolicyScope::enter(|_, _| Err("offline test".into()));
+    let source = "Option Explicit\nPublic Sub ProbeSolver()\n    SolverReset\nEnd Sub\n";
+    let (ws, project) = excel_project(source);
+    assert_eq!(
+        compile_error(&ws, project),
+        (
+            "Sub or Function not defined".into(),
+            3,
+            5,
+            16,
+            "SolverReset".into()
+        ),
+    );
+}
+
+#[test]
+fn a_procedure_on_the_left_of_let_still_requires_its_argument() {
+    // Excel 16.0.20625.20174, visible Debug > Compile, smc7 calls on the left of Let.
+    for (source, line, end, selected) in [
+        (
+            "Private Function NeedsArg(ByVal n As Long) As Variant\n    NeedsArg = n\nEnd Function\n\nPublic Sub Probe()\n    NeedsArg = 17\nEnd Sub\n",
+            6,
+            15,
+            "NeedsArg =",
+        ),
+        (
+            "Public Sub HasNoResult(ByVal n As Long)\n    HasNoResult = n\nEnd Sub\n",
+            2,
+            18,
+            "HasNoResult =",
+        ),
+        (
+            "Private Sub HasNoResult(ByVal n As Long)\nEnd Sub\n\nPublic Sub Probe()\n    HasNoResult = 17\nEnd Sub\n",
+            5,
+            18,
+            "HasNoResult =",
+        ),
+    ] {
+        let (ws, project) = one_module("Probe", ModuleKind::Procedural, source);
+        assert_eq!(
+            compile_error(&ws, project),
+            (
+                "Argument not optional".into(),
+                line,
+                5,
+                end,
+                selected.into()
+            ),
+        );
+    }
+}
+
+#[test]
+fn inches_to_points_without_its_argument_selects_the_member() {
+    let _offline = calcvba_com::ComPolicyScope::enter(|_, _| Err("offline test".into()));
+    for call in ["Application.InchesToPoints()", "Application.InchesToPoints"] {
+        let source = format!("Public Sub Probe()\n    Debug.Print {call}\nEnd Sub\n");
+        let (ws, project) = excel_project(&source);
+        assert_eq!(
+            compile_error(&ws, project),
+            (
+                "Argument not optional".into(),
+                2,
+                28,
+                43,
+                ".InchesToPoints".into()
+            ),
+        );
+    }
+}
+
+#[test]
 fn excel_range_sort_keeps_the_first_repeated_constant_order_argument() {
     use calcvba_bundle::coreir::{CoreArg, CoreCallee, CoreConst, CoreStmt, CoreValue};
 
@@ -291,7 +399,7 @@ fn saved_excel_references_check_required_arguments_and_read_only_members() {
         (
             "Sub ProbeRange()\n    Range.FormulaR1C1 = \"=1\"\nEnd Sub\n",
             "BIND-E-ARGUMENT-NOT-OPTIONAL",
-            "Argument not optional: Cell1",
+            "Argument not optional",
         ),
         (
             "Sub ProbeCreator()\n    Dim books As Workbooks\n    Set books = Application.Workbooks\n    With books\n        .Creator = \"Example\"\n    End With\nEnd Sub\n",

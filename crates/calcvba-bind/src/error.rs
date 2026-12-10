@@ -229,7 +229,7 @@ impl BindError {
             BindError::SubOrFunctionNotDefined { name } => Diagnostic::error(
                 "BIND-E-SUB-OR-FUNCTION-NOT-DEFINED",
                 DiagnosticPhase::Bind,
-                format!("Sub or Function not defined: {name}"),
+                "Sub or Function not defined",
             )
             .with_help(format!("Define `{name}` as a Sub or Function, or correct the call spelling.")),
             BindError::InvalidAssignment(message) => Diagnostic::error(
@@ -330,9 +330,9 @@ impl BindError {
             BindError::ArgumentNotOptional { parameter } => Diagnostic::error(
                 "BIND-E-ARGUMENT-NOT-OPTIONAL",
                 DiagnosticPhase::Bind,
-                format!("Argument not optional: {parameter}"),
+                "Argument not optional",
             )
-            .with_help("Supply the required argument, or mark the parameter Optional."),
+            .with_help(format!("Supply the required argument `{parameter}`, or mark it Optional.")),
             BindError::NamedArgumentNotFound { name } => Diagnostic::error(
                 "BIND-E-NAMED-ARGUMENT-NOT-FOUND",
                 DiagnosticPhase::Bind,
@@ -510,7 +510,8 @@ mod tests {
         }
         .to_diagnostic();
         assert_eq!(diagnostic.code.as_str(), "BIND-E-ARGUMENT-NOT-OPTIONAL");
-        assert!(diagnostic.message.contains("Argument not optional: b"));
+        assert_eq!(diagnostic.message, "Argument not optional");
+        assert!(diagnostic.help.unwrap().contains("`b`"));
     }
 
     #[test]

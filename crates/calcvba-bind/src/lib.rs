@@ -1487,7 +1487,10 @@ impl ErrorSites {
     }
 
     fn note_node(&self, node: SyntaxNode<'_>, error: &BindError) {
-        if matches!(error, BindError::NamedArgumentAlreadySpecified) {
+        if matches!(
+            error,
+            BindError::NamedArgumentAlreadySpecified | BindError::ArgumentNotOptional { .. }
+        ) {
             let target = match node.kind() {
                 SyntaxKind::CallStmt => node.call_callee(),
                 SyntaxKind::AssignStmt | SyntaxKind::LetStmt | SyntaxKind::SetStmt => {
@@ -1505,7 +1508,15 @@ impl ErrorSites {
                     _ => None,
                 };
                 if let Some(name) = name {
-                    self.note_span(name.offset, name.offset + name.text.len() as u32, error);
+                    let span = match error {
+                        BindError::ArgumentNotOptional { .. } => {
+                            member_selection(callee, unbracket_identifier(name.text))
+                        }
+                        _ => None,
+                    };
+                    let (start, end) =
+                        span.unwrap_or((name.offset, name.offset + name.text.len() as u32));
+                    self.note_span(start, end, error);
                     return;
                 }
             }

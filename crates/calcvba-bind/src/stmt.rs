@@ -272,15 +272,32 @@ impl<'a> ProcLower<'a> {
         let property = self
             .try_property_assignment(target_node, intent, &val, value_node)
             .inspect_err(|error| {
-                if matches!(
-                    error,
-                    BindError::ReadOnlyProperty
-                        | BindError::InvalidUseOfProperty
-                        | BindError::FunctionAssignmentNeedsObject
-                ) && let Some(equal) = node
-                    .child_tokens()
-                    .into_iter()
-                    .find(|token| token.kind == SyntaxKind::Eq)
+                let missing_call_argument = matches!(error, BindError::ArgumentNotOptional { .. })
+                    && target_node.kind() == SyntaxKind::IdentExpr
+                    && target_node
+                        .ident_name_token()
+                        .and_then(|token| self.resolve(token.text))
+                        .is_some_and(|binding| {
+                            matches!(
+                                binding.route,
+                                DispatchRoute::ProjectMember {
+                                    kind: ProjectMemberKind::Method
+                                }
+                            ) || matches!(binding.route, DispatchRoute::ExternMember {
+                                ref unit, ref member, has_receiver: false, ..
+                            } if unit == "VBA" && matches!(member.as_str(), "Left" | "Chr"))
+                        });
+                if (missing_call_argument
+                    || matches!(
+                        error,
+                        BindError::ReadOnlyProperty
+                            | BindError::InvalidUseOfProperty
+                            | BindError::FunctionAssignmentNeedsObject
+                    ))
+                    && let Some(equal) = node
+                        .child_tokens()
+                        .into_iter()
+                        .find(|token| token.kind == SyntaxKind::Eq)
                 {
                     let start = target_node
                         .member_name_token()
@@ -292,6 +309,9 @@ impl<'a> ProcLower<'a> {
                                 .map(|token| token.offset)
                         });
                     if let Some(start) = start {
+                        if missing_call_argument {
+                            self.g.sites.clear();
+                        }
                         self.g.sites.note_span(
                             start,
                             equal.offset + equal.text.len() as u32,
@@ -610,18 +630,41 @@ impl<'a> ProcLower<'a> {
                 let Some(binding) = self.resolve(name) else {
                     return Ok(None);
                 };
-                let needs_object = match &binding.route {
-                    DispatchRoute::Native(NativeImplId::Val | NativeImplId::MsgBox) => true,
-                    DispatchRoute::ExternMember {
-                        unit,
-                        member,
-                        has_receiver: false,
-                        ..
-                    } if unit == "VBA" => matches!(member.as_str(), "Val" | "MsgBox"),
-                    _ => false,
-                };
-                if intent == AssignmentIntent::Let && needs_object {
-                    return Err(BindError::FunctionAssignmentNeedsObject);
+                match (kind, &binding.route) {
+                    (
+                        ProjectMemberKind::PropertyLet,
+                        DispatchRoute::Native(NativeImplId::Val | NativeImplId::MsgBox),
+                    ) => return Err(BindError::FunctionAssignmentNeedsObject),
+                    (
+                        _,
+                        DispatchRoute::ExternMember {
+                            unit,
+                            member,
+                            has_receiver: false,
+                            ..
+                        },
+                    ) if unit == "VBA" => match (kind, member.as_str()) {
+                        (ProjectMemberKind::PropertyLet, "Val" | "MsgBox") => {
+                            return Err(BindError::FunctionAssignmentNeedsObject);
+                        }
+                        (ProjectMemberKind::PropertyLet, "Len") => {
+                            return Err(BindError::SyntaxError);
+                        }
+                        (ProjectMemberKind::PropertyLet, "Left" | "Chr") => {
+                            return self.bind_call_result_default_let(target, kind, &rhs);
+                        }
+                        (_, "Now") => {
+                            return self.bind_call_result_assignment(target, kind, &rhs);
+                        }
+                        _ => {}
+                    },
+                    (
+                        ProjectMemberKind::PropertyLet,
+                        DispatchRoute::ProjectMember {
+                            kind: ProjectMemberKind::Method,
+                        },
+                    ) => return self.bind_project_call_result_let(target, &binding, &rhs),
+                    _ => {}
                 }
                 if intent == AssignmentIntent::Let
                     && matches!(&binding.route, DispatchRoute::Value)

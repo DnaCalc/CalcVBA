@@ -378,8 +378,12 @@ fn fixture() -> PathBuf {
 }
 
 fn build(directory: &Directory) -> Server {
+    build_project(directory, fixture().join("Ledger.basproj"))
+}
+
+fn build_project(directory: &Directory, project_path: PathBuf) -> Server {
     let output = build_native_com_library(&NativeLibraryBuildOptions {
-        project_path: fixture().join("Ledger.basproj"),
+        project_path,
         out_dir: directory.0.join("out"),
         template_path: None,
     })
@@ -1090,6 +1094,8 @@ struct Listener {
     seen: std::cell::RefCell<Vec<String>>,
     /// The enumerators it handed out that are still alive.
     enumerators: std::cell::Cell<i32>,
+    fetches: std::cell::Cell<usize>,
+    fail_on_fetch: std::cell::Cell<Option<usize>>,
     /// The objects `Owner` and `Keep` were given, each with a reference of the listener's.
     held: std::cell::RefCell<Vec<*mut c_void>>,
     /// What `Cell(row, column) = value` and the default member's put stored.
@@ -1117,6 +1123,8 @@ impl Listener {
             note: std::cell::RefCell::new(String::new()),
             seen: std::cell::RefCell::new(Vec::new()),
             enumerators: std::cell::Cell::new(0),
+            fetches: std::cell::Cell::new(0),
+            fail_on_fetch: std::cell::Cell::new(None),
             held: std::cell::RefCell::new(Vec::new()),
             cells: std::cell::RefCell::new(Vec::new()),
         }
@@ -1187,6 +1195,15 @@ unsafe extern "C" fn items_next(
     // SAFETY: a live enumerator, `count` writable cells and an optional writable count.
     unsafe {
         let this = &*this;
+        let owner = &*this.owner;
+        let fetch = owner.fetches.get() + 1;
+        owner.fetches.set(fetch);
+        if owner.fail_on_fetch.get() == Some(fetch) {
+            if !fetched.is_null() {
+                fetched.write(0);
+            }
+            return 0x800A_0005u32 as i32;
+        }
         let mut given = 0;
         while given < count && this.at.get() < LISTENER_ITEMS.len() {
             items
@@ -1646,6 +1663,93 @@ fn com_library_calls_its_clients_objects_and_takes_their_calls_back() {
         "the server kept no reference to its client's object"
     );
     // SAFETY: the last reference, then the image's shutdown on its owning thread.
+    unsafe {
+        assert_eq!(release(account), 0);
+        let shutdown =
+            std::mem::transmute::<usize, extern "C" fn() -> i32>(server.export("CalcVbaShutdown"));
+        assert_eq!(shutdown(), 0);
+    }
+}
+
+#[test]
+fn com_library_foreign_for_each_fetches_only_the_items_the_body_visits() {
+    let directory = Directory::new("lazy-enumeration");
+    let project = directory.0.join("Probe.basproj");
+    std::fs::write(
+        &project,
+        r#"<Project Sdk="CalcVBA.Sdk/0.1.0">
+  <PropertyGroup>
+    <OutputType>ComLibrary</OutputType>
+    <ProjectName>Probe</ProjectName>
+  </PropertyGroup>
+  <ItemGroup>
+    <ClassModule Include="Account.cls"><Instancing>MultiUse</Instancing></ClassModule>
+  </ItemGroup>
+</Project>"#,
+    )
+    .unwrap();
+    std::fs::write(
+        directory.0.join("Account.cls"),
+        r#"VERSION 1.0 CLASS
+BEGIN
+  MultiUse = -1
+END
+Attribute VB_Name = "Account"
+Attribute VB_Creatable = True
+Attribute VB_Exposed = True
+Option Explicit
+Public Function FirstValue(ByVal source As Object) As Long
+    Dim item As Variant
+    For Each item In source
+        FirstValue = item
+        Exit For
+    Next
+End Function
+
+Public Function Total(ByVal source As Object) As Long
+    Dim item As Variant
+    For Each item In source
+        Total = Total + item
+    Next
+End Function
+"#,
+    )
+    .unwrap();
+
+    let server = build_project(&directory, project);
+    let account = server.create("Account", &guid(IID_IDISPATCH)).unwrap();
+    let listener = Listener::new(&server, account);
+    listener.fail_on_fetch.set(Some(2));
+    let object = ptr::from_ref(&listener).cast_mut().cast::<c_void>();
+    let first = server
+        .invoke(
+            account,
+            "FirstValue",
+            METHOD | GET,
+            vec![Arg::object(object)],
+            &[],
+        )
+        .unwrap();
+    assert_eq!(first.as_i32(), Some(LISTENER_ITEMS[0]));
+    assert_eq!(listener.fetches.get(), 1);
+    assert_eq!(listener.enumerators.get(), 0);
+
+    listener.fetches.set(0);
+    let failure = server
+        .invoke(
+            account,
+            "Total",
+            METHOD | GET,
+            vec![Arg::object(object)],
+            &[],
+        )
+        .unwrap_err();
+    assert_eq!(failure.status, DISP_E_EXCEPTION);
+    assert_eq!(failure.scode, 0x800A_0005u32 as i32);
+    assert_eq!(listener.fetches.get(), 2);
+    assert_eq!(listener.enumerators.get(), 0);
+    assert_eq!(listener.references.get(), 1);
+    // SAFETY: release the account and shut down its image on the owning thread.
     unsafe {
         assert_eq!(release(account), 0);
         let shutdown =

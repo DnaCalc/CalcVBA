@@ -210,37 +210,39 @@ unsafe fn invoke_id(
     Err(failure)
 }
 
-/// The items a `For Each` over `object` visits: its `_NewEnum` (`DISPID_NEWENUM`) asked for
-/// `IEnumVARIANT`, read one item at a time to its end. An object without one is error 438.
-///
-/// # Safety
-/// As [`invoke`].
-pub unsafe fn enumerate(
-    object: &ObjectRef,
-    context: &mut TypedContext,
-) -> Result<Vec<Variant>, TypedFault> {
-    // SAFETY: inherited.
-    let dispatch = unsafe { interface(object, &IID_IDISPATCH) }?;
-    let mut parameters = DispParams {
-        rgvarg: core::ptr::null_mut(),
-        rgdispid_named_args: core::ptr::null_mut(),
-        c_args: 0,
-        c_named_args: 0,
-    };
-    let flags = DISPATCH_METHOD | DISPATCH_PROPERTYGET;
-    // SAFETY: the retained IDispatch; the call has no arguments.
-    let source = unsafe { invoke_id(&dispatch, DISPID_NEWENUM, flags, &mut parameters, context) }?;
-    let source = source
-        .as_object_ref()
-        .filter(|object| !object.is_nothing_placeholder())
-        .ok_or_else(|| fault(438))?;
-    // SAFETY: the object `_NewEnum` answered, alive while this holds it.
-    let enumerator = unsafe { interface(&source, &IID_IENUMVARIANT) }?;
-    let this = enumerator.raw_iunknown().cast::<c_void>();
-    // SAFETY: an IEnumVARIANT pointer starts with the address of its table.
-    let table = unsafe { &*this.cast::<*const EnumVariantVtbl>().read() };
-    let mut items = Vec::new();
-    loop {
+/// A foreign object's `IEnumVARIANT`, retained on the owning VBA thread.
+pub struct Enumerator(ObjectRef);
+
+impl Enumerator {
+    /// Ask `object` for its `_NewEnum`. An object without an enumerator is error 438.
+    ///
+    /// # Safety
+    /// As [`invoke`]. The returned enumerator must be used on this thread.
+    pub unsafe fn of(object: &ObjectRef, context: &mut TypedContext) -> Result<Self, TypedFault> {
+        // SAFETY: inherited.
+        let dispatch = unsafe { interface(object, &IID_IDISPATCH) }?;
+        let mut parameters = DispParams {
+            rgvarg: core::ptr::null_mut(),
+            rgdispid_named_args: core::ptr::null_mut(),
+            c_args: 0,
+            c_named_args: 0,
+        };
+        let flags = DISPATCH_METHOD | DISPATCH_PROPERTYGET;
+        // SAFETY: the retained IDispatch; the call has no arguments.
+        let source =
+            unsafe { invoke_id(&dispatch, DISPID_NEWENUM, flags, &mut parameters, context) }?;
+        let source = source
+            .as_object_ref()
+            .filter(|object| !object.is_nothing_placeholder())
+            .ok_or_else(|| fault(438))?;
+        // SAFETY: the object `_NewEnum` answered, alive while this holds it.
+        unsafe { interface(&source, &IID_IENUMVARIANT) }.map(Self)
+    }
+
+    pub fn next_item(&mut self, context: &mut TypedContext) -> Result<Option<Variant>, TypedFault> {
+        let this = self.0.raw_iunknown().cast::<c_void>();
+        // SAFETY: an IEnumVARIANT pointer starts with the address of its table.
+        let table = unsafe { &*this.cast::<*const EnumVariantVtbl>().read() };
         let mut item = ManuallyDrop::new(Variant::empty());
         let mut fetched = 0;
         // The enumerator may call back into this thread's VBA too.
@@ -256,11 +258,28 @@ pub unsafe fn enumerate(
                     status as u32,
                 ))));
             }
-            return Ok(items);
+            return Ok(None);
         }
         // SAFETY: Next handed the item over.
-        items.push(unsafe { adopt(&raw mut *item) }?);
+        unsafe { adopt(&raw mut *item) }.map(Some)
     }
+}
+
+/// Read all items in the object's enumerator.
+///
+/// # Safety
+/// As [`invoke`].
+pub unsafe fn enumerate(
+    object: &ObjectRef,
+    context: &mut TypedContext,
+) -> Result<Vec<Variant>, TypedFault> {
+    // SAFETY: inherited.
+    let mut enumerator = unsafe { Enumerator::of(object, context) }?;
+    let mut items = Vec::new();
+    while let Some(item) = enumerator.next_item(context)? {
+        items.push(item);
+    }
+    Ok(items)
 }
 
 /// Call `call` on `object` with `values` in source order. A ByRef argument's value in

@@ -1,7 +1,9 @@
 //! Linux host services for native VBA code and its portable value operations.
 use super::execution::Frame;
 pub(super) use super::values::{read, write};
+use calcvba_com::late_dispatch::Enumerator;
 use calcvba_hal::{HalProfileId, HostPolicy, HostServices, adapters::builder::HostBuilder};
+use calcvba_host_api::TypedContext;
 use calcvba_rt_abi::{ExecState, native_export::Context};
 use calcvba_runtime::{ObjectRef, ObjectRefExt, Variant, safe_array::SafeArray};
 use std::{ffi::c_void, ptr, sync::Arc};
@@ -89,6 +91,7 @@ enum NativeIterator {
     Values(Vec<Variant>, usize),
     /// A locked array variable: each step reads the element as it is then.
     Array(*mut c_void, usize, usize),
+    Foreign(Enumerator),
 }
 
 impl Drop for NativeIterator {
@@ -143,24 +146,26 @@ pub unsafe extern "C" fn cvb_iter_init(
                 NativeIterator::Array(array, count, 0)
             } else {
                 let source = read(context, input, kind)?;
-                let values = if let Some(array) = source.as_safearray() {
-                    array.enumeration_elements().unwrap_or_default()
+                if let Some(array) = source.as_safearray() {
+                    NativeIterator::Values(array.enumeration_elements().unwrap_or_default(), 0)
                 } else if let Some(object) = source.as_object_ref() {
                     if let Some(values) = object.native_collection_snapshot() {
-                        values
-                    } else if let Some(values) = super::members::own_enumeration(context, &object) {
-                        values?
+                        NativeIterator::Values(values, 0)
+                    } else if let Some(enumerator) =
+                        super::members::own_enumerator(context, &object)
+                    {
+                        NativeIterator::Foreign(enumerator?)
                     } else {
-                        (*runtime(context))
+                        let values = (*runtime(context))
                             ._host
                             .com()
                             .enumerate_object(object)
-                            .map_err(|error| error.host_error_code.unwrap_or(13))?
+                            .map_err(|error| error.host_error_code.unwrap_or(13))?;
+                        NativeIterator::Values(values, 0)
                     }
                 } else {
                     return Err(13);
-                };
-                NativeIterator::Values(values, 0)
+                }
             };
             (*runtime(context)).iterators.insert(key, iterator);
             Ok(())
@@ -181,7 +186,9 @@ pub unsafe extern "C" fn cvb_iter_next(
     super::values::boundary(|| {
         // SAFETY: the element is cloned before the item cell is written.
         unsafe {
-            let next = match (*runtime(context)).iterators.get_mut(&key).ok_or(5)? {
+            // A foreign Next can reenter VBA. Keep its iterator outside the map during the call.
+            let mut iterator = (*runtime(context)).iterators.remove(&key).ok_or(5)?;
+            let next = match &mut iterator {
                 NativeIterator::Values(values, index) => {
                     let value = values.get(*index).cloned();
                     *index += usize::from(value.is_some());
@@ -197,12 +204,22 @@ pub unsafe extern "C" fn cvb_iter_next(
                         Some(value)
                     }
                 }
+                NativeIterator::Foreign(enumerator) => enumerator
+                    .next_item(&mut *context.cast::<TypedContext>())
+                    .map_err(|fault| {
+                        super::execution::typed_fault(context, fault)
+                            .err()
+                            .unwrap_or(5)
+                    })?,
             };
             if let Some(value) = next {
-                write(context, item, kind, &value)?;
+                let result = write(context, item, kind, &value);
+                if result.is_ok() || !matches!(iterator, NativeIterator::Foreign(_)) {
+                    (*runtime(context)).iterators.insert(key, iterator);
+                }
+                result?;
                 has_value.write(-1);
             } else {
-                (*runtime(context)).iterators.remove(&key);
                 has_value.write(0);
             }
             Ok(())
@@ -215,7 +232,7 @@ pub unsafe extern "C" fn cvb_iter_next(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cvb_iter_clear(context: *mut Context, key: usize) -> i32 {
     super::values::boundary(|| {
-        // SAFETY: release only a snapshot owned by this exact frame cell.
+        // SAFETY: release only the iterator owned by this exact frame cell.
         unsafe {
             if !(*context).services.is_null() {
                 (*runtime(context)).iterators.remove(&key);

@@ -68,14 +68,14 @@ unsafe fn own_dispatch(
 /// # Safety
 /// Context is the active frame's; object is a live COM object of this thread.
 #[cfg(not(windows))]
-pub(super) unsafe fn own_enumeration(
+pub(super) unsafe fn own_enumerator(
     context: *mut Context,
     object: &ObjectRef,
-) -> Option<Result<Vec<Variant>, i32>> {
+) -> Option<Result<calcvba_com::late_dispatch::Enumerator, i32>> {
     foreign(object).then(|| {
         // SAFETY: inherited; a failure is published as the frame's error.
         unsafe {
-            calcvba_com::late_dispatch::enumerate(object, &mut *context.cast::<TypedContext>())
+            calcvba_com::late_dispatch::Enumerator::of(object, &mut *context.cast::<TypedContext>())
                 .map_err(|fault| {
                     super::execution::typed_fault(context, fault)
                         .err()

@@ -2740,7 +2740,18 @@ pub(crate) unsafe extern "C" fn rt_jit_store_variant(
         let operand = unsafe { *operand };
         // SAFETY: the current compiled-run boundary owns the live unique state handle;
         // no typed run borrow spans a possible As-New initializer callback.
-        let src = match unsafe { variant_operand_value_with_as_new(run, state, operand) } {
+        let read = || unsafe { variant_operand_value_with_as_new(run, state, operand) };
+        let src = if dst_area == AREA_TEMP
+            && matches!(
+                operand.kind,
+                JIT_VARIANT_OPERAND_STR_UTF8 | JIT_VARIANT_OPERAND_STR_UTF16
+            ) {
+            // The temporary gives a literal an address for calls like StrPtr.
+            calcvba_runtime::bstr::copying_arguments(read)
+        } else {
+            read()
+        };
+        let src = match src {
             Ok(src) => src,
             Err(status) => return status,
         };

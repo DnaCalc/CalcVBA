@@ -163,36 +163,26 @@ fn decl2_zero_memory_guid_and_ansi_length_answer_as_excel() {
 
 /// The time-zone family under South Africa Standard Time. `setLast`: after `SetLastError 5` and
 /// a concatenation, `GetLastError()` is 0; `dllAfterTz`, `dllAfterSystemTime`: a call straight
-/// after `SetLastError 5` leaves 5. Open in the `host` row: the two Windows display names
-/// (CalcVBA writes none) and its LastDllError, which is whatever Excel's thread held before
-/// the probe's first call (5).
+/// after `SetLastError 5` leaves 5. The host structure is tested with the configured
+/// IANA zone below. Its first LastDllError depends on the state of Excel's thread.
 #[test]
 fn tz1_time_zone_family_answers_as_excel() {
     assert_matches_excel("tz1", &[("TZ", "SAST-2")], &["host"]);
 }
 
-/// GetTimeZoneInformation's structure under South Africa Standard Time, apart from the two
-/// names: Bias -120, no transition dates, and DaylightBias -60 although the zone has no
-/// daylight time.
+/// Compare the entire returned TIME_ZONE_INFORMATION, including both UTF-16 names.
+/// The last DLL error before the call depends on the state of the Excel thread.
 #[test]
-fn tz1_host_zone_information_has_excels_biases_and_dates() {
-    // bytes=Bias:StandardName:StandardDate:StandardBias:DaylightName:DaylightDate:DaylightBias,
-    // each date holding two colons of its own.
-    fn numbers(line: &str) -> Vec<String> {
+fn tz1_host_zone_information_matches_excel() {
+    fn zone_bytes(line: &str) -> &str {
         let host = line.split('|').next().unwrap();
-        let bytes = host.split("bytes=").nth(1).unwrap();
-        bytes
-            .split(':')
-            .enumerate()
-            .filter(|(index, _)| ![1, 6].contains(index))
-            .map(|(_, part)| part.to_string())
-            .collect()
+        host.split_once("bytes=").unwrap().1
     }
-    let excel = numbers(&excel("tz1"));
-    assert_eq!(excel.len(), 9);
+    let answer = excel("tz1");
+    let expected = zone_bytes(&answer);
     for backend in ["vm3", "jit"] {
-        let ours = calcvba("tz1", backend, &[("TZ", "SAST-2")]);
-        assert_eq!(numbers(&ours), excel, "{backend}: {ours}");
+        let ours = calcvba("tz1", backend, &[("TZ", "Africa/Johannesburg")]);
+        assert_eq!(zone_bytes(&ours), expected, "{backend}: {ours}");
     }
 }
 
@@ -309,30 +299,119 @@ fn ini1v_profile_strings_answer_as_excel() {
     assert_matches_excel("ini1v", &[], &[]);
 }
 
-#[test]
-fn decl5_profile_strings_match_the_excel_capture() {
+const PORTABLE_DECLARE_ANSWERS: &str =
+    include_str!("../../../../conformance/excel-measurements/portable-host-fb1/excel-answers.tsv");
+
+fn portable_declare_answer(case: &str) -> &'static str {
+    PORTABLE_DECLARE_ANSWERS
+        .lines()
+        .find_map(|line| {
+            let mut columns = line.split('\t');
+            (columns.next() == Some(case) && columns.next() == Some("compile=ok"))
+                .then(|| columns.next().unwrap())
+        })
+        .unwrap()
+}
+
+fn decl5_fields_match_excel(names: &[&str]) {
     let source =
         include_str!("../../../../conformance/excel-measurements/portable-host-fb1/decl5.bas");
-    let answers = include_str!(
-        "../../../../conformance/excel-measurements/portable-host-fb1/excel-answers.tsv"
-    );
-    let excel = answers
-        .lines()
-        .find_map(|line| line.strip_prefix("decl5safe\tcompile=ok\t"))
-        .and_then(|line| line.split('\t').next())
-        .unwrap();
-    let excel = fields(excel);
+    let select = |line: &str| {
+        fields(line)
+            .into_iter()
+            .filter(|(name, _)| names.contains(&name.as_str()))
+            .collect::<Vec<_>>()
+    };
+    let excel = select(portable_declare_answer("decl5safe"));
+    assert_eq!(excel.len(), names.len());
     for backend in ["vm3", "jit"] {
-        let output = run("decl5-profile", source, backend, &[]);
-        let actual = fields(&output);
-        let entries = |fields: Vec<(String, String)>| {
-            fields
-                .into_iter()
-                .skip_while(|(name, _)| name != "defaultCut")
-                .take_while(|(name, _)| name != "createdDuring")
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(entries(actual), entries(excel.clone()), "{backend}");
+        let output = run("decl5", source, backend, &[]);
+        assert_eq!(select(&output), excel, "{backend}");
+    }
+}
+
+#[test]
+fn decl5_profile_strings_match_the_excel_capture() {
+    decl5_fields_match_excel(&[
+        "defaultCut",
+        "defaultSize0",
+        "spacedKeyAsked",
+        "emptyKey",
+        "noSections",
+        "headerNote",
+        "tabs",
+        "noClose",
+        "afterClose",
+        "looseSections",
+        "replaceSpaced",
+        "afterComment",
+        "noFinalBreak",
+        "replaceLast",
+        "emptySection",
+        "wideFoundNoString",
+    ]);
+}
+
+#[test]
+fn decl5_base64_matches_the_excel_capture() {
+    decl5_fields_match_excel(&[
+        "bang",
+        "five",
+        "onePad",
+        "extraPad",
+        "afterPad",
+        "mixed",
+        "urlSpace",
+        "onlyPad",
+        "accent",
+        "bothFlags",
+    ]);
+}
+
+#[test]
+fn decl5_last_error_and_path_arguments_match_the_excel_capture() {
+    decl5_fields_match_excel(&[
+        "strPtrLiteral",
+        "declareNullString",
+        "doEvents",
+        "envEquals",
+        "logical",
+        "moveTrailing",
+        "deleteNull",
+    ]);
+}
+
+#[test]
+fn decl5_guid_strings_match_the_excel_capture() {
+    decl5_fields_match_excel(&[
+        "iidNoBraces",
+        "clsidBadDigit",
+        "clsidNoClose",
+        "clsidNull",
+        "clsid1",
+        "clsid2",
+        "clsid3",
+        "clsid4",
+        "clsid5",
+        "clsid6",
+    ]);
+}
+
+#[test]
+fn decl5_find_cursor_matches_the_excel_capture() {
+    decl5_fields_match_excel(&["createdDuring", "findTrailingMissing", "findInFile"]);
+}
+
+#[test]
+fn heap1_matches_the_excel_capture() {
+    let source =
+        include_str!("../../../../conformance/excel-measurements/portable-host-fb1/heap1.bas");
+    for backend in ["vm3", "jit"] {
+        assert_eq!(
+            run("heap1", source, backend, &[]),
+            portable_declare_answer("heap1"),
+            "{backend}"
+        );
     }
 }
 
@@ -340,22 +419,18 @@ fn decl5_profile_strings_match_the_excel_capture() {
 /// rest in NTFS order; `*.*` lists every name and `*.` those with no period; `*.htm` finds
 /// page.html through its 8.3 name, which cAlternateFileName gives; a name ending in a
 /// separator is -1 with 2, a missing folder or empty name -1 with 3; a drive's root has no `.`
-/// or `..`. Dir lists the same names. Open: `createdDuring`, where Excel's search also returned
-/// a file made after FindFirstFile whose name sorts after the names already returned (and not
-/// one that sorts just after the first name); CalcVBA's search lists what was there when it
-/// began.
+/// or `..`. Dir lists the same names. The original `createdDuring` row includes a
+/// separate error from the file creation. Decl5Safe and FindBlocks exercise the
+/// search cursor with successful file insertions.
 #[test]
 fn find1v_file_searches_answer_as_excel() {
     assert_matches_excel("find1v", &[], &["createdDuring"]);
 }
 
 /// Between `SetLastError 5` and `GetLastError`, a statement that builds no string leaves the 5
-/// and one that builds a string leaves 0 (Excel 16.0.20625, decl2: a concatenation and `CStr`
-/// against arithmetic). Which of the other statements build one Excel has not said
-/// (decl5.bas asks); whatever CalcVBA answers, VM3 and the JIT answer alike, and a function
-/// answers as its sibling does. VM3 read 5 after `Len`, `InStr` and `Asc`, whose arguments it
-/// borrows, and 0 after `LenB`, `InStrRev` and `AscW`; the JIT read 0 after all six, having
-/// copied the arguments. A backend's copy of an argument is not a string VBA built.
+/// and one that builds a string leaves 0 (Excel 16.0.20625, decl2 and Decl5Safe).
+/// Check that corresponding string intrinsics preserve the same error on both
+/// backends, including calls whose arguments are copied by the backend.
 #[test]
 fn the_last_error_survives_the_same_statements_on_vm3_and_jit() {
     const STATEMENTS: &[(&str, &str)] = &[
@@ -408,4 +483,81 @@ fn the_last_error_survives_the_same_statements_on_vm3_and_jit() {
         assert_eq!(answers[one], answers[other], "{one} and {other}: {vm3}");
     }
     assert_eq!(answers["lenConcat"], "0", "{vm3}");
+}
+
+#[test]
+fn find_blocks_match_the_excel_capture() {
+    let source = include_str!("../fixtures/portable-declare-find-blocks.bas");
+    let answer = include_str!(
+        "../../../../conformance/excel-measurements/portable-host-fb1/find-blocks.excel.txt"
+    );
+    for backend in ["vm3", "jit"] {
+        assert_eq!(
+            run("find-blocks", source, backend, &[]),
+            answer.trim(),
+            "{backend}"
+        );
+    }
+}
+
+#[test]
+fn decl5_short_path_names_match_the_excel_capture() {
+    decl5_fields_match_excel(&[
+        "leadingDot",
+        "plusSpace",
+        "first",
+        "second",
+        "fourth",
+        "accents",
+        "lowerShort",
+        "shortSmall",
+        "openByShort",
+        "dirByShort",
+    ]);
+}
+
+#[test]
+fn a_bare_drive_uses_its_current_directory_attributes() {
+    let source = include_str!("../fixtures/portable-declare-drive-attributes.bas");
+    for backend in ["vm3", "jit"] {
+        let output = run("drive-attributes", source, backend, &[]);
+        let (before, measured) = output.split_once(",fresh=").unwrap();
+        // Excel's own starting directory was read-only. Compare its two
+        // spellings, and compare the probe's private directory exactly.
+        let first = before.strip_prefix("before=").unwrap();
+        let (bare_drive, current_directory) = first.split_once(':').unwrap();
+        assert_eq!(bare_drive, current_directory, "{backend}");
+        assert_eq!(measured, "10:10,readonly=11:11", "{backend}: {output}");
+    }
+}
+
+#[test]
+fn short_path_buffer_writes_match_excel() {
+    let source = include_str!("../fixtures/portable-declare-short-buffers.bas");
+    let expected = include_str!(
+        "../../../../conformance/excel-measurements/portable-host-fb1/short-buffers.excel.txt"
+    );
+    for backend in ["vm3", "jit"] {
+        let output = run(
+            "short-buffers",
+            source,
+            backend,
+            &[("TMPDIR", "./Work/DnaCalc/codex-runs/vbe2/smc8/tmpG")],
+        );
+        assert_eq!(output, expected.trim(), "{backend}");
+    }
+}
+
+#[test]
+fn short_path_numbers_stay_with_existing_files() {
+    let source = include_str!("../fixtures/portable-declare-short-collisions.bas");
+    let expected = "1=LONGFI~1.TEX\n2=LONGFI~2.TEX\n3=LONGFI~3.TEX\n4=LONGFI~4.TEX\n\
+        after 1=LONGFI~1.TEX\nafter 2=LONGFI~2.TEX\nafter 3=LONGFI~3.TEX\nafter 4=LONGFI~4.TEX";
+    for backend in ["vm3", "jit"] {
+        assert_eq!(
+            run("short-collisions", source, backend, &[]),
+            expected,
+            "{backend}"
+        );
+    }
 }

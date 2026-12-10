@@ -793,6 +793,14 @@ fn same_host_path(files: &LocalFileSystem, left: &Path, right: &Path) -> bool {
     }
 }
 
+/// The converted path and the boundaries of complete chunks written by
+/// GetShortPathNameW when its caller supplies a buffer that is too short.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(super) struct ShortPath {
+    pub units: Vec<u16>,
+    pub prefix_ends: Vec<usize>,
+}
+
 impl StandardHostServices {
     pub(super) fn file_attributes(&self, path: &Path) -> std::io::Result<i32> {
         if let Some(tree) = &self.files.virtual_tree {
@@ -885,10 +893,9 @@ impl StandardHostServices {
 
     /// DeleteFile (a Declare) through the Windows path map: `Ok(Ok(()))` once removed,
     /// `Ok(Err(code))` for a failure Excel 16.0.20625 answered (vbe2, decl3.bas): 2 a missing
-    /// file in an existing folder, 3 a missing folder or an empty name, 5 a read-only file or a
-    /// folder, 123 a name with a wildcard, 32 a file VBA has open. A file named with one trailing
-    /// backslash is deleted as without it. `Err` for what Excel was not asked (a null name, a
-    /// forward slash at the end, a name outside the path map).
+    /// file in an existing folder, 3 a missing folder or an empty or null name, 5 a read-only file
+    /// or a folder, 123 a wildcard, 32 a file VBA has open. One trailing backslash is accepted.
+    /// A trailing forward slash or a name outside the path map is refused.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(super) fn declare_delete_file(&self, text: Option<&str>) -> HalResult<Result<(), i32>> {
         const OPERATION: &str = "declare_delete_file";
@@ -900,7 +907,7 @@ impl StandardHostServices {
             return Err(self.denied(capability, OPERATION));
         }
         let refused = || self.unsupported(capability, OPERATION);
-        let text = text.ok_or_else(refused)?;
+        let text = text.unwrap_or_default();
         if text.is_empty() {
             return Ok(Err(3));
         }
@@ -1034,7 +1041,7 @@ impl StandardHostServices {
                 .filter(|bytes| bytes.len() > 2 && bytes[1] == b':')
                 .map(|bytes| bytes[0].to_ascii_uppercase())
         };
-        if drive(from) != drive(to) || to.is_some_and(|to| to.ends_with('\\')) {
+        if drive(from) != drive(to) {
             return Err(refused());
         }
         let source = match self.declare_named_path(from, OPERATION, true)? {
@@ -1158,7 +1165,14 @@ impl StandardHostServices {
                 .is_some_and(|parent| self.files.is_dir(parent));
             return Ok(Err(if folder { 2 } else { 3 }));
         }
-        if text.is_some_and(|text| text.len() == 3 && text.ends_with(":\\")) {
+        let root = text.is_some_and(|text| match text.as_bytes() {
+            [letter, b':'] => self
+                .mapped_cur_dir(Some(char::from(*letter)))
+                .is_ok_and(|directory| directory.len() == 3),
+            [_, b':', b'\\'] => true,
+            _ => false,
+        });
+        if root {
             return Ok(Ok(ROOT_ATTRIBUTES));
         }
         let bits = self.file_attributes(&path).map_err(|_| refused())? as u32;
@@ -1260,8 +1274,11 @@ impl StandardHostServices {
     /// rules do not answer: a null path, a wildcard, a UNC name, a drive the map does not have,
     /// a file used as a folder, an entry whose 8.3 name is `ShortName::Unknown`.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    pub(super) fn declare_short_path(&self, text: Option<&str>) -> HalResult<Result<String, i32>> {
-        use super::windows_paths::{ShortName, short_name};
+    pub(super) fn declare_short_path(
+        &self,
+        text: Option<&str>,
+    ) -> HalResult<Result<ShortPath, i32>> {
+        use super::windows_paths::{ShortName, generated_short_name, short_name};
         const OPERATION: &str = "declare_short_path";
         self.declare_path_ready(OPERATION, false)?;
         let capability = CapabilityId::FileSystemIo;
@@ -1279,7 +1296,8 @@ impl StandardHostServices {
             return Err(refused());
         }
         let mut at = if drive.is_some() { 2 } else { 0 };
-        let mut short = String::from(&text[..at]);
+        let mut units: Vec<u16> = text[..at].encode_utf16().collect();
+        let mut prefix_ends = Vec::new();
         while at < text.len() {
             let end = text[at..]
                 .find(['\\', '/'])
@@ -1309,17 +1327,32 @@ impl StandardHostServices {
                     ),
                     _ => (name.trim_end_matches(['.', ' ']).to_string(), Vec::new()),
                 };
-                match short_name(&entry, &names) {
+                let alternate = if listed {
+                    short_name(&entry, &self.files.short_aliases(&folder, &names))
+                } else {
+                    match generated_short_name(&entry) {
+                        Some(None) => ShortName::Same,
+                        Some(Some(name)) => ShortName::Generated(name),
+                        None => ShortName::Unknown,
+                    }
+                };
+                match alternate {
                     ShortName::Same => {}
-                    ShortName::Generated(generated) => answer = generated,
+                    ShortName::Generated(generated) if !generated.eq_ignore_ascii_case(name) => {
+                        prefix_ends.push(units.len());
+                        units.extend(generated.encode_utf16());
+                        prefix_ends.push(units.len());
+                        answer.clear();
+                    }
+                    ShortName::Generated(_) => {}
                     ShortName::Unknown => return Err(refused()),
                 }
             }
-            short.push_str(&answer);
-            short.push_str(text.get(end..end + 1).unwrap_or_default());
+            units.extend(answer.encode_utf16());
+            units.extend(text.get(end..end + 1).unwrap_or_default().encode_utf16());
             at = end + 1;
         }
-        Ok(Ok(short))
+        Ok(Ok(ShortPath { units, prefix_ends }))
     }
 
     /// The file a profile Declare (GetPrivateProfileString, WritePrivateProfileString) names,
@@ -3689,18 +3722,17 @@ fn expand_host_wildcard_components(
                 };
                 let mut names = BTreeMap::new();
                 let all = files.names(&dir)?;
+                let aliases = case_insensitive.then(|| files.short_aliases(&dir, &all));
                 for entry_name in &all {
                     let entry_path = dir.join(entry_name);
                     let name = entry_name.to_string_lossy();
                     // A Windows search matches an entry's 8.3 name too: `*.htm` finds
                     // page.html, whose 8.3 name is PAGE~1.HTM (Excel 16.0.20625, find1v.bas).
-                    let matched = if case_insensitive {
-                        use super::windows_paths::{ShortName, generated_short_name, short_name};
+                    let matched = if let Some(aliases) = &aliases {
+                        use super::windows_paths::alternate_name;
                         windows_wildcard_match(&text, &name)
-                            || generated_short_name(&name).flatten().is_some_and(|short| {
-                                windows_wildcard_match(&text, &short)
-                                    && short_name(&name, &all) != ShortName::Unknown
-                            })
+                            || alternate_name(&name, aliases)
+                                .is_some_and(|short| windows_wildcard_match(&text, short))
                     } else {
                         wildcard_match(&text, &name, case_insensitive)
                     };

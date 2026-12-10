@@ -48,13 +48,11 @@ struct WordSortKey {
 /// ignored; a hyphen or an apostrophe decides only between otherwise equal strings ("ab" before
 /// "a-b", "1" before "-1"); a sharp s equals "ss"; a fullwidth digit counts as its digit.
 pub fn compare_logical_utf16(left: &[u16], right: &[u16]) -> Ordering {
-    let (left, left_zeros) = sort_key(left, true);
-    let (right, right_zeros) = sort_key(right, true);
-    left.cmp(&right).then_with(|| right_zeros.cmp(&left_zeros))
+    sort_key(left, true).cmp(&sort_key(right, true))
 }
 
 fn word_sort_key(units: &[u16]) -> WordSortKey {
-    sort_key(units, false).0
+    sort_key(units, false)
 }
 
 /// The primary weight a number starts with: among the digits' own (script 13), so that numbers
@@ -66,10 +64,10 @@ const NUMBER_WEIGHT: u32 = 0x0d00;
 // character beyond the BMP after U+FFFF, as Excel VBA's text compare).
 //
 // With `numbers`, a run of digits is one number: its weight, the count of its digits after the
-// leading zeros, then those digits; the leading zeros it had are counted beside the key.
-fn sort_key(units: &[u16], numbers: bool) -> (WordSortKey, Vec<usize>) {
+// leading zeros, then those digits. Equal numbers are compared by decreasing count of leading
+// zeros before moving on to the next text (Decl5Safe: "a01b" sorts before "a1a").
+fn sort_key(units: &[u16], numbers: bool) -> WordSortKey {
     let mut key = WordSortKey::default();
-    let mut zeros = Vec::new();
     let points = fold(units, numbers);
     let mut at = 0;
     while at < points.len() {
@@ -86,9 +84,9 @@ fn sort_key(units: &[u16], numbers: bool) -> (WordSortKey, Vec<usize>) {
             key.primary.push(NUMBER_WEIGHT);
             key.primary.push((run.len() - leading) as u32);
             key.primary.extend(&run[leading..]);
+            key.primary.push(u32::MAX - leading as u32);
             key.accents.push(2);
             key.widths.push(2);
-            zeros.push(leading);
             continue;
         }
         let weight = match point {
@@ -120,7 +118,7 @@ fn sort_key(units: &[u16], numbers: bool) -> (WordSortKey, Vec<usize>) {
             }
         }
     }
-    (key, zeros)
+    key
 }
 
 // The default Latin-1 and Combining Diacritical Marks weights are from the

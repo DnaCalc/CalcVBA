@@ -1614,7 +1614,17 @@ impl<'h> Vm3<'h> {
                         {
                             slot.overwrite_trivial_core(core);
                         } else {
-                            let v = try_vm!(self.eval_packed_op(top, cur_prog, &code, src));
+                            let v = if dst.tag() == TAG_TEMP
+                                && src.tag() == TAG_CONST
+                                && matches!(&code.consts[src.index()], FastConst::Str(_))
+                            {
+                                // The temporary gives a literal an address for calls like StrPtr.
+                                try_vm!(calcvba_runtime::bstr::copying_arguments(|| {
+                                    self.eval_packed_op(top, cur_prog, &code, src)
+                                }))
+                            } else {
+                                try_vm!(self.eval_packed_op(top, cur_prog, &code, src))
+                            };
                             try_vm!(self.write_packed_assigned(top, cur_prog, dst, v));
                         }
                     }
@@ -4655,7 +4665,14 @@ impl<'h> Vm3<'h> {
                 self.as_new_slots.insert(loc, binding.clone());
             }
             CalcInst::Assign { dst, value } => {
-                let v = self.operand(value)?;
+                let v = if matches!(
+                    (dst, value),
+                    (CalcPlace::Temp(_), CalcOperand::Const(CalcConst::Str(_)))
+                ) {
+                    calcvba_runtime::bstr::copying_arguments(|| self.operand(value))?
+                } else {
+                    self.operand(value)?
+                };
                 self.store_assigned(dst, v)?;
             }
             CalcInst::Box { dst, src, .. } => {

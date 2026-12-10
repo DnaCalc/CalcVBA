@@ -842,8 +842,8 @@ fn faithful_declare_short_path_name_gives_the_generated_8_3_name() {
     // the output buffer may be the input's. Excel 16.0.20625 (vbe2, short1.bas): a name that is
     // no 8.3 name comes back as the one Windows generates, in whatever case the caller spelt
     // it; a missing name is 0 with LastDllError 2. Windows opens an entry by its 8.3 name too
-    // (Win32 reference, Naming Files). Two entries whose generated names meet are numbered in
-    // the order they were created, which the host folder does not record: refused (dc-8svfs.7).
+    // (Win32 reference, Naming Files). ShortAliases measures the first four
+    // aliases numbered in creation order (dc-8svfs.7).
     let root = std::env::temp_dir().join(format!("calcvba-shortpath-{}", std::process::id()));
     let source = r#"
 Private Declare PtrSafe Function GetShortPathNameW Lib "kernel32" (ByVal lpszLongPath As LongPtr, ByVal lpszShortPath As LongPtr, ByVal cchBuffer As Long) As Long
@@ -876,8 +876,13 @@ Sub Main()
     Debug.Print GetShortPathNameW(StrPtr(longPath), 0, 0); Err.Number
     Open "C:\Data\Long File Nam2.text" For Output As #1
     Close #1
-    r = GetShortPathNameW(StrPtr(longPath), 0, 0)
-    Debug.Print Err.Number
+    longPath = "C:\Data\Long File Name.text"
+    buffer = String$(21, "x")
+    r = GetShortPathNameW(StrPtr(longPath), StrPtr(buffer), Len(buffer))
+    Debug.Print r; Left$(buffer, r); " "; Err.Number
+    longPath = "C:\Data\Long File Nam2.text"
+    r = GetShortPathNameW(StrPtr(longPath), StrPtr(buffer), Len(buffer))
+    Debug.Print r; Left$(buffer, r); " "; Err.Number
 End Sub
 "#;
     let runs = ["vm3", "jit"].map(|backend| {
@@ -901,7 +906,8 @@ End Sub
                 "7 True",
                 "0  0  2",
                 "21  0",
-                "5",
+                r"20 C:\Data\LONGFI~1.TEX  0",
+                r"20 C:\Data\LONGFI~2.TEX  0",
             ],
             "{backend}"
         );

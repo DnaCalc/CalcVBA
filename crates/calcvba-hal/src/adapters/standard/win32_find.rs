@@ -3,11 +3,11 @@
 //! the same order, and hands out one WIN32_FIND_DATA per call.
 
 use super::StandardHostServices;
-use super::filesystem::dir_listing;
+use super::filesystem::{dir_listing, ntfs_name_key};
 use crate::HalError;
 use crate::model::CapabilityId;
-use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::collections::{BTreeMap, VecDeque};
+use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use calcvba_runtime::win32_declare::{FIND_DATA_ANSI_BYTES, FIND_DATA_WIDE_BYTES};
@@ -29,7 +29,112 @@ pub(super) struct FoundEntry {
 #[derive(Debug, Default)]
 pub(super) struct FindSearches {
     next: usize,
-    open: BTreeMap<usize, std::collections::VecDeque<FoundEntry>>,
+    open: BTreeMap<usize, FindSearch>,
+}
+
+/// FindFirstFile returns one record and remembers the next matching entry.
+/// FindNextFile fills a 4 KiB block before returning its next record. New names
+/// enter a later block only if they sort after the already buffered names.
+#[derive(Debug)]
+struct FindSearch {
+    pattern: String,
+    folder: PathBuf,
+    modified: Option<SystemTime>,
+    pending: VecDeque<FoundEntry>,
+    unread: VecDeque<FoundEntry>,
+    last: (bool, Vec<u16>),
+    filled_block: bool,
+    exhausted: bool,
+    basic: bool,
+}
+
+struct FindListing {
+    folder: PathBuf,
+    entries: Vec<FoundEntry>,
+}
+
+fn name_key(name: &str) -> (bool, Vec<u16>) {
+    (!matches!(name, "." | ".."), ntfs_name_key(name))
+}
+
+fn modified(folder: &Path) -> Option<SystemTime> {
+    std::fs::metadata(folder).ok()?.modified().ok()
+}
+
+impl FoundEntry {
+    /// FILE_ID_BOTH_DIR_INFORMATION's fixed fields, plus aligned UTF-16 name.
+    fn directory_record_bytes(&self) -> usize {
+        (104 + self.name.encode_utf16().count() * 2).next_multiple_of(8)
+    }
+}
+
+impl FindSearch {
+    fn new(
+        pattern: String,
+        folder: PathBuf,
+        first: &FoundEntry,
+        mut unread: VecDeque<FoundEntry>,
+        basic: bool,
+    ) -> Self {
+        let pending: VecDeque<_> = unread.pop_front().into_iter().collect();
+        Self {
+            pattern,
+            modified: modified(&folder),
+            folder,
+            last: name_key(&pending.back().unwrap_or(first).name),
+            exhausted: pending.is_empty() && first.alternate.is_none(),
+            pending,
+            unread,
+            filled_block: false,
+            basic,
+        }
+    }
+
+    fn next(&mut self, host: &StandardHostServices) -> Result<Option<FoundEntry>, HalError> {
+        if !self.exhausted && (!self.filled_block || self.pending.is_empty()) {
+            self.fill(host)?;
+        }
+        Ok(self.pending.pop_front().map(|mut entry| {
+            if self.basic {
+                entry.alternate = None;
+            }
+            entry
+        }))
+    }
+
+    fn fill(&mut self, host: &StandardHostServices) -> Result<(), HalError> {
+        let changed_at = modified(&self.folder);
+        if changed_at != self.modified || changed_at.is_none() {
+            self.unread = match host.find_entries(&self.pattern)? {
+                Ok(listing) => listing
+                    .entries
+                    .into_iter()
+                    .skip_while(|entry| name_key(&entry.name) <= self.last)
+                    .collect(),
+                Err(_) => VecDeque::new(),
+            };
+            self.modified = changed_at;
+        }
+        let mut bytes = self
+            .pending
+            .iter()
+            .map(FoundEntry::directory_record_bytes)
+            .sum::<usize>();
+        while let Some(entry) = self.unread.front() {
+            bytes += entry.directory_record_bytes();
+            if bytes > 4096 {
+                break;
+            }
+            self.pending
+                .push_back(self.unread.pop_front().expect("next directory entry"));
+        }
+        if let Some(last) = self.pending.back() {
+            self.last = name_key(&last.name);
+        }
+        self.filled_block = true;
+        self.exhausted = self.unread.is_empty();
+        Ok(())
+    }
 }
 
 /// FILETIME: 100-nanosecond intervals since 1601-01-01 UTC.
@@ -50,15 +155,14 @@ impl StandardHostServices {
     /// The entries FindFirstFile(`text`) returns, or the error code Excel 16.0.20625 read
     /// (vbe2, find1v.bas): 2 when nothing matches in an existing folder or the name ends in a
     /// separator, 3 for an empty name or a missing folder. A drive's root has no `.` or `..`.
-    /// A name with a wildcard before its last component, a forward slash, a relative or UNC name
-    /// and a file used as a folder are refused: Excel was not asked.
-    fn find_entries(&self, text: Option<&str>) -> Result<Result<Vec<FoundEntry>, i32>, HalError> {
-        use super::windows_paths::{ShortName, short_name};
+    /// Wildcards before the last component, forward slashes and relative or UNC names are
+    /// refused. A file used as a folder returns 267 (Decl5Safe).
+    fn find_entries(&self, text: &str) -> Result<Result<FindListing, i32>, HalError> {
+        use super::windows_paths::alternate_name;
         let capability = CapabilityId::FileSystemIo;
         if !self.supports(capability) || !self.uses_windows_paths() {
             return Err(self.unsupported(capability, "declare_find_file"));
         }
-        let text = text.ok_or_else(|| self.find_refused())?;
         if text.is_empty() {
             return Ok(Err(3));
         }
@@ -78,21 +182,17 @@ impl StandardHostServices {
                 .map_err(|_| self.find_refused())
         };
         if last + 1 == text.len() {
-            return if self.files.is_dir(&map(text)?) {
-                Ok(Err(2))
-            } else {
-                Err(self.find_refused())
-            };
+            return Ok(Err(if self.files.is_dir(&map(text)?) { 2 } else { 3 }));
         }
-        let target = map(text)?;
         let folder = map(&text[..last + 1])?;
         if !self.files.is_dir(&folder) {
-            return if self.files.entry_exists(&folder) {
-                Err(self.find_refused())
+            return Ok(Err(if self.files.entry_exists(&folder) {
+                267
             } else {
-                Ok(Err(3))
-            };
+                3
+            }));
         }
+        let target = map(text)?;
         const ALL: i32 = 2 | 4 | 16;
         let names =
             dir_listing(&self.files, text, &target, ALL, true).map_err(|_| self.find_refused())?;
@@ -100,6 +200,7 @@ impl StandardHostServices {
             return Ok(Err(2));
         }
         let all = self.files.names(&folder).map_err(|_| self.find_refused())?;
+        let aliases = self.files.short_aliases(&folder, &all);
         let mut entries = Vec::with_capacity(names.len());
         for name in names {
             let path = match name.as_str() {
@@ -115,10 +216,7 @@ impl StandardHostServices {
                 .file_attributes(&path)
                 .map_err(|_| self.find_refused())? as u32;
             let written = meta.modified().map_err(|_| self.find_refused())?;
-            let alternate = match short_name(&name, &all) {
-                ShortName::Generated(short) if !matches!(name.as_str(), "." | "..") => Some(short),
-                _ => None,
-            };
+            let alternate = alternate_name(&name, &aliases).map(str::to_owned);
             entries.push(FoundEntry {
                 // FILE_ATTRIBUTE_NORMAL (0x80) stands alone for an entry with no other bit.
                 attributes: if bits == 0 { 0x80 } else { bits },
@@ -130,7 +228,7 @@ impl StandardHostServices {
                 alternate,
             });
         }
-        Ok(Ok(entries))
+        Ok(Ok(FindListing { folder, entries }))
     }
 
     /// FindFirstFile: a new search handle with the first entry written, INVALID_HANDLE_VALUE
@@ -143,17 +241,17 @@ impl StandardHostServices {
         wide: bool,
         basic: bool,
     ) -> isize {
-        let result = self.find_entries(text.as_deref()).and_then(|entries| {
-            let mut entries: std::collections::VecDeque<FoundEntry> = match entries {
-                Ok(entries) => entries.into(),
+        let result = text.ok_or_else(|| self.find_refused()).and_then(|pattern| {
+            let FindListing { folder, entries } = match self.find_entries(&pattern)? {
+                Ok(listing) => listing,
                 Err(code) => return Ok(Err(code)),
             };
+            let mut unread: VecDeque<_> = entries.into();
+            let mut first = unread.pop_front().ok_or_else(|| self.find_refused())?;
+            let search = FindSearch::new(pattern, folder, &first, unread, basic);
             if basic {
-                for entry in &mut entries {
-                    entry.alternate = None;
-                }
+                first.alternate = None;
             }
-            let first = entries.pop_front().ok_or_else(|| self.find_refused())?;
             // SAFETY: the Declare plan checked the record holds a WIN32_FIND_DATA.
             unsafe { self.write_find_data(&first, output, wide) }?;
             let mut state = self
@@ -164,7 +262,7 @@ impl StandardHostServices {
             // Search handles are nonzero multiples of four, as kernel handles are.
             searches.next += 4;
             let handle = 0x1000 + searches.next;
-            searches.open.insert(handle, entries);
+            searches.open.insert(handle, search);
             Ok(Ok(handle))
         });
         match result {
@@ -188,11 +286,11 @@ impl StandardHostServices {
             .try_borrow_mut()
             .ok()
             .and_then(|mut state| {
-                let entries = state.find_searches.open.get_mut(&handle)?;
-                Some(entries.pop_front())
+                let search = state.find_searches.open.get_mut(&handle)?;
+                Some(search.next(self))
             });
         match next {
-            Some(Some(entry)) => {
+            Some(Ok(Some(entry))) => {
                 // SAFETY: the Declare plan checked the record holds a WIN32_FIND_DATA.
                 match unsafe { self.write_find_data(&entry, output, wide) } {
                     Ok(()) => 1,
@@ -202,8 +300,12 @@ impl StandardHostServices {
                     }
                 }
             }
-            Some(None) => {
+            Some(Ok(None)) => {
                 self.last_dll_error.set(18);
+                0
+            }
+            Some(Err(error)) => {
+                self.refuse_declare(error);
                 0
             }
             None => {

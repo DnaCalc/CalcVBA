@@ -14,6 +14,8 @@ impl EventPumpHal for StandardHostServices {
         if !self.supports(capability) {
             return Err(self.unsupported(capability, "do_events"));
         }
+        #[cfg(not(target_os = "windows"))]
+        self.last_dll_error.set(0);
         if self.native_mode_enabled() {
             if self.profile == crate::model::HalProfileId::Windows {
                 self.pump_windows_messages_once();

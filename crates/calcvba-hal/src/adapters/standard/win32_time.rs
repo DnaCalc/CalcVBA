@@ -5,8 +5,9 @@
 //! structure: `Bias` is the standard offset (`UTC = local + bias`), `DaylightBias` the daylight
 //! saving delta, and `Mm.w.d/time` is the relative date form (`wYear` 0, `wDay` the occurrence,
 //! 5 the last). A rule time outside one day moves the weekday and keeps the occurrence; a Julian
-//! day becomes an absolute date in the year asked for. The zone names stay empty: they are
-//! Windows display names that need a Windows answer (dc-8svfs.7).
+//! day becomes an absolute date in the year asked for. When the host identifies its IANA zone,
+//! the portable structure uses the matching Windows standard and daylight names from the
+//! en-US UI capture (dc-8svfs.7).
 //!
 //! The conversions apply a structure's rule in the year of the time converted: daylight time
 //! runs from `DaylightDate` (in standard local time) to `StandardDate` (in daylight local time),
@@ -590,6 +591,72 @@ pub(super) fn host_zone() -> PosixZone {
     host_rule_text()
         .and_then(|text| PosixZone::parse(&text))
         .unwrap_or_else(|| PosixZone::fixed(libc_offset_now()))
+}
+
+/// The host zone's rule and Windows names. A POSIX rule alone identifies offsets and
+/// transitions. A configured IANA zone also identifies the label pair.
+pub(super) fn host_zone_information(year: i64) -> ZoneInformation {
+    let mut information = host_zone().information(year);
+    if let Some(name) = host_iana_zone()
+        && let Some((standard, daylight)) = zone_labels(&name)
+    {
+        for (unit, value) in information
+            .standard_name
+            .iter_mut()
+            .zip(standard.encode_utf16())
+        {
+            *unit = value;
+        }
+        for (unit, value) in information
+            .daylight_name
+            .iter_mut()
+            .zip(daylight.encode_utf16())
+        {
+            *unit = value;
+        }
+    }
+    information
+}
+
+fn host_iana_zone() -> Option<String> {
+    let configured = std::env::var("TZ").unwrap_or_else(|_| "/etc/localtime".to_owned());
+    let name = configured.strip_prefix(':').unwrap_or(&configured);
+    if matches!(name, "" | "UTC0") {
+        return Some("Etc/UTC".into());
+    }
+    let path = Path::new(name);
+    let resolved;
+    let path = if path.is_absolute() {
+        resolved = path.canonicalize().ok()?;
+        let zoneinfo = std::env::var_os("TZDIR")
+            .map_or_else(|| PathBuf::from("/usr/share/zoneinfo"), PathBuf::from);
+        resolved
+            .strip_prefix(zoneinfo)
+            .or_else(|_| resolved.strip_prefix("/var/db/timezone/zoneinfo"))
+            .ok()?
+    } else {
+        path
+    };
+    let name = path.to_str()?;
+    Some(
+        name.strip_prefix("posix/")
+            .or_else(|| name.strip_prefix("right/"))
+            .unwrap_or(name)
+            .into(),
+    )
+}
+
+fn zone_labels(name: &str) -> Option<(&'static str, &'static str)> {
+    include_str!("windows_zone_labels.tsv")
+        .lines()
+        .find_map(|line| {
+            let (standard, rest) = line.split_once('\t')?;
+            let (daylight, names) = rest.split_once('\t')?;
+            names
+                .split_ascii_whitespace()
+                .any(|zone| zone == name)
+                .then_some((standard, daylight))
+        })
 }
 
 fn host_rule_text() -> Option<String> {

@@ -1051,12 +1051,7 @@ pub(super) fn invoke(
     // follows at once, and 0 when VBA built a string in between (a concatenation, `CStr`) or
     // passes a String, whose ANSI copy VBA makes for the call.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    if !plan.capture_os_error
-        && (calcvba_runtime::bstr::take_built_on_thread()
-            || descriptor.param_types.iter().any(|param| param == "String"))
-    {
-        host.last_dll_error.set(0);
-    }
+    let built_string = !plan.capture_os_error && calcvba_runtime::bstr::take_built_on_thread();
     let mut after: Vec<After<'_>> = Vec::with_capacity(args.len());
     let mut slots: Vec<MarshalledSlot> =
         Vec::with_capacity(args.len() + usize::from(plan.host_argument));
@@ -1090,7 +1085,19 @@ pub(super) fn invoke(
             slots.push(MarshalledSlot::Word(word));
             continue;
         }
-        slots.push(marshal(host, param_type, by_ref, arg.value, &mut after)?);
+        let slot = calcvba_runtime::bstr::copying_arguments(|| {
+            marshal(host, param_type, by_ref, arg.value, &mut after)
+        })?;
+        slots.push(slot);
+    }
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    if !plan.capture_os_error
+        && (built_string
+            || after.iter().any(
+                |argument| matches!(argument, After::Ansi { cell, .. } if !(*cell.0).is_null()),
+            ))
+    {
+        host.last_dll_error.set(0);
     }
     let mut cells: Vec<*mut core::ffi::c_void> = slots
         .iter_mut()
@@ -1168,15 +1175,18 @@ pub(super) fn invoke(
         let outcome = match step {
             After::Ansi { mut cell, target } => {
                 let bstr = cell.take();
-                // SAFETY: the temporary (possibly replaced by the callee) is ours.
-                let unicode = unsafe { unicode_from_ansi(bstr) };
+                let result = match target {
+                    // A null string needs no ANSI copy in either direction.
+                    Some(target) if !bstr.is_null() => {
+                        // SAFETY: the temporary (possibly replaced by the callee) is ours.
+                        let unicode = unsafe { unicode_from_ansi(bstr) };
+                        write_back(host, target, unicode)
+                    }
+                    _ => Ok(()),
+                };
                 // SAFETY: as above; freed once.
                 unsafe { free_bstr(bstr) };
-                match target {
-                    // A null temporary stays what it was.
-                    Some(target) if !bstr.is_null() => write_back(host, target, unicode),
-                    _ => Ok(()),
-                }
+                result
             }
             After::Temp {
                 cell,

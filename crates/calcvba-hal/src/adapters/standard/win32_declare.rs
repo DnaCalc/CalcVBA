@@ -1,6 +1,8 @@
 use super::StandardHostServices;
 use super::process::fold_env_name;
-use super::win32_time::{SystemTime, ZoneInformation, host_zone, local_now, now_unix_ms, year_of};
+use super::win32_time::{
+    SystemTime, ZoneInformation, host_zone, host_zone_information, local_now, now_unix_ms, year_of,
+};
 use calcvba_runtime::ansi::{
     DEFAULT_CODEPAGE, active_codepage, decode_codepage, encode_codepage, is_dbcs_lead_byte_for,
     is_supported_codepage,
@@ -219,7 +221,12 @@ unsafe extern "C" fn crypt_binary_to_string_wide(
     let line_break = match flags ^ CRYPT_STRING_BASE64 {
         0 => Some("\r\n"),
         CRYPT_STRING_NOCR => Some("\n"),
-        CRYPT_STRING_NOCRLF => None,
+        flags
+            if flags == CRYPT_STRING_NOCRLF
+                || flags == (CRYPT_STRING_NOCRLF | CRYPT_STRING_NOCR) =>
+        {
+            None
+        }
         _ => return refuse_crypt(host, OPERATION),
     };
     if binary.is_null() || length.is_null() {
@@ -269,7 +276,7 @@ unsafe extern "C" fn crypt_binary_to_string_wide(
 /// ERROR_INVALID_PARAMETER and nothing stored; invalid text and a buffer too small are 0 with
 /// ERROR_INVALID_DATA, pdwSkip and pdwFlags 0, and the count and the buffer as they were; a
 /// text in the URL-safe alphabet decodes with pdwFlags CRYPT_STRING_BASE64URI. Success leaves
-/// the last error alone. What `Decoded::Unknown` covers is refused.
+/// the last error alone.
 #[allow(clippy::too_many_arguments)]
 unsafe extern "C" fn crypt_string_to_binary_wide(
     host: *const StandardHostServices,
@@ -317,7 +324,6 @@ unsafe extern "C" fn crypt_string_to_binary_wide(
             host.last_dll_error.set(ERROR_INVALID_DATA);
             return 0;
         }
-        Decoded::Unknown => return refuse_crypt(host, OPERATION),
     };
     let Ok(needed) = u32::try_from(bytes.len()) else {
         return refuse_crypt(host, OPERATION);
@@ -429,8 +435,21 @@ enum GuidText {
     Guid([u8; 16]),
     /// 38 characters that stop being that: zeros but for the digits read before the fault.
     Partial([u8; 16]),
-    /// Text of another length.
+    /// Text of another length or without the opening brace.
     Other,
+}
+
+// Offset and byte count of each hex field, its native endianness and its delimiter.
+const GUID_FIELDS: [(usize, usize, bool, u8); 5] = [
+    (0, 4, true, b'-'),
+    (4, 2, true, b'-'),
+    (6, 2, true, b'-'),
+    (8, 2, false, b'-'),
+    (10, 6, false, b'}'),
+];
+
+fn hex_digit(unit: u16) -> Option<u32> {
+    char::from_u32(u32::from(unit))?.to_digit(16)
 }
 
 /// Reads a GUID's 38 characters in order, field by field: Data1, Data2 and Data3 little-endian,
@@ -446,23 +465,14 @@ fn parse_guid_text(units: &[u16]) -> GuidText {
         *at += usize::from(found);
         found
     };
-    let digit = |unit: u16| char::from_u32(u32::from(unit)).and_then(|c| c.to_digit(16));
-    // (first byte, byte count, little-endian) of each run of digits, and what follows it.
-    let fields = [
-        (0, 4, true, b'-'),
-        (4, 2, true, b'-'),
-        (6, 2, true, b'-'),
-        (8, 2, false, b'-'),
-        (10, 6, false, b'}'),
-    ];
     if !literal(&mut at, b'{') {
-        return GuidText::Partial(guid);
+        return GuidText::Other;
     }
-    for (first, count, little_endian, after) in fields {
+    for (first, count, little_endian, after) in GUID_FIELDS {
         let mut value = 0u64;
         let mut complete = true;
         for _ in 0..count * 2 {
-            match digit(units[at]) {
+            match hex_digit(units[at]) {
                 Some(digit) => value = value << 4 | u64::from(digit),
                 None => {
                     complete = false;
@@ -489,8 +499,8 @@ fn parse_guid_text(units: &[u16]) -> GuidText {
 /// IIDFromString as Excel 16.0.20625 answers decl3.bas (vbe2): S_OK and the GUID for 38
 /// characters in braces; E_INVALIDARG with the GUID untouched for text of another length (no
 /// braces, a short group, a leading space, an empty string, a ProgID); CO_E_IIDSTRING for a bad
-/// digit, the GUID zeroed but for the digits read before it. A null pointer is refused: Excel
-/// was not asked.
+/// digit, the GUID zeroed but for the digits read before it. Decl5Safe reads
+/// CO_E_IIDSTRING and leaves the output for a 38-character string without braces.
 unsafe extern "C" fn iid_from_string(
     host: *const StandardHostServices,
     text: *const u16,
@@ -508,64 +518,111 @@ unsafe extern "C" fn iid_from_string(
         return 0;
     }
     // SAFETY: the Declare caller supplies a readable, NUL-terminated UTF-16 string.
-    let (guid, result) = match parse_guid_text(&unsafe { wide_units(text) }) {
+    let units = unsafe { wide_units(text) };
+    if units.len() != 38 {
+        return E_INVALIDARG;
+    }
+    let (guid, result) = match parse_guid_text(&units) {
         GuidText::Guid(guid) => (guid, 0),
         GuidText::Partial(guid) => (guid, CO_E_IIDSTRING),
-        GuidText::Other => return E_INVALIDARG,
+        GuidText::Other => return CO_E_IIDSTRING,
     };
     // SAFETY: the Declare plan checked the argument is a GUID-sized record.
     unsafe { std::ptr::copy_nonoverlapping(guid.as_ptr(), output, guid.len()) };
     result
 }
 
-/// Scripting.Dictionary's class, as its type library and Excel's answer (decl3 clsidProgId) have
-/// it: {EE09B103-97E0-11CF-978F-00A02463E06F}.
-const SCRIPTING_DICTIONARY_CLSID: [u8; 16] = [
-    0x03, 0xB1, 0x09, 0xEE, 0xE0, 0x97, 0xCF, 0x11, 0x97, 0x8F, 0x00, 0xA0, 0x24, 0x63, 0xE0, 0x6F,
+/// The observed portable classes' CLSIDs, in their public registry form
+/// (Excel 20625, Decl5Safe). Resolving an ID creates no object.
+const PORTABLE_CLSIDS: [(&str, &str); 7] = [
+    (
+        "Scripting.Dictionary",
+        "{EE09B103-97E0-11CF-978F-00A02463E06F}",
+    ),
+    (
+        "Scripting.FileSystemObject",
+        "{0D43FE01-F093-11CF-8940-00A0C9054228}",
+    ),
+    ("VBScript.RegExp", "{3F4DACA4-160D-11D2-A8E9-00104B365C9F}"),
+    (
+        "MSXML2.DOMDocument.6.0",
+        "{88D96A05-F192-11D4-A65F-0040963251E5}",
+    ),
+    ("ADODB.Stream", "{00000566-0000-0010-8000-00AA006D2EA4}"),
+    ("WScript.Shell", "{72C24DD5-D70A-438B-8A42-98424B88AFB8}"),
+    ("WScript.Network", "{093FF999-1EA0-4079-9525-9614C3504B74}"),
 ];
 
-/// CLSIDFromString as Excel 16.0.20625 answers decl3.bas (vbe2): S_OK and the GUID for 38
-/// characters in braces; CO_E_CLASSSTRING with the GUID untouched for an empty string; any other
-/// text is a ProgID, which gives its class (Scripting.Dictionary's is the one known here) or
-/// CO_E_CLASSSTRING and a zeroed GUID (a GUID without braces, a ProgID nobody registered). A
-/// null pointer is refused: Excel was not asked.
+/// The bytes CLSIDFromString parsed before an invalid digit or delimiter.
+/// The caller's other bytes stay as they were (Decl5Safe).
+fn parse_clsid(units: &[u16]) -> ([Option<u8>; 16], bool) {
+    let mut bytes = [None; 16];
+    let mut text = units.iter().copied().skip(1);
+    for (start, count, little_endian, delimiter) in GUID_FIELDS {
+        let field = &mut bytes[start..start + count];
+        for index in 0..count {
+            let (Some(high), Some(low)) = (
+                text.next().and_then(hex_digit),
+                text.next().and_then(hex_digit),
+            ) else {
+                return (bytes, false);
+            };
+            let index = if little_endian {
+                count - 1 - index
+            } else {
+                index
+            };
+            field[index] = Some((high * 16 + low) as u8);
+        }
+        if text.next() != Some(u16::from(delimiter)) {
+            return (bytes, false);
+        }
+    }
+    (bytes, text.next().is_none())
+}
+
+/// CLSIDFromString reads a formatted GUID or a known ProgID (decl3 and
+/// Decl5Safe). NULL returns GUID_NULL; an empty ProgID leaves the output.
 unsafe extern "C" fn clsid_from_string(
-    host: *const StandardHostServices,
+    _host: *const StandardHostServices,
     text: *const u16,
     output: *mut u8,
 ) -> i32 {
     const CO_E_CLASSSTRING: i32 = 0x8004_01F3_u32 as i32;
-    // SAFETY: the caller supplies the owning host for the duration of this call.
-    let host = unsafe { &*host };
     if text.is_null() {
-        host.refuse_declare(host.unsupported(
-            crate::model::CapabilityId::DynamicLinking,
-            "guid_from_string",
-        ));
+        // SAFETY: the Declare plan checked the argument is a GUID-sized record.
+        unsafe { output.write_bytes(0, 16) };
         return 0;
     }
     // SAFETY: the Declare caller supplies a readable, NUL-terminated UTF-16 string.
     let units = unsafe { wide_units(text) };
-    if units.is_empty() {
+    let Some(&first) = units.first() else {
         return CO_E_CLASSSTRING;
+    };
+    if first == u16::from(b'{') {
+        let (bytes, complete) = parse_clsid(&units);
+        for (index, byte) in bytes.into_iter().enumerate() {
+            if let Some(byte) = byte {
+                // SAFETY: the Declare plan checked all 16 output bytes.
+                unsafe { output.add(index).write(byte) };
+            }
+        }
+        return if complete { 0 } else { CO_E_CLASSSTRING };
     }
-    let (guid, result) = if units[0] == u16::from(b'{') {
-        match parse_guid_text(&units) {
-            GuidText::Guid(guid) => (guid, 0),
-            GuidText::Partial(guid) => (guid, CO_E_CLASSSTRING),
-            GuidText::Other => ([0; 16], CO_E_CLASSSTRING),
-        }
+
+    let prog_id = String::from_utf16_lossy(&units);
+    let known = PORTABLE_CLSIDS
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case(&prog_id));
+    let (bytes, result) = if let Some((_, guid)) = known
+        && let GuidText::Guid(bytes) = parse_guid_text(&guid.encode_utf16().collect::<Vec<_>>())
+    {
+        (bytes, 0)
     } else {
-        // The runtime itself serves Scripting.Dictionary on every host.
-        let prog_id = String::from_utf16_lossy(&units);
-        if prog_id.eq_ignore_ascii_case("Scripting.Dictionary") {
-            (SCRIPTING_DICTIONARY_CLSID, 0)
-        } else {
-            ([0; 16], CO_E_CLASSSTRING)
-        }
+        ([0; 16], CO_E_CLASSSTRING)
     };
     // SAFETY: the Declare plan checked the argument is a GUID-sized record.
-    unsafe { std::ptr::copy_nonoverlapping(guid.as_ptr(), output, guid.len()) };
+    unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), output, bytes.len()) };
     result
 }
 
@@ -768,7 +825,8 @@ unsafe extern "C" fn get_environment_variable_wide(
 
 /// SetEnvironmentVariableW as Excel 16.0.20625 answers env1.bas (vbe2): a value sets or replaces
 /// the variable whatever the name's case, a null value removes it (a missing one too), both
-/// return 1 and leave the last error alone; an empty name or one holding "=" returns 0 with 87.
+/// return 1 and leave the last error alone. Decl5Safe accepts "=" as an initial
+/// character; an empty name or a subsequent "=" returns 0 with 87.
 /// GetEnvironmentVariableW reads the result; VBA's `Environ` and its count do not change.
 unsafe extern "C" fn set_environment_variable_wide(
     host: *const StandardHostServices,
@@ -784,7 +842,8 @@ unsafe extern "C" fn set_environment_variable_wide(
         // SAFETY: the Declare caller supplies a readable, NUL-terminated UTF-16 name.
         String::from_utf16_lossy(&unsafe { wide_units(name) })
     };
-    if name.is_empty() || name.contains('=') {
+    let visible_name = name.strip_prefix('=').unwrap_or(&name);
+    if visible_name.is_empty() || visible_name.contains('=') {
         host.last_dll_error.set(ERROR_INVALID_PARAMETER);
         return 0;
     }
@@ -1251,8 +1310,9 @@ unsafe extern "C" fn get_file_attributes_wide(
 /// input's buffer: the input is read before anything is written. Excel 16.0.20625 (vbe2,
 /// short1.bas): success leaves LastDllError 0, also straight after SetLastError 5; a missing
 /// name returns 0 with 2 or 3; a NULL buffer answers the size whatever size is passed; a buffer
-/// too small is written to (Excel showed only that its first character changed: the start of
-/// the path that fits, with a terminator, is what goes there here).
+/// too small receives whole chunks of the path, up through the last chunk that
+/// fits with room left for a terminator. Only success writes the terminator
+/// (ShortChecksum capture).
 unsafe extern "C" fn get_short_path_name_wide(
     host: *const StandardHostServices,
     path: *const u16,
@@ -1275,24 +1335,29 @@ unsafe extern "C" fn get_short_path_name_wide(
         }
     };
     host.last_dll_error.set(0);
-    let units: Vec<u16> = path.encode_utf16().collect();
-    let length = units.len() as u32;
+    let length = path.units.len() as u32;
     if output.is_null() {
         return length + 1;
     }
-    let fits = units.len().min((capacity as usize).saturating_sub(1));
-    if capacity > 0 {
-        // SAFETY: the buffer holds `capacity` units, more than `fits`.
-        unsafe {
-            std::ptr::copy(units.as_ptr(), output, fits);
-            output.add(fits).write_unaligned(0);
-        }
-    }
     if capacity <= length {
-        length + 1
-    } else {
-        length
+        let written = path
+            .prefix_ends
+            .into_iter()
+            .take_while(|&end| end < capacity as usize)
+            .last()
+            .unwrap_or(0);
+        if written > 0 {
+            // SAFETY: the last complete chunk fits in the caller's buffer.
+            unsafe { std::ptr::copy_nonoverlapping(path.units.as_ptr(), output, written) };
+        }
+        return length + 1;
     }
+    // SAFETY: the caller's buffer holds the path and its terminator.
+    unsafe {
+        std::ptr::copy_nonoverlapping(path.units.as_ptr(), output, path.units.len());
+        output.add(path.units.len()).write_unaligned(0);
+    }
+    length
 }
 
 /// MakeSureDirectoryPathExists (dbghelp, imagehlp): TRUE once every folder of the path exists.
@@ -1451,10 +1516,7 @@ unsafe extern "C" fn global_alloc(
 ) -> usize {
     // SAFETY: the caller supplies the owning host for the duration of this call.
     let host = unsafe { &*host };
-    match host
-        .with_global_heap(|heap| heap.alloc(flags, bytes))
-        .flatten()
-    {
+    match host.with_global_heap(|heap| heap.alloc(flags, bytes)) {
         Some(Ok(handle)) => handle,
         Some(Err(code)) => {
             host.last_dll_error.set(code);
@@ -1913,7 +1975,7 @@ unsafe extern "C" fn get_local_time(output: *mut u8) {
 /// otherwise TIME_ZONE_ID_STANDARD (1) or TIME_ZONE_ID_DAYLIGHT (2) for now.
 unsafe extern "C" fn get_time_zone_information(output: *mut u8) -> u32 {
     let now = now_unix_ms();
-    let information = host_zone().information(year_of(now));
+    let information = host_zone_information(year_of(now));
     // SAFETY: the Declare plan checked the argument is a TIME_ZONE_INFORMATION-sized record.
     unsafe { information.write(output) };
     match information.daylight_at_utc(now) {

@@ -1,5 +1,4 @@
-//! Base64 as RFC 4648 defines it (the standard alphabet, `=` padding), for the shims that
-//! encode or decode it.
+//! Base64 encoding and decoding for CryptBinaryToStringW and CryptStringToBinaryW.
 
 const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
@@ -42,73 +41,68 @@ pub(super) enum Decoded {
     Bytes(Vec<u8>, bool),
     /// ERROR_INVALID_DATA.
     Invalid,
-    /// Excel was not asked.
-    Unknown,
 }
 
-/// Decodes as Excel 16.0.20625 measured CryptStringToBinaryW (vbe2, b64.bas): spaces, tabs and
-/// line breaks are passed over; the text ends at its first `=`; padding may be missing, and the
-/// bits past the last whole byte are dropped. A text with `-` or `_` is read in the URL-safe
-/// alphabet, where `=` is invalid data. `Unknown` for what those rows do not cover: one
-/// character over a group of four, padding of another length, anything but Base64 after the
-/// padding, a character of neither alphabet, the two alphabets or white space mixed.
+/// Decodes CryptStringToBinaryW with CRYPT_STRING_BASE64 as measured in Excel
+/// 16.0.20625 (b64, Decl5Safe and ProbeBase64). Whitespace is ignored in both
+/// alphabets. The standard alphabet stops after sufficient padding.
 pub(super) fn decode(text: &[u16]) -> Decoded {
-    let letter = |unit: u16| u8::try_from(unit).ok().filter(u8::is_ascii_graphic);
-    let Some(letters) = text
-        .iter()
-        .map(|&unit| match unit {
-            0x20 | 0x09 | 0x0d | 0x0a => Some(b' '),
-            unit => letter(unit),
-        })
-        .collect::<Option<Vec<u8>>>()
-    else {
-        return Decoded::Unknown;
-    };
-    let url_safe = letters.iter().any(|byte| matches!(byte, b'-' | b'_'));
-    if url_safe {
-        if letters
-            .iter()
-            .any(|byte| matches!(byte, b'+' | b'/' | b' '))
-        {
-            return Decoded::Unknown;
+    let mut sextets = Vec::with_capacity(text.len());
+    let mut standard = false;
+    let mut url_safe = false;
+    let mut padding = 0;
+    for &unit in text {
+        match unit {
+            0x20 | 0x09 | 0x0d | 0x0a => continue,
+            0x3d => {
+                padding += 1;
+                // Two padding units cover a two-letter group. One is enough
+                // for a three-letter or already complete group.
+                if sextets.len() % 4 != 2 || padding == 2 {
+                    break;
+                }
+                continue;
+            }
+            _ if padding > 0 => break,
+            _ => {}
         }
-        if letters.contains(&b'=') {
+        let Ok(byte) = u8::try_from(unit) else {
             return Decoded::Invalid;
-        }
-    }
-    let value = |byte: u8| {
-        let byte = match byte {
-            b'-' => b'+',
-            b'_' => b'/',
-            byte => byte,
         };
-        ALPHABET.iter().position(|&letter| letter == byte)
-    };
-    let end = letters
-        .iter()
-        .position(|&byte| byte == b'=')
-        .unwrap_or(letters.len());
-    let mut sextets = Vec::with_capacity(end);
-    for &byte in letters[..end].iter().filter(|&&byte| byte != b' ') {
-        match value(byte) {
-            Some(sextet) => sextets.push(sextet as u32),
-            None => return Decoded::Unknown,
-        }
+        let byte = match byte {
+            b'-' | b'_' => {
+                url_safe = true;
+                if byte == b'-' { b'+' } else { b'/' }
+            }
+            b'+' | b'/' => {
+                standard = true;
+                byte
+            }
+            _ => byte,
+        };
+        let sextet = match byte {
+            b'A'..=b'Z' => byte - b'A',
+            b'a'..=b'z' => byte - b'a' + 26,
+            b'0'..=b'9' => byte - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return Decoded::Invalid,
+        };
+        sextets.push(u32::from(sextet));
     }
-    let padding = letters[end..]
-        .iter()
-        .take_while(|&&byte| byte == b'=')
-        .count();
-    let rest_is_base64 = letters[end..]
-        .iter()
-        .all(|&byte| matches!(byte, b'=' | b' ') || value(byte).is_some());
+
     let over = sextets.len() % 4;
-    if sextets.is_empty() || over == 1 || !rest_is_base64 || ![0, (4 - over) % 4].contains(&padding)
+    if sextets.is_empty() || (url_safe && (standard || padding > 0)) || (padding == 1 && over == 2)
     {
-        return Decoded::Unknown;
+        return Decoded::Invalid;
     }
-    let mut bytes = Vec::with_capacity(sextets.len() * 3 / 4);
+    let mut bytes = Vec::with_capacity((sextets.len() * 3).div_ceil(4));
     for group in sextets.chunks(4) {
+        if let [sextet] = group {
+            // The one-character tail measured by ProbeBase64.
+            bytes.push((*sextet as u8) << 2 | 4);
+            continue;
+        }
         let word = group
             .iter()
             .enumerate()
@@ -180,21 +174,30 @@ mod tests {
     }
 
     #[test]
-    fn leaves_what_excel_was_not_asked() {
-        for text in [
-            "",
-            "=",
-            "Zg=",
-            "Z",
-            "Zm9vY",
-            "Zm9v=",
-            "Zg==!",
-            "Zm!v",
-            "Z+-v",
-            "Zm -v",
-            "Zm\u{e9}v",
+    fn decodes_the_padding_and_one_character_tails_excel_measured() {
+        for (text, bytes, url_safe) in [
+            ("A", [4].as_slice(), false),
+            ("Z", [100].as_slice(), false),
+            ("Y", [100].as_slice(), false),
+            ("Zm9vA", b"foo\x04".as_slice(), false),
+            ("Zm9vB", b"foo\x04".as_slice(), false),
+            ("Zm9vY", b"food".as_slice(), false),
+            ("Zm9vZ", b"food".as_slice(), false),
+            ("AAAAA", b"\0\0\0\x04".as_slice(), false),
+            ("AAAAZ", b"\0\0\0d".as_slice(), false),
+            ("Zg==!", b"f".as_slice(), false),
+            ("Zm9v=", b"foo".as_slice(), false),
+            ("Z-A", [0x67, 0xe0].as_slice(), true),
+            ("Z -A", [0x67, 0xe0].as_slice(), true),
         ] {
-            assert_eq!(decode(&units(text)), Decoded::Unknown, "{text:?}");
+            assert_eq!(
+                decode(&units(text)),
+                Decoded::Bytes(bytes.to_vec(), url_safe),
+                "{text:?}"
+            );
+        }
+        for text in ["=", "Zg=", "Zm!v", "Z+-v", "Zm\u{e9}v"] {
+            assert_eq!(decode(&units(text)), Decoded::Invalid, "{text:?}");
         }
     }
 }

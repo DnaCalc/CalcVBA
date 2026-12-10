@@ -11,6 +11,7 @@ use std::{
 #[derive(Clone, Default)]
 pub(super) struct LocalFileSystem {
     pub(super) virtual_tree: Option<Rc<RefCell<VirtualFileSystem>>>,
+    pub(super) short_names: Rc<RefCell<super::windows_paths::ShortNameCache>>,
 }
 
 /// How a file is opened for writing.

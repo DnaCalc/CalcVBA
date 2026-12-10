@@ -58,6 +58,6 @@ Public Sub Main()
     out = out & "|" & r & " " & n & " " & (Err.Number <> 0)
     s = "SGVsb"
     r = Base64Decode(StrPtr(s), 0, CRYPT_STRING_BASE64, d(0), n, 0, 0)
-    out = out & "|" & (Err.Number <> 0)
+    out = out & "|" & r & " " & n & " " & Chr$(d(0)) & Chr$(d(1)) & Chr$(d(2)) & Chr$(d(3)) & " " & (Err.Number <> 0)
     Debug.Print out
 End Sub

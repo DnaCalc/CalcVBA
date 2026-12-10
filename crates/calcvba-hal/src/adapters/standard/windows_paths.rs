@@ -1,8 +1,11 @@
 //! Project-local Windows drive and directory state for host-backed file operations.
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
+    ffi::{OsStr, OsString},
     fs, io,
     path::{Path, PathBuf},
+    rc::Rc,
+    time::SystemTime,
 };
 
 use crate::{
@@ -238,21 +241,19 @@ pub(super) fn matching_entry(
     }
     if existing.is_none() && name.contains('~') {
         // Windows opens an entry by its 8.3 name too (Win32 reference, Naming Files).
-        existing = names
-            .iter()
-            .find(|candidate| {
-                let candidate = candidate.to_string_lossy();
-                generated_short_name(&candidate)
-                    .flatten()
-                    .is_some_and(|short| short.eq_ignore_ascii_case(name))
-                    && short_name(&candidate, &names) != ShortName::Unknown
-            })
-            .cloned();
+        let aliases = files.short_aliases(directory, &names);
+        existing = aliases.iter().find_map(|(candidate, entry)| {
+            entry
+                .name
+                .eq_ignore_ascii_case(name)
+                .then(|| candidate.clone())
+        });
     }
     Ok(existing.unwrap_or_else(|| name.into()))
 }
 
 /// The 8.3 name Windows keeps for an entry beside its long name.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum ShortName {
     /// The name is an 8.3 name as it stands, in any letter case: Windows keeps no other.
@@ -262,63 +263,153 @@ pub(super) enum ShortName {
     Unknown,
 }
 
-/// The 8.3 name Windows generates for a long name when no other entry has it (Microsoft, "How
-/// Windows generates 8.3 file names from long file names"; Excel 16.0.20625 through
-/// GetShortPathNameW, vbe2's short1.bas): spaces and every period but the last go, the base
-/// keeps six characters and gains `~1`, the extension keeps three, all in upper case.
-/// `Some(None)` for a name that is an 8.3 name as it stands. `None` where the published rules
-/// stop: a character outside ASCII or one a short name cannot hold, a leading period, a
-/// trailing period or space, a base under three characters.
+/// The 8.3 name Windows generates for a noncolliding long name. Start with the
+/// first six characters of the base and three of the extension, add `~1`, and
+/// use uppercase. The Windows capture (Decl5Safe) also strips leading dots
+/// and accented e, and uses underscores for plus, comma, equals and brackets.
+/// `Some(None)` means the name already fits 8.3. Short bases and other
+/// transformations outside the measured rules yield `None`.
 pub(super) fn generated_short_name(name: &str) -> Option<Option<String>> {
     const PUNCTUATION: &str = "!#$%&'()-@^_`{}~";
+    let short = |c: char| c.is_ascii_alphanumeric() || PUNCTUATION.contains(c);
     let known =
-        |c: char| c.is_ascii_alphanumeric() || matches!(c, ' ' | '.') || PUNCTUATION.contains(c);
-    if name.is_empty()
-        || name.starts_with('.')
-        || name.ends_with(['.', ' '])
-        || !name.chars().all(known)
-    {
+        |c: char| short(c) || matches!(c, ' ' | '.' | '+' | ',' | '=' | '[' | ']' | 'é' | 'É');
+    let without_dots = name.trim_start_matches('.');
+    if without_dots.is_empty() || name.ends_with(['.', ' ']) || !name.chars().all(known) {
         return None;
     }
-    let (base, extension) = name.rsplit_once('.').unwrap_or((name, ""));
-    if !name.contains(' ') && !base.contains('.') && base.len() <= 8 && extension.len() <= 3 {
+    let (base, extension) = without_dots.rsplit_once('.').unwrap_or((without_dots, ""));
+    if name == without_dots
+        && base.len() <= 8
+        && extension.len() <= 3
+        && base.chars().chain(extension.chars()).all(short)
+    {
         return Some(None);
     }
     let kept = |text: &str, count: usize| -> String {
         text.chars()
-            .filter(|c| !matches!(c, ' ' | '.'))
+            .filter_map(|c| match c {
+                ' ' | '.' | 'é' | 'É' => None,
+                '+' | ',' | '=' | '[' | ']' => Some('_'),
+                c => Some(c.to_ascii_uppercase()),
+            })
             .take(count)
-            .map(|c| c.to_ascii_uppercase())
             .collect()
     };
-    if kept(base, 3).len() < 3 {
+    let base = kept(base, 6);
+    if base.len() < 3 {
         return None;
     }
     let extension = kept(extension, 3);
     let period = if extension.is_empty() { "" } else { "." };
-    Some(Some(format!("{}~1{period}{extension}", kept(base, 6))))
+    Some(Some(format!("{base}~1{period}{extension}")))
 }
 
-/// The 8.3 name of the entry `name` among its folder's `names`. Windows numbers the entries
-/// whose generated names meet in the order they were created, which a host folder does not
-/// record: those are `Unknown`.
-pub(super) fn short_name(name: &str, names: &[std::ffi::OsString]) -> ShortName {
-    match generated_short_name(name) {
-        None => ShortName::Unknown,
-        Some(None) => ShortName::Same,
-        Some(Some(short)) => {
-            let met = names.iter().any(|other| {
-                let other = other.to_string_lossy();
-                !other.eq_ignore_ascii_case(name)
-                    && (other.eq_ignore_ascii_case(&short)
-                        || generated_short_name(&other).flatten().as_deref() == Some(&short))
-            });
-            if met {
-                ShortName::Unknown
+type Birth = (SystemTime, u64);
+
+pub(super) struct ShortAlias {
+    name: String,
+    birth: Option<Birth>,
+}
+
+type ShortAliases = BTreeMap<OsString, ShortAlias>;
+
+#[derive(Default)]
+struct DirectoryAliases {
+    modified: Option<SystemTime>,
+    entries: Rc<ShortAliases>,
+}
+
+#[derive(Default)]
+pub(super) struct ShortNameCache(BTreeMap<PathBuf, DirectoryAliases>);
+
+impl super::local_fs::LocalFileSystem {
+    /// Number aliases in creation order. Keep the assigned aliases of surviving
+    /// entries when the folder changes, so a deleted alias can be reused without
+    /// renumbering its neighbors (ShortAliases, Excel 16.0.20625).
+    pub(super) fn short_aliases(&self, folder: &Path, names: &[OsString]) -> Rc<ShortAliases> {
+        let modified = (!self.is_virtual())
+            .then(|| fs::metadata(folder).and_then(|meta| meta.modified()).ok())
+            .flatten();
+        let mut cache = self.short_names.borrow_mut();
+        let cached = cache.0.entry(folder.to_owned()).or_default();
+        if modified.is_some() && cached.modified == modified {
+            return Rc::clone(&cached.entries);
+        }
+        let mut reserved: BTreeSet<_> = names
+            .iter()
+            .map(|name| name.to_string_lossy().to_ascii_uppercase())
+            .collect();
+        let mut entries = BTreeMap::new();
+        let mut pending = Vec::new();
+        let mut candidates = BTreeMap::new();
+        for name in names {
+            let Some(Some(seed)) = generated_short_name(&name.to_string_lossy()) else {
+                continue;
+            };
+            *candidates.entry(seed.clone()).or_insert(0usize) += 1;
+            let path = folder.join(name);
+            let birth = (!self.is_virtual()).then(|| entry_birth(&path)).flatten();
+            if let Some(alias) = cached.entries.get(name)
+                && alias.birth == birth
+                && reserved.insert(alias.name.clone())
+            {
+                entries.insert(
+                    name.clone(),
+                    ShortAlias {
+                        name: alias.name.clone(),
+                        birth,
+                    },
+                );
             } else {
-                ShortName::Generated(short)
+                pending.push((birth, name, seed));
             }
         }
+        pending.sort_by_key(|(birth, ..)| (birth.is_none(), *birth));
+        for (birth, name, seed) in pending {
+            if birth.is_none() && candidates[&seed] != 1 {
+                continue;
+            }
+            // NTFS uses a checksum after the fourth collision.
+            let Some((base, extension)) = seed.rsplit_once("~1") else {
+                continue;
+            };
+            if let Some(alias) = (1..=4)
+                .map(|number| format!("{base}~{number}{extension}"))
+                .find(|alias| reserved.insert(alias.clone()))
+            {
+                entries.insert(name.clone(), ShortAlias { name: alias, birth });
+            }
+        }
+        cached.entries = Rc::new(entries);
+        cached.modified = modified;
+        Rc::clone(&cached.entries)
+    }
+}
+
+fn entry_birth(path: &Path) -> Option<Birth> {
+    let meta = fs::symlink_metadata(path).ok()?;
+    #[cfg(unix)]
+    let inode = std::os::unix::fs::MetadataExt::ino(&meta);
+    #[cfg(not(unix))]
+    let inode = 0;
+    Some((meta.created().ok()?, inode))
+}
+
+pub(super) fn alternate_name<'a>(name: &str, aliases: &'a ShortAliases) -> Option<&'a str> {
+    aliases
+        .get(OsStr::new(name))
+        .map(|entry| entry.name.as_str())
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(super) fn short_name(name: &str, aliases: &ShortAliases) -> ShortName {
+    match generated_short_name(name) {
+        Some(None) => ShortName::Same,
+        Some(Some(_)) => alternate_name(name, aliases)
+            .map(|name| ShortName::Generated(name.to_owned()))
+            .unwrap_or(ShortName::Unknown),
+        None => ShortName::Unknown,
     }
 }
 

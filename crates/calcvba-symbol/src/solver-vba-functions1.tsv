@@ -22,3 +22,91 @@ SolverSpeichern	Modellbereich
 SolverTerminar	?conservarResultado	?matrizDeInforme
 SolverTerminarDiálogo	?conservarResultado	?matrizDeInforme
 SolverZurücksetzen
+BoîteDialogueSolveurFinir	?garderFinales	?Rapport
+BoîteDialogueSolveurOk	?celluleDéfinir	?valMaxMin	?valeur	?celluleVariable
+DialoogOplosserBeëindigen	?ResultaatBewaren	?Rapportmatrix
+DialoogOplosserOk	?CelBepalen	?MaxMinWaarde	?WaardeVan	?DoorVerandering
+OplosserBeëindigen	?ResultaatBewaren	?Rapportmatrix
+OplosserLaden	GebeidLaden
+OplosserLezen	Typenummer:i16	?Bladnaam
+OplosserOk	?CelBepalen	?MaxMinWaarde	?WaardeVan	?DoorVerandering
+OplosserOplossen	?GebrEinde	?VerwWeergeven
+OplosserOpnieuw
+OplosserOpslaan	GebeidOpslaan
+OplosserOpties	?MaxTijd	?Iteraties	?Precisie	?LinearModel	?StapDoor	?Schattingen	?Afleidingen	?Zoekoptie	?IntTolerantie	?SchaalAanpassen	?Convergentie	?uitg_niet_neg
+OplosserToevoegen	Celverw	Relatie:i16	?Formuletekst
+OplosserVerwijderen	Celverw	Relatie:i16	?Formuletekst
+OplosserWijzigen	Celverw	Relatie:i16	?Formuletekst
+ProblemlösarenAlternativ	?MaxTid	?Iterationer	?Precision	?AntaLinjär	?Stega	?Uppskattning	?Derivator	?Sökmetod	?Tolerans	?Skalning	?Konvergens	?AntaIckeNeg
+ProblemlösarenÄndra	CellRef	Förhållande:i16	?Formel
+ProblemlösarenÅterställ
+ProblemlösarenAvsluta	?BehållLösningar	?Rapport
+ProblemlösarenAvslutaDialog	?BehållLösningar	?Rapport
+ProblemlösarenHämta	Typ:i16	?Namn
+ProblemlösarenLäggTill	CellRef	Förhållande:i16	?Formel
+ProblemlösarenLäsIn	Ref
+ProblemlösarenLös	?Avsluta	?VisaRef
+ProblemlösarenOK	?Målcell	?MaxMinVärde	?VärdeAv	?JusterbaraCeller
+ProblemlösarenOKDialog	?Målcell	?MaxMinVärde	?VärdeAv	?JusterbaraCeller
+ProblemlösarenSpara	Ref
+ProblemlösarenTaBort	CellRef	Förhållande:i16	?Formel
+ProblemløserÆndr	cellereference	Forhold:i16	?Formeltekst
+ProblemløserAfslut	?BeholdEndelig	?Rapportmatrix
+ProblemløserAfslutDialogboks	?BeholdEndelig	?Rapportmatrix
+ProblemløserAlternativer	?MaksTid	?Gentagelser	?Præcision	?AntagLineær	?GåTrinvistIgennem	?Skøn	?Afledte	?SøgIndstilling	?IntTolerance	?Skalering	?Konvergens	?AssumeNonNeg
+ProblemløserAvslutt	?BeholdSluttverdi	?Rapportmatrise
+ProblemløserAvsluttDialogboks	?BeholdSluttverdi	?Rapportmatrise
+ProblemløserDialogboksOk	?Målcelle	?MaksMinVerdi	?Verdi	?Endre
+ProblemløserEndre	Celle	Forhold:i16	?Formeltekst
+ProblemløserGem	GemOmråde
+ProblemløserHent	?HentOmråde	?TypeNr	?Arknavn
+ProblemløserIndlæs	IndlæsOmråde
+ProblemløserInfo	Typenum:i16	?Arknavn
+ProblemløserLagre	Lagringsområde
+ProblemløserLeggtil	Celle	Forhold:i16	?Formeltekst
+ProblemløserLøs	?Brukeravbrudd	?VisRef	?BrugerUdført	?VisReference
+ProblemløserNulstil
+ProblemløserOk	?Målcelle	?MaksMinVerdi	?Verdi	?Endre	?AngivCelle	?MaksMinVærdi	?VærdienAf	?VedÆndringAf
+ProblemløserOKDialogboks	?AngivCelle	?MaksMinVærdi	?VærdienAf	?VedÆndringAf
+ProblemløserSlet	cellereference	Forhold:i16	?Formeltekst
+ProblemløserSlett	Celle	Forhold:i16	?Formeltekst
+ProblemløserTilbakestill
+ProblemløserTilføj	cellereference	Forhold:i16	?Formeltekst
+ProblemløserValg	?MaksTid	?Gjentakelser	?Presisjon	?AntaLineær	?GåGjennom	?Estimat	?Deriverte	?Søkealternativer	?Toleranse	?Skalering	?Konvergens
+RatkaisinLataa	Latausalue
+RatkaisinLisää	Soluviitt	Suhde:i16	?Kaava
+RatkaisinLopeta	?Säilytä	?Raportti
+RatkaisinLopetaVIkkuna	?Säilytä	?Raportti
+RatkaisinMuuta	Soluviitt	Suhde:i16	?Kaava
+RatkaisinNouda	TyyppiNro:i16	?Taulukkonimi
+RatkaisinOk	?MääritäSolu	?MaksMinArvo	?Arvo	?Muuttaen
+RatkaisinOkVIkkuna	?MääritäSolu	?MaksMinArvo	?Arvo	?Muuttaen
+RatkaisinPalauta
+RatkaisinPoista	Soluviitt	Suhde:i16	?Kaava
+RatkaisinRatkaise	?Lopetus	?NäytäViitt
+RatkaisinTallenna	Tallennusalue
+RatkaisinValinnat	?MaksAika	?Iteraatiot	?Tarkkuus	?OletaLineaar	?Askelittain	?Arviot	?Derivaatat	?Etsintäasetus	?KoklukuToleranssi	?Skaalaus	?Konvergenssi	?OletaPositiivinen
+RisolutoreAggiungi	Rif	Relazione:i16	?Formula
+RisolutoreCambia	Rif	Relazione:i16	?Formula
+RisolutoreCarica	AreaCarica
+RisolutoreElimina	Rif	Relazione:i16	?Formula
+RisolutoreInfo	Tipo:i16	?NomeFoglio
+RisolutoreMantieni	?Mantieni	?Rapporto
+RisolutoreMantieniDialogo	?Mantieni	?Rapporto
+RisolutoreOk	?Cella	?MaxMin	?Val	?Cambiando
+RisolutoreOkDialogo	?Cella	?MaxMin	?Val	?Cambiando
+RisolutoreOpzioni	?TempoMax	?Iter	?Appr	?Lineare	?Increm	?Stima	?Derivate	?Cerca	?Tolleranza	?Scala	?Convergenza	?NonNeg
+RisolutoreReimposta
+RisolutoreRisolvi	?Fine	?MacroRif
+RisolutoreSalva	AreaSalva
+SolveurAjouter	réf_Cellule	Relation:i16	?formule
+SolveurCharger	chargeModèle
+SolveurEnregistrer	enregistreModèle
+SolveurFinir	?garderFinales	?Rapport
+SolveurLire	noType:i16	?nomFeuille
+SolveurModifier	réf_Cellule	Relation:i16	?formule
+SolveurOk	?celluleDéfinir	?valMaxMin	?valeur	?celluleVariable
+SolveurOptions	?tempsMax	?Iterations	?Precision	?linéaire	?logiqueAfficher	?estimations	?dérivées	?recherche	?tolérance	?echelle	?Convergence	?AssumeNonNeg
+SolveurRésoudre	?logiqueFinir	?réfMacro
+SolveurRétablir
+SolveurSupprimer	réf_Cellule	Relation:i16	?formule

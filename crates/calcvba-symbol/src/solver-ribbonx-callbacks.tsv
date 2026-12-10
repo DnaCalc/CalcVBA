@@ -1,0 +1,2 @@
+Sub GetSolverScreentip	control:IRibbonControl	returnedVal
+Sub GetSolverSupertip	control:IRibbonControl	returnedVal

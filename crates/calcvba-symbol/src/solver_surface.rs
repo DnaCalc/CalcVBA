@@ -15,6 +15,10 @@ pub(crate) fn export_surface() -> ProjectExportSurface {
         types: [
             ("VBA_Functions", include_str!("solver-vba-functions.tsv")),
             ("VBA_Functions1", include_str!("solver-vba-functions1.tsv")),
+            (
+                "RibbonX_Callbacks",
+                include_str!("solver-ribbonx-callbacks.tsv"),
+            ),
         ]
         .into_iter()
         .map(|(name, signatures)| SurfaceType {
@@ -35,15 +39,19 @@ pub(crate) fn export_surface() -> ProjectExportSurface {
 
 fn member((index, signature): (usize, &str)) -> SurfaceMember {
     let mut fields = signature.split('\t');
-    let name = fields.next().expect("bundled Solver function name");
+    let declaration = fields.next().expect("bundled Solver procedure name");
+    let sub_name = declaration.strip_prefix("Sub ");
+    let name = sub_name.unwrap_or(declaration);
     let mut parameter_names = Vec::new();
     let mut parameter_types = Vec::new();
     let mut parameter_optional = Vec::new();
     for parameter in fields {
         let optional = parameter.starts_with('?');
         let parameter = parameter.trim_start_matches('?');
-        let (name, ty) = match parameter.strip_suffix(":i16") {
-            Some(name) => (name, TypeLibParamType::ByRefInteger),
+        let (name, ty) = match parameter.split_once(':') {
+            Some((name, "i16")) => (name, TypeLibParamType::ByRefInteger),
+            Some((name, "IRibbonControl")) => (name, TypeLibParamType::ByRefObject),
+            Some((_, ty)) => panic!("unknown Solver parameter type {ty}"),
             None => (parameter, TypeLibParamType::ByRefVariant),
         };
         parameter_names.push(name.into());
@@ -63,8 +71,8 @@ fn member((index, signature): (usize, &str)) -> SurfaceMember {
         parameter_optional,
         parameter_optional_defaults,
         parameter_variadic: false,
-        return_type: Some(TypeLibParamType::Variant),
-        declared_return_type: Some(VarTypeRef::Variant),
+        return_type: sub_name.is_none().then_some(TypeLibParamType::Variant),
+        declared_return_type: sub_name.is_none().then_some(VarTypeRef::Variant),
         // Modules export call tokens by name. Solver has no source symbol in this environment.
         symbol: SymbolId(u32::MAX),
         origin: MemberOrigin::Proc,

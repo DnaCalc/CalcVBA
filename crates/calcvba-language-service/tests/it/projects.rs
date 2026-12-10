@@ -84,6 +84,20 @@ fn saved_excel_solver_reference_exposes_its_object_browser_signatures() {
         ("VBA_Functions.SolverReset", None),
         ("Solver.VBA_Functions.SolverReset", None),
         ("SolverLaden 1", None),
+        (
+            "Dim result As Variant\r\n    result = Solver.VBA_Functions.SolverGet(1)\r\n    Solver.VBA_Functions1.SolverLaden 1",
+            None,
+        ),
+        (
+            "Debug.Print Solver.VBA_Functions1.SolveurLire(noType:=1)",
+            None,
+        ),
+        ("Debug.Print RatkaisinLisää(Soluviitt:=1, Suhde:=2)", None),
+        ("ProblemløserTilbakestill", None),
+        (
+            "Dim control As Object, returnedVal As Variant\r\n    Solver.RibbonX_Callbacks.GetSolverScreentip control, returnedVal\r\n    Solver.RibbonX_Callbacks.GetSolverSupertip control, returnedVal",
+            None,
+        ),
         ("SolverAdd CellRef:=1, Relation:=1, FormulaText:=2", None),
         ("SolverSolve UserFinish:=True", None),
         ("Debug.Print SolverGet(1, \"a\")", None),

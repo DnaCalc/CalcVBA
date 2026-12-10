@@ -803,11 +803,11 @@ fn updated_project_stream(project: &Project) -> String {
 pub(crate) fn check_protection(project: &str) -> Result<()> {
     for line in project_header_lines(project) {
         if let Some(value) = line.strip_prefix("CMG=") {
-            let bytes = decrypt(value.trim_matches('"'))?;
-            if bytes.len() != 4 {
-                return Err(invalid("project protection state length"));
-            }
-            if bytes[0] & 7 != 0 {
+            // Some saved projects have an opaque or empty protection record. Treat
+            // an unrecognized state as locked, so the execution reader can load it
+            // and the source and write-back paths still refuse it.
+            let state = decrypt(value.trim_matches('"'));
+            if !matches!(state.as_deref(), Ok([flags, _, _, _]) if flags & 7 == 0) {
                 return Err(Error::Locked);
             }
         }

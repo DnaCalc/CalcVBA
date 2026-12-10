@@ -60,6 +60,10 @@ fn lock_for_viewing(bin: Vec<u8>) -> Vec<u8> {
         .iter()
         .map(|b| format!("{b:02X}"))
         .collect::<String>();
+    replace_protection_state(bin, &format!("\"{hex}\""))
+}
+
+fn replace_protection_state(bin: Vec<u8>, state: &str) -> Vec<u8> {
     let mut cfb = cfb::CompoundFile::open(Cursor::new(bin)).unwrap();
     let mut project = String::new();
     cfb.open_stream("/PROJECT")
@@ -70,7 +74,7 @@ fn lock_for_viewing(bin: Vec<u8>) -> Vec<u8> {
         .lines()
         .map(|line| {
             if line.starts_with("CMG=") {
-                format!("CMG=\"{hex}\"")
+                format!("CMG={state}")
             } else {
                 line.into()
             }
@@ -108,6 +112,34 @@ fn view_locked_project_can_be_loaded_for_execution() {
     assert_eq!(loaded.to_manifest().unwrap(), expected);
     assert!(matches!(loaded.to_bin(), Err(Error::Locked)));
 }
+
+fn assert_protected_project_allows_execution(state: &str) {
+    let mut authored = Project::read_bin(&project_bin()).unwrap();
+    authored
+        .put_module(
+            "ProtectionProbe",
+            ModuleKind::Standard,
+            "Public Function Probe() As Long\r\n    Probe = 23\r\nEnd Function\r\n",
+        )
+        .unwrap();
+    let expected = authored.to_manifest().unwrap();
+    let blob = replace_protection_state(authored.to_bin().unwrap(), state);
+    let loaded = Project::read_bin_for_execution(&blob, &ReadLimits::default()).unwrap();
+    assert_eq!(loaded.to_manifest().unwrap(), expected);
+    assert!(matches!(Project::read_bin(&blob), Err(Error::Locked)));
+    assert!(matches!(loaded.to_bin(), Err(Error::Locked)));
+}
+
+#[test]
+fn malformed_protection_encoding_only_allows_execution() {
+    assert_protected_project_allows_execution("\"UNKNOWN\"");
+}
+
+#[test]
+fn empty_protection_state_only_allows_execution() {
+    assert_protected_project_allows_execution("");
+}
+
 #[test]
 fn malformed_directory_offsets_and_duplicate_module_names_are_refused() {
     let mut cfb = cfb::CompoundFile::open(Cursor::new(project_bin())).unwrap();

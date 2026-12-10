@@ -339,9 +339,9 @@ impl BindError {
             BindError::NamedArgumentNotFound { name } => Diagnostic::error(
                 "BIND-E-NAMED-ARGUMENT-NOT-FOUND",
                 DiagnosticPhase::Bind,
-                format!("Named argument not found: {name}"),
+                "Named argument not found",
             )
-            .with_help("Use one of the parameter names declared by the target signature."),
+            .with_help(format!("`{name}` does not match a declared parameter.")),
             BindError::NamedArgumentsNotAllowed => Diagnostic::error(
                 "BIND-E-NAMED-ARGUMENTS-NOT-ALLOWED",
                 DiagnosticPhase::Bind,
@@ -529,11 +529,8 @@ mod tests {
         }
         .to_diagnostic();
         assert_eq!(diagnostic.code.as_str(), "BIND-E-NAMED-ARGUMENT-NOT-FOUND");
-        assert!(
-            diagnostic
-                .message
-                .contains("Named argument not found: NotAParam")
-        );
+        assert_eq!(diagnostic.message, "Named argument not found");
+        assert!(diagnostic.help.unwrap().contains("NotAParam"));
     }
 
     #[test]

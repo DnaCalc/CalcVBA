@@ -192,9 +192,17 @@ pub struct Reference {
 }
 impl Reference {
     pub fn compiler_reference(&self) -> Result<sym::ProjectReference> {
-        if matches!(self.kind, ReferenceKind::Project { .. }) {
+        if let ReferenceKind::Project { absolute, .. } = &self.kind {
             if self.name.is_empty() {
                 return Err(invalid("referenced project has no name"));
+            }
+            if self.name.eq_ignore_ascii_case("Solver")
+                && absolute
+                    .replace('\\', "/")
+                    .to_ascii_lowercase()
+                    .ends_with("/office16/library/solver/solver.xlam")
+            {
+                return Ok(sym::ProjectReference::ExcelSolver);
             }
             Ok(sym::ProjectReference::Project {
                 referenced_project_name: self.name.clone(),

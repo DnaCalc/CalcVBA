@@ -569,6 +569,14 @@ fn bind_one_seeded(
         )));
     }
     let check_portability = mode == Mode::WindowsFaithful && env.has_unavailable_type_libraries();
+    let defer_solver = matches!(pass, BindPass::WorkbookExecution)
+        && manifest
+            .references
+            .contains(&calcvba_symbol::manifest::ProjectReference::ExcelSolver)
+        && !manifest
+            .reference_projects
+            .iter()
+            .any(|project| project.project_name.eq_ignore_ascii_case("Solver"));
     let mut unavailable = Vec::with_capacity(ids.procs.len());
     let mut procs: Vec<CoreProc> = Vec::with_capacity(ids.procs.len());
     let mut proc_sources = Vec::new();
@@ -587,9 +595,7 @@ fn bind_one_seeded(
             locals: info.locals.clone(),
             implicit_locals: Vec::new(),
         };
-        let source_module =
-            (source_map.is_some() && unavailable_library.is_none()).then_some(module);
-        let bound_body = if let Some(description) = unavailable_library {
+        let unavailable_reference = |description| {
             unbound(vec![CoreStmt::Error(ErrorOp::Raise {
                 number: CoreValue::Const(CoreConst::I32(429)),
                 source: None,
@@ -598,6 +604,11 @@ fn bind_one_seeded(
                 help_context: None,
                 inherit: false,
             })])
+        };
+        let source_module =
+            (source_map.is_some() && unavailable_library.is_none()).then_some(module);
+        let bound_body = if let Some(description) = unavailable_library {
+            unavailable_reference(description)
         } else {
             sites.enter_module(lower.proc_modules.get(procs.len()).copied());
             let before_imports = lower.imports.borrow().imports.len();
@@ -611,6 +622,16 @@ fn bind_one_seeded(
                     }
                 });
             let bound = match bound {
+                Ok(_)
+                    if defer_solver
+                        && lower.imports.borrow().imports[before_imports..]
+                            .iter()
+                            .any(|import| import.unit.eq_ignore_ascii_case("Solver")) =>
+                {
+                    lower.imports.borrow_mut().imports.truncate(before_imports);
+                    blocked = true;
+                    unavailable_reference("The Solver project is unavailable on this host".into())
+                }
                 Ok(bound) => bound,
                 Err(
                     error @ (BindError::MethodOrDataMemberNotFound { .. }

@@ -1,0 +1,24 @@
+SolverAceptar	?definirCelda	?valorMáxMín	?valorDe	?celdasCambiantes
+SolverAceptarDiálogo	?definirCelda	?valorMáxMín	?valorDe	?celdasCambiantes
+SolverAgregar	referenciaCelda	relación:i16	?Formula
+SolverÄndern	Zellbezug	Beziehung:i16	?Formel
+SolverCambiar	referenciaCelda	relación:i16	?Formula
+SolverCargar	áreaACargar
+SolverEliminar	referenciaCelda	relación:i16	?Formula
+SolverErgebnis	?Lösung_verwenden	?Berichtsmatrix
+SolverErgebnisDialog	?Lösung_verwenden	?Berichtsmatrix
+SolverGuardar	guardarÁrea
+SolverHinzufügen	Zellbezug	Beziehung:i16	?Formel
+SolverInfo	Typ:i16	?BlattName
+SolverInformación	Tipo:i16	?nombreHoja
+SolverLaden	Modellbereich
+SolverLöschen	Zellbezug	Beziehung:i16	?Formel
+SolverLösen	?Ergebnis	?Zwischenergebnis
+SolverOpciones	?tiempoMáximo	?iteraciones	?Precision	?estimaciónLineal	?valorLógicoPresentar	?estimación	?derivaciones	?buscar	?tolerancia	?escala	?convergencia	?asumirNoNegativo
+SolverOptionen	?MaxZeit	?Iteration	?Genauigkeit	?LinearVoraussetzen	?IterSchritte	?Schätzung	?Differenz	?Suchen	?Toleranz	?Skalierung	?Konvergenz	?NichtNegAnnehm
+SolverResolver	?resultadoDeseado	?resultadoIntermedio
+SolverRestablecer
+SolverSpeichern	Modellbereich
+SolverTerminar	?conservarResultado	?matrizDeInforme
+SolverTerminarDiálogo	?conservarResultado	?matrizDeInforme
+SolverZurücksetzen

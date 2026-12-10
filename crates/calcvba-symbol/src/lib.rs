@@ -22,6 +22,7 @@ pub mod providers;
 pub mod scanner;
 pub mod scripting;
 pub mod signature;
+mod solver_surface;
 pub mod structural;
 pub mod surface;
 

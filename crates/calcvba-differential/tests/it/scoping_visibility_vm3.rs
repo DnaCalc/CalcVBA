@@ -108,6 +108,50 @@ fn assert_project_closure_contains(closure_leaf_first: &[SymbolProjectManifest],
 }
 
 #[test]
+fn a_workbook_with_solver_signatures_runs_procedures_that_do_not_use_solver() {
+    // The Object Browser capture publishes the Solver contract. Without its runtime the
+    // workbook can still call independent procedures in a faithful host session.
+    let mut workbook = project(
+        "Workbook",
+        vec![proc_module(
+            "Probe",
+            r#"
+Public Observed As Long
+Public Sub Main()
+    Independent
+    On Error Resume Next
+    NeedsSolver
+    Observed = Observed + Err.Number
+End Sub
+Public Sub Independent()
+    Observed = 42
+End Sub
+Public Sub NeedsSolver()
+    Observed = 100
+    SolverReset
+End Sub
+"#,
+        )],
+        vec![],
+    );
+    workbook.references.push(ProjectReference::ExcelSolver);
+
+    let (core, _) =
+        calcvba_bind::bind_workbook_for_execution(&workbook, &CatalogTypeLibResolver, false)
+            .unwrap();
+    let program = calcvba_ir::elaborate::elaborate(&core).unwrap();
+    let comparison = calcvba_differential::parity::compare_entry(&[program]);
+    for run in [&comparison.vm3.outcome, &comparison.jit.outcome] {
+        assert!(run.unsupported.is_none(), "{run:?}");
+        assert!(!run.raised, "{run:?}");
+        assert_eq!(
+            run.result.as_ref().unwrap(),
+            &[canon(&Variant::from_i32(471))]
+        );
+    }
+}
+
+#[test]
 fn parameterless_variants_are_called_once_and_then_indexed() {
     let functions = r#"
 Public Calls As Long

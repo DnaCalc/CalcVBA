@@ -58,6 +58,83 @@ fn an_office_file_opens_as_a_project_of_its_modules() {
 }
 
 #[test]
+fn saved_excel_solver_reference_exposes_its_object_browser_signatures() {
+    use calcvba_office::{ModuleKind as OfficeKind, OfficeFile, Reference, ReferenceKind};
+
+    let _offline = calcvba_com::ComPolicyScope::enter(|_, _| Err("offline test".into()));
+    let mut office = OfficeFile::open(fixture("collection")).unwrap();
+    office
+        .project
+        .modules
+        .retain(|module| module.kind == OfficeKind::Document);
+    office.project.references.push(Reference {
+        name: "Solver".into(),
+        kind: ReferenceKind::Project {
+            absolute:
+                r"*\CC:\Program Files\Microsoft Office\root\Office16\Library\SOLVER\SOLVER.XLAM"
+                    .into(),
+            relative: String::new(),
+            major: 0,
+            minor: 0,
+        },
+    });
+    for (statement, expected) in [
+        ("SolverReset 1, 2, 3", None),
+        ("Solver.SolverReset 1", None),
+        ("VBA_Functions.SolverReset", None),
+        ("Solver.VBA_Functions.SolverReset", None),
+        ("SolverLaden 1", None),
+        ("SolverAdd CellRef:=1, Relation:=1, FormulaText:=2", None),
+        ("SolverSolve UserFinish:=True", None),
+        ("Debug.Print SolverGet(1, \"a\")", None),
+        (
+            "SolverReset nm:=1",
+            Some(("Named arguments not allowed", "nm:=")),
+        ),
+        (
+            "SolverOk 1, 2, 3, 4, 5, 6, 7",
+            Some((
+                "Wrong number of arguments or invalid property assignment",
+                "SolverOk",
+            )),
+        ),
+        (
+            "SolverOk SetCell:=1, NoSuch:=2",
+            Some(("Named argument not found", "NoSuch:=")),
+        ),
+        ("SolverSave", Some(("Argument not optional", "SolverSave"))),
+        ("SolverAdd 1", Some(("Argument not optional", "SolverAdd"))),
+    ] {
+        let source = format!(
+            "Option Explicit\r\nPublic Sub ProbeSolver()\r\n    {statement}\r\nEnd Sub\r\n"
+        );
+        office
+            .project
+            .put_module("Probe", OfficeKind::Standard, &source)
+            .unwrap();
+        let mut ws = Workspace::new();
+        let root = ws
+            .load_read_office_file(&fixture("collection"), &office)
+            .unwrap();
+        let diagnostics = ws.compile_diagnostics(root);
+        let actual: Vec<_> = diagnostics
+            .iter()
+            .map(|error| {
+                (
+                    error.diagnostic.message.as_str(),
+                    text_of(&ws, error.module.unwrap(), error.range.unwrap()),
+                )
+            })
+            .collect();
+        let expected: Vec<_> = expected
+            .into_iter()
+            .map(|(message, token)| (message, token.to_string()))
+            .collect();
+        assert_eq!(actual, expected, "{statement}");
+    }
+}
+
+#[test]
 fn an_office_file_opens_its_saved_relative_vba_project_reference() {
     use calcvba_office::{ModuleKind as OfficeKind, OfficeFile, Reference, ReferenceKind};
 

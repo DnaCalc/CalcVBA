@@ -2124,6 +2124,18 @@ fn build_environment(
     collect: bool,
     errors: &mut Vec<LocatedSymbolError>,
 ) -> Result<ResolutionEnvironment, Box<LocatedSymbolError>> {
+    let solver_surface = (manifest.references.contains(&ProjectReference::ExcelSolver)
+        && !manifest
+            .reference_projects
+            .iter()
+            .any(|project| project.project_name.eq_ignore_ascii_case("Solver"))
+        && !external_project_surfaces
+            .iter()
+            .any(|surface| surface.project_name.eq_ignore_ascii_case("Solver")))
+    .then(crate::solver_surface::export_surface);
+    let external_surfaces = external_project_surfaces
+        .iter()
+        .chain(solver_surface.iter());
     let mut symbols = SymbolTable::new();
     let mut signatures = SignatureTable::new();
 
@@ -2298,7 +2310,7 @@ fn build_environment(
         .collect();
     let external_const_projects: Vec<ExternalConstProject> = preliminary_referenced_surfaces
         .iter()
-        .chain(external_project_surfaces.iter())
+        .chain(external_surfaces.clone())
         .map(|surface| ExternalConstProject {
             visible_from_project: project_scope,
             project_name: surface.project_name.clone(),
@@ -2410,7 +2422,7 @@ fn build_environment(
     );
     let mut surfaces = vec![active_surface];
     surfaces.extend(referenced_surfaces.iter().cloned());
-    surfaces.extend(external_project_surfaces.iter().cloned());
+    surfaces.extend(external_surfaces.clone().cloned());
 
     // The cross-module index is the ACTIVE project only — a referenced project is
     // reached through its export-surface provider, not by flattening its modules
@@ -2426,7 +2438,7 @@ fn build_environment(
     for surface in &referenced_surfaces {
         providers.push(Box::new(SurfaceProvider::new(surface.clone())));
     }
-    for surface in external_project_surfaces {
+    for surface in external_surfaces.clone() {
         providers.push(Box::new(SurfaceProvider::new(surface.clone())));
     }
     providers.push(Box::new(VbaLibraryProvider));
@@ -2435,8 +2447,7 @@ fn build_environment(
     }
     providers.extend(libraries.providers);
 
-    let external_project_names = external_project_surfaces
-        .iter()
+    let external_project_names = external_surfaces
         .map(|surface| fold_identifier(&surface.project_name))
         .collect();
     let mut enum_types = type_index.enum_types;

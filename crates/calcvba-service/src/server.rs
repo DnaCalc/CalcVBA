@@ -1915,6 +1915,7 @@ impl Server {
                         | ProjectReference::HostInjected {
                             referenced_project_name,
                         } => referenced_project_name.clone(),
+                        ProjectReference::ExcelSolver => "Solver".into(),
                         ProjectReference::TypeLibrary { name, .. }
                         | ProjectReference::Native { name, .. } => name.clone(),
                     })

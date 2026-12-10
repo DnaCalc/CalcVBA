@@ -20,7 +20,7 @@ use calcvba_symbol::model::{
 use calcvba_symbol::signature::{BuiltinType, Param, PassingMode, Signature, VarTypeRef};
 use calcvba_symbol::structural::StructuralIntrinsic;
 use calcvba_syntax::red::{ArgItem, CallSitePassing};
-use calcvba_syntax::{SyntaxKind, SyntaxNode};
+use calcvba_syntax::{SyntaxKind, SyntaxNode, SyntaxToken};
 
 use crate::error::BindError;
 use crate::expr::{builtin, value_bound};
@@ -911,13 +911,7 @@ impl<'a> ProcLower<'a> {
             .find(|item| matches!(item, ArgItem::Named { .. }))
         {
             let error = BindError::NamedArgumentsNotAllowed;
-            let name_end = name.offset + name.text.len() as u32;
-            let end = indices
-                .child_tokens()
-                .into_iter()
-                .find(|token| token.offset >= name_end && token.kind == SyntaxKind::ColonEq)
-                .map_or(name_end, |token| token.offset + token.text.len() as u32);
-            self.g.sites.note_span(name.offset, end, &error);
+            self.note_named_argument(indices, *name, &error);
             return Err(error);
         }
         if matches!(ty, VarTypeRef::Object(_)) {
@@ -965,6 +959,21 @@ impl<'a> ProcLower<'a> {
             },
             VarTypeRef::Variant,
         ))
+    }
+
+    fn note_named_argument(
+        &self,
+        arguments: SyntaxNode<'_>,
+        name: SyntaxToken<'_>,
+        error: &BindError,
+    ) {
+        let name_end = name.offset + name.text.len() as u32;
+        let end = arguments
+            .child_tokens()
+            .into_iter()
+            .find(|token| token.offset >= name_end && token.kind == SyntaxKind::ColonEq)
+            .map_or(name_end, |token| token.offset + token.text.len() as u32);
+        self.g.sites.note_span(name.offset, end, error);
     }
 
     /// Bind one positional argument against an optional parameter: ByRef aliasing
@@ -1842,7 +1851,15 @@ impl<'a> ProcLower<'a> {
                                 CallSitePassing::Default,
                             )?)
                         }
-                        None => return Err(self.unresolved(name.text, "named argument")),
+                        None => {
+                            let error = BindError::NamedArgumentNotFound {
+                                name: name.text.into(),
+                            };
+                            if let Some(arguments) = arglist {
+                                self.note_named_argument(arguments, name, &error);
+                            }
+                            return Err(error);
+                        }
                     }
                 }
             }

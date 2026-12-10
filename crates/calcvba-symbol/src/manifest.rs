@@ -99,6 +99,8 @@ pub enum Instancing {
 pub enum ProjectReference {
     /// A sibling/referenced VBA project.
     Project { referenced_project_name: String },
+    /// The installed Excel Solver project, recognized in an Office reference record.
+    ExcelSolver,
     /// A host-injected project (host object model arrives this way).
     HostInjected { referenced_project_name: String },
     /// A `<COMReference>` — drives typelib resolution (early/late COM).

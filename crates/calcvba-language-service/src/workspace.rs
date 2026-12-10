@@ -953,14 +953,18 @@ impl Solution {
             }
         }
         for reference in &state.manifest.references {
-            if let ProjectReference::Project {
-                referenced_project_name,
-            } = reference
-                && !manifest
-                    .reference_projects
-                    .iter()
-                    .any(|r| r.project_name.eq_ignore_ascii_case(referenced_project_name))
-                && let Some(source) = self.referenced_project(project, referenced_project_name)
+            let name = match reference {
+                ProjectReference::Project {
+                    referenced_project_name,
+                } => referenced_project_name,
+                ProjectReference::ExcelSolver => "Solver",
+                _ => continue,
+            };
+            if !manifest
+                .reference_projects
+                .iter()
+                .any(|r| r.project_name.eq_ignore_ascii_case(name))
+                && let Some(source) = self.referenced_project(project, name)
             {
                 manifest
                     .reference_projects

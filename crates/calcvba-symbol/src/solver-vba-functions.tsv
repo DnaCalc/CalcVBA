@@ -1,0 +1,13 @@
+SolverAdd	CellRef	Relation:i16	?FormulaText
+SolverChange	CellRef	Relation:i16	?FormulaText
+SolverDelete	CellRef	Relation:i16	?FormulaText
+SolverFinish	?KeepFinal	?ReportArray	?OutlineReports
+SolverFinishDialog	?KeepFinal	?ReportArray	?OutlineReports
+SolverGet	Typenum:i16	?SheetName
+SolverLoad	LoadArea	?Merge
+SolverOk	?SetCell	?MaxMinVal	?ValueOf	?ByChange	?Engine	?EngineDesc
+SolverOkDialog	?SetCell	?MaxMinVal	?ValueOf	?ByChange	?Engine	?EngineDesc
+SolverOptions	?MaxTime	?Iterations	?Precision	?AssumeLinear	?StepThru	?Estimates	?Derivatives	?SearchOption	?IntTolerance	?Scaling	?Convergence	?AssumeNonNeg	?PopulationSize	?RandomSeed	?MultiStart	?RequireBounds	?MutationRate	?MaxSubproblems	?MaxIntegerSols	?SolveWithout	?MaxTimeNoImp
+SolverReset
+SolverSave	SaveArea
+SolverSolve	?UserFinish	?ShowRef

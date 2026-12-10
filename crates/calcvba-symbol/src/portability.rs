@@ -737,6 +737,14 @@ fn check_project_inner(
                     Some(referenced_project_name.clone()),
                     None,
                 ),
+                ProjectReference::ExcelSolver => scanner.record(
+                    "Early-bound reference",
+                    None,
+                    FeatureClass::Host,
+                    Support::Host,
+                    Some("Solver".into()),
+                    None,
+                ),
                 ProjectReference::Project {
                     referenced_project_name,
                 } => scanner.record(

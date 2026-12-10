@@ -86,6 +86,66 @@ fn put_module_replaces_code_and_adds_standard_and_class_modules() {
 }
 
 #[test]
+fn writing_a_new_worksheet_document_preserves_the_original_document() {
+    let mut project = Project::read_bin(&part("dictionary")).unwrap();
+    project
+        .put_module("Sheet1", ModuleKind::Document, "' preserved VBA source\n")
+        .unwrap();
+    let original = project
+        .modules
+        .iter()
+        .find(|module| module.name == "Sheet1")
+        .unwrap()
+        .clone();
+
+    // mac1 case 15 on Excel 16.0.20625. The host chooses Sheet2 for its
+    // replacement worksheet and keeps Sheet1's document and code.
+    project.add_worksheet_document("Sheet2").unwrap();
+    let modules = project.modules.clone();
+    for name in ["SHEET2", "DIR", "Invalid/Name"] {
+        assert!(project.add_worksheet_document(name).is_err(), "{name}");
+    }
+    assert_eq!(project.modules, modules);
+    let written = Project::read_bin(&project.to_bin().unwrap()).unwrap();
+    let old = written
+        .modules
+        .iter()
+        .find(|module| module.name == "Sheet1")
+        .unwrap();
+    assert_eq!(old.kind, original.kind);
+    assert_eq!(old.stream_name, original.stream_name);
+    assert_eq!(old.source, original.source);
+    assert_eq!(old.document_version, original.document_version);
+
+    let inserted = written
+        .modules
+        .iter()
+        .find(|module| module.name == "Sheet2")
+        .unwrap();
+    assert_eq!(inserted.kind, ModuleKind::Document);
+    assert_eq!(inserted.stream_name, "Sheet2");
+    assert_eq!(inserted.document_version.as_deref(), Some("&H00000000"));
+    assert_eq!(inserted.attribute("VB_Name"), Some("\"Sheet2\""));
+    assert_eq!(
+        inserted.attribute("VB_Base"),
+        Some("\"0{00020820-0000-0000-C000-000000000046}\"")
+    );
+    assert_eq!(inserted.attribute("VB_Customizable"), Some("True"));
+    assert!(inserted.code().is_empty());
+    let manifest = written.to_manifest().unwrap();
+    let unit = manifest
+        .modules
+        .iter()
+        .find(|module| module.module_name == "Sheet2")
+        .unwrap();
+    assert_eq!(
+        unit.attributes.host_document_type.as_deref(),
+        Some("Excel.Worksheet")
+    );
+    assert!(unit.attributes.vb_predeclared_id && unit.attributes.vb_exposed);
+}
+
+#[test]
 fn put_module_refuses_attributes_kind_changes_and_new_documents() {
     let mut project = Project::read_bin(&part("dictionary")).unwrap();
     assert!(

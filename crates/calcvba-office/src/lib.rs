@@ -86,6 +86,20 @@ pub struct Module {
     pub(crate) text_offset: u32,
 }
 
+fn object_module_attributes(name: &str, base: &str, document: bool) -> String {
+    let document = if document { "True" } else { "False" };
+    format!(
+        "Attribute VB_Name = \"{name}\"\r\n\
+         Attribute VB_Base = \"0{{{base}}}\"\r\n\
+         Attribute VB_GlobalNameSpace = False\r\n\
+         Attribute VB_Creatable = False\r\n\
+         Attribute VB_PredeclaredId = {document}\r\n\
+         Attribute VB_Exposed = {document}\r\n\
+         Attribute VB_TemplateDerived = False\r\n\
+         Attribute VB_Customizable = {document}\r\n"
+    )
+}
+
 /// The lower-case name a procedure declaration line declares (`Public Property Get Item(...)` is
 /// `item`), or `None` for any other line.
 fn declared_procedure(line: &str) -> Option<String> {
@@ -257,6 +271,39 @@ impl Project {
     pub fn read_bin_for_execution(bytes: &[u8], limits: &ReadLimits) -> Result<Self> {
         storage::read_project(bytes, limits, storage::ReadPurpose::Execution)
     }
+
+    /// Adds an empty Excel worksheet document module with the supplied code name.
+    /// The workbook host supplies the matching worksheet identity when it saves
+    /// the package with the [`Self::to_bin`] result.
+    pub fn add_worksheet_document(&mut self, name: &str) -> Result<()> {
+        let mut chars = name.chars();
+        if !chars.next().is_some_and(char::is_alphabetic)
+            || !chars.all(|c| c.is_alphanumeric() || c == '_')
+            || name.encode_utf16().count() > 31
+            || name.eq_ignore_ascii_case("dir")
+        {
+            return Err(invalid(format!("worksheet code name {name:?}")));
+        }
+        encode(name, self.properties.codepage)?;
+
+        let mut changed = self.clone();
+        changed.modules.push(Module {
+            name: name.into(),
+            stream_name: name.into(),
+            kind: ModuleKind::Document,
+            description: String::new(),
+            help_context: 0,
+            read_only: false,
+            private: false,
+            source: object_module_attributes(name, "00020820-0000-0000-C000-000000000046", true),
+            document_version: Some("&H00000000".into()),
+            text_offset: 0,
+        });
+        changed.validate()?;
+        *self = changed;
+        Ok(())
+    }
+
     /// Sets the code (the body without `Attribute` lines) of the module `name`, adding a
     /// standard or class module of that name when the project has none. An existing module
     /// keeps its kind, stream and `Attribute` lines; a new one gets the attributes the VBE
@@ -328,16 +375,9 @@ impl Project {
         } else {
             let attributes = match kind {
                 ModuleKind::Standard => format!("Attribute VB_Name = \"{name}\"\r\n"),
-                ModuleKind::Class => format!(
-                    "Attribute VB_Name = \"{name}\"\r\n\
-                     Attribute VB_Base = \"0{{FCFB3D2A-A0FA-1068-A738-08002B3371B5}}\"\r\n\
-                     Attribute VB_GlobalNameSpace = False\r\n\
-                     Attribute VB_Creatable = False\r\n\
-                     Attribute VB_PredeclaredId = False\r\n\
-                     Attribute VB_Exposed = False\r\n\
-                     Attribute VB_TemplateDerived = False\r\n\
-                     Attribute VB_Customizable = False\r\n"
-                ),
+                ModuleKind::Class => {
+                    object_module_attributes(name, "FCFB3D2A-A0FA-1068-A738-08002B3371B5", false)
+                }
                 ModuleKind::Document | ModuleKind::Form => {
                     return Err(Error::Unsupported(format!(
                         "a new {kind:?} module needs its host document or designer"

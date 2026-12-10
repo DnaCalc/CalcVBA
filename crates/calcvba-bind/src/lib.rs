@@ -1487,6 +1487,29 @@ impl ErrorSites {
     }
 
     fn note_node(&self, node: SyntaxNode<'_>, error: &BindError) {
+        if matches!(error, BindError::NamedArgumentAlreadySpecified) {
+            let target = match node.kind() {
+                SyntaxKind::CallStmt => node.call_callee(),
+                SyntaxKind::AssignStmt | SyntaxKind::LetStmt | SyntaxKind::SetStmt => {
+                    node.assign_target()
+                }
+                _ => Some(node),
+            };
+            if let Some(mut callee) = target {
+                if callee.kind() == SyntaxKind::IndexExpr {
+                    callee = callee.index_base().unwrap_or(callee);
+                }
+                let name = match callee.kind() {
+                    SyntaxKind::IdentExpr => callee.ident_name_token(),
+                    SyntaxKind::MemberExpr => callee.member_name_token(),
+                    _ => None,
+                };
+                if let Some(name) = name {
+                    self.note_span(name.offset, name.offset + name.text.len() as u32, error);
+                    return;
+                }
+            }
+        }
         // The VBE selects a missing member from its `.`: `.total` of `Me.total`.
         if let BindError::MethodOrDataMemberNotFound { name } = error
             && let Some((start, end)) = member_selection(node, name)

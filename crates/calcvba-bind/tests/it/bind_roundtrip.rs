@@ -1370,11 +1370,10 @@ fn named_arguments_reordered() {
 #[test]
 fn duplicate_named_argument_is_bind_error() {
     let src = "Sub Main()\n    Dim x As Long\n    x = 1\n    Call Fill(x, target := x)\nEnd Sub\n\nSub Fill(ByRef target As Long, ByVal value As Long)\n    target = value\nEnd Sub\n";
-    let err = bind_error(src);
-    assert!(
-        err.contains("duplicate argument for parameter target"),
-        "unexpected error: {err}"
-    );
+    assert!(matches!(
+        bind_program(&manifest(src), &NullTypeLibs),
+        Err(calcvba_bind::BindError::NamedArgumentAlreadySpecified)
+    ));
 }
 
 #[test]

@@ -152,6 +152,9 @@ pub enum BindError {
     /// statically known target signature.
     #[error("Named argument not found: {name}")]
     NamedArgumentNotFound { name: String },
+    /// Two actual arguments specify the same parameter of a project procedure.
+    #[error("Named argument already specified")]
+    NamedArgumentAlreadySpecified,
     /// A `RaiseEvent` argument list used syntax VBA does not allow for event
     /// firing.
     #[error("invalid RaiseEvent argument list: {reason}")]
@@ -336,6 +339,11 @@ impl BindError {
                 format!("Named argument not found: {name}"),
             )
             .with_help("Use one of the parameter names declared by the target signature."),
+            BindError::NamedArgumentAlreadySpecified => Diagnostic::error(
+                "BIND-E-NAMED-ARGUMENT-ALREADY-SPECIFIED",
+                DiagnosticPhase::Bind,
+                "Named argument already specified",
+            ),
             BindError::InvalidRaiseEventArgumentList { reason } => Diagnostic::error(
                 "BIND-E-INVALID-RAISEEVENT-ARGUMENT-LIST",
                 DiagnosticPhase::Bind,

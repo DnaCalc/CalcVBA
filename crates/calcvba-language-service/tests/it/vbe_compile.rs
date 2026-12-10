@@ -210,6 +210,27 @@ fn excel_set_of_a_read_only_property_depends_on_its_declared_type() {
 }
 
 #[test]
+fn repeated_named_arguments_on_a_project_procedure_select_the_callee() {
+    // Excel 16.0.20625.20174, visible Debug > Compile, smc7 duplicate argument controls.
+    for args in ["a:=1, a:=2", "1, a:=2"] {
+        let source = format!(
+            "Private Sub T(ByVal a As Long)\nEnd Sub\n\nPublic Sub Probe()\n    T {args}\nEnd Sub\n"
+        );
+        let (ws, project) = one_module("Probe", ModuleKind::Procedural, &source);
+        assert_eq!(
+            compile_error(&ws, project),
+            (
+                "Named argument already specified".into(),
+                5,
+                5,
+                6,
+                "T".into()
+            ),
+        );
+    }
+}
+
+#[test]
 fn vba_functions_with_scalar_results_cannot_be_let_targets() {
     // VBE Debug > Compile, smc7 ProbeVal and MsgBox control.
     for function in ["Val", "MsgBox"] {

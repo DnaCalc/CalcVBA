@@ -2775,10 +2775,7 @@ impl<'a> ProcLower<'a> {
                         }
                         Some(i) if i < bindable_fixed_count => {
                             if slots[i].is_some() {
-                                return Err(BindError::Unsupported(format!(
-                                    "duplicate argument for parameter {}",
-                                    signature.params[i].name
-                                )));
+                                return Err(BindError::NamedArgumentAlreadySpecified);
                             }
                             // A named arg has no call-site `ByVal`/`ByRef` modifier.
                             slots[i] = Some(self.bind_one_arg(

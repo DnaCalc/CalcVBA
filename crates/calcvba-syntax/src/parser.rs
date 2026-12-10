@@ -69,10 +69,10 @@ impl ParseError {
         module: Option<&str>,
         source_text: Option<&str>,
     ) -> Diagnostic {
-        let span = match source_text {
-            Some(text) => self.vbe_span(text),
-            None if let ParseErrorKind::OwnSpan { end } = self.kind => (self.offset, end),
-            None => (self.offset, self.offset),
+        let span = match (source_text, self.kind) {
+            (Some(text), _) => self.vbe_span(text),
+            (None, ParseErrorKind::OwnSpan { end }) => (self.offset, end),
+            (None, _) => (self.offset, self.offset),
         };
         let mut source = DiagnosticSource::new().with_span(SourceSpan::new(span.0, span.1));
         if let Some(module) = module {

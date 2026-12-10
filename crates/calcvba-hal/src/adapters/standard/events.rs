@@ -1,6 +1,8 @@
-#[cfg(target_os = "windows")]
-use crate::error::HalError;
-use crate::{error::HalResult, model::CapabilityId, traits::EventPumpHal};
+use crate::{
+    error::{HalError, HalResult},
+    model::CapabilityId,
+    traits::EventPumpHal,
+};
 use calcvba_runtime::Variant;
 use std::thread;
 
@@ -17,6 +19,19 @@ impl EventPumpHal for StandardHostServices {
                 self.pump_windows_messages_once();
             }
             thread::yield_now();
+        }
+        if self
+            .callbacks
+            .as_ref()
+            .is_some_and(|host| host.take_user_interrupt())
+        {
+            return Err(HalError::adapter_fault(
+                self.profile,
+                capability,
+                "do_events",
+                "User interrupt occurred",
+            )
+            .with_host_error_code(18));
         }
         #[cfg(target_os = "windows")]
         if self.native_com_enabled() {

@@ -11,6 +11,82 @@ fn backends() -> Vec<Backend> {
 const ADD: &str = "Public Function Add2(ByVal x As Double, ByVal y As Double) As Double\nAdd2 = x + y\nEnd Function\n";
 
 #[test]
+fn a_host_cancel_key_reaches_vba_without_changing_the_execution_budget() {
+    use calcvba_hal::adapters::builder::HostBuilder;
+    use calcvba_hal::callbacks::HostCallbacks;
+    use calcvba_hal::model::{HostPolicy, native_host_profile};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    struct Interrupt {
+        pending: AtomicBool,
+        owner: std::thread::ThreadId,
+    }
+
+    impl HostCallbacks for Interrupt {
+        fn on_msg_box(&self, _: &str, _: i32) -> i32 {
+            1
+        }
+
+        fn on_input_box(&self, _: &str, default: &str) -> String {
+            default.into()
+        }
+
+        fn on_status_bar(&self, _: &str) {}
+
+        fn on_debug_print(&self, _: &str) {}
+
+        fn take_user_interrupt(&self) -> bool {
+            assert_eq!(std::thread::current().id(), self.owner);
+            self.pending.swap(false, Ordering::AcqRel)
+        }
+    }
+
+    let source = r#"
+Public Function Probe() As Long
+    On Error GoTo Interrupted
+    DoEvents
+    Probe = -1
+    Exit Function
+Interrupted:
+    Probe = Err.Number
+End Function
+"#;
+    let interrupt = Arc::new(Interrupt {
+        pending: AtomicBool::new(false),
+        owner: std::thread::current().id(),
+    });
+    let host = HostBuilder::new()
+        .profile(native_host_profile())
+        .policy(HostPolicy::native())
+        .callbacks(interrupt.clone())
+        .build();
+    let module = Module::load("CancelKey", source).unwrap().with_host(host);
+    for backend in backends() {
+        let session = module.prepare(backend).unwrap();
+        let entry = session
+            .bind("CancelKey", "Probe", ProcedureKind::Function)
+            .unwrap();
+        interrupt.pending.store(true, Ordering::Release);
+        assert!(matches!(
+            session.call_bound(&entry, &[], 0),
+            Err(Error::BudgetExceeded)
+        ));
+        assert!(interrupt.pending.load(Ordering::Acquire));
+        assert_eq!(
+            session.call_bound(&entry, &[], 1_000).unwrap(),
+            Variant::from_i32(18),
+            "{backend:?}",
+        );
+        assert_eq!(
+            session.call_bound(&entry, &[], 1_000).unwrap(),
+            Variant::from_i32(-1),
+            "{backend:?}",
+        );
+    }
+}
+
+#[test]
 fn module_variant_keeps_its_observation_between_calls() {
     let source = r#"
 Private held As Variant

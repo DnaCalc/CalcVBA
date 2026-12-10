@@ -25,6 +25,11 @@ pub trait HostCallbacks {
     fn fill_secure_random(&self, _bytes: &mut [u8]) -> bool {
         false
     }
+    /// Consume a pending user request for a catchable VBA interrupt. The
+    /// application decides when its cancel-key policy permits this request.
+    fn take_user_interrupt(&self) -> bool {
+        false
+    }
     /// Whether this host supplies the text clipboard callbacks. Hosts without these callbacks
     /// use a clipboard owned by the engine for the run.
     fn has_clipboard(&self) -> bool {

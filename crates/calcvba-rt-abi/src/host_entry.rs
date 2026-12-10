@@ -83,6 +83,7 @@ pub fn owning_builtin(id: calcvba_bundle::NativeImplId) -> bool {
             | InStr
             | InStrRev
             | StrComp
+            | Like
             | Join
             | Split
             | CDate

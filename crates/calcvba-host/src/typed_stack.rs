@@ -20,12 +20,19 @@ struct Frame {
     procedure: FuncId,
     program: usize,
     destination: Option<CalcPlace>,
+    default_read: Option<DefaultRead>,
     saved_error: SavedErrState,
     line: i32,
     finished: bool,
     initialized: Option<(CalcPlace, Value)>,
     termination: Option<i32>,
 }
+#[derive(Clone, Copy)]
+struct DefaultRead {
+    destination: Option<CalcPlace>,
+    remaining: u8,
+}
+
 pub(crate) struct TypedStack {
     frames: Vec<Frame>,
     error: *mut ErrEngine,
@@ -275,6 +282,7 @@ impl TypedStack {
                 procedure,
                 program,
                 destination: None,
+                default_read: None,
                 saved_error,
                 line: 0,
                 finished: false,
@@ -416,9 +424,6 @@ impl TypedStack {
         proc: FuncId,
         object: &calcvba_runtime::ObjectRef,
     ) -> Result<(), i32> {
-        if self.frames.len() >= 64 {
-            return Err(28);
-        }
         let typed = entries
             .get(unit)
             .and_then(|p| p.get(proc.0))
@@ -430,11 +435,24 @@ impl TypedStack {
             Some(ScalarType::HostObject) => calcvba_host_api::ValueSlot::RuntimeObject(object),
             _ => return Err(13),
         };
+        self.push_values(typed, unit, proc, &[arg])
+    }
+
+    fn push_values(
+        &mut self,
+        typed: &TypedInterpreter<'_>,
+        unit: usize,
+        proc: FuncId,
+        args: &[calcvba_host_api::ValueSlot<'_>],
+    ) -> Result<(), i32> {
+        if self.frames.len() >= 64 {
+            return Err(28);
+        }
         // SAFETY: this stack retains the canonical session stores and owns the child.
         let activation = unsafe {
             Activation::new_values(
                 typed.layout(),
-                &[arg],
+                args,
                 self.stores[unit].0,
                 self.stores[unit].1,
                 typed.entry_pc(),
@@ -446,12 +464,99 @@ impl TypedStack {
             procedure: proc,
             program: unit,
             destination: None,
+            default_read: None,
             saved_error,
             line: 0,
             finished: false,
             initialized: None,
             termination: None,
         });
+        Ok(())
+    }
+    fn continue_default_read(
+        &mut self,
+        programs: &[&CalcProgram],
+        entries: &[Vec<Result<TypedInterpreter<'_>, String>>],
+        context: &mut TypedContext,
+        mut value: calcvba_runtime::Variant,
+        mut read: DefaultRead,
+    ) -> Result<(), i32> {
+        use calcvba_rt_abi::host_entry::value::{default_value_of, from_variant};
+        use calcvba_runtime::{RuntimeMemberBacking, RuntimeMemberInvokeKind, RuntimeValueType};
+        while value.vtype() == calcvba_runtime::VarType::Object {
+            read.remaining = read.remaining.checked_sub(1).ok_or(28)?;
+            let object = value.as_object_ref().ok_or(91)?;
+            let parent = self.frames.last().ok_or(5)?;
+            if !object.is_project_instance() {
+                let host = calcvba_host_api::HostObject::from_object_ref(&object).ok_or(13)?;
+                value = default_value_of(&host, parent.activation.layout(), context)?;
+                continue;
+            }
+            if object.object_owner_id()
+                != Some(calcvba_runtime::object_owner::RuntimeObjectOwner::current().id())
+            {
+                return Err(13);
+            }
+            let unit = object.bundle_id() as usize;
+            let member = calcvba_rt_abi::resolve_project_default_member(
+                object.class_descriptor(),
+                RuntimeMemberInvokeKind::PropertyGet,
+                true,
+                parent.program != unit,
+            )
+            .map_err(|fault| fault.code)?;
+            match member.backing {
+                RuntimeMemberBacking::Proc(id) => {
+                    let proc = FuncId(id);
+                    let function = programs
+                        .get(unit)
+                        .and_then(|p| p.funcs.get(id))
+                        .ok_or(438)?;
+                    let typed = entries
+                        .get(unit)
+                        .and_then(|p| p.get(id))
+                        .and_then(|e| e.as_ref().ok())
+                        .ok_or(5)?;
+                    let me_type = *typed.layout().parameters.first().ok_or(13)?;
+                    let me = calcvba_runtime::Variant::from_object_ref(object);
+                    let mut owners = vec![from_variant(me_type, me)?];
+                    for (local, carrier) in function.locals[1..function.param_count]
+                        .iter()
+                        .zip(&typed.layout().parameters[1..])
+                    {
+                        let omitted = calcvba_vm3::omitted_param_value(local)
+                            .transpose()
+                            .map_err(|_| 13)?
+                            .unwrap_or_else(calcvba_runtime::Variant::nothing);
+                        owners.push(from_variant(*carrier, omitted)?);
+                    }
+                    let args = owners
+                        .iter()
+                        .map(|value| value.borrow_slot().ok_or(13))
+                        .collect::<Result<Vec<_>, _>>()?;
+                    self.push_values(typed, unit, proc, &args)?;
+                    self.frames.last_mut().ok_or(5)?.default_read = Some(read);
+                    return Ok(());
+                }
+                RuntimeMemberBacking::Field(token) => {
+                    value = object.project_field_get(token).unwrap_or_else(|| {
+                        calcvba_runtime::class_dispatch::default_zero_for_runtime_type(
+                            member.return_type.unwrap_or(RuntimeValueType::Variant),
+                        )
+                    });
+                }
+                RuntimeMemberBacking::None => return Err(438),
+            }
+        }
+        let parent = &mut self.frames.last_mut().ok_or(5)?.activation;
+        if let Some(dst) = read.destination {
+            let ty = parent
+                .layout()
+                .operand_type(&CalcOperand::Use(dst))
+                .map_err(|_| 5)?;
+            parent.write_owned_value(dst, from_variant(ty, value)?)?;
+        }
+        parent.set_pc(parent.pc() + 1);
         Ok(())
     }
     fn stop_drain(&mut self) {
@@ -569,6 +674,30 @@ impl TypedStack {
                     if let Some(id) = callee.termination {
                         drop(callee);
                         calcvba_runtime::finish_pending_termination(id);
+                        continue;
+                    }
+                    if let Some(read) = callee.default_read {
+                        let value = calcvba_rt_abi::host_entry::value::to_variant(
+                            callee.activation.take_result(),
+                        );
+                        drop(callee);
+                        let result =
+                            self.continue_default_read(programs, entries, context, value, read);
+                        self.abort_event_fault(programs, context)?;
+                        if let Err(number) = result {
+                            let fault = calcvba_host_api::take_typed_fault(context, number)
+                                .map_or_else(
+                                    || Fault::standard(number),
+                                    |fault| Fault {
+                                        code: fault.number,
+                                        message: fault.description.into(),
+                                        source: fault.source.map(Into::into),
+                                        help_file: fault.help_file.map(Into::into),
+                                        help_context: fault.help_context,
+                                    },
+                                );
+                            self.route(programs, fault)?;
+                        }
                         continue;
                     }
                     if let Some((dst, value)) = callee.initialized.take() {
@@ -749,6 +878,27 @@ impl TypedStack {
                         self.compile_error =
                             Some(calcvba_rt_abi::deferred_compile_message(&values));
                         return Err(UNHANDLED_EVENT_ABORT);
+                    }
+                    if *id == calcvba_bundle::NativeImplId::Like
+                        && let [lhs, rhs, ..] = values.as_slice()
+                        && let Some(pick) = calcvba_rt_abi::class_operand_pick(lhs, rhs)
+                            .map_err(|fault| fault.code)?
+                    {
+                        let value = match pick {
+                            calcvba_rt_abi::ClassOperandPick::Left => lhs,
+                            calcvba_rt_abi::ClassOperandPick::Right => rhs,
+                        };
+                        self.continue_default_read(
+                            programs,
+                            entries,
+                            context,
+                            value.clone(),
+                            DefaultRead {
+                                destination: *dst,
+                                remaining: 64,
+                            },
+                        )?;
+                        return Ok(());
                     }
                     let value = self.invoke_builtin(
                         *id,
@@ -935,6 +1085,7 @@ impl TypedStack {
                         procedure: proc,
                         program: unit,
                         destination: *dst,
+                        default_read: None,
                         saved_error,
                         line: 0,
                         finished: false,
@@ -1031,6 +1182,7 @@ impl TypedStack {
                         procedure: proc,
                         program: current,
                         destination: *dst,
+                        default_read: None,
                         saved_error,
                         line: 0,
                         finished: false,

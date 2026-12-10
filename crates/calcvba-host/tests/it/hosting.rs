@@ -769,6 +769,87 @@ End Sub
 }
 
 #[test]
+fn owning_like_uses_module_compare_and_preserves_null() {
+    let source = "
+Option Compare Text
+Public Function MatchesPattern(ByVal value As Variant) As Variant
+    MatchesPattern = value Like \"alpha#\"
+End Function
+";
+    for backend in backends() {
+        let session = Module::load("Pattern", source)
+            .unwrap()
+            .into_session(backend)
+            .unwrap();
+        let entry = session
+            .bind("Pattern", "MatchesPattern", ProcedureKind::Function)
+            .unwrap();
+        for (input, expected) in [
+            (Variant::from_string("ALPHA7"), Variant::from_bool(true)),
+            (Variant::from_string("ALPHA"), Variant::from_bool(false)),
+            (Variant::null(), Variant::null()),
+        ] {
+            let result = session
+                .call_values(
+                    &entry,
+                    &[calcvba_host_api::ValueSlot::Variant(&input)],
+                    &mut calcvba_host_api::TypedContext {
+                        remaining_blocks: 1_000,
+                    },
+                )
+                .unwrap();
+            assert!(matches!(result, calcvba_host_api::Value::Variant(value) if value == expected));
+        }
+    }
+}
+
+#[test]
+fn owning_like_uses_project_objects_default_value() {
+    let mut project = calcvba_host_api::Project::module(
+        "Pattern",
+        "
+Public Function MatchAnswer() As Variant
+    Dim value As Variant
+    Set value = New Answer
+    MatchAnswer = value Like \"alpha#\"
+End Function
+",
+    );
+    project.modules.push(calcvba_host_api::SourceModule {
+        name: "Answer".into(),
+        source: "
+Public Property Get Number(Optional ByVal n As Long = 19) As Variant
+    Number = n
+End Property
+Attribute Number.VB_UserMemId = 0
+"
+        .into(),
+    });
+    let module = calcvba_host::provider::Provider::default()
+        .with_class_modules(vec!["Answer".into()])
+        .compile(&project)
+        .unwrap();
+    for backend in backends() {
+        let session = module.clone().into_session(backend).unwrap();
+        let entry = session
+            .bind("Pattern", "MatchAnswer", ProcedureKind::Function)
+            .unwrap();
+        let result = session
+            .call_values(
+                &entry,
+                &[],
+                &mut calcvba_host_api::TypedContext {
+                    remaining_blocks: 1_000,
+                },
+            )
+            .unwrap();
+        assert!(
+            matches!(result, calcvba_host_api::Value::Variant(value) if value.as_i32() == Some(19))
+        );
+    }
+}
+
+#[test]
 fn typed_loop_uses_unboxed_locals_and_consumes_its_block_budget() {
     let source = "Public Function SumTo(ByVal count As Long) As Long\nDim total As Long\nDo While count > 0\ntotal = total + count\ncount = count - 1\nLoop\nSumTo = total\nEnd Function\n";
     for backend in backends() {

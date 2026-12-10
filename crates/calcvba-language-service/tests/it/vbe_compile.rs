@@ -10,6 +10,7 @@
 use crate::common;
 
 use calcvba_language_service::{ModuleKind, ProjectId, Workspace, WorkspaceDiagnostic};
+use calcvba_symbol::manifest::ProjectReference;
 use common::*;
 
 /// A one-module project of `kind` named `name`.
@@ -51,6 +52,75 @@ fn compile_error(ws: &Workspace, project: ProjectId) -> (String, u32, u32, u32, 
 
 fn compiles(ws: &Workspace, project: ProjectId) {
     assert_eq!(ws.compile_diagnostics(project), vec![]);
+}
+
+#[test]
+fn saved_excel_references_resolve_worksheet_globals_without_office() {
+    let _offline = calcvba_com::ComPolicyScope::enter(|_, _| Err("offline test".into()));
+    let source = "Option Explicit\n\
+                  Public Sub CheckNames(Optional ByVal Direction As Long = xlNext)\n    \
+                      Dim count As Long\n    \
+                      count = ThisWorkbook.Worksheets(1).Range(\"A1:A2\").Rows.Count\n    \
+                      Worksheets(1).Range(\"A1\").Select\n    \
+                      count = Workbooks(1).Worksheets(1).UsedRange.Count\n    \
+                      Application.CommandBars(1).Controls(\"Example\").Delete\n\
+                      Dim button As Office.CommandBarButton\n    \
+                      button.Caption = \"Example\"\n    \
+                      button.OnAction = \"CheckNames\"\n\
+                  End Sub\n";
+    // The smc5 CheckNames source used ThisWorkbook and Worksheets with the
+    // workbook module renamed WorkbookHost (Excel 16.0.20625.20174).
+    let (ws, project) = excel_project(source);
+    compiles(&ws, project);
+    assert_eq!(ws.diagnostics(project), vec![]);
+}
+
+fn excel_project(source: &str) -> (Workspace, ProjectId) {
+    let mut manifest = project(
+        "VBAProject",
+        vec![module("Probe", ModuleKind::Procedural, source)],
+        &[],
+    );
+    manifest.references.push(ProjectReference::TypeLibrary {
+        name: "Excel".into(),
+        guid: Some("{00020813-0000-0000-C000-000000000046}".into()),
+        version_major: Some(1),
+        version_minor: Some(9),
+        lcid: Some(0),
+        import_lib: None,
+    });
+    manifest.references.push(ProjectReference::TypeLibrary {
+        name: "Office".into(),
+        guid: Some("{2DF8D04C-5BFA-101B-BDE5-00AA0044DE52}".into()),
+        version_major: Some(2),
+        version_minor: Some(8),
+        lcid: Some(0),
+        import_lib: None,
+    });
+    let mut ws = Workspace::new();
+    let project = ws.add_project(manifest).unwrap();
+    (ws, project)
+}
+
+#[test]
+fn saved_excel_references_check_required_arguments_and_read_only_members() {
+    let _offline = calcvba_com::ComPolicyScope::enter(|_, _| Err("offline test".into()));
+    // Both shapes were refused by Debug > Compile in Excel 16.0.20625.20174.
+    for (source, code) in [
+        (
+            "Sub ProbeRange()\n    Range.FormulaR1C1 = \"=1\"\nEnd Sub\n",
+            "BIND-E-ARGUMENT-NOT-OPTIONAL",
+        ),
+        (
+            "Sub ProbeCreator()\n    Dim books As Workbooks\n    Set books = Application.Workbooks\n    With books\n        .Creator = \"Example\"\n    End With\nEnd Sub\n",
+            "BIND-E-INVALID-ASSIGNMENT",
+        ),
+    ] {
+        let (ws, project) = excel_project(source);
+        let diagnostics = ws.compile_diagnostics(project);
+        assert_eq!(diagnostics.len(), 1, "{diagnostics:#?}");
+        assert_eq!(diagnostics[0].diagnostic.code.as_str(), code);
+    }
 }
 
 const CONTINUED: &str = "Option Explicit\r\n\

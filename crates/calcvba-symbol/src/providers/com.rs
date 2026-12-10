@@ -3,6 +3,8 @@
 //! `ComMember` route (dispid + vtable slot + name) regardless of receiver, so the
 //! binder picks early vs late by the receiver's static type.
 
+use std::collections::HashMap;
+
 use calcvba_bundle::ProjectMemberKind;
 use calcvba_com::{TypeLibMemberInvokeKind, TypeLibMemberMetadata, TypeLibMetadataBlob};
 
@@ -13,6 +15,7 @@ use crate::signature::VarTypeRef;
 
 pub struct ComTypeLibProvider {
     blob: TypeLibMetadataBlob,
+    constants_by_name: HashMap<String, Vec<usize>>,
     /// Folded names this blob answers to (its reference name, requested coclass,
     /// activation ProgID, and library-level coclasses).
     type_names: Vec<String>,
@@ -26,33 +29,40 @@ pub struct ComTypeLibProvider {
 /// The `DISPID_EVALUATE` member that evaluates a foreign name `[text]` (Excel's `_Evaluate`).
 const DISPID_EVALUATE: i32 = -5;
 impl ComTypeLibProvider {
+    fn constant_indices(&self, name: &str) -> &[usize] {
+        if self.constants_by_name.is_empty() {
+            return &[];
+        }
+        self.constants_by_name
+            .get(&fold_identifier(name))
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+    }
+
     fn resolve_constant(&self, parts: &[&str]) -> Option<Binding> {
         use calcvba_bundle::coreir::CoreConst as C;
         use calcvba_com::ComDefaultValue as V;
         let name = *parts.last()?;
-        let candidates = self
-            .blob
-            .constants
+        let mut candidates = self
+            .constant_indices(name)
             .iter()
-            .filter(|constant| {
-                constant.name.eq_ignore_ascii_case(name)
-                    && match parts {
-                        [_] => true,
-                        [owner, _] => {
-                            owner.eq_ignore_ascii_case(&self.blob.identity.reference_name)
-                                || owner.eq_ignore_ascii_case(&constant.owner)
-                        }
-                        [library, owner, _] => {
-                            library.eq_ignore_ascii_case(&self.blob.identity.reference_name)
-                                && owner.eq_ignore_ascii_case(&constant.owner)
-                        }
-                        _ => false,
-                    }
-            })
-            .collect::<Vec<_>>();
-        let [constant] = candidates.as_slice() else {
+            .map(|&index| &self.blob.constants[index])
+            .filter(|constant| match parts {
+                [_] => true,
+                [owner, _] => {
+                    owner.eq_ignore_ascii_case(&self.blob.identity.reference_name)
+                        || owner.eq_ignore_ascii_case(&constant.owner)
+                }
+                [library, owner, _] => {
+                    library.eq_ignore_ascii_case(&self.blob.identity.reference_name)
+                        && owner.eq_ignore_ascii_case(&constant.owner)
+                }
+                _ => false,
+            });
+        let constant = candidates.next()?;
+        if candidates.next().is_some() {
             return None;
-        };
+        }
         let value = match &constant.value {
             V::Empty => C::Empty,
             V::Null => C::Null,
@@ -139,8 +149,16 @@ impl ComTypeLibProvider {
         type_names.dedup();
         member_type_names.sort();
         member_type_names.dedup();
+        let mut constants_by_name = HashMap::<_, Vec<_>>::new();
+        for (index, constant) in blob.constants.iter().enumerate() {
+            constants_by_name
+                .entry(fold_identifier(&constant.name))
+                .or_default()
+                .push(index);
+        }
         Self {
             blob,
+            constants_by_name,
             type_names,
             member_type_names,
             interface_iid,
@@ -149,12 +167,12 @@ impl ComTypeLibProvider {
 
     fn owns(&self, type_name: &str) -> bool {
         let folded = fold_identifier(type_name);
-        self.type_names.contains(&folded)
+        self.type_names.binary_search(&folded).is_ok()
     }
 
     fn owns_members(&self, type_name: &str) -> bool {
         let folded = fold_identifier(type_name);
-        self.member_type_names.contains(&folded)
+        self.member_type_names.binary_search(&folded).is_ok()
     }
 
     /// Whether this typelib's library reference defines a coclass `<reference>.<coclass>`
@@ -376,13 +394,7 @@ impl Provider for ComTypeLibProvider {
             })
     }
     fn has_ambiguous_unqualified_name(&self, name: &str) -> bool {
-        self.blob
-            .constants
-            .iter()
-            .filter(|c| c.name.eq_ignore_ascii_case(name))
-            .take(2)
-            .count()
-            > 1
+        self.constant_indices(name).len() > 1
     }
     fn source_event_metadata(
         &self,

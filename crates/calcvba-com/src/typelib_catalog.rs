@@ -1,3 +1,4 @@
+mod office;
 mod stdole;
 
 use crate::ComMemberToken;
@@ -88,24 +89,31 @@ pub fn resolve_known_typelib_identity(
         return Some(identity);
     }
 
-    crate::authorize_native_com(
+    if crate::authorize_native_com(
         "typelib.resolve",
         request
             .importlib_hint
             .as_deref()
             .unwrap_or(&request.reference_name),
     )
-    .ok()?;
-    if let Some(coclass_name) = request.requested_coclass.as_deref() {
-        let prog_id_name = format!("{}.{}", request.reference_name.trim(), coclass_name.trim());
+    .is_ok()
+    {
+        if let Some(coclass_name) = request.requested_coclass.as_deref() {
+            let prog_id_name = format!("{}.{}", request.reference_name.trim(), coclass_name.trim());
+            if let Ok(identity) =
+                crate::windows_typelib_loader::resolve_typelib_identity_from_prog_id(&prog_id_name)
+            {
+                return Some(identity);
+            }
+        }
         if let Ok(identity) =
-            crate::windows_typelib_loader::resolve_typelib_identity_from_prog_id(&prog_id_name)
+            crate::windows_typelib_loader::resolve_typelib_identity_from_registry(request)
         {
             return Some(identity);
         }
     }
 
-    crate::windows_typelib_loader::resolve_typelib_identity_from_registry(request).ok()
+    office::resolve(request, normalized_libid.as_deref())
 }
 
 #[cfg(any(test, feature = "fixture-typelibs"))]
@@ -137,9 +145,10 @@ pub fn build_typelib_metadata(identity: &TypeLibResolvedIdentity) -> TypeLibMeta
         return crate::fixture_typelib_catalog::build_typelib_metadata(identity);
     }
 
-    if let Some(blob) = crate::authorize_native_com("typelib.load", &identity.importlib)
-        .ok()
-        .and_then(|()| try_live_typelib_metadata(identity))
+    if identity.importlib != office::IMPORTLIB
+        && let Some(blob) = crate::authorize_native_com("typelib.load", &identity.importlib)
+            .ok()
+            .and_then(|()| try_live_typelib_metadata(identity))
     {
         return blob;
     }
@@ -159,6 +168,8 @@ pub fn build_typelib_metadata(identity: &TypeLibResolvedIdentity) -> TypeLibMeta
     };
     if identity.libid.as_deref() == Some(STDOLE_LIBID) {
         stdole::populate_dispatch_metadata(&mut blob);
+    } else if identity.importlib == office::IMPORTLIB {
+        office::populate(&mut blob);
     }
     blob
 }

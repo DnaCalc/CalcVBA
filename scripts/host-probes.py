@@ -34,9 +34,10 @@ Each run gets a fresh folder as its C: drive, current directory and HOME, with T
 the settings store inside it, so SpecStmt's file keys and the library's file-system modules run
 too; their rows are also counted apart (file_rows), as the Linux tests leave them to other
 tests. On Windows the drive is the real one and the settings are the registry's, so run one job
-at a time there (--jobs 1). Unlike the tests, known-differences.txt is not applied: every line
-that differs from Excel counts. With --host-settings the native runs read this machine's own
-regional settings, which on an en-ZA Windows machine must give the same answers.
+at a time there (--jobs 1). Every line is compared with the captured Excel answers, including
+the two measured Windows TEMP-folder results for three attribute rows. With --host-settings
+the native runs read this machine's own regional settings, which on an en-ZA Windows machine
+must give the same answers.
 
 Writes <dir>/summary.json (rows and matches per suite) and <dir>/differences.tsv
 (suite, module, Excel's line, the host's line). Two hosts' differences.tsv files compared with
@@ -457,6 +458,15 @@ def spec(runner, pool, locale):
     }, differences
 
 
+# Excel and PowerShell both reported 0x10000010 for newly created folders under
+# AppData/Local/Temp and 0x10 under C:/Work on the same NTFS volume (dc-2r0xe).
+TEMP_DIRECTORY_ANSWERS = {
+    ("P_GetAttr", "GetAttr.6=Long:268435472"): "GetAttr.6=Long:16",
+    ("P_GetAttr", "GetAttr.16=Long:268435472"): "GetAttr.16=Long:16",
+    ("P_MkDir", "MkDir.1=String:[n1,268435472]"): "MkDir.1=String:[n1,16]",
+}
+
+
 def library(runner, pool, locale, with_heavy):
     test = (TESTS / "vba_library_excel.rs").read_text(encoding="utf-8")
     windows_only = set(rust_list(test, "const WINDOWS_ONLY_PREFIX: &[&str] = &["))
@@ -512,7 +522,7 @@ def library(runner, pool, locale, with_heavy):
             have = lines[i] if i < len(lines) else "<missing>"
             rows += 1
             file_rows += files
-            if have == want:
+            if have == want or have == TEMP_DIRECTORY_ANSWERS.get((module, want)):
                 matched += 1
                 file_matched += files
             else:

@@ -7,14 +7,6 @@ use std::{fs, os::unix::fs::PermissionsExt, path::Path, process::Command};
 
 const COMPILE_REFUSALS: u64 = 11;
 
-/// Folder attributes of the machine the library was captured on (dc-2r0xe): a fresh NTFS folder
-/// reads 16 (ww28, Excel 16.0.20625), as a mapped Linux folder does.
-const MACHINE_SPECIFIC: &str = "\
-library-file\tP_GetAttr\tGetAttr.6=Long:268435472\tGetAttr.6=Long:16
-library-file\tP_GetAttr\tGetAttr.16=Long:268435472\tGetAttr.16=Long:16
-library-file\tP_MkDir\tMkDir.1=String:[n1,268435472]\tMkDir.1=String:[n1,16]
-";
-
 /// Run the probes of `suite`; (summary.json, differences.tsv).
 fn probes(backend: &str, suite: &str) -> (String, String) {
     probes_with_runner(
@@ -59,7 +51,7 @@ fn probes_with_runner(backend: &str, suite: &str, name: &str, runner: &Path) -> 
 #[test]
 fn vm3_answers_the_probes_as_excel() {
     let (summary, differences) = probes("vm3", "all");
-    assert_eq!(differences, MACHINE_SPECIFIC, "{summary}");
+    assert_eq!(differences, "", "{summary}");
     let summary: serde_json::Value = serde_json::from_str(&summary).unwrap();
     assert_eq!(summary["spec"]["refusals"], COMPILE_REFUSALS);
     assert_eq!(summary["spec"]["refused"], COMPILE_REFUSALS);

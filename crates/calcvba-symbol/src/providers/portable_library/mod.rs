@@ -271,6 +271,7 @@ impl PortableLibraryProvider {
                 param_names: Vec::new(),
                 param_optional: Vec::new(),
                 param_optional_defaults: Vec::new(),
+                declared_return_type: None,
                 variadic: false,
                 has_receiver: true,
             },

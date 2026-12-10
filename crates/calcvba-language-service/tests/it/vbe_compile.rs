@@ -539,6 +539,87 @@ fn referenced_addin_calls_match_the_vbe_diagnostics() {
 }
 
 #[test]
+fn arguments_to_parameterless_functions_follow_the_return_type() {
+    // Excel 16.0.20625.20174, smc8 controls for SolverReset.
+    let _offline = calcvba_com::ComPolicyScope::enter(|_, _| Err("offline test".into()));
+    let wrong_count = "Wrong number of arguments or invalid property assignment";
+    let mut differences = Vec::new();
+    for (returned, call, diagnostic) in [
+        ("Variant", "F 1, 2", None),
+        ("Variant", "Call F(1, 2)", None),
+        ("Variant", "Debug.Print F(1)", None),
+        ("Object", "F 1, 2", None),
+        ("Collection", "F 1", None),
+        ("Collection", "F 1, 2", Some((wrong_count, "F"))),
+        (
+            "Excel.Range",
+            "F 1, 2",
+            Some(("Invalid use of property", "F")),
+        ),
+        ("Long", "F 1", Some((wrong_count, "F"))),
+        ("String", "F 1", Some((wrong_count, "F"))),
+        ("Long()", "Debug.Print F(1)", Some((wrong_count, "F"))),
+        (
+            "Variant",
+            "F nm:=1",
+            Some(("Named arguments not allowed", "nm:=")),
+        ),
+    ] {
+        for referenced in [false, true] {
+            let mut ws = Workspace::new();
+            let function = format!("Public Function F() As {returned}\nEnd Function\n");
+            let caller = format!("Public Sub Probe()\n    {call}\nEnd Sub\n");
+            let mut excel = project(
+                "NoArgLib",
+                vec![module("LibMod", ModuleKind::Procedural, &function)],
+                &[],
+            );
+            excel.references.push(ProjectReference::TypeLibrary {
+                name: "Excel".into(),
+                guid: Some("00020813-0000-0000-C000-000000000046".into()),
+                version_major: Some(1),
+                version_minor: Some(9),
+                lcid: None,
+                import_lib: None,
+            });
+            let main = if referenced {
+                let excel_reference = excel.references.last().unwrap().clone();
+                ws.add_project(excel).unwrap();
+                let mut main = project(
+                    "VBAProject",
+                    vec![module("Module1", ModuleKind::Procedural, &caller)],
+                    &["NoArgLib"],
+                );
+                main.references.push(excel_reference);
+                main
+            } else {
+                excel
+                    .modules
+                    .push(module("Module1", ModuleKind::Procedural, &caller));
+                excel
+            };
+            let id = ws.add_project(main).unwrap();
+            let actual: Vec<_> = ws
+                .compile_diagnostics(id)
+                .iter()
+                .map(|d| {
+                    let (message, _, _, _, token) = selection(&ws, d);
+                    (message, token)
+                })
+                .collect();
+            let expected: Vec<_> = diagnostic
+                .into_iter()
+                .map(|(message, token)| (message.into(), token.into()))
+                .collect();
+            if actual != expected {
+                differences.push((returned, call, referenced, expected, actual));
+            }
+        }
+    }
+    assert!(differences.is_empty(), "{differences:#?}");
+}
+
+#[test]
 fn an_excel_range_count_assignment_selects_the_member_and_equal_sign() {
     let _offline = calcvba_com::ComPolicyScope::enter(|_, _| Err("offline test".into()));
     let (ws, project) = excel_project(

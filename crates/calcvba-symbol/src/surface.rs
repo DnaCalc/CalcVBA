@@ -105,6 +105,7 @@ pub struct SurfaceMember {
     pub parameter_optional_defaults: Vec<Option<CoreConst>>,
     pub parameter_variadic: bool,
     pub return_type: Option<TypeLibParamType>,
+    pub declared_return_type: Option<VarTypeRef>,
     /// The originating project symbol — the binder maps it to a `ProcId`
     /// (proc/property accessor) or a global place (field) for devirtualisation.
     pub symbol: SymbolId,
@@ -300,12 +301,12 @@ fn surface_member_from_proc(
     let parameter_optional = params.iter().map(|param| param.optional).collect();
     let parameter_optional_defaults = params.iter().map(|param| param.default.clone()).collect();
     let parameter_variadic = params.iter().any(|param| param.variadic);
-    let return_type = proc
+    let declared_return_type = proc
         .return_local
         .and_then(|local| proc.locals.get(local.0))
-        .map(|local| param_type(&local.ty, false))
+        .map(|local| local.ty.clone())
         .or(match proc.kind {
-            ProcedureKind::Function | ProcedureKind::PropertyGet => Some(TypeLibParamType::Variant),
+            ProcedureKind::Function | ProcedureKind::PropertyGet => Some(VarTypeRef::Variant),
             _ => None,
         });
     SurfaceMember {
@@ -320,7 +321,10 @@ fn surface_member_from_proc(
         parameter_optional,
         parameter_optional_defaults,
         parameter_variadic,
-        return_type,
+        return_type: declared_return_type
+            .as_ref()
+            .map(|ty| param_type(ty, false)),
+        declared_return_type,
         symbol,
         origin: MemberOrigin::Proc,
         func_flags: 0,
@@ -769,9 +773,7 @@ fn method_member(
     let (names, types, optional, defaults, variadic) = sig
         .map(|(sig_id, sig)| param_lists(sig_id, sig, Some(member.symbol), optional_defaults))
         .unwrap_or_default();
-    let return_type = sig
-        .and_then(|(_, s)| s.return_type.as_ref())
-        .map(|t| param_type(t, false));
+    let declared_return_type = sig.and_then(|(_, s)| s.return_type.clone());
     SurfaceMember {
         name: member_name(symbols, member),
         dispid,
@@ -784,7 +786,10 @@ fn method_member(
         parameter_optional: optional,
         parameter_optional_defaults: defaults,
         parameter_variadic: variadic,
-        return_type,
+        return_type: declared_return_type
+            .as_ref()
+            .map(|ty| param_type(ty, false)),
+        declared_return_type,
         symbol: member.symbol,
         origin: MemberOrigin::Proc,
         func_flags: 0,
@@ -836,9 +841,7 @@ fn property_members(
         let (names, types, optional, defaults, variadic) = sig
             .map(|sig| param_lists(sig_id, sig, Some(member.symbol), sources.optional_defaults))
             .unwrap_or_default();
-        let return_type = sig
-            .and_then(|s| s.return_type.as_ref())
-            .map(|t| param_type(t, false));
+        let declared_return_type = sig.and_then(|s| s.return_type.clone());
         out.push(SurfaceMember {
             name: name.clone(),
             dispid,
@@ -851,7 +854,10 @@ fn property_members(
             parameter_optional: optional,
             parameter_optional_defaults: defaults,
             parameter_variadic: variadic,
-            return_type,
+            return_type: declared_return_type
+                .as_ref()
+                .map(|ty| param_type(ty, false)),
+            declared_return_type,
             symbol: member.symbol,
             origin: MemberOrigin::PropertyAccessor,
             func_flags: 0,
@@ -894,6 +900,7 @@ fn field_members(
         parameter_optional_defaults: Vec::new(),
         parameter_variadic: false,
         return_type: Some(wire_ty),
+        declared_return_type: Some(ty),
         symbol: member.symbol,
         origin: MemberOrigin::Field,
         func_flags: 0,
@@ -914,6 +921,7 @@ fn field_members(
             parameter_optional_defaults: vec![None],
             parameter_variadic: false,
             return_type: None,
+            declared_return_type: None,
             symbol: member.symbol,
             origin: MemberOrigin::Field,
             func_flags: if is_object { FUNCFLAG_FRESTRICTED } else { 0 },
@@ -932,6 +940,7 @@ fn field_members(
             parameter_optional_defaults: vec![None],
             parameter_variadic: false,
             return_type: None,
+            declared_return_type: None,
             symbol: member.symbol,
             origin: MemberOrigin::Field,
             func_flags: 0,
@@ -964,6 +973,7 @@ fn field_members(
         parameter_optional_defaults: vec![None],
         parameter_variadic: false,
         return_type: None,
+        declared_return_type: None,
         symbol: member.symbol,
         origin: MemberOrigin::Field,
         func_flags: 0,

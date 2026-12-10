@@ -9,6 +9,7 @@ use calcvba_com::{
 };
 
 use crate::model::{PredeclaredObjectId, SymbolId};
+use crate::signature::VarTypeRef;
 use crate::structural::StructuralIntrinsic;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -101,6 +102,8 @@ pub enum DispatchRoute {
         /// folded/default literal in the surface; callers still synthesize VBA's
         /// declared-type default for omitted typed optional parameters.
         param_optional_defaults: Vec<Option<CoreConst>>,
+        /// The VBA result type, when published by a project surface.
+        declared_return_type: Option<VarTypeRef>,
         /// True when the exported member has a trailing `ParamArray` slot.
         variadic: bool,
         /// `true` for a coclass member (dispatched on a receiver); `false` for a

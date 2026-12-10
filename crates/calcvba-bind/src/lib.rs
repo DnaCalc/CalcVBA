@@ -1500,6 +1500,8 @@ impl ErrorSites {
             error,
             BindError::NamedArgumentAlreadySpecified | BindError::ArgumentNotOptional { .. }
         ) || wrong_count
+            || matches!(error, BindError::InvalidUseOfProperty)
+                && node.kind() == SyntaxKind::CallStmt
         {
             let target = match node.kind() {
                 SyntaxKind::CallStmt => node.call_callee(),

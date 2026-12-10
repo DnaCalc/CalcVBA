@@ -196,7 +196,7 @@ impl<'a> ProcLower<'a> {
         arglist: Option<SyntaxNode<'_>>,
     ) -> Result<Bound, BindError> {
         self.reject_sub_in_value_context(name, binding)?;
-        let bound = self.bind_call_route_any(name, binding, arglist)?;
+        let bound = self.bind_call_route_any(name, binding, arglist, false)?;
         self.preserve_typed_abs_result(bound, arglist)
     }
 
@@ -208,7 +208,7 @@ impl<'a> ProcLower<'a> {
         binding: &Binding,
         arglist: Option<SyntaxNode<'_>>,
     ) -> Result<Bound, BindError> {
-        let bound = self.bind_call_route_any(name, binding, arglist)?;
+        let bound = self.bind_call_route_any(name, binding, arglist, true)?;
         self.preserve_typed_abs_result(bound, arglist)
     }
 
@@ -217,6 +217,7 @@ impl<'a> ProcLower<'a> {
         name: &str,
         binding: &Binding,
         arglist: Option<SyntaxNode<'_>>,
+        statement: bool,
     ) -> Result<Bound, BindError> {
         match &binding.route {
             DispatchRoute::Value if self.binding_is_module(binding) => {
@@ -233,7 +234,7 @@ impl<'a> ProcLower<'a> {
                 crate::expr::const_type(c),
             )),
             DispatchRoute::ProjectMember { kind } => {
-                self.bind_project_call(name, binding, *kind, arglist)
+                self.bind_project_call(name, binding, *kind, arglist, statement)
             }
             // `Range("A1")`: a member of the library's application object.
             DispatchRoute::AppObjectMember { type_name, class } => {
@@ -253,6 +254,7 @@ impl<'a> ProcLower<'a> {
                 param_names,
                 param_optional,
                 param_optional_defaults,
+                declared_return_type,
                 variadic,
                 has_receiver,
             } => {
@@ -265,9 +267,14 @@ impl<'a> ProcLower<'a> {
                 if source_reference
                     && !*variadic
                     && param_names.is_empty()
-                    && arglist.is_some_and(|args| !args.arg_items().is_empty())
+                    && let Some(indices) = arglist.filter(|args| !args.arg_items().is_empty())
                 {
-                    return Err(BindError::WrongNumberOfArgumentsOrInvalidPropertyAssignment);
+                    let Some(ty) = declared_return_type else {
+                        return Err(BindError::WrongNumberOfArgumentsOrInvalidPropertyAssignment);
+                    };
+                    let mut result = self.bind_call_route_any(name, binding, None, statement)?;
+                    result.ty = ty.clone();
+                    return self.index_call_result(name, result, indices, statement);
                 }
                 if unit == "VBA"
                     && matches!(member.as_str(), "Left" | "Chr" | "Val")
@@ -839,6 +846,7 @@ impl<'a> ProcLower<'a> {
         binding: &Binding,
         kind: ProjectMemberKind,
         arglist: Option<SyntaxNode<'_>>,
+        statement: bool,
     ) -> Result<Bound, BindError> {
         let sym = binding
             .symbol
@@ -851,8 +859,8 @@ impl<'a> ProcLower<'a> {
 
         let signature = self.proc_signature_for(sym, kind);
         if let Some(indices) = zero_param_index(signature.as_ref(), arglist) {
-            let result = self.bind_project_call(name, binding, kind, None)?;
-            return self.index_call_result(name, result, indices);
+            let result = self.bind_project_call(name, binding, kind, None, statement)?;
+            return self.index_call_result(name, result, indices, statement);
         }
         let mut args = match &signature {
             Some(sig) => self.bind_proc_args(arglist, sig, sym)?,
@@ -884,20 +892,61 @@ impl<'a> ProcLower<'a> {
         ))
     }
 
-    /// `f(i)` where `f` takes no parameters: the result of calling `f`, indexed. An object
-    /// result is indexed through its default member; anything else is subscripted (a
-    /// Variant decides between the two at run time).
+    /// Index the result of a parameterless Function or Property Get. A Variant resolves
+    /// arrays and default members at run time, while a typed object uses its default member.
     fn index_call_result(
         &mut self,
         name: &str,
         result: Bound,
         indices: SyntaxNode<'_>,
+        statement: bool,
     ) -> Result<Bound, BindError> {
-        let indices = self.bind_positional_values(indices)?;
-        if matches!(
-            self.g.resolve_udt_type(result.ty.clone()),
-            VarTypeRef::Object(_)
-        ) {
+        let ty = self.g.resolve_udt_type(result.ty);
+        if !matches!(ty, VarTypeRef::Variant | VarTypeRef::Object(_)) {
+            return Err(BindError::WrongNumberOfArgumentsOrInvalidPropertyAssignment);
+        }
+        let items = indices.arg_items();
+        if let Some(ArgItem::Named { name, .. }) = items
+            .iter()
+            .find(|item| matches!(item, ArgItem::Named { .. }))
+        {
+            let error = BindError::NamedArgumentsNotAllowed;
+            let name_end = name.offset + name.text.len() as u32;
+            let end = indices
+                .child_tokens()
+                .into_iter()
+                .find(|token| token.offset >= name_end && token.kind == SyntaxKind::ColonEq)
+                .map_or(name_end, |token| token.offset + token.text.len() as u32);
+            self.g.sites.note_span(name.offset, end, &error);
+            return Err(error);
+        }
+        if matches!(ty, VarTypeRef::Object(_)) {
+            match self
+                .resolve_default_member(&ty)
+                .map(|binding| binding.route)
+            {
+                Some(DispatchRoute::ExternMember {
+                    unit,
+                    owner,
+                    member,
+                    ..
+                }) if unit == "VBA"
+                    && owner == "Collection"
+                    && member == "Item"
+                    && items.len() > 1 =>
+                {
+                    return Err(BindError::WrongNumberOfArgumentsOrInvalidPropertyAssignment);
+                }
+                Some(DispatchRoute::ComMember {
+                    interface_name,
+                    member,
+                    ..
+                }) if statement && is_excel_range(&interface_name, &member) => {
+                    return Err(BindError::InvalidUseOfProperty);
+                }
+                _ => {}
+            }
+            let indices = self.bind_positional_values(indices)?;
             return Ok(value_bound(
                 self.late_default_member_call(
                     name,
@@ -908,16 +957,13 @@ impl<'a> ProcLower<'a> {
                 VarTypeRef::Variant,
             ));
         }
-        let ty = match self.g.resolve_udt_type(result.ty) {
-            VarTypeRef::Array(element) => self.g.resolve_udt_type(*element),
-            _ => VarTypeRef::Variant,
-        };
+        let indices = self.bind_positional_values(indices)?;
         Ok(value_bound(
             CoreValue::Index {
                 array: Box::new(result.value),
                 indices,
             },
-            ty,
+            VarTypeRef::Variant,
         ))
     }
 
@@ -3478,7 +3524,7 @@ impl<'a> ProcLower<'a> {
         }
         // A qualified VBA.Abs is the Variant library call, not the typed intrinsic.
         self.reject_sub_in_value_context(name, binding)?;
-        self.bind_call_route_any(name, binding, arglist)
+        self.bind_call_route_any(name, binding, arglist, false)
     }
 
     fn finish_value_or_call_statement(
@@ -3511,7 +3557,7 @@ impl<'a> ProcLower<'a> {
                 place: Some(place),
             });
         }
-        self.bind_call_route_any(name, binding, arglist)
+        self.bind_call_route_any(name, binding, arglist, true)
     }
 
     /// True if `name` is a bare namespace qualifier for `name.Member`: either a
@@ -3808,7 +3854,12 @@ impl<'a> ProcLower<'a> {
                     if let Some(indices) = zero_param_index(signature.as_ref(), arglist) {
                         let result =
                             self.bind_member_call_on(recv, member, None, allow_statement_only_sub)?;
-                        return self.index_call_result(member, result, indices);
+                        return self.index_call_result(
+                            member,
+                            result,
+                            indices,
+                            allow_statement_only_sub,
+                        );
                     }
                     let method_args = match (&signature, member_sym) {
                         (Some(sig), Some(s)) => self.bind_proc_args(arglist, sig, s)?,
@@ -4452,23 +4503,15 @@ fn ensure_byval_type_compatible(
     Ok(())
 }
 
-/// The argument list of `f(args)` when it indexes `f`'s result rather than passing
-/// arguments: `f` is a Function or Property Get with no parameters and the list holds only
-/// positional values.
+/// Arguments supplied to a parameterless function are applied to its return value.
 fn zero_param_index<'t>(
     signature: Option<&Signature>,
     arglist: Option<SyntaxNode<'t>>,
 ) -> Option<SyntaxNode<'t>> {
     let sig = signature?;
     let arglist = arglist?;
-    let items = arglist.arg_items();
-    (sig.params.is_empty()
-        && sig.return_type.is_some()
-        && !items.is_empty()
-        && items
-            .iter()
-            .all(|i| matches!(i, ArgItem::Positional(_, CallSitePassing::Default))))
-    .then_some(arglist)
+    (sig.params.is_empty() && sig.return_type.is_some() && !arglist.arg_items().is_empty())
+        .then_some(arglist)
 }
 
 /// Convert one variadic-tail argument to its array-element value for a ParamArray

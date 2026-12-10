@@ -152,6 +152,9 @@ pub enum BindError {
     /// statically known target signature.
     #[error("Named argument not found: {name}")]
     NamedArgumentNotFound { name: String },
+    /// An implicit index argument cannot use a name.
+    #[error("Named arguments not allowed")]
+    NamedArgumentsNotAllowed,
     /// Two actual arguments specify the same parameter of a project procedure.
     #[error("Named argument already specified")]
     NamedArgumentAlreadySpecified,
@@ -339,6 +342,11 @@ impl BindError {
                 format!("Named argument not found: {name}"),
             )
             .with_help("Use one of the parameter names declared by the target signature."),
+            BindError::NamedArgumentsNotAllowed => Diagnostic::error(
+                "BIND-E-NAMED-ARGUMENTS-NOT-ALLOWED",
+                DiagnosticPhase::Bind,
+                "Named arguments not allowed",
+            ),
             BindError::NamedArgumentAlreadySpecified => Diagnostic::error(
                 "BIND-E-NAMED-ARGUMENT-ALREADY-SPECIFIED",
                 DiagnosticPhase::Bind,

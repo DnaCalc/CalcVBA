@@ -107,6 +107,58 @@ fn assert_project_closure_contains(closure_leaf_first: &[SymbolProjectManifest],
     assert_snapshot_contains(run_scoping_closure(closure_leaf_first), expected);
 }
 
+#[test]
+fn parameterless_variants_are_called_once_and_then_indexed() {
+    let functions = r#"
+Public Calls As Long
+Public Function EmptyResult() As Variant
+    Calls = Calls + 1
+End Function
+Public Function ArrayResult() As Variant
+    Calls = Calls + 1
+    ArrayResult = Array(10, 20, 30)
+End Function
+"#;
+    let caller = r#"
+Public Actual As String
+Public Sub Main()
+    Dim value As Variant, arrayValue As Variant
+    On Error Resume Next
+    EmptyResult 1, 2
+    Actual = CStr(Err.Number)
+    Err.Clear
+    value = EmptyResult(1, 2)
+    Actual = Actual & "|" & Err.Number
+    Err.Clear
+    ArrayResult 1
+    Actual = Actual & "|" & Err.Number
+    arrayValue = ArrayResult(1)
+    Actual = Actual & "|" & arrayValue
+    value = ArrayResult(1, 2)
+    Actual = Actual & "|" & Err.Number & "|" & Calls
+End Sub
+"#;
+    let local = project(
+        "Caller",
+        vec![proc_module("Module1", &format!("{caller}\n{functions}"))],
+        vec![],
+    );
+    let library = project("NoArgLib", vec![proc_module("LibMod", functions)], vec![]);
+    let reference = project(
+        "Caller",
+        vec![proc_module("Module1", caller)],
+        vec![referenced("NoArgLib", library.modules.clone())],
+    );
+    for closure in [&[local][..], &[library, reference][..]] {
+        for executor in [Executor::Vm3, Executor::Jit] {
+            assert_snapshot_contains(
+                run_project_closure(executor, closure),
+                Canon::Str("13|13|0|20|9|5".into()),
+            );
+        }
+    }
+}
+
 fn assert_compile_rejected(outcome: RunOutcome) {
     assert!(
         outcome.unsupported.is_some() || outcome.result.is_err() || outcome.raised,

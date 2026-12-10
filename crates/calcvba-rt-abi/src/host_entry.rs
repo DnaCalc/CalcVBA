@@ -407,6 +407,7 @@ pub struct ScalarLayout {
     pub result: ScalarType,
     pub return_slot: usize,
     boxed_numeric_result: Option<ScalarType>,
+    boxed_integer_locals: Vec<usize>,
     pub specialized_variant_temps: Vec<usize>,
     literal_integer_temps: std::collections::HashSet<usize>,
     pub host_calls: std::collections::HashMap<calcvba_ir::ComMethodRef, HostCallPlan>,
@@ -1282,6 +1283,7 @@ impl ScalarLayout {
                 }
             }
         }
+        let mut boxed_integer_locals = Vec::new();
         let mut physical = func
             .locals
             .iter()
@@ -1289,6 +1291,13 @@ impl ScalarLayout {
             .map(|(index, local)| {
                 if result.is_some_and(|slot| slot.0 == index) {
                     return_scalar(&local.ty).map(Some)
+                } else if owning
+                    && !native_numbers
+                    && index >= func.param_count
+                    && local.ty == CalcTy::Integer
+                {
+                    boxed_integer_locals.push(index);
+                    Ok(Some(ScalarType::Variant))
                 } else {
                     scalar(&local.ty).map(Some)
                 }
@@ -1800,6 +1809,7 @@ impl ScalarLayout {
             boxed_numeric_result: result
                 .and_then(|id| func.locals.get(id.0))
                 .and_then(|local| boxed_numeric(&local.ty)),
+            boxed_integer_locals,
             specialized_variant_temps,
             literal_integer_temps,
             host_calls,

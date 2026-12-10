@@ -354,6 +354,17 @@ impl<'a> Activation<'a> {
                 variant_index += 1;
             }
         }
+        for &index in &frame.layout.boxed_integer_locals {
+            // SAFETY: the layout assigns each local an initialized, frame-owned Variant.
+            unsafe {
+                write_owned(
+                    &mut frame.raw,
+                    index,
+                    ScalarType::Variant,
+                    Value::Variant(Variant::from_i16(0)),
+                )?;
+            }
+        }
         if let Some(ty) = frame.layout.boxed_numeric_result {
             let default = match ty {
                 ScalarType::Date => Variant::from_date_f64(0.0),

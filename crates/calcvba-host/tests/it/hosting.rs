@@ -676,6 +676,44 @@ fn exact_carriers_preserve_null_cverr_and_unpaired_utf16() {
 }
 
 #[test]
+fn owning_integer_local_defaults_to_zero_and_checks_overflow() {
+    let source = "
+Public Function ReadCounter(ByVal seed As Long) As Variant
+    If False Then
+        Dim count As Integer
+    End If
+    If seed <> 0 Then count = seed
+    ReadCounter = count
+End Function
+";
+    for backend in backends() {
+        let session = Module::load("Counter", source)
+            .unwrap()
+            .into_session(backend)
+            .unwrap();
+        let entry = session
+            .bind("Counter", "ReadCounter", ProcedureKind::Function)
+            .unwrap();
+        let call = |seed| {
+            session.call_values(
+                &entry,
+                &[calcvba_host_api::ValueSlot::Long(seed)],
+                &mut calcvba_host_api::TypedContext {
+                    remaining_blocks: 1_000,
+                },
+            )
+        };
+        for (seed, expected) in [(0, 0), (17, 17), (32767, 32767)] {
+            assert!(matches!(
+                call(seed).unwrap(),
+                calcvba_host_api::Value::Variant(value) if value == Variant::from_i16(expected)
+            ));
+        }
+        assert!(matches!(call(32768), Err(Error::Runtime { number: 6, .. })));
+    }
+}
+
+#[test]
 fn typed_loop_uses_unboxed_locals_and_consumes_its_block_budget() {
     let source = "Public Function SumTo(ByVal count As Long) As Long\nDim total As Long\nDo While count > 0\ntotal = total + count\ncount = count - 1\nLoop\nSumTo = total\nEnd Function\n";
     for backend in backends() {

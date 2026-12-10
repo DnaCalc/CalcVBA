@@ -35,12 +35,6 @@ pub enum Target {
     OfficeFile(PathBuf),
 }
 
-/// Extensions of Office files that can hold a VBA project.
-const OFFICE_EXTENSIONS: &[&str] = &[
-    "xlsm", "xlam", "xlsb", "xls", "xla", "xltm", "xlt", "docm", "dotm", "doc", "dot", "pptm",
-    "potm", "ppam", "ppt",
-];
-
 impl Target {
     /// Resolve a workspace path: a project file, a folder with one project
     /// file, a folder of module files, or a module file (its folder). With no
@@ -61,9 +55,7 @@ impl Target {
             // A module inside an Office file (`Book.xlsm/Module1.bas`): the file.
             Err(_) => match raw.parent().and_then(|p| p.canonicalize().ok()) {
                 Some(container)
-                    if container.is_file()
-                        && extension(&container)
-                            .is_some_and(|e| OFFICE_EXTENSIONS.contains(&e.as_str())) =>
+                    if container.is_file() && Workspace::is_office_project_path(&container) =>
                 {
                     container
                 }
@@ -78,7 +70,7 @@ impl Target {
         if path.is_file() {
             return match extension(&path).as_deref() {
                 Some("basproj" | "vbp") => Ok(Target::ProjectFile(path)),
-                Some(ext) if OFFICE_EXTENSIONS.contains(&ext) => Ok(Target::OfficeFile(path)),
+                _ if Workspace::is_office_project_path(&path) => Ok(Target::OfficeFile(path)),
                 Some("bas" | "cls" | "frm") => {
                     let dir = path.parent().unwrap_or(Path::new(".")).to_path_buf();
                     Target::resolve(Some(&dir.to_string_lossy()))
@@ -124,10 +116,7 @@ impl Target {
                 .map_err(|e| CommandError::new(code::IO_ERROR, e.to_string()))?
                 .flatten()
                 .map(|e| e.path())
-                .filter(|p| {
-                    p.is_file()
-                        && extension(p).is_some_and(|e| OFFICE_EXTENSIONS.contains(&e.as_str()))
-                })
+                .filter(|p| p.is_file() && Workspace::is_office_project_path(p))
                 .collect();
             if office.len() == 1 {
                 return Ok(Target::OfficeFile(office.remove(0)));
@@ -297,14 +286,17 @@ impl Session {
                 office_sha256 = Some(sha256_hex(&bytes));
                 let office =
                     calcvba_office::OfficeFile::read(&bytes, &limits).map_err(|e| cannot(&e))?;
-                let manifest = office.project.to_manifest().map_err(|e| {
-                    CommandError::new(code::LOAD_FAILED, format!("`{}`: {e}", display_path(path)))
-                })?;
-                let project = ws
-                    .add_project(manifest)
+                let root = ws
+                    .load_read_office_file(path, &office)
                     .map_err(|e| CommandError::new(code::LOAD_FAILED, e.to_string()))?;
+                let projects = ws.project_closure(root);
+                let paths = projects
+                    .iter()
+                    .filter_map(|project| ws.project_origin(*project))
+                    .map(Path::to_path_buf)
+                    .collect();
                 office_file = Some(office);
-                (vec![project], vec![path.clone()], Vec::new())
+                (projects, paths, Vec::new())
             }
         };
         let mut session = Session {
@@ -506,29 +498,29 @@ impl Session {
         let Target::OfficeFile(container) = &self.target else {
             return;
         };
-        let container = container.clone();
-        for project in self.projects.clone() {
-            for module in self.ws.modules(project) {
-                let (Some(name), Some(text)) =
-                    (self.ws.module_name(module), self.ws.module_text(module))
-                else {
-                    continue;
-                };
-                let extension = match self.ws.module_kind(module) {
-                    Some(ModuleKind::Procedural) => "bas",
-                    Some(ModuleKind::Form) => "frm",
-                    _ => "cls",
-                };
-                self.files.insert(
-                    module,
-                    ModuleFile {
-                        path: container.join(format!("{name}.{extension}")),
-                        index: LineIndex::new(text),
-                        text: text.to_string(),
-                        header_lines: 0,
-                    },
-                );
-            }
+        let Some(&project) = self.projects.last() else {
+            return;
+        };
+        for module in self.ws.modules(project) {
+            let (Some(name), Some(text)) =
+                (self.ws.module_name(module), self.ws.module_text(module))
+            else {
+                continue;
+            };
+            let extension = match self.ws.module_kind(module) {
+                Some(ModuleKind::Procedural) => "bas",
+                Some(ModuleKind::Form) => "frm",
+                _ => "cls",
+            };
+            self.files.insert(
+                module,
+                ModuleFile {
+                    path: container.join(format!("{name}.{extension}")),
+                    index: LineIndex::new(text),
+                    text: text.to_string(),
+                    header_lines: 0,
+                },
+            );
         }
     }
 

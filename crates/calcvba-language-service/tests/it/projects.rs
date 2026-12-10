@@ -58,6 +58,99 @@ fn an_office_file_opens_as_a_project_of_its_modules() {
 }
 
 #[test]
+fn an_office_file_opens_its_saved_relative_vba_project_reference() {
+    use calcvba_office::{ModuleKind as OfficeKind, OfficeFile, Reference, ReferenceKind};
+
+    let files = std::env::temp_dir().join(format!("calcvba-ls-office-ref-{}", std::process::id()));
+    std::fs::create_dir_all(files.join("Dependencies")).unwrap();
+    let main_file = files.join("Main.xlsm");
+    let lib_file = files.join("Dependencies/JuliaExcel.xlsm");
+    let blank = || {
+        let mut office = OfficeFile::open(fixture("collection")).unwrap();
+        office
+            .project
+            .modules
+            .retain(|module| module.kind == OfficeKind::Document);
+        office.project.references.clear();
+        office
+    };
+    let mut lib = blank();
+    lib.project.properties.name = "JuliaExcel".into();
+    lib.project
+        .put_module(
+            "Helpers",
+            OfficeKind::Standard,
+            "Public Sub JuliaLaunch()\r\nEnd Sub\r\n\
+         Public Function JuliaTwice(ByVal n As Long) As Long\r\n    \
+             JuliaTwice = n * 2\r\nEnd Function\r\n",
+        )
+        .unwrap();
+    std::fs::write(&lib_file, lib.to_bytes().unwrap()).unwrap();
+
+    let mut main = blank();
+    main.project.properties.name = "MainProject".into();
+    main.project.references.push(Reference {
+        name: "JuliaExcel".into(),
+        kind: ReferenceKind::Project {
+            absolute: r"*\CC:\original\Dependencies\JuliaExcel.xlsm".into(),
+            relative: r"*\C\Dependencies\JuliaExcel.xlsm".into(),
+            major: lib.project.properties.version_major,
+            minor: lib.project.properties.version_minor,
+        },
+    });
+    main.project
+        .put_module(
+            "Probe",
+            OfficeKind::Standard,
+            "Option Explicit\r\nPublic Sub Main()\r\n    \
+             JuliaLaunch\r\n    JuliaExcel.JuliaLaunch\r\n    JuliaExcel.Helpers.JuliaLaunch\r\n    \
+             Debug.Print JuliaTwice(2)\r\nEnd Sub\r\n",
+        )
+        .unwrap();
+    std::fs::write(&main_file, main.to_bytes().unwrap()).unwrap();
+
+    let mut ws = Workspace::new();
+    let loaded = ws.load_office_file(&main_file).unwrap();
+    let linked = ws
+        .project_by_name("JuliaExcel")
+        .expect("saved relative reference opens");
+    assert_eq!(
+        ws.project_origin(linked),
+        Some(lib_file.canonicalize().unwrap().as_path())
+    );
+    assert_eq!(ws.project_closure(loaded), [linked, loaded]);
+    assert!(ws.compile_diagnostics(loaded).is_empty());
+
+    std::fs::remove_file(lib_file).unwrap();
+    let mut ws = Workspace::new();
+    let loaded = ws.load_office_file(&main_file).unwrap();
+    assert_eq!(ws.projects(), [loaded]);
+    let errors = ws.compile_diagnostics(loaded);
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert_eq!(
+        errors[0].diagnostic.message,
+        "Can't find project or library"
+    );
+    assert_eq!(
+        text_of(&ws, errors[0].module.unwrap(), errors[0].range.unwrap()),
+        "JuliaLaunch"
+    );
+
+    main.project
+        .put_module(
+            "Probe",
+            OfficeKind::Standard,
+            "Public Sub Main()\r\nEnd Sub\r\n",
+        )
+        .unwrap();
+    std::fs::write(&main_file, main.to_bytes().unwrap()).unwrap();
+    let mut ws = Workspace::new();
+    let loaded = ws.load_office_file(&main_file).unwrap();
+    assert!(ws.compile_diagnostics(loaded).is_empty());
+    std::fs::remove_dir_all(files).unwrap();
+}
+
+#[test]
 fn a_closed_project_is_gone_and_its_referrers_lose_it() {
     let mut ws = Workspace::new();
     let lib = ws

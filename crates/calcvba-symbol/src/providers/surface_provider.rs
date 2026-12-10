@@ -259,6 +259,10 @@ impl Provider for SurfaceProvider {
     fn resolve_qualified(&self, parts: &[&str]) -> Option<Binding> {
         match parts {
             [member] => self.resolve(member),
+            [project, member] if fold_identifier(project) == self.project_folded => (!self
+                .has_ambiguous_global_name(member))
+            .then(|| self.resolve_global(member))
+            .flatten(),
             [owner, member] => self.resolve_type_member(owner, member),
             [project, owner, member] => {
                 if fold_identifier(project) == self.project_folded {

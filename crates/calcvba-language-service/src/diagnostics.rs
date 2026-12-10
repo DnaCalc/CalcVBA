@@ -12,6 +12,7 @@
 use calcvba_bind::{BindError, LocatedBindError};
 use calcvba_diagnostics::Diagnostic;
 use calcvba_symbol::SymbolModelError;
+use calcvba_symbol::manifest::{ProjectKind, ProjectReference};
 use calcvba_syntax::SyntaxKind;
 
 use crate::text::TextRange;
@@ -68,6 +69,22 @@ impl Solution {
     fn collect_diagnostics(&self, project: ProjectId, every: bool) -> Vec<WorkspaceDiagnostic> {
         let mut out = Vec::new();
         let analysis = self.analysis(project);
+        // A broken source reference changes the VBE's unresolved-name error.
+        // A project that never needs an unresolved name can still compile.
+        let missing_project_reference = analysis.manifest.project_kind == ProjectKind::Host
+            && analysis.manifest.references.iter().any(|reference| {
+                let ProjectReference::Project {
+                    referenced_project_name,
+                } = reference
+                else {
+                    return false;
+                };
+                !analysis.manifest.reference_projects.iter().any(|project| {
+                    project
+                        .project_name
+                        .eq_ignore_ascii_case(referenced_project_name)
+                })
+            });
         let unavailable = analysis
             .env
             .as_ref()
@@ -147,7 +164,7 @@ impl Solution {
         let first = failure.map(|failure| WorkspaceDiagnostic {
             module: failure.module,
             range: marked(failure.module, failure.range, &failure.error.error),
-            diagnostic: binding_diagnostic(&failure.error, unavailable),
+            diagnostic: binding_diagnostic(&failure.error, unavailable, missing_project_reference),
         });
         if let Some(first) = &first {
             let is_syntax = failure.is_some_and(|f| {
@@ -187,7 +204,7 @@ impl Solution {
             let diagnostic = WorkspaceDiagnostic {
                 module,
                 range,
-                diagnostic: binding_diagnostic(error, unavailable),
+                diagnostic: binding_diagnostic(error, unavailable, missing_project_reference),
             };
             // A diagnostic already listed (the first directive error of a
             // module, the compiler's own error) is not listed again.
@@ -219,7 +236,11 @@ impl Solution {
 
 /// A failed lookup explicitly naming an unavailable reference depends on the
 /// reference's metadata. Other unresolved names can still be source errors.
-fn binding_diagnostic(error: &LocatedBindError, unavailable: &[String]) -> Diagnostic {
+fn binding_diagnostic(
+    error: &LocatedBindError,
+    unavailable: &[String],
+    missing_project_reference: bool,
+) -> Diagnostic {
     let mut diagnostic = error.to_diagnostic();
     let name = match &error.error {
         BindError::VariableNotDefined { name }
@@ -228,6 +249,12 @@ fn binding_diagnostic(error: &LocatedBindError, unavailable: &[String]) -> Diagn
         | BindError::Unresolved { name, .. } => name,
         _ => return diagnostic,
     };
+    if missing_project_reference {
+        diagnostic.code = "BIND-E-PROJECT-REFERENCE-UNAVAILABLE".into();
+        diagnostic.message = "Can't find project or library".into();
+        diagnostic.help = None;
+        return diagnostic;
+    }
     let qualifier = name.split('.').next().unwrap_or(name);
     if unavailable
         .iter()

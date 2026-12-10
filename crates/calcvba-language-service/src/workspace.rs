@@ -16,7 +16,7 @@
 //! per snapshot, on its first query.
 
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -633,24 +633,89 @@ impl Solution {
         Ok(())
     }
 
-    fn load_office_file(&mut self, path: &Path) -> Result<ProjectId, WorkspaceError> {
+    fn load_office_file(
+        &mut self,
+        path: &Path,
+        office: Option<&calcvba_office::OfficeFile>,
+    ) -> Result<ProjectId, WorkspaceError> {
         let origin = path.canonicalize().map_err(|error| {
             WorkspaceError::Load(format!("cannot read `{}`: {error}", path.display()))
         })?;
         if let Some(open) = self.project_by_origin(&origin) {
             return Ok(open);
         }
-        let office = calcvba_office::OfficeFile::open(path).map_err(|error| {
-            WorkspaceError::Load(format!(
-                "cannot read the VBA project of `{}`: {error}",
-                path.display()
-            ))
-        })?;
+        let opened;
+        let office = match office {
+            Some(office) => office,
+            None => {
+                opened = calcvba_office::OfficeFile::open(&origin).map_err(|error| {
+                    WorkspaceError::Load(format!(
+                        "cannot read the VBA project of `{}`: {error}",
+                        path.display()
+                    ))
+                })?;
+                &opened
+            }
+        };
+        let scope = origin.parent().unwrap_or(&origin);
+        let root = self.add_office_project(&origin, office, scope, None)?;
+        let mut pending = VecDeque::from(self.projects[root.0 as usize].reference_origins.clone());
+        let mut tried = HashSet::new();
+        while let Some((name, file)) = pending.pop_front() {
+            if self.project_by_origin(&file).is_none()
+                && tried.insert((name.clone(), file.clone()))
+                && file.is_file()
+                && let Ok(office) = calcvba_office::OfficeFile::open(&file)
+                && let Ok(project) = self.add_office_project(&file, &office, scope, Some(&name))
+            {
+                pending.extend(
+                    self.projects[project.0 as usize]
+                        .reference_origins
+                        .iter()
+                        .cloned(),
+                );
+            }
+        }
+        Ok(root)
+    }
+
+    fn add_office_project(
+        &mut self,
+        path: &Path,
+        office: &calcvba_office::OfficeFile,
+        scope: &Path,
+        expected: Option<&str>,
+    ) -> Result<ProjectId, WorkspaceError> {
         let manifest = office
             .project
             .to_manifest()
             .map_err(|error| WorkspaceError::Load(format!("`{}`: {error}", path.display())))?;
-        self.add_project_from(manifest, Some(origin), HashMap::new(), Vec::new())
+        if expected.is_some_and(|name| !name.eq_ignore_ascii_case(&manifest.project_name)) {
+            return Err(WorkspaceError::Load(format!(
+                "saved reference at {} has project name {}",
+                path.display(),
+                manifest.project_name,
+            )));
+        }
+        let references: Vec<_> = office
+            .project
+            .references
+            .iter()
+            .filter_map(|reference| {
+                let calcvba_office::ReferenceKind::Project { relative, .. } = &reference.kind
+                else {
+                    return None;
+                };
+                let file = saved_office_reference_path(relative, path, scope)?;
+                Some((reference.name.clone(), file))
+            })
+            .collect();
+        self.add_project_from(
+            manifest,
+            Some(path.to_path_buf()),
+            HashMap::new(),
+            references,
+        )
     }
 
     fn remove_module(&mut self, module: ModuleId) -> Result<(), WorkspaceError> {
@@ -987,6 +1052,38 @@ pub struct Workspace {
     current: Solution,
 }
 
+/// A wrapped Windows path in a REFERENCEPROJECT record. Resolve the saved
+/// relative path within the directory tree of the document being opened.
+fn saved_office_reference_path(
+    relative: &str,
+    referring_file: &Path,
+    scope: &Path,
+) -> Option<PathBuf> {
+    let relative = relative.strip_prefix(r"*\C")?.replace('\\', "/");
+    if relative.starts_with("//") || relative.contains(':') {
+        return None;
+    }
+    let relative = relative.strip_prefix('/').unwrap_or(&relative);
+    let mut path = referring_file.parent()?.to_path_buf();
+    for component in Path::new(relative).components() {
+        match component {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                if path == scope || !path.pop() {
+                    return None;
+                }
+            }
+            std::path::Component::Normal(name) => path.push(name),
+            _ => return None,
+        }
+    }
+    if !Workspace::is_office_project_path(&path) {
+        return None;
+    }
+    let path = path.canonicalize().unwrap_or(path);
+    path.starts_with(scope).then_some(path)
+}
+
 impl Default for Workspace {
     fn default() -> Self {
         Self::new()
@@ -1002,6 +1099,21 @@ impl Deref for Workspace {
 }
 
 impl Workspace {
+    /// File extensions for Office documents with saved VBA source.
+    pub fn is_office_project_path(path: &Path) -> bool {
+        const EXTENSIONS: &[&str] = &[
+            "xlsm", "xlam", "xlsb", "xls", "xla", "xltm", "xlt", "docm", "dotm", "doc", "dot",
+            "pptm", "potm", "ppam", "ppt",
+        ];
+        path.extension()
+            .and_then(|extension| extension.to_str())
+            .is_some_and(|extension| {
+                EXTENSIONS
+                    .iter()
+                    .any(|item| item.eq_ignore_ascii_case(extension))
+            })
+    }
+
     /// A workspace resolving type libraries through the built-in catalogue,
     /// compiling each project in the portability mode the host selects for it
     /// (`Mode::for_project`).
@@ -1070,10 +1182,24 @@ impl Workspace {
     /// `.xls`, `.docm`, ...), read through `calcvba-office`. Each module's
     /// text is its stream's source as the compiler compiles it, `Attribute`
     /// lines included (the VBE's code pane hides them; procedure attributes
-    /// such as `VB_UserMemId` change what the code means).
+    /// such as `VB_UserMemId` change what the code means). Saved relative
+    /// references can open projects in the workbook's directory tree.
     pub fn load_office_file(&mut self, path: &Path) -> Result<ProjectId, WorkspaceError> {
         let mut next = self.current.clone();
-        let id = next.load_office_file(path)?;
+        let id = next.load_office_file(path, None)?;
+        self.current = next;
+        Ok(id)
+    }
+
+    /// Opens an Office project from a file already read by the caller, resolving
+    /// its saved project references in the same way as [`Self::load_office_file`].
+    pub fn load_read_office_file(
+        &mut self,
+        path: &Path,
+        office: &calcvba_office::OfficeFile,
+    ) -> Result<ProjectId, WorkspaceError> {
+        let mut next = self.current.clone();
+        let id = next.load_office_file(path, Some(office))?;
         self.current = next;
         Ok(id)
     }

@@ -598,19 +598,14 @@ impl Server {
 
     fn open(&mut self, args: &Value) -> Outcome {
         let path = Path::new(str_arg(args, "path")?);
-        let office = path
-            .extension()
-            .and_then(|e| e.to_str())
-            .is_some_and(|e| OFFICE_EXTENSIONS.iter().any(|o| o.eq_ignore_ascii_case(e)));
         let base = self.ws.snapshot();
         let mut candidate = Workspace::from_solution(self.ws.current_solution());
         let live = candidate.projects();
-        let ids = if office {
-            vec![
-                candidate
-                    .load_office_file(path)
-                    .map_err(workspace_failure)?,
-            ]
+        let ids = if Workspace::is_office_project_path(path) {
+            let root = candidate
+                .load_office_file(path)
+                .map_err(workspace_failure)?;
+            candidate.project_closure(root)
         } else {
             candidate
                 .load_project_file(path)
@@ -2057,12 +2052,6 @@ fn outline_kind(kind: calcvba_language_service::OutlineKind) -> &'static str {
         OutlineKind::Variable => "variable",
     }
 }
-
-/// Office files whose VBA project `workspace.open` reads.
-const OFFICE_EXTENSIONS: &[&str] = &[
-    "xlsm", "xlam", "xlsb", "xls", "xla", "xltm", "xlt", "docm", "dotm", "doc", "dot", "pptm",
-    "potm", "ppam", "ppt",
-];
 
 fn workspace_failure(error: WorkspaceError) -> Failure {
     match error {

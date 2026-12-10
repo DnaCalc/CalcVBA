@@ -2,6 +2,9 @@
 //! (`DnaCalc` 8d7970875, `crates/calc-object-model/descriptor`).
 //! The legacy Excel menu types come from the smc7 Excel 16.0.20625.20174 capture.
 //! The export uses LoadRegTypeLib and ITypeLib. A registered library takes priority.
+//! VBIDE dispatch declarations come from Microsoft's published Office PIA XML at
+//! https://github.com/MicrosoftDocs/office-developer-office-pia-ref-dotnet/tree/446ce9ead128ff27b8f811057ebb85978d0ca943/officedocs-dev-office-pia/xml/Microsoft.Vbe.Interop
+//! The VBA Add-In Object Model reference supplies the event argument types and Find defaults.
 
 use std::collections::HashSet;
 use std::sync::OnceLock;
@@ -10,7 +13,8 @@ use serde::Deserialize;
 
 use crate::{
     ComDefaultValue, ComInterfaceIid, OptionalParamDefault, TypeLibAppObject,
-    TypeLibConstantMetadata, TypeLibMemberInvokeKind, TypeLibMemberMetadata, TypeLibMetadataBlob,
+    TypeLibConstantMetadata, TypeLibEventDispatchPath, TypeLibEventMetadata,
+    TypeLibInterfaceMetadata, TypeLibMemberInvokeKind, TypeLibMemberMetadata, TypeLibMetadataBlob,
     TypeLibParamType, TypeLibResolveRequest, TypeLibResolvedIdentity, TypeLibWireType,
 };
 
@@ -152,11 +156,12 @@ impl Parameter {
 }
 
 fn descriptors() -> &'static [Descriptor] {
-    static DESCRIPTORS: OnceLock<[Descriptor; 2]> = OnceLock::new();
+    static DESCRIPTORS: OnceLock<[Descriptor; 3]> = OnceLock::new();
     DESCRIPTORS.get_or_init(|| {
         [
             include_str!("office/excel.json"),
             include_str!("office/office.json"),
+            include_str!("office/vbide.json"),
         ]
         .map(|source| serde_json::from_str(source).expect("Office descriptor export"))
     })
@@ -307,6 +312,50 @@ impl Descriptor {
             vtable_slot_bound: None,
         }
     }
+    fn populate_events(&self, blob: &mut TypeLibMetadataBlob) {
+        for class in self.types.iter().filter(|class| {
+            blob.identity
+                .requested_coclass
+                .as_deref()
+                .is_none_or(|name| class.name.eq_ignore_ascii_case(name))
+        }) {
+            for source in class
+                .coclass_interfaces
+                .iter()
+                .filter(|interface| interface.source)
+            {
+                let Some(interface) = self.interface(&source.name) else {
+                    continue;
+                };
+                for member in &interface.members {
+                    let member = self.member(member, ComInterfaceIid::parse(&interface.guid));
+                    let parameter_iids = member
+                        .parameter_wire_types
+                        .iter()
+                        .map(|wire| {
+                            let TypeLibWireType::InterfacePointer { name } = wire else {
+                                return None;
+                            };
+                            let name = name.strip_prefix("VBIDE.").unwrap_or(name);
+                            self.interface(name)
+                                .and_then(|interface| ComInterfaceIid::parse(&interface.guid))
+                        })
+                        .collect();
+                    blob.events.push(TypeLibEventMetadata {
+                        name: member.name,
+                        token: member.token,
+                        callback_arity: member.parameter_types.len() as u8,
+                        parameter_types: member.parameter_types,
+                        parameter_iids,
+                        dispatch_path: TypeLibEventDispatchPath::Dispatch,
+                        connection_point_iid: Some(interface.guid.clone()),
+                        dispatch_member_id: Some(member.token),
+                        coclass: Some(class.name.clone()),
+                    });
+                }
+            }
+        }
+    }
 }
 
 pub(super) fn resolve(
@@ -379,6 +428,9 @@ pub(super) fn populate(blob: &mut TypeLibMetadataBlob) {
             creatable: false,
         });
     }
+    if descriptor.library.name == "VBIDE" {
+        descriptor.populate_events(blob);
+    }
     let Some(name) = blob.identity.requested_coclass.as_deref() else {
         blob.coclass_names = descriptor.types.iter().map(|ty| ty.name.clone()).collect();
         blob.enum_type_names = descriptor.enums.iter().map(|ty| ty.name.clone()).collect();
@@ -418,4 +470,26 @@ pub(super) fn populate(blob: &mut TypeLibMetadataBlob) {
         blob.members.push(descriptor.member(member, iid));
     }
     blob.extensible = !global && !interface.flags.iter().any(|flag| flag == "nonextensible");
+}
+
+/// VBIDE includes event-source markers with a default IID and no dispatch members.
+pub(super) fn vbide_interface(
+    identity: &TypeLibResolvedIdentity,
+    name: &str,
+) -> Option<TypeLibInterfaceMetadata> {
+    let descriptor = descriptors().iter().find(|descriptor| {
+        descriptor.library.name == "VBIDE"
+            && identity
+                .libid
+                .as_deref()
+                .is_some_and(|id| guid_matches(&descriptor.library.guid, id))
+    })?;
+    let interface = descriptor.interface(name)?;
+    let mut scoped = identity.clone();
+    scoped.requested_coclass = Some(name.into());
+    Some(TypeLibInterfaceMetadata {
+        name: name.into(),
+        iid: ComInterfaceIid::parse(&interface.guid),
+        members: super::build_typelib_metadata(&scoped).members,
+    })
 }

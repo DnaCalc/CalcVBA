@@ -186,6 +186,11 @@ pub fn resolve_typelib_interface_metadata_from_identity(
     identity: &TypeLibResolvedIdentity,
     interface_name: &str,
 ) -> Option<TypeLibInterfaceMetadata> {
+    if identity.importlib == office::IMPORTLIB
+        && let Some(interface) = office::vbide_interface(identity, interface_name)
+    {
+        return Some(interface);
+    }
     crate::authorize_native_com("typelib.interface", &identity.importlib).ok()?;
     #[cfg(target_os = "windows")]
     {

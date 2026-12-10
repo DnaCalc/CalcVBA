@@ -67,6 +67,7 @@ pub fn owning_builtin(id: calcvba_bundle::NativeImplId) -> bool {
         DeferredCompileError
             | IsMissing
             | IsArray
+            | IIf
             | VarType
             | CStr
             | CVar

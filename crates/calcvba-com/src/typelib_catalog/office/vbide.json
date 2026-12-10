@@ -1,0 +1,3900 @@
+{
+ "library": {
+  "name": "VBIDE",
+  "guid": "0002E157-0000-0000-C000-000000000046",
+  "version": "5.3"
+ },
+ "types": [
+  {
+   "name": "AddIn",
+   "guid": "DA936B64-AC8B-11D1-B6E5-00A0C90F2744",
+   "base": null,
+   "flags": [],
+   "members": [
+    {
+     "name": "Collection",
+     "dispid": 2,
+     "invoke": "get",
+     "return": "VBIDE.Addins*",
+     "params": []
+    },
+    {
+     "name": "Connect",
+     "dispid": 6,
+     "invoke": "get",
+     "return": "BOOL",
+     "params": []
+    },
+    {
+     "name": "Connect",
+     "dispid": 6,
+     "invoke": "put",
+     "return": "VOID",
+     "params": [
+      {
+       "name": "value",
+       "type": "BOOL",
+       "flags": [
+        "in"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "Description",
+     "dispid": 0,
+     "invoke": "get",
+     "return": "BSTR",
+     "params": []
+    },
+    {
+     "name": "Description",
+     "dispid": 0,
+     "invoke": "put",
+     "return": "VOID",
+     "params": [
+      {
+       "name": "value",
+       "type": "BSTR",
+       "flags": [
+        "in"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "Guid",
+     "dispid": 4,
+     "invoke": "get",
+     "return": "BSTR",
+     "params": []
+    },
+    {
+     "name": "Object",
+     "dispid": 7,
+     "invoke": "get",
+     "return": "VARIANT",
+     "params": []
+    },
+    {
+     "name": "Object",
+     "dispid": 7,
+     "invoke": "put",
+     "return": "VOID",
+     "params": [
+      {
+       "name": "value",
+       "type": "VARIANT",
+       "flags": [
+        "in"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "ProgId",
+     "dispid": 3,
+     "invoke": "get",
+     "return": "BSTR",
+     "params": []
+    },
+    {
+     "name": "VBE",
+     "dispid": 1,
+     "invoke": "get",
+     "return": "VBIDE.VBE*",
+     "params": []
+    }
+   ]
+  },
+  {
+   "name": "Addins",
+   "guid": "DA936B63-AC8B-11D1-B6E5-00A0C90F2744",
+   "base": null,
+   "flags": [],
+   "members": [],
+   "coclass_interfaces": [
+    {
+     "name": "_AddIns",
+     "default": true,
+     "source": false
+    }
+   ]
+  },
+  {
+   "name": "Application",
+   "guid": "0002E158-0000-0000-C000-000000000046",
+   "base": null,
+   "flags": [],
+   "members": [
+    {
+     "name": "Version",
+     "dispid": 100,
+     "invoke": "get",
+     "return": "BSTR",
+     "params": []
+    }
+   ]
+  },
+  {
+   "name": "CodeModule",
+   "guid": "0002E170-0000-0000-C000-000000000046",
+   "base": null,
+   "flags": [],
+   "members": [],
+   "coclass_interfaces": [
+    {
+     "name": "_CodeModule",
+     "default": true,
+     "source": false
+    }
+   ]
+  },
+  {
+   "name": "CodePane",
+   "guid": "0002E178-0000-0000-C000-000000000046",
+   "base": null,
+   "flags": [],
+   "members": [],
+   "coclass_interfaces": [
+    {
+     "name": "_CodePane",
+     "default": true,
+     "source": false
+    }
+   ]
+  },
+  {
+   "name": "CodePanes",
+   "guid": "0002E174-0000-0000-C000-000000000046",
+   "base": null,
+   "flags": [],
+   "members": [],
+   "coclass_interfaces": [
+    {
+     "name": "_CodePanes",
+     "default": true,
+     "source": false
+    }
+   ]
+  },
+  {
+   "name": "CommandBarEvents",
+   "guid": "0002E132-0000-0000-C000-000000000046",
+   "base": null,
+   "flags": [],
+   "members": [],
+   "coclass_interfaces": [
+    {
+     "name": "_CommandBarControlEvents",
+     "default": true,
+     "source": false
+    },
+    {
+     "name": "_dispCommandBarControlEvents",
+     "default": true,
+     "source": true
+    }
+   ]
+  },
+  {
+   "name": "Component",
+   "guid": "BE39F3D8-1B13-11D0-887F-00A0C90F2744",
+   "base": null,
+   "flags": [],
+   "members": [],
+   "coclass_interfaces": [
+    {
+     "name": "_Component",
+     "default": true,
+     "source": false
+    }
+   ]
+  },
+  {
+   "name": "Components",
+   "guid": "BE39F3D6-1B13-11D0-887F-00A0C90F2744",
+   "base": null,
+   "flags": [],
+   "members": [],
+   "coclass_interfaces": [
+    {
+     "name": "_Components",
+     "default": true,
+     "source": false
+    }
+   ]
+  },
+  {
+   "name": "Events",
+   "guid": "0002E167-0000-0000-C000-000000000046",
+   "base": null,
+   "flags": [],
+   "members": [
+    {
+     "name": "CommandBarEvents",
+     "dispid": 205,
+     "invoke": "get",
+     "return": "VBIDE.CommandBarEvents*",
+     "params": [
+      {
+       "name": "CommandBarControl",
+       "type": "DISPATCH",
+       "flags": [
+        "in"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "ReferencesEvents",
+     "dispid": 202,
+     "invoke": "get",
+     "return": "VBIDE.ReferencesEvents*",
+     "params": [
+      {
+       "name": "VBProject",
+       "type": "VBIDE.VBProject*",
+       "flags": [
+        "in"
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "LinkedWindows",
+   "guid": "0002E187-0000-0000-C000-000000000046",
+   "base": null,
+   "flags": [],
+   "members": [],
+   "coclass_interfaces": [
+    {
+     "name": "_LinkedWindows",
+     "default": true,
+     "source": false
+    }
+   ]
+  },
+  {
+   "name": "ProjectTemplate",
+   "guid": "32CDF9E0-1602-11CE-BFDC-08002B2B8CDA",
+   "base": null,
+   "flags": [],
+   "members": [],
+   "coclass_interfaces": [
+    {
+     "name": "_ProjectTemplate",
+     "default": true,
+     "source": false
+    }
+   ]
+  },
+  {
+   "name": "Properties",
+   "guid": "0002E18B-0000-0000-C000-000000000046",
+   "base": null,
+   "flags": [],
+   "members": [],
+   "coclass_interfaces": [
+    {
+     "name": "_Properties",
+     "default": true,
+     "source": false
+    }
+   ]
+  },
+  {
+   "name": "Property",
+   "guid": "0002E18C-0000-0000-C000-000000000046",
+   "base": null,
+   "flags": [],
+   "members": [
+    {
+     "name": "Application",
+     "dispid": 1,
+     "invoke": "get",
+     "return": "VBIDE.Application*",
+     "params": []
+    },
+    {
+     "name": "Collection",
+     "dispid": 42,
+     "invoke": "get",
+     "return": "VBIDE.Properties*",
+     "params": []
+    },
+    {
+     "name": "IndexedValue",
+     "dispid": 3,
+     "invoke": "get",
+     "return": "VARIANT",
+     "params": [
+      {
+       "name": "Index1",
+       "type": "VARIANT",
+       "flags": [
+        "in"
+       ]
+      },
+      {
+       "name": "Index2",
+       "type": "VARIANT",
+       "flags": [
+        "in"
+       ]
+      },
+      {
+       "name": "Index3",
+       "type": "VARIANT",
+       "flags": [
+        "in"
+       ]
+      },
+      {
+       "name": "Index4",
+       "type": "VARIANT",
+       "flags": [
+        "in"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "IndexedValue",
+     "dispid": 3,
+     "invoke": "put",
+     "return": "VOID",
+     "params": [
+      {
+       "name": "Index1",
+       "type": "VARIANT",
+       "flags": [
+        "in"
+       ]
+      },
+      {
+       "name": "Index2",
+       "type": "VARIANT",
+       "flags": [
+        "in"
+       ]
+      },
+      {
+       "name": "Index3",
+       "type": "VARIANT",
+       "flags": [
+        "in"
+       ]
+      },
+      {
+       "name": "Index4",
+       "type": "VARIANT",
+       "flags": [
+        "in"
+       ]
+      },
+      {
+       "name": "value",
+       "type": "VARIANT",
+       "flags": [
+        "in"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "Name",
+     "dispid": 40,
+     "invoke": "get",
+     "return": "BSTR",
+     "params": []
+    },
+    {
+     "name": "NumIndices",
+     "dispid": 4,
+     "invoke": "get",
+     "return": "I2",
+     "params": []
+    },
+    {
+     "name": "Object",
+     "dispid": 45,
+     "invoke": "get",
+     "return": "DISPATCH",
+     "params": []
+    },
+    {
+     "name": "Object",
+     "dispid": 45,
+     "invoke": "putref",
+     "return": "VOID",
+     "params": [
+      {
+       "name": "value",
+       "type": "DISPATCH",
+       "flags": [
+        "in"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "Parent",
+     "dispid": 2,
+     "invoke": "get",
+     "return": "VBIDE.Properties*",
+     "params": []
+    },
+    {
+     "name": "Value",
+     "dispid": 0,
+     "invoke": "get",
+     "return": "VARIANT",
+     "params": []
+    },
+    {
+     "name": "Value",
+     "dispid": 0,
+     "invoke": "put",
+     "return": "VOID",
+     "params": [
+      {
+       "name": "value",
+       "type": "VARIANT",
+       "flags": [
+        "in"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "VBE",
+     "dispid": 41,
+     "invoke": "get",
+     "return": "VBIDE.VBE*",
+     "params": []
+    }
+   ]
+  },
+  {
+   "name": "Reference",
+   "guid": "0002E17E-0000-0000-C000-000000000046",
+   "base": null,
+   "flags": [
+    "nonextensible"
+   ],
+   "members": [
+    {
+     "name": "BuiltIn",
+     "dispid": 1610743815,
+     "invoke": "get",
+     "return": "BOOL",
+     "params": []
+    },
+    {
+     "name": "Collection",
+     "dispid": 1610743808,
+     "invoke": "get",
+     "return": "VBIDE.References*",
+     "params": []
+    },
+    {
+     "name": "Description",
+     "dispid": 1610743818,
+     "invoke": "get",
+     "return": "BSTR",
+     "params": []
+    },
+    {
+     "name": "FullPath",
+     "dispid": 1610743814,
+     "invoke": "get",
+     "return": "BSTR",
+     "params": []
+    },
+    {
+     "name": "Guid",
+     "dispid": 1610743811,
+     "invoke": "get",
+     "return": "BSTR",
+     "params": []
+    },
+    {
+     "name": "IsBroken",
+     "dispid": 1610743816,
+     "invoke": "get",
+     "return": "BOOL",
+     "params": []
+    },
+    {
+     "name": "Major",
+     "dispid": 1610743812,
+     "invoke": "get",
+     "return": "I4",
+     "params": []
+    },
+    {
+     "name": "Minor",
+     "dispid": 1610743813,
+     "invoke": "get",
+     "return": "I4",
+     "params": []
+    },
+    {
+     "name": "Name",
+     "dispid": 1610743810,
+     "invoke": "get",
+     "return": "BSTR",
+     "params": []
+    },
+    {
+     "name": "Type",
+     "dispid": 1610743817,
+     "invoke": "get",
+     "return": "enum:vbext_RefKind[I4]",
+     "params": []
+    },
+    {
+     "name": "VBE",
+     "dispid": 1610743809,
+     "invoke": "get",
+     "return": "VBIDE.VBE*",
+     "params": []
+    }
+   ]
+  },
+  {
+   "name": "References",
+   "guid": "0002E17C-0000-0000-C000-000000000046",
+   "base": null,
+   "flags": [],
+   "members": [],
+   "coclass_interfaces": [
+    {
+     "name": "_References",
+     "default": true,
+     "source": false
+    },
+    {
+     "name": "_dispReferences_Events",
+     "default": true,
+     "source": true
+    }
+   ]
+  },
+  {
+   "name": "ReferencesEvents",
+   "guid": "0002E119-0000-0000-C000-000000000046",
+   "base": null,
+   "flags": [],
+   "members": [],
+   "coclass_interfaces": [
+    {
+     "name": "_ReferencesEvents",
+     "default": true,
+     "source": false
+    },
+    {
+     "name": "_dispReferencesEvents",
+     "default": true,
+     "source": true
+    }
+   ]
+  },
+  {
+   "name": "SelectedComponents",
+   "guid": "BE39F3D4-1B13-11D0-887F-00A0C90F2744",
+   "base": null,
+   "flags": [],
+   "members": [
+    {
+     "name": "Application",
+     "dispid": 1,
+     "invoke": "get",
+     "return": "VBIDE.Application*",
+     "params": []
+    },
+    {
+     "name": "Count",
+     "dispid": 10,
+     "invoke": "get",
+     "return": "I4",
+     "params": []
+    },
+    {
+     "name": "_NewEnum",
+     "dispid": -4,
+     "invoke": "method",
+     "return": "UNKNOWN",
+     "params": []
+    },
+    {
+     "name": "Item",
+     "dispid": 0,
+     "invoke": "method",
+     "return": "VBIDE.Component*",
+     "params": [
+      {
+       "name": "index",
+       "type": "I4",
+       "flags": [
+        "in"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "Parent",
+     "dispid": 2,
+     "invoke": "get",
+     "return": "VBIDE.VBProject*",
+     "params": []
+    }
+   ]
+  },
+  {
+   "name": "VBComponent",
+   "guid": "BE39F3DA-1B13-11D0-887F-00A0C90F2744",
+   "base": null,
+   "flags": [],
+   "members": [],
+   "coclass_interfaces": [
+    {
+     "name": "_VBComponent",
+     "default": true,
+     "source": false
+    }
+   ]
+  },
+  {
+   "name": "VBComponents",
+   "guid": "BE39F3D7-1B13-11D0-887F-00A0C90F2744",
+   "base": null,
+   "flags": [],
+   "members": [],
+   "coclass_interfaces": [
+    {
+     "name": "_VBComponents",
+     "default": true,
+     "source": false
+    }
+   ]
+  },
+  {
+   "name": "VBE",
+   "guid": "0002E166-0000-0000-C000-000000000046",
+   "base": null,
+   "flags": [],
+   "members": [
+    {
+     "name": "ActiveCodePane",
+     "dispid": 206,
+     "invoke": "get",
+     "return": "VBIDE.CodePane*",
+     "params": []
+    },
+    {
+     "name": "ActiveCodePane",
+     "dispid": 206,
+     "invoke": "putref",
+     "return": "VOID",
+     "params": [
+      {
+       "name": "value",
+       "type": "VBIDE.CodePane*",
+       "flags": [
+        "in"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "ActiveVBProject",
+     "dispid": 201,
+     "invoke": "get",
+     "return": "VBIDE.VBProject*",
+     "params": []
+    },
+    {
+     "name": "ActiveVBProject",
+     "dispid": 201,
+     "invoke": "putref",
+     "return": "VOID",
+     "params": [
+      {
+       "name": "value",
+       "type": "VBIDE.VBProject*",
+       "flags": [
+        "in"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "ActiveWindow",
+     "dispid": 205,
+     "invoke": "get",
+     "return": "VBIDE.Window*",
+     "params": []
+    },
+    {
+     "name": "Addins",
+     "dispid": 209,
+     "invoke": "get",
+     "return": "VBIDE.Addins*",
+     "params": []
+    },
+    {
+     "name": "CodePanes",
+     "dispid": 109,
+     "invoke": "get",
+     "return": "VBIDE.CodePanes*",
+     "params": []
+    },
+    {
+     "name": "CommandBars",
+     "dispid": 108,
+     "invoke": "get",
+     "return": "Office.CommandBars*",
+     "params": []
+    },
+    {
+     "name": "Events",
+     "dispid": 111,
+     "invoke": "get",
+     "return": "VBIDE.Events*",
+     "params": []
+    },
+    {
+     "name": "MainWindow",
+     "dispid": 204,
+     "invoke": "get",
+     "return": "VBIDE.Window*",
+     "params": []
+    },
+    {
+     "name": "SelectedVBComponent",
+     "dispid": 202,
+     "invoke": "get",
+     "return": "VBIDE.VBComponent*",
+     "params": []
+    },
+    {
+     "name": "VBProjects",
+     "dispid": 107,
+     "invoke": "get",
+     "return": "VBIDE.VBProjects*",
+     "params": []
+    },
+    {
+     "name": "Version",
+     "dispid": 100,
+     "invoke": "get",
+     "return": "BSTR",
+     "params": []
+    },
+    {
+     "name": "Windows",
+     "dispid": 110,
+     "invoke": "get",
+     "return": "VBIDE.Windows*",
+     "params": []
+    }
+   ]
+  },
+  {
+   "name": "VBProject",
+   "guid": "0002E169-0000-0000-C000-000000000046",
+   "base": null,
+   "flags": [],
+   "members": [],
+   "coclass_interfaces": [
+    {
+     "name": "_VBProject",
+     "default": true,
+     "source": false
+    }
+   ]
+  },
+  {
+   "name": "VBProjects",
+   "guid": "0002E101-0000-0000-C000-000000000046",
+   "base": null,
+   "flags": [],
+   "members": [],
+   "coclass_interfaces": [
+    {
+     "name": "_VBProjects",
+     "default": true,
+     "source": false
+    }
+   ]
+  },
+  {
+   "name": "Window",
+   "guid": "0002E16B-0000-0000-C000-000000000046",
+   "base": null,
+   "flags": [],
+   "members": [
+    {
+     "name": "Attach",
+     "dispid": 119,
+     "invoke": "method",
+     "return": "VOID",
+     "params": [
+      {
+       "name": "lWindowHandle",
+       "type": "I4",
+       "flags": [
+        "in"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "Caption",
+     "dispid": 100,
+     "invoke": "get",
+     "return": "BSTR",
+     "params": []
+    },
+    {
+     "name": "Close",
+     "dispid": 99,
+     "invoke": "method",
+     "return": "VOID",
+     "params": []
+    },
+    {
+     "name": "Collection",
+     "dispid": 2,
+     "invoke": "get",
+     "return": "VBIDE.Windows*",
+     "params": []
+    },
+    {
+     "name": "Detach",
+     "dispid": 118,
+     "invoke": "method",
+     "return": "VOID",
+     "params": []
+    },
+    {
+     "name": "Height",
+     "dispid": 107,
+     "invoke": "get",
+     "return": "I4",
+     "params": []
+    },
+    {
+     "name": "Height",
+     "dispid": 107,
+     "invoke": "put",
+     "return": "VOID",
+     "params": [
+      {
+       "name": "value",
+       "type": "I4",
+       "flags": [
+        "in"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "HWnd",
+     "dispid": 120,
+     "invoke": "get",
+     "return": "I4",
+     "params": []
+    },
+    {
+     "name": "Left",
+     "dispid": 101,
+     "invoke": "get",
+     "return": "I4",
+     "params": []
+    },
+    {
+     "name": "Left",
+     "dispid": 101,
+     "invoke": "put",
+     "return": "VOID",
+     "params": [
+      {
+       "name": "value",
+       "type": "I4",
+       "flags": [
+        "in"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "LinkedWindowFrame",
+     "dispid": 117,
+     "invoke": "get",
+     "return": "VBIDE.Window*",
+     "params": []
+    },
+    {
+     "name": "LinkedWindows",
+     "dispid": 116,
+     "invoke": "get",
+     "return": "VBIDE.LinkedWindows*",
+     "params": []
+    },
+    {
+     "name": "SetFocus",
+     "dispid": 111,
+     "invoke": "method",
+     "return": "VOID",
+     "params": []
+    },
+    {
+     "name": "SetKind",
+     "dispid": 113,
+     "invoke": "method",
+     "return": "VOID",
+     "params": [
+      {
+       "name": "eKind",
+       "type": "enum:vbext_WindowType[I4]",
+       "flags": [
+        "in"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "Top",
+     "dispid": 103,
+     "invoke": "get",
+     "return": "I4",
+     "params": []
+    },
+    {
+     "name": "Top",
+     "dispid": 103,
+     "invoke": "put",
+     "return": "VOID",
+     "params": [
+      {
+       "name": "value",
+       "type": "I4",
+       "flags": [
+        "in"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "Type",
+     "dispid": 112,
+     "invoke": "get",
+     "return": "enum:vbext_WindowType[I4]",
+     "params": []
+    },
+    {
+     "name": "VBE",
+     "dispid": 1,
+     "invoke": "get",
+     "return": "VBIDE.VBE*",
+     "params": []
+    },
+    {
+     "name": "Visible",
+     "dispid": 106,
+     "invoke": "get",
+     "return": "BOOL",
+     "params": []
+    },
+    {
+     "name": "Visible",
+     "dispid": 106,
+     "invoke": "put",
+     "return": "VOID",
+     "params": [
+      {
+       "name": "value",
+       "type": "BOOL",
+       "flags": [
+        "in"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "Width",
+     "dispid": 105,
+     "invoke": "get",
+     "return": "I4",
+     "params": []
+    },
+    {
+     "name": "Width",
+     "dispid": 105,
+     "invoke": "put",
+     "return": "VOID",
+     "params": [
+      {
+       "name": "value",
+       "type": "I4",
+       "flags": [
+        "in"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "WindowState",
+     "dispid": 109,
+     "invoke": "get",
+     "return": "enum:vbext_WindowState[I4]",
+     "params": []
+    },
+    {
+     "name": "WindowState",
+     "dispid": 109,
+     "invoke": "put",
+     "return": "VOID",
+     "params": [
+      {
+       "name": "value",
+       "type": "enum:vbext_WindowState[I4]",
+       "flags": [
+        "in"
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "Windows",
+   "guid": "0002E185-0000-0000-C000-000000000046",
+   "base": null,
+   "flags": [],
+   "members": [],
+   "coclass_interfaces": [
+    {
+     "name": "_Windows",
+     "default": true,
+     "source": false
+    }
+   ]
+  },
+  {
+   "name": "_AddIns",
+   "guid": "DA936B62-AC8B-11D1-B6E5-00A0C90F2744",
+   "base": null,
+   "flags": [],
+   "members": [
+    {
+     "name": "Count",
+     "dispid": 40,
+     "invoke": "get",
+     "return": "I4",
+     "params": []
+    },
+    {
+     "name": "_NewEnum",
+     "dispid": -4,
+     "invoke": "method",
+     "return": "UNKNOWN",
+     "params": []
+    },
+    {
+     "name": "Item",
+     "dispid": 0,
+     "invoke": "method",
+     "return": "VBIDE.AddIn*",
+     "params": [
+      {
+       "name": "index",
+       "type": "VARIANT",
+       "flags": [
+        "in"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "Parent",
+     "dispid": 2,
+     "invoke": "get",
+     "return": "VARIANT",
+     "params": []
+    },
+    {
+     "name": "Update",
+     "dispid": 41,
+     "invoke": "method",
+     "return": "VOID",
+     "params": []
+    },
+    {
+     "name": "VBE",
+     "dispid": 1,
+     "invoke": "get",
+     "return": "VBIDE.VBE*",
+     "params": []
+    }
+   ]
+  },
+  {
+   "name": "_CodeModule",
+   "guid": "0002E16E-0000-0000-C000-000000000046",
+   "base": null,
+   "flags": [
+    "nonextensible"
+   ],
+   "members": [
+    {
+     "name": "AddFromFile",
+     "dispid": 1610743813,
+     "invoke": "method",
+     "return": "VOID",
+     "params": [
+      {
+       "name": "FileName",
+       "type": "BSTR",
+       "flags": [
+        "in"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "AddFromString",
+     "dispid": 1610743812,
+     "invoke": "method",
+     "return": "VOID",
+     "params": [
+      {
+       "name": "String",
+       "type": "BSTR",
+       "flags": [
+        "in"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "CodePane",
+     "dispid": 1610743826,
+     "invoke": "get",
+     "return": "VBIDE.CodePane*",
+     "params": []
+    },
+    {
+     "name": "CountOfDeclarationLines",
+     "dispid": 1610743823,
+     "invoke": "get",
+     "return": "I4",
+     "params": []
+    },
+    {
+     "name": "CountOfLines",
+     "dispid": 1610743815,
+     "invoke": "get",
+     "return": "I4",
+     "params": []
+    },
+    {
+     "name": "CreateEventProc",
+     "dispid": 1610743824,
+     "invoke": "method",
+     "return": "I4",
+     "params": [
+      {
+       "name": "EventName",
+       "type": "BSTR",
+       "flags": [
+        "in"
+       ]
+      },
+      {
+       "name": "ObjectName",
+       "type": "BSTR",
+       "flags": [
+        "in"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "DeleteLines",
+     "dispid": 1610743817,
+     "invoke": "method",
+     "return": "VOID",
+     "params": [
+      {
+       "name": "StartLine",
+       "type": "I4",
+       "flags": [
+        "in"
+       ]
+      },
+      {
+       "name": "Count",
+       "type": "I4",
+       "flags": [
+        "in"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "Find",
+     "dispid": 1610743825,
+     "invoke": "method",
+     "return": "BOOL",
+     "params": [
+      {
+       "name": "Target",
+       "type": "BSTR",
+       "flags": [
+        "in"
+       ]
+      },
+      {
+       "name": "StartLine",
+       "type": "I4",
+       "flags": [
+        "in",
+        "out"
+       ]
+      },
+      {
+       "name": "StartColumn",
+       "type": "I4",
+       "flags": [
+        "in",
+        "out"
+       ]
+      },
+      {
+       "name": "EndLine",
+       "type": "I4",
+       "flags": [
+        "in",
+        "out"
+       ]
+      },
+      {
+       "name": "EndColumn",
+       "type": "I4",
+       "flags": [
+        "in",
+        "out"
+       ]
+      },
+      {
+       "name": "WholeWord",
+       "type": "BOOL",
+       "flags": [
+        "in",
+        "optional",
+        "hasdefault"
+       ],
+       "default": false
+      },
+      {
+       "name": "MatchCase",
+       "type": "BOOL",
+       "flags": [
+        "in",
+        "optional",
+        "hasdefault"
+       ],
+       "default": false
+      },
+      {
+       "name": "PatternSearch",
+       "type": "BOOL",
+       "flags": [
+        "in",
+        "optional",
+        "hasdefault"
+       ],
+       "default": false
+      }
+     ]
+    },
+    {
+     "name": "InsertLines",
+     "dispid": 1610743816,
+     "invoke": "method",
+     "return": "VOID",
+     "params": [
+      {
+       "name": "Line",
+       "type": "I4",
+       "flags": [
+        "in"
+       ]
+      },
+      {
+       "name": "String",
+       "type": "BSTR",
+       "flags": [
+        "in"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "Lines",
+     "dispid": 1610743814,
+     "invoke": "get",
+     "return": "BSTR",
+     "params": [
+      {
+       "name": "StartLine",
+       "type": "I4",
+       "flags": [
+        "in"
+       ]
+      },
+      {
+       "name": "Count",
+       "type": "I4",
+       "flags": [
+        "in"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "Name",
+     "dispid": 0,
+     "invoke": "get",
+     "return": "BSTR",
+     "params": []
+    },
+    {
+     "name": "Name",
+     "dispid": 0,
+     "invoke": "put",
+     "return": "VOID",
+     "params": [
+      {
+       "name": "value",
+       "type": "BSTR",
+       "flags": [
+        "in"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "Parent",
+     "dispid": 1610743808,
+     "invoke": "get",
+     "return": "VBIDE.VBComponent*",
+     "params": []
+    },
+    {
+     "name": "ProcBodyLine",
+     "dispid": 1610743821,
+     "invoke": "get",
+     "return": "I4",
+     "params": [
+      {
+       "name": "ProcName",
+       "type": "BSTR",
+       "flags": [
+        "in"
+       ]
+      },
+      {
+       "name": "ProcKind",
+       "type": "enum:vbext_ProcKind[I4]",
+       "flags": [
+        "in"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "ProcCountLines",
+     "dispid": 1610743820,
+     "invoke": "get",
+     "return": "I4",
+     "params": [
+      {
+       "name": "ProcName",
+       "type": "BSTR",
+       "flags": [
+        "in"
+       ]
+      },
+      {
+       "name": "ProcKind",
+       "type": "enum:vbext_ProcKind[I4]",
+       "flags": [
+        "in"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "ProcOfLine",
+     "dispid": 1610743822,
+     "invoke": "get",
+     "return": "BSTR",
+     "params": [
+      {
+       "name": "Line",
+       "type": "I4",
+       "flags": [
+        "in"
+       ]
+      },
+      {
+       "name": "ProcKind",
+       "type": "enum:vbext_ProcKind[I4]",
+       "flags": [
+        "in",
+        "out"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "ProcStartLine",
+     "dispid": 1610743819,
+     "invoke": "get",
+     "return": "I4",
+     "params": [
+      {
+       "name": "ProcName",
+       "type": "BSTR",
+       "flags": [
+        "in"
+       ]
+      },
+      {
+       "name": "ProcKind",
+       "type": "enum:vbext_ProcKind[I4]",
+       "flags": [
+        "in"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "ReplaceLine",
+     "dispid": 1610743818,
+     "invoke": "method",
+     "return": "VOID",
+     "params": [
+      {
+       "name": "Line",
+       "type": "I4",
+       "flags": [
+        "in"
+       ]
+      },
+      {
+       "name": "String",
+       "type": "BSTR",
+       "flags": [
+        "in"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "VBE",
+     "dispid": 1610743809,
+     "invoke": "get",
+     "return": "VBIDE.VBE*",
+     "params": []
+    }
+   ]
+  },
+  {
+   "name": "_CodePane",
+   "guid": "0002E176-0000-0000-C000-000000000046",
+   "base": null,
+   "flags": [
+    "nonextensible"
+   ],
+   "members": [
+    {
+     "name": "CodeModule",
+     "dispid": 1610743816,
+     "invoke": "get",
+     "return": "VBIDE.CodeModule*",
+     "params": []
+    },
+    {
+     "name": "CodePaneView",
+     "dispid": 1610743818,
+     "invoke": "get",
+     "return": "enum:vbext_CodePaneview[I4]",
+     "params": []
+    },
+    {
+     "name": "Collection",
+     "dispid": 1610743808,
+     "invoke": "get",
+     "return": "VBIDE.CodePanes*",
+     "params": []
+    },
+    {
+     "name": "CountOfVisibleLines",
+     "dispid": 1610743815,
+     "invoke": "get",
+     "return": "I4",
+     "params": []
+    },
+    {
+     "name": "GetSelection",
+     "dispid": 1610743811,
+     "invoke": "method",
+     "return": "VOID",
+     "params": [
+      {
+       "name": "StartLine",
+       "type": "I4",
+       "flags": [
+        "in",
+        "out"
+       ]
+      },
+      {
+       "name": "StartColumn",
+       "type": "I4",
+       "flags": [
+        "in",
+        "out"
+       ]
+      },
+      {
+       "name": "EndLine",
+       "type": "I4",
+       "flags": [
+        "in",
+        "out"
+       ]
+      },
+      {
+       "name": "EndColumn",
+       "type": "I4",
+       "flags": [
+        "in",
+        "out"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "SetSelection",
+     "dispid": 1610743812,
+     "invoke": "method",
+     "return": "VOID",
+     "params": [
+      {
+       "name": "StartLine",
+       "type": "I4",
+       "flags": [
+        "in"
+       ]
+      },
+      {
+       "name": "StartColumn",
+       "type": "I4",
+       "flags": [
+        "in"
+       ]
+      },
+      {
+       "name": "EndLine",
+       "type": "I4",
+       "flags": [
+        "in"
+       ]
+      },
+      {
+       "name": "EndColumn",
+       "type": "I4",
+       "flags": [
+        "in"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "Show",
+     "dispid": 1610743817,
+     "invoke": "method",
+     "return": "VOID",
+     "params": []
+    },
+    {
+     "name": "TopLine",
+     "dispid": 1610743813,
+     "invoke": "get",
+     "return": "I4",
+     "params": []
+    },
+    {
+     "name": "TopLine",
+     "dispid": 1610743813,
+     "invoke": "put",
+     "return": "VOID",
+     "params": [
+      {
+       "name": "value",
+       "type": "I4",
+       "flags": [
+        "in"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "VBE",
+     "dispid": 1610743809,
+     "invoke": "get",
+     "return": "VBIDE.VBE*",
+     "params": []
+    },
+    {
+     "name": "Window",
+     "dispid": 1610743810,
+     "invoke": "get",
+     "return": "VBIDE.Window*",
+     "params": []
+    }
+   ]
+  },
+  {
+   "name": "_CodePanes",
+   "guid": "0002E172-0000-0000-C000-000000000046",
+   "base": null,
+   "flags": [
+    "nonextensible"
+   ],
+   "members": [
+    {
+     "name": "Count",
+     "dispid": 1610743811,
+     "invoke": "get",
+     "return": "I4",
+     "params": []
+    },
+    {
+     "name": "Current",
+     "dispid": 1610743813,
+     "invoke": "get",
+     "return": "VBIDE.CodePane*",
+     "params": []
+    },
+    {
+     "name": "Current",
+     "dispid": 1610743813,
+     "invoke": "putref",
+     "return": "VOID",
+     "params": [
+      {
+       "name": "value",
+       "type": "VBIDE.CodePane*",
+       "flags": [
+        "in"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "_NewEnum",
+     "dispid": -4,
+     "invoke": "method",
+     "return": "UNKNOWN",
+     "params": []
+    },
+    {
+     "name": "Item",
+     "dispid": 0,
+     "invoke": "method",
+     "return": "VBIDE.CodePane*",
+     "params": [
+      {
+       "name": "index",
+       "type": "VARIANT",
+       "flags": [
+        "in"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "Parent",
+     "dispid": 1610743808,
+     "invoke": "get",
+     "return": "VBIDE.VBE*",
+     "params": []
+    },
+    {
+     "name": "VBE",
+     "dispid": 1610743809,
+     "invoke": "get",
+     "return": "VBIDE.VBE*",
+     "params": []
+    }
+   ]
+  },
+  {
+   "name": "_CommandBarControlEvents",
+   "guid": "0002E130-0000-0000-C000-000000000046",
+   "base": null,
+   "flags": [],
+   "members": []
+  },
+  {
+   "name": "_Component",
+   "guid": "0002E163-0000-0000-C000-000000000046",
+   "base": null,
+   "flags": [],
+   "members": [
+    {
+     "name": "Application",
+     "dispid": 1,
+     "invoke": "get",
+     "return": "VBIDE.Application*",
+     "params": []
+    },
+    {
+     "name": "IsDirty",
+     "dispid": 10,
+     "invoke": "get",
+     "return": "BOOL",
+     "params": []
+    },
+    {
+     "name": "IsDirty",
+     "dispid": 10,
+     "invoke": "put",
+     "return": "VOID",
+     "params": [
+      {
+       "name": "value",
+       "type": "BOOL",
+       "flags": [
+        "in"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "Name",
+     "dispid": 48,
+     "invoke": "get",
+     "return": "BSTR",
+     "params": []
+    },
+    {
+     "name": "Name",
+     "dispid": 48,
+     "invoke": "put",
+     "return": "VOID",
+     "params": [
+      {
+       "name": "value",
+       "type": "BSTR",
+       "flags": [
+        "in"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "Parent",
+     "dispid": 2,
+     "invoke": "get",
+     "return": "VBIDE.Components*",
+     "params": []
+    }
+   ]
+  },
+  {
+   "name": "_Components",
+   "guid": "0002E161-0000-0000-C000-000000000046",
+   "base": null,
+   "flags": [],
+   "members": [
+    {
+     "name": "Add",
+     "dispid": 12,
+     "invoke": "method",
+     "return": "VBIDE.Component*",
+     "params": [
+      {
+       "name": "ComponentType",
+       "type": "enum:vbext_ComponentType[I4]",
+       "flags": [
+        "in"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "Application",
+     "dispid": 1,
+     "invoke": "get",
+     "return": "VBIDE.Application*",
+     "params": []
+    },
+    {
+     "name": "Count",
+     "dispid": 10,
+     "invoke": "get",
+     "return": "I4",
+     "params": []
+    },
+    {
+     "name": "_NewEnum",
+     "dispid": -4,
+     "invoke": "method",
+     "return": "UNKNOWN",
+     "params": []
+    },
+    {
+     "name": "Import",
+     "dispid": 13,
+     "invoke": "method",
+     "return": "VBIDE.Component*",
+     "params": [
+      {
+       "name": "FileName",
+       "type": "BSTR",
+       "flags": [
+        "in"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "Item",
+     "dispid": 0,
+     "invoke": "method",
+     "return": "VBIDE.Component*",
+     "params": [
+      {
+       "name": "index",
+       "type": "VARIANT",
+       "flags": [
+        "in"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "Parent",
+     "dispid": 2,
+     "invoke": "get",
+     "return": "VBIDE.VBProject*",
+     "params": []
+    },
+    {
+     "name": "Remove",
+     "dispid": 11,
+     "invoke": "method",
+     "return": "VOID",
+     "params": [
+      {
+       "name": "Component",
+       "type": "VBIDE.Component*",
+       "flags": [
+        "in"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "VBE",
+     "dispid": 20,
+     "invoke": "get",
+     "return": "VBIDE.VBE*",
+     "params": []
+    }
+   ]
+  },
+  {
+   "name": "_LinkedWindows",
+   "guid": "0002E16C-0000-0000-C000-000000000046",
+   "base": null,
+   "flags": [],
+   "members": [
+    {
+     "name": "Add",
+     "dispid": 203,
+     "invoke": "method",
+     "return": "VOID",
+     "params": [
+      {
+       "name": "Window",
+       "type": "VBIDE.Window*",
+       "flags": [
+        "in"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "Count",
+     "dispid": 201,
+     "invoke": "get",
+     "return": "I4",
+     "params": []
+    },
+    {
+     "name": "_NewEnum",
+     "dispid": -4,
+     "invoke": "method",
+     "return": "UNKNOWN",
+     "params": []
+    },
+    {
+     "name": "Item",
+     "dispid": 0,
+     "invoke": "method",
+     "return": "VBIDE.Window*",
+     "params": [
+      {
+       "name": "index",
+       "type": "VARIANT",
+       "flags": [
+        "in"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "Parent",
+     "dispid": 2,
+     "invoke": "get",
+     "return": "VBIDE.Window*",
+     "params": []
+    },
+    {
+     "name": "Remove",
+     "dispid": 202,
+     "invoke": "method",
+     "return": "VOID",
+     "params": [
+      {
+       "name": "Window",
+       "type": "VBIDE.Window*",
+       "flags": [
+        "in"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "VBE",
+     "dispid": 1,
+     "invoke": "get",
+     "return": "VBIDE.VBE*",
+     "params": []
+    }
+   ]
+  },
+  {
+   "name": "_ProjectTemplate",
+   "guid": "0002E159-0000-0000-C000-000000000046",
+   "base": null,
+   "flags": [],
+   "members": [
+    {
+     "name": "Application",
+     "dispid": 1,
+     "invoke": "get",
+     "return": "VBIDE.Application*",
+     "params": []
+    },
+    {
+     "name": "Parent",
+     "dispid": 2,
+     "invoke": "get",
+     "return": "VBIDE.Application*",
+     "params": []
+    }
+   ]
+  },
+  {
+   "name": "_Properties",
+   "guid": "0002E188-0000-0000-C000-000000000046",
+   "base": null,
+   "flags": [],
+   "members": [
+    {
+     "name": "Application",
+     "dispid": 1,
+     "invoke": "get",
+     "return": "VBIDE.Application*",
+     "params": []
+    },
+    {
+     "name": "Count",
+     "dispid": 40,
+     "invoke": "get",
+     "return": "I4",
+     "params": []
+    },
+    {
+     "name": "_NewEnum",
+     "dispid": -4,
+     "invoke": "method",
+     "return": "UNKNOWN",
+     "params": []
+    },
+    {
+     "name": "Item",
+     "dispid": 0,
+     "invoke": "method",
+     "return": "VBIDE.Property*",
+     "params": [
+      {
+       "name": "index",
+       "type": "VARIANT",
+       "flags": [
+        "in"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "Parent",
+     "dispid": 2,
+     "invoke": "get",
+     "return": "VARIANT",
+     "params": []
+    },
+    {
+     "name": "VBE",
+     "dispid": 10,
+     "invoke": "get",
+     "return": "VBIDE.VBE*",
+     "params": []
+    }
+   ]
+  },
+  {
+   "name": "_References",
+   "guid": "0002E17A-0000-0000-C000-000000000046",
+   "base": null,
+   "flags": [
+    "nonextensible"
+   ],
+   "members": [
+    {
+     "name": "AddFromFile",
+     "dispid": 1610743814,
+     "invoke": "method",
+     "return": "VBIDE.Reference*",
+     "params": [
+      {
+       "name": "FileName",
+       "type": "BSTR",
+       "flags": [
+        "in"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "AddFromGuid",
+     "dispid": 1610743813,
+     "invoke": "method",
+     "return": "VBIDE.Reference*",
+     "params": [
+      {
+       "name": "Guid",
+       "type": "BSTR",
+       "flags": [
+        "in"
+       ]
+      },
+      {
+       "name": "Major",
+       "type": "I4",
+       "flags": [
+        "in"
+       ]
+      },
+      {
+       "name": "Minor",
+       "type": "I4",
+       "flags": [
+        "in"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "Count",
+     "dispid": 1610743811,
+     "invoke": "get",
+     "return": "I4",
+     "params": []
+    },
+    {
+     "name": "_NewEnum",
+     "dispid": -4,
+     "invoke": "method",
+     "return": "UNKNOWN",
+     "params": []
+    },
+    {
+     "name": "Item",
+     "dispid": 0,
+     "invoke": "method",
+     "return": "VBIDE.Reference*",
+     "params": [
+      {
+       "name": "index",
+       "type": "VARIANT",
+       "flags": [
+        "in"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "Parent",
+     "dispid": 1610743808,
+     "invoke": "get",
+     "return": "VBIDE.VBProject*",
+     "params": []
+    },
+    {
+     "name": "Remove",
+     "dispid": 1610743815,
+     "invoke": "method",
+     "return": "VOID",
+     "params": [
+      {
+       "name": "Reference",
+       "type": "VBIDE.Reference*",
+       "flags": [
+        "in"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "VBE",
+     "dispid": 1610743809,
+     "invoke": "get",
+     "return": "VBIDE.VBE*",
+     "params": []
+    }
+   ]
+  },
+  {
+   "name": "_ReferencesEvents",
+   "guid": "0002E11A-0000-0000-C000-000000000046",
+   "base": null,
+   "flags": [],
+   "members": []
+  },
+  {
+   "name": "_VBComponent",
+   "guid": "EEE00921-E393-11D1-BB03-00C04FB6C4A6",
+   "base": null,
+   "flags": [],
+   "members": [
+    {
+     "name": "Activate",
+     "dispid": 60,
+     "invoke": "method",
+     "return": "VOID",
+     "params": []
+    },
+    {
+     "name": "CodeModule",
+     "dispid": 50,
+     "invoke": "get",
+     "return": "VBIDE.CodeModule*",
+     "params": []
+    },
+    {
+     "name": "Collection",
+     "dispid": 54,
+     "invoke": "get",
+     "return": "VBIDE.VBComponents*",
+     "params": []
+    },
+    {
+     "name": "Designer",
+     "dispid": 49,
+     "invoke": "get",
+     "return": "VARIANT",
+     "params": []
+    },
+    {
+     "name": "DesignerID",
+     "dispid": 64,
+     "invoke": "get",
+     "return": "BSTR",
+     "params": []
+    },
+    {
+     "name": "DesignerWindow",
+     "dispid": 57,
+     "invoke": "method",
+     "return": "VBIDE.Window*",
+     "params": []
+    },
+    {
+     "name": "Export",
+     "dispid": 52,
+     "invoke": "method",
+     "return": "VOID",
+     "params": [
+      {
+       "name": "FileName",
+       "type": "BSTR",
+       "flags": [
+        "in"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "HasOpenDesigner",
+     "dispid": 55,
+     "invoke": "get",
+     "return": "BOOL",
+     "params": []
+    },
+    {
+     "name": "Name",
+     "dispid": 48,
+     "invoke": "get",
+     "return": "BSTR",
+     "params": []
+    },
+    {
+     "name": "Name",
+     "dispid": 48,
+     "invoke": "put",
+     "return": "VOID",
+     "params": [
+      {
+       "name": "value",
+       "type": "BSTR",
+       "flags": [
+        "in"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "Properties",
+     "dispid": 56,
+     "invoke": "get",
+     "return": "VBIDE.Properties*",
+     "params": []
+    },
+    {
+     "name": "Saved",
+     "dispid": 10,
+     "invoke": "get",
+     "return": "BOOL",
+     "params": []
+    },
+    {
+     "name": "Type",
+     "dispid": 51,
+     "invoke": "get",
+     "return": "enum:vbext_ComponentType[I4]",
+     "params": []
+    },
+    {
+     "name": "VBE",
+     "dispid": 53,
+     "invoke": "get",
+     "return": "VBIDE.VBE*",
+     "params": []
+    }
+   ]
+  },
+  {
+   "name": "_VBComponent_Old",
+   "guid": "0002E164-0000-0000-C000-000000000046",
+   "base": null,
+   "flags": [],
+   "members": [
+    {
+     "name": "Activate",
+     "dispid": 60,
+     "invoke": "method",
+     "return": "VOID",
+     "params": []
+    },
+    {
+     "name": "CodeModule",
+     "dispid": 50,
+     "invoke": "get",
+     "return": "VBIDE.CodeModule*",
+     "params": []
+    },
+    {
+     "name": "Collection",
+     "dispid": 54,
+     "invoke": "get",
+     "return": "VBIDE.VBComponents*",
+     "params": []
+    },
+    {
+     "name": "Designer",
+     "dispid": 49,
+     "invoke": "get",
+     "return": "VARIANT",
+     "params": []
+    },
+    {
+     "name": "DesignerWindow",
+     "dispid": 57,
+     "invoke": "method",
+     "return": "VBIDE.Window*",
+     "params": []
+    },
+    {
+     "name": "Export",
+     "dispid": 52,
+     "invoke": "method",
+     "return": "VOID",
+     "params": [
+      {
+       "name": "FileName",
+       "type": "BSTR",
+       "flags": [
+        "in"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "HasOpenDesigner",
+     "dispid": 55,
+     "invoke": "get",
+     "return": "BOOL",
+     "params": []
+    },
+    {
+     "name": "Name",
+     "dispid": 48,
+     "invoke": "get",
+     "return": "BSTR",
+     "params": []
+    },
+    {
+     "name": "Name",
+     "dispid": 48,
+     "invoke": "put",
+     "return": "VOID",
+     "params": [
+      {
+       "name": "value",
+       "type": "BSTR",
+       "flags": [
+        "in"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "Properties",
+     "dispid": 56,
+     "invoke": "get",
+     "return": "VBIDE.Properties*",
+     "params": []
+    },
+    {
+     "name": "Saved",
+     "dispid": 10,
+     "invoke": "get",
+     "return": "BOOL",
+     "params": []
+    },
+    {
+     "name": "Type",
+     "dispid": 51,
+     "invoke": "get",
+     "return": "enum:vbext_ComponentType[I4]",
+     "params": []
+    },
+    {
+     "name": "VBE",
+     "dispid": 53,
+     "invoke": "get",
+     "return": "VBIDE.VBE*",
+     "params": []
+    }
+   ]
+  },
+  {
+   "name": "_VBComponents",
+   "guid": "EEE0091C-E393-11D1-BB03-00C04FB6C4A6",
+   "base": null,
+   "flags": [],
+   "members": [
+    {
+     "name": "Add",
+     "dispid": 12,
+     "invoke": "method",
+     "return": "VBIDE.VBComponent*",
+     "params": [
+      {
+       "name": "ComponentType",
+       "type": "enum:vbext_ComponentType[I4]",
+       "flags": [
+        "in"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "AddCustom",
+     "dispid": 25,
+     "invoke": "method",
+     "return": "VBIDE.VBComponent*",
+     "params": [
+      {
+       "name": "ProgId",
+       "type": "BSTR",
+       "flags": [
+        "in"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "AddMTDesigner",
+     "dispid": 26,
+     "invoke": "method",
+     "return": "VBIDE.VBComponent*",
+     "params": [
+      {
+       "name": "index",
+       "type": "I4",
+       "flags": [
+        "in"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "Count",
+     "dispid": 10,
+     "invoke": "get",
+     "return": "I4",
+     "params": []
+    },
+    {
+     "name": "_NewEnum",
+     "dispid": -4,
+     "invoke": "method",
+     "return": "UNKNOWN",
+     "params": []
+    },
+    {
+     "name": "Import",
+     "dispid": 13,
+     "invoke": "method",
+     "return": "VBIDE.VBComponent*",
+     "params": [
+      {
+       "name": "FileName",
+       "type": "BSTR",
+       "flags": [
+        "in"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "Item",
+     "dispid": 0,
+     "invoke": "method",
+     "return": "VBIDE.VBComponent*",
+     "params": [
+      {
+       "name": "index",
+       "type": "VARIANT",
+       "flags": [
+        "in"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "Parent",
+     "dispid": 2,
+     "invoke": "get",
+     "return": "VBIDE.VBProject*",
+     "params": []
+    },
+    {
+     "name": "Remove",
+     "dispid": 11,
+     "invoke": "method",
+     "return": "VOID",
+     "params": [
+      {
+       "name": "VBComponent",
+       "type": "VBIDE.VBComponent*",
+       "flags": [
+        "in"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "VBE",
+     "dispid": 20,
+     "invoke": "get",
+     "return": "VBIDE.VBE*",
+     "params": []
+    }
+   ]
+  },
+  {
+   "name": "_VBComponentsEvents",
+   "guid": "0002E115-0000-0000-C000-000000000046",
+   "base": null,
+   "flags": [],
+   "members": []
+  },
+  {
+   "name": "_VBComponents_Old",
+   "guid": "0002E162-0000-0000-C000-000000000046",
+   "base": null,
+   "flags": [],
+   "members": [
+    {
+     "name": "Add",
+     "dispid": 12,
+     "invoke": "method",
+     "return": "VBIDE.VBComponent*",
+     "params": [
+      {
+       "name": "ComponentType",
+       "type": "enum:vbext_ComponentType[I4]",
+       "flags": [
+        "in"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "Count",
+     "dispid": 10,
+     "invoke": "get",
+     "return": "I4",
+     "params": []
+    },
+    {
+     "name": "_NewEnum",
+     "dispid": -4,
+     "invoke": "method",
+     "return": "UNKNOWN",
+     "params": []
+    },
+    {
+     "name": "Import",
+     "dispid": 13,
+     "invoke": "method",
+     "return": "VBIDE.VBComponent*",
+     "params": [
+      {
+       "name": "FileName",
+       "type": "BSTR",
+       "flags": [
+        "in"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "Item",
+     "dispid": 0,
+     "invoke": "method",
+     "return": "VBIDE.VBComponent*",
+     "params": [
+      {
+       "name": "index",
+       "type": "VARIANT",
+       "flags": [
+        "in"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "Parent",
+     "dispid": 2,
+     "invoke": "get",
+     "return": "VBIDE.VBProject*",
+     "params": []
+    },
+    {
+     "name": "Remove",
+     "dispid": 11,
+     "invoke": "method",
+     "return": "VOID",
+     "params": [
+      {
+       "name": "VBComponent",
+       "type": "VBIDE.VBComponent*",
+       "flags": [
+        "in"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "VBE",
+     "dispid": 20,
+     "invoke": "get",
+     "return": "VBIDE.VBE*",
+     "params": []
+    }
+   ]
+  },
+  {
+   "name": "_VBProject",
+   "guid": "EEE00915-E393-11D1-BB03-00C04FB6C4A6",
+   "base": null,
+   "flags": [],
+   "members": [
+    {
+     "name": "Application",
+     "dispid": 1,
+     "invoke": "get",
+     "return": "VBIDE.Application*",
+     "params": []
+    },
+    {
+     "name": "BuildFileName",
+     "dispid": 142,
+     "invoke": "get",
+     "return": "BSTR",
+     "params": []
+    },
+    {
+     "name": "BuildFileName",
+     "dispid": 142,
+     "invoke": "put",
+     "return": "VOID",
+     "params": [
+      {
+       "name": "value",
+       "type": "BSTR",
+       "flags": [
+        "in"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "Collection",
+     "dispid": 123,
+     "invoke": "get",
+     "return": "VBIDE.VBProjects*",
+     "params": []
+    },
+    {
+     "name": "Description",
+     "dispid": 118,
+     "invoke": "get",
+     "return": "BSTR",
+     "params": []
+    },
+    {
+     "name": "Description",
+     "dispid": 118,
+     "invoke": "put",
+     "return": "VOID",
+     "params": [
+      {
+       "name": "value",
+       "type": "BSTR",
+       "flags": [
+        "in"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "FileName",
+     "dispid": 141,
+     "invoke": "get",
+     "return": "BSTR",
+     "params": []
+    },
+    {
+     "name": "HelpContextID",
+     "dispid": 117,
+     "invoke": "get",
+     "return": "I4",
+     "params": []
+    },
+    {
+     "name": "HelpContextID",
+     "dispid": 117,
+     "invoke": "put",
+     "return": "VOID",
+     "params": [
+      {
+       "name": "value",
+       "type": "I4",
+       "flags": [
+        "in"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "HelpFile",
+     "dispid": 116,
+     "invoke": "get",
+     "return": "BSTR",
+     "params": []
+    },
+    {
+     "name": "HelpFile",
+     "dispid": 116,
+     "invoke": "put",
+     "return": "VOID",
+     "params": [
+      {
+       "name": "value",
+       "type": "BSTR",
+       "flags": [
+        "in"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "MakeCompiledFile",
+     "dispid": 139,
+     "invoke": "method",
+     "return": "VOID",
+     "params": []
+    },
+    {
+     "name": "Mode",
+     "dispid": 119,
+     "invoke": "get",
+     "return": "enum:vbext_VBAMode[I4]",
+     "params": []
+    },
+    {
+     "name": "Name",
+     "dispid": 121,
+     "invoke": "get",
+     "return": "BSTR",
+     "params": []
+    },
+    {
+     "name": "Name",
+     "dispid": 121,
+     "invoke": "put",
+     "return": "VOID",
+     "params": [
+      {
+       "name": "value",
+       "type": "BSTR",
+       "flags": [
+        "in"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "Parent",
+     "dispid": 2,
+     "invoke": "get",
+     "return": "VBIDE.Application*",
+     "params": []
+    },
+    {
+     "name": "Protection",
+     "dispid": 131,
+     "invoke": "get",
+     "return": "enum:vbext_ProjectProtection[I4]",
+     "params": []
+    },
+    {
+     "name": "References",
+     "dispid": 120,
+     "invoke": "get",
+     "return": "VBIDE.References*",
+     "params": []
+    },
+    {
+     "name": "SaveAs",
+     "dispid": 138,
+     "invoke": "method",
+     "return": "VOID",
+     "params": [
+      {
+       "name": "FileName",
+       "type": "BSTR",
+       "flags": [
+        "in"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "Saved",
+     "dispid": 133,
+     "invoke": "get",
+     "return": "BOOL",
+     "params": []
+    },
+    {
+     "name": "Type",
+     "dispid": 140,
+     "invoke": "get",
+     "return": "enum:vbext_ProjectType[I4]",
+     "params": []
+    },
+    {
+     "name": "VBComponents",
+     "dispid": 135,
+     "invoke": "get",
+     "return": "VBIDE.VBComponents*",
+     "params": []
+    },
+    {
+     "name": "VBE",
+     "dispid": 122,
+     "invoke": "get",
+     "return": "VBIDE.VBE*",
+     "params": []
+    }
+   ]
+  },
+  {
+   "name": "_VBProject_Old",
+   "guid": "0002E160-0000-0000-C000-000000000046",
+   "base": null,
+   "flags": [],
+   "members": [
+    {
+     "name": "Application",
+     "dispid": 1,
+     "invoke": "get",
+     "return": "VBIDE.Application*",
+     "params": []
+    },
+    {
+     "name": "Collection",
+     "dispid": 123,
+     "invoke": "get",
+     "return": "VBIDE.VBProjects*",
+     "params": []
+    },
+    {
+     "name": "Description",
+     "dispid": 118,
+     "invoke": "get",
+     "return": "BSTR",
+     "params": []
+    },
+    {
+     "name": "Description",
+     "dispid": 118,
+     "invoke": "put",
+     "return": "VOID",
+     "params": [
+      {
+       "name": "value",
+       "type": "BSTR",
+       "flags": [
+        "in"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "HelpContextID",
+     "dispid": 117,
+     "invoke": "get",
+     "return": "I4",
+     "params": []
+    },
+    {
+     "name": "HelpContextID",
+     "dispid": 117,
+     "invoke": "put",
+     "return": "VOID",
+     "params": [
+      {
+       "name": "value",
+       "type": "I4",
+       "flags": [
+        "in"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "HelpFile",
+     "dispid": 116,
+     "invoke": "get",
+     "return": "BSTR",
+     "params": []
+    },
+    {
+     "name": "HelpFile",
+     "dispid": 116,
+     "invoke": "put",
+     "return": "VOID",
+     "params": [
+      {
+       "name": "value",
+       "type": "BSTR",
+       "flags": [
+        "in"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "Mode",
+     "dispid": 119,
+     "invoke": "get",
+     "return": "enum:vbext_VBAMode[I4]",
+     "params": []
+    },
+    {
+     "name": "Name",
+     "dispid": 121,
+     "invoke": "get",
+     "return": "BSTR",
+     "params": []
+    },
+    {
+     "name": "Name",
+     "dispid": 121,
+     "invoke": "put",
+     "return": "VOID",
+     "params": [
+      {
+       "name": "value",
+       "type": "BSTR",
+       "flags": [
+        "in"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "Parent",
+     "dispid": 2,
+     "invoke": "get",
+     "return": "VBIDE.Application*",
+     "params": []
+    },
+    {
+     "name": "Protection",
+     "dispid": 131,
+     "invoke": "get",
+     "return": "enum:vbext_ProjectProtection[I4]",
+     "params": []
+    },
+    {
+     "name": "References",
+     "dispid": 120,
+     "invoke": "get",
+     "return": "VBIDE.References*",
+     "params": []
+    },
+    {
+     "name": "Saved",
+     "dispid": 133,
+     "invoke": "get",
+     "return": "BOOL",
+     "params": []
+    },
+    {
+     "name": "VBComponents",
+     "dispid": 135,
+     "invoke": "get",
+     "return": "VBIDE.VBComponents*",
+     "params": []
+    },
+    {
+     "name": "VBE",
+     "dispid": 122,
+     "invoke": "get",
+     "return": "VBIDE.VBE*",
+     "params": []
+    }
+   ]
+  },
+  {
+   "name": "_VBProjects",
+   "guid": "EEE00919-E393-11D1-BB03-00C04FB6C4A6",
+   "base": null,
+   "flags": [],
+   "members": [
+    {
+     "name": "Add",
+     "dispid": 137,
+     "invoke": "method",
+     "return": "VBIDE.VBProject*",
+     "params": [
+      {
+       "name": "Type",
+       "type": "enum:vbext_ProjectType[I4]",
+       "flags": [
+        "in"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "Count",
+     "dispid": 10,
+     "invoke": "get",
+     "return": "I4",
+     "params": []
+    },
+    {
+     "name": "_NewEnum",
+     "dispid": -4,
+     "invoke": "method",
+     "return": "UNKNOWN",
+     "params": []
+    },
+    {
+     "name": "Item",
+     "dispid": 0,
+     "invoke": "method",
+     "return": "VBIDE.VBProject*",
+     "params": [
+      {
+       "name": "index",
+       "type": "VARIANT",
+       "flags": [
+        "in"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "Open",
+     "dispid": 139,
+     "invoke": "method",
+     "return": "VBIDE.VBProject*",
+     "params": [
+      {
+       "name": "bstrPath",
+       "type": "BSTR",
+       "flags": [
+        "in"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "Parent",
+     "dispid": 2,
+     "invoke": "get",
+     "return": "VBIDE.VBE*",
+     "params": []
+    },
+    {
+     "name": "Remove",
+     "dispid": 138,
+     "invoke": "method",
+     "return": "VOID",
+     "params": [
+      {
+       "name": "lpc",
+       "type": "VBIDE.VBProject*",
+       "flags": [
+        "in"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "VBE",
+     "dispid": 20,
+     "invoke": "get",
+     "return": "VBIDE.VBE*",
+     "params": []
+    }
+   ]
+  },
+  {
+   "name": "_VBProjectsEvents",
+   "guid": "0002E113-0000-0000-C000-000000000046",
+   "base": null,
+   "flags": [],
+   "members": []
+  },
+  {
+   "name": "_VBProjects_Old",
+   "guid": "0002E165-0000-0000-C000-000000000046",
+   "base": null,
+   "flags": [],
+   "members": [
+    {
+     "name": "Count",
+     "dispid": 10,
+     "invoke": "get",
+     "return": "I4",
+     "params": []
+    },
+    {
+     "name": "_NewEnum",
+     "dispid": -4,
+     "invoke": "method",
+     "return": "UNKNOWN",
+     "params": []
+    },
+    {
+     "name": "Item",
+     "dispid": 0,
+     "invoke": "method",
+     "return": "VBIDE.VBProject*",
+     "params": [
+      {
+       "name": "index",
+       "type": "VARIANT",
+       "flags": [
+        "in"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "Parent",
+     "dispid": 2,
+     "invoke": "get",
+     "return": "VBIDE.VBE*",
+     "params": []
+    },
+    {
+     "name": "VBE",
+     "dispid": 20,
+     "invoke": "get",
+     "return": "VBIDE.VBE*",
+     "params": []
+    }
+   ]
+  },
+  {
+   "name": "_Windows",
+   "guid": "F57B7ED0-D8AB-11D1-85DF-00C04F98F42C",
+   "base": null,
+   "flags": [],
+   "members": [
+    {
+     "name": "Count",
+     "dispid": 201,
+     "invoke": "get",
+     "return": "I4",
+     "params": []
+    },
+    {
+     "name": "CreateToolWindow",
+     "dispid": 300,
+     "invoke": "method",
+     "return": "VBIDE.Window*",
+     "params": [
+      {
+       "name": "AddInInst",
+       "type": "VBIDE.AddIn*",
+       "flags": [
+        "in"
+       ]
+      },
+      {
+       "name": "ProgId",
+       "type": "BSTR",
+       "flags": [
+        "in"
+       ]
+      },
+      {
+       "name": "Caption",
+       "type": "BSTR",
+       "flags": [
+        "in"
+       ]
+      },
+      {
+       "name": "GuidPosition",
+       "type": "BSTR",
+       "flags": [
+        "in"
+       ]
+      },
+      {
+       "name": "DocObj",
+       "type": "VARIANT",
+       "flags": [
+        "in",
+        "out"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "_NewEnum",
+     "dispid": -4,
+     "invoke": "method",
+     "return": "UNKNOWN",
+     "params": []
+    },
+    {
+     "name": "Item",
+     "dispid": 0,
+     "invoke": "method",
+     "return": "VBIDE.Window*",
+     "params": [
+      {
+       "name": "index",
+       "type": "VARIANT",
+       "flags": [
+        "in"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "Parent",
+     "dispid": 2,
+     "invoke": "get",
+     "return": "VBIDE.Application*",
+     "params": []
+    },
+    {
+     "name": "VBE",
+     "dispid": 1,
+     "invoke": "get",
+     "return": "VBIDE.VBE*",
+     "params": []
+    }
+   ]
+  },
+  {
+   "name": "_Windows_old",
+   "guid": "0002E16A-0000-0000-C000-000000000046",
+   "base": null,
+   "flags": [],
+   "members": [
+    {
+     "name": "Count",
+     "dispid": 201,
+     "invoke": "get",
+     "return": "I4",
+     "params": []
+    },
+    {
+     "name": "_NewEnum",
+     "dispid": -4,
+     "invoke": "method",
+     "return": "UNKNOWN",
+     "params": []
+    },
+    {
+     "name": "Item",
+     "dispid": 0,
+     "invoke": "method",
+     "return": "VBIDE.Window*",
+     "params": [
+      {
+       "name": "index",
+       "type": "VARIANT",
+       "flags": [
+        "in"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "Parent",
+     "dispid": 2,
+     "invoke": "get",
+     "return": "VBIDE.Application*",
+     "params": []
+    },
+    {
+     "name": "VBE",
+     "dispid": 1,
+     "invoke": "get",
+     "return": "VBIDE.VBE*",
+     "params": []
+    }
+   ]
+  },
+  {
+   "name": "_dispCommandBarControlEvents",
+   "guid": "0002E131-0000-0000-C000-000000000046",
+   "base": null,
+   "flags": [],
+   "members": [
+    {
+     "name": "Click",
+     "dispid": 1,
+     "invoke": "method",
+     "return": "VOID",
+     "params": [
+      {
+       "name": "CommandBarControl",
+       "type": "DISPATCH",
+       "flags": [
+        "in"
+       ]
+      },
+      {
+       "name": "handled",
+       "type": "BOOL",
+       "flags": [
+        "in",
+        "out"
+       ]
+      },
+      {
+       "name": "CancelDefault",
+       "type": "BOOL",
+       "flags": [
+        "in",
+        "out"
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "_dispReferencesEvents",
+   "guid": "0002E118-0000-0000-C000-000000000046",
+   "base": null,
+   "flags": [],
+   "members": [
+    {
+     "name": "ItemAdded",
+     "dispid": 1,
+     "invoke": "method",
+     "return": "VOID",
+     "params": [
+      {
+       "name": "Reference",
+       "type": "VBIDE.Reference*",
+       "flags": [
+        "in"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "ItemRemoved",
+     "dispid": 2,
+     "invoke": "method",
+     "return": "VOID",
+     "params": [
+      {
+       "name": "Reference",
+       "type": "VBIDE.Reference*",
+       "flags": [
+        "in"
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "_dispReferences_Events",
+   "guid": "CDDE3804-2064-11CF-867F-00AA005FF34A",
+   "base": null,
+   "flags": [
+    "nonextensible"
+   ],
+   "members": [
+    {
+     "name": "ItemAdded",
+     "dispid": 0,
+     "invoke": "method",
+     "return": "VOID",
+     "params": [
+      {
+       "name": "Reference",
+       "type": "VBIDE.Reference*",
+       "flags": [
+        "in"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "ItemRemoved",
+     "dispid": 1,
+     "invoke": "method",
+     "return": "VOID",
+     "params": [
+      {
+       "name": "Reference",
+       "type": "VBIDE.Reference*",
+       "flags": [
+        "in"
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "_dispVBComponentsEvents",
+   "guid": "0002E116-0000-0000-C000-000000000046",
+   "base": null,
+   "flags": [],
+   "members": [
+    {
+     "name": "ItemActivated",
+     "dispid": 5,
+     "invoke": "method",
+     "return": "VOID",
+     "params": [
+      {
+       "name": "VBComponent",
+       "type": "VBIDE.VBComponent*",
+       "flags": [
+        "in"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "ItemAdded",
+     "dispid": 1,
+     "invoke": "method",
+     "return": "VOID",
+     "params": [
+      {
+       "name": "VBComponent",
+       "type": "VBIDE.VBComponent*",
+       "flags": [
+        "in"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "ItemReloaded",
+     "dispid": 6,
+     "invoke": "method",
+     "return": "VOID",
+     "params": [
+      {
+       "name": "VBComponent",
+       "type": "VBIDE.VBComponent*",
+       "flags": [
+        "in"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "ItemRemoved",
+     "dispid": 2,
+     "invoke": "method",
+     "return": "VOID",
+     "params": [
+      {
+       "name": "VBComponent",
+       "type": "VBIDE.VBComponent*",
+       "flags": [
+        "in"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "ItemRenamed",
+     "dispid": 3,
+     "invoke": "method",
+     "return": "VOID",
+     "params": [
+      {
+       "name": "VBComponent",
+       "type": "VBIDE.VBComponent*",
+       "flags": [
+        "in"
+       ]
+      },
+      {
+       "name": "OldName",
+       "type": "BSTR",
+       "flags": [
+        "in"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "ItemSelected",
+     "dispid": 4,
+     "invoke": "method",
+     "return": "VOID",
+     "params": [
+      {
+       "name": "VBComponent",
+       "type": "VBIDE.VBComponent*",
+       "flags": [
+        "in"
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "_dispVBProjectsEvents",
+   "guid": "0002E103-0000-0000-C000-000000000046",
+   "base": null,
+   "flags": [],
+   "members": [
+    {
+     "name": "ItemActivated",
+     "dispid": 4,
+     "invoke": "method",
+     "return": "VOID",
+     "params": [
+      {
+       "name": "VBProject",
+       "type": "VBIDE.VBProject*",
+       "flags": [
+        "in"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "ItemAdded",
+     "dispid": 1,
+     "invoke": "method",
+     "return": "VOID",
+     "params": [
+      {
+       "name": "VBProject",
+       "type": "VBIDE.VBProject*",
+       "flags": [
+        "in"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "ItemRemoved",
+     "dispid": 2,
+     "invoke": "method",
+     "return": "VOID",
+     "params": [
+      {
+       "name": "VBProject",
+       "type": "VBIDE.VBProject*",
+       "flags": [
+        "in"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "ItemRenamed",
+     "dispid": 3,
+     "invoke": "method",
+     "return": "VOID",
+     "params": [
+      {
+       "name": "VBProject",
+       "type": "VBIDE.VBProject*",
+       "flags": [
+        "in"
+       ]
+      },
+      {
+       "name": "OldName",
+       "type": "BSTR",
+       "flags": [
+        "in"
+       ]
+      }
+     ]
+    }
+   ]
+  }
+ ],
+ "enums": [
+  {
+   "name": "vbextFileTypes",
+   "members": [
+    {
+     "name": "vbextFileTypeBinary",
+     "value": 10
+    },
+    {
+     "name": "vbextFileTypeClass",
+     "value": 2
+    },
+    {
+     "name": "vbextFileTypeDesigners",
+     "value": 12
+    },
+    {
+     "name": "vbextFileTypeDocObject",
+     "value": 9
+    },
+    {
+     "name": "vbextFileTypeExe",
+     "value": 4
+    },
+    {
+     "name": "vbextFileTypeForm",
+     "value": 0
+    },
+    {
+     "name": "vbextFileTypeFrx",
+     "value": 5
+    },
+    {
+     "name": "vbextFileTypeGroupProject",
+     "value": 11
+    },
+    {
+     "name": "vbextFileTypeModule",
+     "value": 1
+    },
+    {
+     "name": "vbextFileTypeProject",
+     "value": 3
+    },
+    {
+     "name": "vbextFileTypePropertyPage",
+     "value": 8
+    },
+    {
+     "name": "vbextFileTypeRes",
+     "value": 6
+    },
+    {
+     "name": "vbextFileTypeUserControl",
+     "value": 7
+    }
+   ]
+  },
+  {
+   "name": "vbext_CodePaneview",
+   "members": [
+    {
+     "name": "vbext_cv_FullModuleView",
+     "value": 1
+    },
+    {
+     "name": "vbext_cv_ProcedureView",
+     "value": 0
+    }
+   ]
+  },
+  {
+   "name": "vbext_ComponentType",
+   "members": [
+    {
+     "name": "vbext_ct_ActiveXDesigner",
+     "value": 11
+    },
+    {
+     "name": "vbext_ct_ClassModule",
+     "value": 2
+    },
+    {
+     "name": "vbext_ct_Document",
+     "value": 100
+    },
+    {
+     "name": "vbext_ct_MSForm",
+     "value": 3
+    },
+    {
+     "name": "vbext_ct_StdModule",
+     "value": 1
+    }
+   ]
+  },
+  {
+   "name": "vbext_ProcKind",
+   "members": [
+    {
+     "name": "vbext_pk_Get",
+     "value": 3
+    },
+    {
+     "name": "vbext_pk_Let",
+     "value": 1
+    },
+    {
+     "name": "vbext_pk_Proc",
+     "value": 0
+    },
+    {
+     "name": "vbext_pk_Set",
+     "value": 2
+    }
+   ]
+  },
+  {
+   "name": "vbext_ProjectProtection",
+   "members": [
+    {
+     "name": "vbext_pp_locked",
+     "value": 1
+    },
+    {
+     "name": "vbext_pp_none",
+     "value": 0
+    }
+   ]
+  },
+  {
+   "name": "vbext_ProjectType",
+   "members": [
+    {
+     "name": "vbext_pt_HostProject",
+     "value": 100
+    },
+    {
+     "name": "vbext_pt_StandAlone",
+     "value": 101
+    }
+   ]
+  },
+  {
+   "name": "vbext_RefKind",
+   "members": [
+    {
+     "name": "vbext_rk_Project",
+     "value": 1
+    },
+    {
+     "name": "vbext_rk_TypeLib",
+     "value": 0
+    }
+   ]
+  },
+  {
+   "name": "vbext_VBAMode",
+   "members": [
+    {
+     "name": "vbext_vm_Break",
+     "value": 1
+    },
+    {
+     "name": "vbext_vm_Design",
+     "value": 2
+    },
+    {
+     "name": "vbext_vm_Run",
+     "value": 0
+    }
+   ]
+  },
+  {
+   "name": "vbext_WindowState",
+   "members": [
+    {
+     "name": "vbext_ws_Maximize",
+     "value": 2
+    },
+    {
+     "name": "vbext_ws_Minimize",
+     "value": 1
+    },
+    {
+     "name": "vbext_ws_Normal",
+     "value": 0
+    }
+   ]
+  },
+  {
+   "name": "vbext_WindowType",
+   "members": [
+    {
+     "name": "vbext_wt_Browser",
+     "value": 2
+    },
+    {
+     "name": "vbext_wt_CodeWindow",
+     "value": 0
+    },
+    {
+     "name": "vbext_wt_Designer",
+     "value": 1
+    },
+    {
+     "name": "vbext_wt_Find",
+     "value": 8
+    },
+    {
+     "name": "vbext_wt_FindReplace",
+     "value": 9
+    },
+    {
+     "name": "vbext_wt_Immediate",
+     "value": 5
+    },
+    {
+     "name": "vbext_wt_LinkedWindowFrame",
+     "value": 11
+    },
+    {
+     "name": "vbext_wt_Locals",
+     "value": 4
+    },
+    {
+     "name": "vbext_wt_MainWindow",
+     "value": 12
+    },
+    {
+     "name": "vbext_wt_ProjectWindow",
+     "value": 6
+    },
+    {
+     "name": "vbext_wt_PropertyWindow",
+     "value": 7
+    },
+    {
+     "name": "vbext_wt_Toolbox",
+     "value": 10
+    },
+    {
+     "name": "vbext_wt_ToolWindow",
+     "value": 15
+    },
+    {
+     "name": "vbext_wt_Watch",
+     "value": 3
+    }
+   ]
+  }
+ ]
+}

@@ -1561,3 +1561,112 @@ End Property
         assert_eq!(actual.as_bstr().unwrap().as_str(), "First Ready");
     }
 }
+
+#[test]
+fn owning_iif_returns_the_selected_label_and_evaluates_both_parts() {
+    use calcvba_host_api::{TypedContext, Value};
+
+    let source = r#"
+Public Sub Caption(ByVal selected As Boolean, ByVal denominator As Long, ByRef label As Variant)
+    label = CStr(IIf(selected, "Active", 8 / denominator))
+End Sub
+"#;
+    for backend in backends() {
+        let session = Module::load("Labels", source)
+            .unwrap()
+            .into_session(backend)
+            .unwrap();
+        let caption = session
+            .bind("Labels", "Caption", ProcedureKind::Sub)
+            .unwrap();
+        let mut context = TypedContext {
+            remaining_blocks: 1_000,
+        };
+        for (selected, expected) in [(true, "Active"), (false, "4")] {
+            let mut args = [
+                Value::Boolean(selected),
+                Value::Long(2),
+                Value::Variant(Variant::empty()),
+            ];
+            session
+                .call_values_with_writebacks(&caption, &mut args, &mut context)
+                .unwrap();
+            assert!(
+                matches!(&args[2], Value::Variant(value) if value.as_bstr().is_some_and(|text| text.as_str() == expected))
+            );
+        }
+        let mut args = [
+            Value::Boolean(true),
+            Value::Long(0),
+            Value::Variant(Variant::from_string("unchanged")),
+        ];
+        assert!(matches!(
+            session.call_values_with_writebacks(&caption, &mut args, &mut context),
+            Err(Error::Runtime { number: 11, .. })
+        ));
+        assert!(
+            matches!(&args[2], Value::Variant(value) if value.as_bstr().is_some_and(|text| text.as_str() == "unchanged"))
+        );
+    }
+}
+
+#[test]
+fn portable_vbide_reference_binds_documented_types_and_properties() {
+    use calcvba_host::provider::Provider;
+    use calcvba_host_api::{Project, SourceModule, TypeLibraryReference};
+
+    let mut project = Project::module(
+        "Inspection",
+        r#"
+Option Explicit
+
+Public Function IsProtected(ByVal target As VBIDE.VBProject) As Boolean
+    IsProtected = target.Protection = vbext_pp_locked
+End Function
+Public Function ProjectsInView(ByVal ide As VBIDE.VBE) As Long
+    ProjectsInView = ide.VBProjects.Count
+End Function
+Public Function FirstProjectName(ByVal ide As VBIDE.VBE) As String
+    FirstProjectName = ide.VBProjects(1).Name
+End Function
+"#,
+    );
+    project.references.push(TypeLibraryReference {
+        name: "VBIDE".into(),
+        libid: Some("{0002E157-0000-0000-C000-000000000046}".into()),
+        major: Some(5),
+        minor: Some(3),
+        lcid: Some(0),
+        import_library: None,
+    });
+    project.modules.push(SourceModule {
+        name: "MenuObserver".into(),
+        source: r#"
+Option Explicit
+Private WithEvents clicks As VBIDE.CommandBarEvents
+Public Sub Listen(ByVal editor As VBIDE.VBE, ByVal control As Object)
+    Set clicks = editor.Events.CommandBarEvents(control)
+End Sub
+Private Sub clicks_Click(ByVal control As Object, ByRef handled As Boolean, ByRef cancelDefault As Boolean)
+    handled = True
+    cancelDefault = False
+End Sub
+"#.into(),
+    });
+    let module = Provider::default()
+        .with_class_modules(vec!["MenuObserver".into()])
+        .compile(&project)
+        .unwrap();
+    let project = module
+        .com_interfaces()
+        .iter()
+        .find(|interface| interface.name().eq_ignore_ascii_case("VBIDE.VBProject"))
+        .unwrap();
+    assert!(
+        project
+            .com_members()
+            .unwrap()
+            .iter()
+            .any(|member| member.name == "Protection" && member.token == 131)
+    );
+}

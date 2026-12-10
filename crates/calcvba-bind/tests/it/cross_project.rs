@@ -561,7 +561,7 @@ fn cross_bundle_free_function_applies_named_optional_defaults_between_supplied_a
 }
 
 #[test]
-fn cross_bundle_free_function_keeps_missing_required_arg_omitted() {
+fn cross_bundle_free_function_rejects_an_omitted_required_arg_at_compile_time() {
     let lib_mod = || {
         proc_module(
             "LibMod",
@@ -582,7 +582,10 @@ fn cross_bundle_free_function_keeps_missing_required_arg_omitted() {
         )],
         vec![referenced("Lib", vec![lib_mod()])],
     );
-    link_run_fails(&[lib, app]);
+    assert_eq!(
+        bind_projects_error(&[lib, app]),
+        "ArgumentNotOptional { parameter: \"required\" }"
+    );
 }
 
 #[test]

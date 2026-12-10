@@ -261,6 +261,14 @@ impl<'a> ProcLower<'a> {
                         "`{name}` is a referenced coclass member; call it on a receiver"
                     )));
                 }
+                let source_reference = !unit.eq_ignore_ascii_case("VBA");
+                if source_reference
+                    && !*variadic
+                    && param_names.is_empty()
+                    && arglist.is_some_and(|args| !args.arg_items().is_empty())
+                {
+                    return Err(BindError::WrongNumberOfArgumentsOrInvalidPropertyAssignment);
+                }
                 if unit == "VBA"
                     && matches!(member.as_str(), "Left" | "Chr" | "Val")
                     && arglist.is_none_or(|args| args.arg_items().is_empty())
@@ -312,6 +320,21 @@ impl<'a> ProcLower<'a> {
                         *variadic,
                     )?,
                 };
+                if source_reference {
+                    let fixed_parameters = param_names.len().saturating_sub(usize::from(*variadic));
+                    for (index, parameter) in param_names.iter().take(fixed_parameters).enumerate()
+                    {
+                        if !param_optional.get(index).copied().unwrap_or(false)
+                            && args
+                                .get(index)
+                                .is_none_or(|arg| matches!(arg, CoreArg::Omitted))
+                        {
+                            return Err(BindError::ArgumentNotOptional {
+                                parameter: parameter.clone(),
+                            });
+                        }
+                    }
+                }
                 // Excel returns True when IsMissing receives the empty ParamArray itself
                 // (P_IsMissing.11). Its declared parameter slot identifies this use.
                 if unit.eq_ignore_ascii_case("VBA")
@@ -1698,8 +1721,8 @@ impl<'a> ProcLower<'a> {
     /// Arguments for a cross-bundle **free function** (`ExternProc`): the callee is
     /// positional, so named args are reordered into their declared slots by name
     /// and declared optional gaps receive the same default synthesis used for
-    /// same-bundle `VbaProc` calls. Required gaps remain `Omitted` so the callee
-    /// reports the call-shape error instead of receiving a fabricated value.
+    /// same-bundle `VbaProc` calls. Required gaps remain `Omitted` for the caller's
+    /// signature check or the callee's runtime argument check.
     /// Without this, an out-of-order named call (`Lib.F(b:=2, a:=1)`) would pass
     /// arguments in source order.
     fn bind_extern_proc_args(

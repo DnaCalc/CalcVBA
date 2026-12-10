@@ -466,6 +466,79 @@ fn excel_legacy_menu_bar_chains_bind_with_the_default_members() {
 }
 
 #[test]
+fn referenced_addin_calls_match_the_vbe_diagnostics() {
+    // Excel 16.0.20625.20174, smc8 authored LaneLib.xlam project reference.
+    let library = "Public Sub LibNoArgs()\nEnd Sub\n\
+                   Public Sub LibOptional(Optional a, Optional b)\nEnd Sub\n\
+                   Public Function LibOne(ByVal a As Long) As Long\n    LibOne = a\nEnd Function\n\
+                   Public Sub LibTail(ParamArray values() As Variant)\nEnd Sub\n";
+    let wrong_count = "Wrong number of arguments or invalid property assignment";
+    let mut differences = Vec::new();
+    for (statement, expected) in [
+        ("LibNoArgs", None),
+        ("LibOptional", None),
+        ("LibTail", None),
+        ("LibNoArgs 1", Some((wrong_count, 5, 14, "LibNoArgs"))),
+        ("LibNoArgs 1, 2", Some((wrong_count, 5, 14, "LibNoArgs"))),
+        ("LibNoArgs nm:=1", Some((wrong_count, 5, 14, "LibNoArgs"))),
+        (
+            "LaneLib.LibNoArgs 1",
+            Some((wrong_count, 12, 22, ".LibNoArgs")),
+        ),
+        (
+            "LibOptional 1, 2, 3",
+            Some((wrong_count, 5, 16, "LibOptional")),
+        ),
+        (
+            "Debug.Print LibOne()",
+            Some(("Argument not optional", 17, 23, "LibOne")),
+        ),
+        (
+            "Debug.Print LibOne(1, 2)",
+            Some((wrong_count, 17, 23, "LibOne")),
+        ),
+        ("Debug.Print LibOne(\"a\")", None),
+        (
+            "LibNoSuchName",
+            Some(("Sub or Function not defined", 5, 18, "LibNoSuchName")),
+        ),
+        (
+            "LaneLib.LibNoSuchName",
+            Some(("Method or data member not found", 12, 26, ".LibNoSuchName")),
+        ),
+    ] {
+        let mut ws = Workspace::new();
+        ws.add_project(project(
+            "LaneLib",
+            vec![module("LibMod", ModuleKind::Procedural, library)],
+            &[],
+        ))
+        .unwrap();
+        let source = format!("Option Explicit\nPublic Sub Probe()\n    {statement}\nEnd Sub\n");
+        let caller = ws
+            .add_project(project(
+                "VBAProject",
+                vec![module("Module1", ModuleKind::Procedural, &source)],
+                &["LaneLib"],
+            ))
+            .unwrap();
+        let actual: Vec<_> = ws
+            .compile_diagnostics(caller)
+            .iter()
+            .map(|d| selection(&ws, d))
+            .collect();
+        let expected: Vec<_> = expected
+            .into_iter()
+            .map(|(message, start, end, selected)| (message.into(), 3, start, end, selected.into()))
+            .collect();
+        if actual != expected {
+            differences.push((statement, expected, actual));
+        }
+    }
+    assert!(differences.is_empty(), "{differences:#?}");
+}
+
+#[test]
 fn an_excel_range_count_assignment_selects_the_member_and_equal_sign() {
     let _offline = calcvba_com::ComPolicyScope::enter(|_, _| Err("offline test".into()));
     let (ws, project) = excel_project(

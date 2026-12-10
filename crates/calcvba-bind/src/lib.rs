@@ -1492,10 +1492,15 @@ impl ErrorSites {
     }
 
     fn note_node(&self, node: SyntaxNode<'_>, error: &BindError) {
+        let wrong_count = matches!(
+            error,
+            BindError::WrongNumberOfArgumentsOrInvalidPropertyAssignment
+        ) && matches!(node.kind(), SyntaxKind::CallStmt | SyntaxKind::IndexExpr);
         if matches!(
             error,
             BindError::NamedArgumentAlreadySpecified | BindError::ArgumentNotOptional { .. }
-        ) {
+        ) || wrong_count
+        {
             let target = match node.kind() {
                 SyntaxKind::CallStmt => node.call_callee(),
                 SyntaxKind::AssignStmt | SyntaxKind::LetStmt | SyntaxKind::SetStmt => {
@@ -1514,13 +1519,21 @@ impl ErrorSites {
                 };
                 if let Some(name) = name {
                     let span = match error {
-                        BindError::ArgumentNotOptional { .. } => {
+                        BindError::ArgumentNotOptional { .. }
+                        | BindError::WrongNumberOfArgumentsOrInvalidPropertyAssignment => {
                             member_selection(callee, unbracket_identifier(name.text))
                         }
                         _ => None,
                     };
-                    let (start, end) =
+                    let (mut start, end) =
                         span.unwrap_or((name.offset, name.offset + name.text.len() as u32));
+                    if wrong_count
+                        && span.is_none()
+                        && let Some(token) = node.first_significant_token()
+                        && token.kind == SyntaxKind::KwCall
+                    {
+                        start = token.offset;
+                    }
                     self.note_span(start, end, error);
                     return;
                 }

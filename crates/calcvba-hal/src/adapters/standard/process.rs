@@ -29,7 +29,8 @@ pub(super) struct DirSearchState {
 )]
 pub(super) struct SettingEntry {
     key_name: String,
-    value: String,
+    // A deleted value keeps its position when the same name is saved again.
+    value: Option<String>,
     /// Creation order: the registry lists a section's values in the order they were first
     /// written, and a rewrite keeps the original position (P_GetAllSettings.5).
     pub(super) seq: u64,
@@ -58,9 +59,8 @@ impl SettingsState {
     }
 
     fn section(&self, app: &str, section: &str) -> Option<&SectionValues> {
-        self.apps
-            .get(&normalize_setting_name(app))?
-            .get(&normalize_setting_name(section))
+        let (app, section) = portable_setting_path(app, Some(section));
+        self.apps.get(&app)?.get(&section)
     }
 
     /// A store written before names folded beyond ASCII holds some names in the older form.
@@ -74,13 +74,20 @@ impl SettingsState {
             next_seq: self.next_seq,
         };
         for (app, sections) in self.apps {
-            let folded_app = state.apps.entry(normalize_setting_name(&app)).or_default();
+            if sections.is_empty() {
+                let (app, section) = portable_setting_path(&app, None);
+                if section.is_empty() {
+                    state.apps.entry(app).or_default();
+                } else {
+                    state.create_section(app, &section);
+                }
+                continue;
+            }
             for (section, values) in sections {
-                let folded = folded_app
-                    .entry(normalize_setting_name(&section))
-                    .or_default();
-                for (name, entry) in values {
-                    match folded.entry(normalize_setting_name(&name)) {
+                let (app, section) = portable_setting_path(&app, Some(&section));
+                let folded = state.create_section(app, &section);
+                for entry in values.into_values() {
+                    match folded.entry(normalize_setting_name(&entry.key_name)) {
                         Entry::Vacant(slot) => {
                             slot.insert(entry);
                         }
@@ -263,9 +270,9 @@ impl ProcessEnvHal for StandardHostServices {
         if !self.supports_settings() {
             return Err(self.unsupported(capability, op));
         }
-        let appname = self.setting_text(&appname, capability, op, "appname")?;
-        let section = self.setting_text(&section, capability, op, "section")?;
-        let key = self.setting_text(&key, capability, op, "key")?;
+        let appname = self.setting_name(&appname, capability, op, "appname")?;
+        let section = self.setting_name(&section, capability, op, "section")?;
+        let key = self.setting_name(&key, capability, op, "key")?;
         let default = self.setting_text(&default, capability, op, "default")?;
         #[cfg(windows)]
         if self.native_process_enabled() {
@@ -277,7 +284,8 @@ impl ProcessEnvHal for StandardHostServices {
             Ok(state
                 .section(&appname, &section)
                 .and_then(|values| values.get(&normalize_setting_name(&key)))
-                .map_or(default, |entry| entry.value.clone()))
+                .and_then(|entry| entry.value.clone())
+                .unwrap_or(default))
         })?;
         Ok(Variant::from_string(value))
     }
@@ -288,16 +296,8 @@ impl ProcessEnvHal for StandardHostServices {
         if !self.supports_settings() {
             return Err(self.unsupported(capability, op));
         }
-        let appname = self.setting_text(&appname, capability, op, "appname")?;
-        let section = self.setting_text(&section, capability, op, "section")?;
-        if section.is_empty() {
-            return Err(settings_missing_fault(
-                self.profile,
-                capability,
-                op,
-                "section name is empty",
-            ));
-        }
+        let appname = self.setting_name(&appname, capability, op, "appname")?;
+        let section = self.setting_name(&section, capability, op, "section")?;
         #[cfg(windows)]
         if self.native_process_enabled() {
             let entries = super::settings_registry::all(&appname, &section)
@@ -311,7 +311,12 @@ impl ProcessEnvHal for StandardHostServices {
                 .unwrap_or_default())
         })?;
         entries.sort_by_key(|entry| entry.seq);
-        self.settings_array(entries.into_iter().map(|e| (e.key_name, e.value)).collect())
+        self.settings_array(
+            entries
+                .into_iter()
+                .filter_map(|entry| entry.value.map(|value| (entry.key_name, value)))
+                .collect(),
+        )
     }
 
     fn save_setting_variant(
@@ -326,9 +331,9 @@ impl ProcessEnvHal for StandardHostServices {
         if !self.supports_settings() {
             return Err(self.unsupported(capability, op));
         }
-        let appname = self.setting_text(&appname, capability, op, "appname")?;
-        let section = self.setting_text(&section, capability, op, "section")?;
-        let key_name = self.setting_text(&key, capability, op, "key")?;
+        let appname = self.setting_name(&appname, capability, op, "appname")?;
+        let section = self.setting_name(&section, capability, op, "section")?;
+        let key_name = self.setting_name(&key, capability, op, "key")?;
         let value = self.setting_text(&setting, capability, op, "setting")?;
         #[cfg(windows)]
         if self.native_process_enabled() {
@@ -336,11 +341,11 @@ impl ProcessEnvHal for StandardHostServices {
                 .map_err(|error| self.registry_fault(op, error))?;
             return Ok(Variant::empty());
         }
-        // The registry holds no longer name; Excel's settings are registry keys and values.
-        if !registry_key_path_fits(&appname)
-            || !registry_key_path_fits(&section)
-            || key_name.encode_utf16().count() > REGISTRY_VALUE_NAME_UNITS
-        {
+        let keys_fit = appname
+            .split('\\')
+            .chain(section.split('\\'))
+            .all(|component| component.encode_utf16().count() <= REGISTRY_KEY_NAME_UNITS);
+        if !keys_fit || key_name.encode_utf16().count() > REGISTRY_VALUE_NAME_UNITS {
             return Err(settings_missing_fault(
                 self.profile,
                 capability,
@@ -349,21 +354,21 @@ impl ProcessEnvHal for StandardHostServices {
             ));
         }
         self.with_settings(op, true, |state| {
-            let mut next_seq = state.next_seq;
-            let values = state.create_section(
-                normalize_setting_name(&appname),
-                &normalize_setting_name(&section),
-            );
+            let next_seq = state.next_seq + 1;
+            let (app, section) = portable_setting_path(&appname, Some(&section));
+            let values = state.create_section(app, &section);
             let name = normalize_setting_name(&key_name);
             if let Some(entry) = values.get_mut(&name) {
-                entry.value = value;
+                if entry.value.is_none() {
+                    entry.key_name = key_name;
+                }
+                entry.value = Some(value);
             } else {
-                next_seq += 1;
                 values.insert(
                     name,
                     SettingEntry {
                         key_name,
-                        value,
+                        value: Some(value),
                         seq: next_seq,
                     },
                 );
@@ -384,81 +389,92 @@ impl ProcessEnvHal for StandardHostServices {
         if !self.supports_settings() {
             return Err(self.unsupported(capability, op));
         }
-        let appname = self.setting_text(&appname, capability, op, "appname")?;
+        let appname = self.setting_name(&appname, capability, op, "appname")?;
+        let section = (section.vtype() != VarType::Empty)
+            .then(|| self.setting_name(&section, capability, op, "section"))
+            .transpose()?;
+        let key = (key.vtype() != VarType::Empty)
+            .then(|| self.setting_name(&key, capability, op, "key"))
+            .transpose()?;
+        let missing = |message| settings_missing_fault(self.profile, capability, op, message);
+        if section.is_none() && key.is_some() {
+            return Err(missing("a key needs a section"));
+        }
         #[cfg(windows)]
         if self.native_process_enabled() {
-            let optional_text = |value: &Variant, field| {
-                (value.vtype() != VarType::Empty)
-                    .then(|| self.setting_text(value, capability, op, field))
-                    .transpose()
-            };
-            let section = optional_text(&section, "section")?;
-            let key = optional_text(&key, "key")?;
             super::settings_registry::delete(&appname, section.as_deref(), key.as_deref())
                 .map_err(|error| self.registry_fault(op, error))?;
             return Ok(Variant::empty());
         }
-        let missing = |message| settings_missing_fault(self.profile, capability, op, message);
-        let app = normalize_setting_name(&appname);
-        if section.vtype() == VarType::Empty {
-            if key.vtype() != VarType::Empty {
-                return Err(missing("a key needs a section"));
-            }
-            let blocked = self.with_settings(op, true, |state| {
-                let sections = state
-                    .apps
-                    .get_mut(&app)
-                    .ok_or_else(|| missing("setting application does not exist"))?;
-                let first_parent = sections
-                    .keys()
-                    .filter_map(|path| path.split_once('\\').map(|(parent, _)| parent))
-                    .min()
-                    .map(str::to_owned);
-                if let Some(parent) = first_parent {
-                    sections.retain(|name, _| name >= &parent);
-                    return Ok(true);
-                }
-                state.apps.remove(&app);
-                Ok(false)
-            })?;
-            // The preceding section deletions persist when Excel reports error 5.
-            return if blocked {
-                Err(missing("setting section has subkeys"))
-            } else {
-                Ok(Variant::empty())
-            };
-        }
-
-        let section = self.setting_text(&section, capability, op, "section")?;
-        let section = normalize_setting_name(&section);
-        self.with_settings(op, true, |state| {
-            if key.vtype() == VarType::Empty {
-                let section_missing = || missing("setting section does not exist");
-                let sections = state.apps.get_mut(&app).ok_or_else(section_missing)?;
-                let prefix = format!("{section}\\");
-                if sections.keys().any(|name| name.starts_with(&prefix)) {
-                    let values = sections.get_mut(&section).ok_or_else(section_missing)?;
-                    if values.is_empty() {
-                        return Err(section_missing());
-                    }
-                    values.clear();
-                } else if sections.remove(&section).is_none() {
-                    return Err(section_missing());
-                }
-                return Ok(Variant::empty());
-            }
-            let key = self.setting_text(&key, capability, op, "key")?;
-            if state
+        let (app, path) = portable_setting_path(&appname, section.as_deref());
+        let blocked = self.with_settings(op, true, |state| {
+            let sections = state
                 .apps
                 .get_mut(&app)
-                .and_then(|sections| sections.get_mut(&section))
-                .and_then(|values| values.remove(&normalize_setting_name(&key)))
-                .is_none()
-            {
-                return Err(missing("setting key does not exist"));
+                .ok_or_else(|| missing("setting application does not exist"))?;
+            if let Some(key) = key {
+                let entry = sections
+                    .get_mut(&path)
+                    .and_then(|values| values.get_mut(&normalize_setting_name(&key)));
+                if entry.and_then(|entry| entry.value.take()).is_none() {
+                    return Err(missing("setting key does not exist"));
+                }
+                return Ok(false);
             }
+            if section.is_some() {
+                let has_children = sections
+                    .keys()
+                    .any(|name| section_child(name, &path).is_some());
+                if has_children {
+                    if let Some(values) = sections.get_mut(&path) {
+                        values.clear();
+                    }
+                } else if path.is_empty() {
+                    state.apps.remove(&app);
+                } else if sections.remove(&path).is_none() {
+                    return Err(missing("setting section does not exist"));
+                }
+                return Ok(has_children);
+            }
+
+            let first_parent = sections
+                .keys()
+                .filter_map(|name| {
+                    section_child(name, &path)?
+                        .split_once('\\')
+                        .map(|(parent, _)| parent)
+                })
+                .min()
+                .map(str::to_owned);
+            if let Some(parent) = first_parent {
+                sections.retain(|name, _| {
+                    section_child(name, &path).is_none_or(|child| child >= parent.as_str())
+                });
+                let blocked_section = if path.is_empty() {
+                    parent
+                } else {
+                    format!("{path}\\{parent}")
+                };
+                if let Some(values) = sections.get_mut(&blocked_section) {
+                    values.clear();
+                }
+                return Ok(true);
+            }
+            if path.is_empty() {
+                state.apps.remove(&app);
+            } else if sections.remove(&path).is_none() {
+                return Err(missing("setting application does not exist"));
+            } else {
+                sections.retain(|name, _| section_child(name, &path).is_none());
+            }
+            Ok(false)
+        })?;
+        // A deletion can remove values and then diagnose a child. Persist those removals first.
+        if blocked {
+            Err(missing("setting section has subkeys"))
+        } else {
             Ok(Variant::empty())
-        })
+        }
     }
 
     fn shell_variant(&self, command: Variant, _window_style: Variant) -> HalResult<Variant> {
@@ -982,6 +998,28 @@ impl StandardHostServices {
         vars
     }
 
+    fn setting_name(
+        &self,
+        value: &Variant,
+        capability: CapabilityId,
+        op: &'static str,
+        field: &'static str,
+    ) -> HalResult<String> {
+        let mut name = self.setting_text(value, capability, op, field)?;
+        if let Some(nul) = name.find('\0') {
+            name.truncate(nul);
+        }
+        if name.is_empty() || (field == "appname" && name.trim_matches('\\').is_empty()) {
+            return Err(settings_missing_fault(
+                self.profile,
+                capability,
+                op,
+                "setting name is empty",
+            ));
+        }
+        Ok(name)
+    }
+
     fn setting_text(
         &self,
         value: &Variant,
@@ -1009,34 +1047,48 @@ pub(super) fn fold_env_name(name: &str) -> String {
     folded
 }
 
-/// Registry key and value names are not case sensitive ("Structure of the Registry"), for every
-/// letter the registry holds in one UTF-16 unit: a letter outside the BMP, or one whose capital is
-/// more than one character, compares as itself.
+/// Registry names compare by their Windows uppercase form. The settings1 capture has
+/// several Unicode simple uppercase pairs that the registry keeps distinct.
 fn normalize_setting_name(value: &str) -> String {
-    value
-        .chars()
-        .map(|ch| {
-            if ch.is_ascii() || ch as u32 > 0xFFFF {
-                return ch.to_ascii_lowercase();
-            }
-            let mut upper = ch.to_uppercase();
-            match (upper.next(), upper.next()) {
-                (Some(single), None) if single as u32 <= 0xFFFF => single.to_ascii_lowercase(),
-                _ => ch,
-            }
-        })
-        .collect()
+    value.chars().map(|ch| {
+        if matches!(ch, '\u{00b5}' | '\u{0131}' | '\u{017f}' | '\u{01c5}' | '\u{03c2}' | '\u{10d0}'..='\u{10ff}' | '\u{ab70}'..='\u{abbf}')
+            || ch as u32 > 0xFFFF
+        {
+            return ch;
+        }
+        let mut upper = ch.to_uppercase();
+        match (upper.next(), upper.next()) {
+            (Some(single), None) => single,
+            _ => ch,
+        }
+    }).collect()
 }
 
-/// "Registry Element Size Limits": a key name holds 255 characters, a value name 16,383.
-const REGISTRY_KEY_NAME_UNITS: usize = 255;
+/// VBA app and section arguments address one registry path. Its first part is the
+/// application in the file store, so a backslash in either argument reaches the same key.
+fn portable_setting_path(app: &str, section: Option<&str>) -> (String, String) {
+    let mut parts = app
+        .split('\\')
+        .chain(section.into_iter().flat_map(|section| section.split('\\')))
+        .filter(|part| !part.is_empty())
+        .map(normalize_setting_name);
+    let app = parts.next().unwrap_or_default();
+    (app, parts.collect::<Vec<_>>().join("\\"))
+}
+
+/// A section below the selected application or section, without its parent's path.
+fn section_child<'a>(name: &'a str, parent: &str) -> Option<&'a str> {
+    if parent.is_empty() {
+        (!name.is_empty()).then_some(name)
+    } else {
+        name.strip_prefix(parent)?.strip_prefix('\\')
+    }
+}
+
+/// Excel 16.0.20625 accepts a 256-unit key name and refuses 257.
+const REGISTRY_KEY_NAME_UNITS: usize = 256;
+/// "Registry Element Size Limits": a value name holds 16,383 UTF-16 units.
 const REGISTRY_VALUE_NAME_UNITS: usize = 16_383;
-
-/// Whether the registry can hold this application or section path: each key name within it.
-fn registry_key_path_fits(path: &str) -> bool {
-    path.split('\\')
-        .all(|name| name.encode_utf16().count() <= REGISTRY_KEY_NAME_UNITS)
-}
 
 fn settings_missing_fault(
     profile: crate::model::HalProfileId,

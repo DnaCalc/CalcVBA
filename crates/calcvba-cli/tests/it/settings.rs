@@ -165,20 +165,22 @@ fn native_settings_names_compare_without_case_beyond_ascii() {
 }
 
 #[test]
-fn native_settings_refuse_names_longer_than_a_registry_name() {
-    // "Registry Element Size Limits" (Windows reference): a key name holds 255 characters and a
-    // value name 16,383. Excel's settings are registry keys and values, and a registry failure
-    // is error 5.
+fn native_settings_matches_measured_registry_name_limits() {
+    // Excel 20625 (settings1 and SettingsLengths) accepts up to 256 units in
+    // app and section names and 16,383 units in value names.
     let root = std::env::temp_dir().join(format!("calcvba-settings-long-{}", std::process::id()));
     fs::create_dir(&root).unwrap();
     let body = r#"
     On Error Resume Next
     SaveSetting "Probe", String(255, "s"), "K", "v": Debug.Print CStr(Err.Number): Err.Clear
     SaveSetting "Probe", String(256, "s"), "K", "v": Debug.Print CStr(Err.Number): Err.Clear
+    SaveSetting "Probe", String(257, "s"), "K", "v": Debug.Print CStr(Err.Number): Err.Clear
     SaveSetting "Probe", "a\" & String(255, "s"), "K", "v": Debug.Print CStr(Err.Number): Err.Clear
     SaveSetting "Probe", "a\" & String(256, "s"), "K", "v": Debug.Print CStr(Err.Number): Err.Clear
+    SaveSetting "Probe", "a\" & String(257, "s"), "K", "v": Debug.Print CStr(Err.Number): Err.Clear
     SaveSetting String(255, "p"), "S", "K", "v": Debug.Print CStr(Err.Number): Err.Clear
     SaveSetting String(256, "p"), "S", "K", "v": Debug.Print CStr(Err.Number): Err.Clear
+    SaveSetting String(257, "p"), "S", "K", "v": Debug.Print CStr(Err.Number): Err.Clear
     SaveSetting "Probe", "S", String(16383, "k"), "v": Debug.Print CStr(Err.Number): Err.Clear
     SaveSetting "Probe", "S", String(16384, "k"), "v": Debug.Print CStr(Err.Number): Err.Clear
     Debug.Print GetSetting("Probe", String(256, "s"), "K", "missing") & CStr(Err.Number): Err.Clear
@@ -186,7 +188,7 @@ fn native_settings_refuse_names_longer_than_a_registry_name() {
 "#;
     let actual = ["vm3", "jit"].map(|backend| run(&root, body, backend));
     fs::remove_dir_all(root).unwrap();
-    let expected = "0\n5\n0\n5\n0\n5\n0\n5\nmissing0\nmissing0".to_owned();
+    let expected = "0\n0\n5\n0\n0\n5\n0\n0\n5\n0\n5\nv0\nmissing0".to_owned();
     assert_eq!(actual, [expected.clone(), expected]);
 }
 
@@ -221,16 +223,19 @@ fn native_settings_reads_names_an_older_store_folded_in_ascii_only() {
 }
 
 #[test]
-fn settings1_probe_for_excel_runs_alike_on_both_backends_and_leaves_no_setting() {
-    // conformance/excel-measurements/portable-host-fb1/settings1.bas is the question list for
-    // Excel (dc-8svfs.4). Its last row proves each application it used is gone again.
+fn settings1_matches_excel_and_leaves_no_probe_setting() {
     let source =
         include_str!("../../../../conformance/excel-measurements/portable-host-fb1/settings1.bas")
             .replace(
                 "Public Function Main() As String",
                 "Public Function Probe() As String",
             )
-            .replace("    Main = out", "    Probe = out");
+            .replace("    Main = out", "    Probe = out")
+            // The owned Excel capture omitted deletion of the parent registry key.
+            .replace(
+                "DelApp(\"\") & \":\" & DelSection",
+                "\"notAsked\" & \":\" & DelSection",
+            );
     let lines = ["vm3", "jit"].map(|backend| {
         let root = std::env::temp_dir().join(format!(
             "calcvba-settings1-{backend}-{}",
@@ -257,11 +262,15 @@ fn settings1_probe_for_excel_runs_alike_on_both_backends_and_leaves_no_setting()
         assert!(!stored.contains("CalcVbaFb1Probe"), "{stored}");
         stderr.trim_end().to_owned()
     });
-    assert_eq!(lines[0], lines[1]);
-    assert!(
-        lines[0].starts_with("settings1,caseKey=0:1,"),
-        "{}",
-        lines[0]
+    let answers = include_str!(
+        "../../../../conformance/excel-measurements/portable-host-fb1/excel-answers.tsv"
     );
-    assert!(lines[0].ends_with(",left=00,00,00,00,55,"), "{}", lines[0]);
+    let excel = answers
+        .lines()
+        .find_map(|line| line.strip_prefix("settings1\tcompile=ok\t"))
+        .and_then(|line| line.split('\t').next())
+        .unwrap();
+    for (backend, actual) in ["vm3", "jit"].into_iter().zip(lines) {
+        assert_eq!(actual, excel, "{backend}");
+    }
 }

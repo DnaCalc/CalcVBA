@@ -2,14 +2,14 @@
 use std::{io, ptr};
 use windows_sys::Win32::{
     Foundation::{
-        ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_NO_MORE_ITEMS, ERROR_PATH_NOT_FOUND,
-        ERROR_SUCCESS,
+        ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_NO_MORE_ITEMS,
+        ERROR_PATH_NOT_FOUND, ERROR_SUCCESS,
     },
     System::Registry::{
         HKEY, HKEY_CURRENT_USER, KEY_ENUMERATE_SUB_KEYS, KEY_QUERY_VALUE, KEY_SET_VALUE,
         REG_OPTION_NON_VOLATILE, REG_SZ, RRF_RT_REG_SZ, RegCloseKey, RegCreateKeyExW,
-        RegDeleteKeyW, RegDeleteTreeW, RegDeleteValueW, RegEnumKeyExW, RegEnumValueW, RegGetValueW,
-        RegOpenKeyExW, RegSetValueExW,
+        RegDeleteKeyW, RegDeleteValueW, RegEnumKeyExW, RegEnumValueW, RegGetValueW, RegOpenKeyExW,
+        RegSetValueExW,
     },
 };
 
@@ -27,17 +27,19 @@ fn wide(text: &str) -> Vec<u16> {
 }
 
 fn setting_path(app: &str, section: Option<&str>) -> io::Result<Vec<u16>> {
-    let valid = |name: &str| !name.contains('\0') && name.split('\\').all(|part| !part.is_empty());
-    if !valid(app) || section.is_some_and(|section| !valid(section)) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "invalid VBA settings key path",
-        ));
+    let mut parts = app.split('\\').filter(|part| !part.is_empty()).peekable();
+    if parts.peek().is_none() {
+        return Err(io::Error::from(io::ErrorKind::InvalidInput));
     }
-    let mut path = format!("Software\\VB and VBA Program Settings\\{app}");
-    if let Some(section) = section {
+    let mut path = String::from("Software\\VB and VBA Program Settings");
+    for part in parts.chain(
+        section
+            .into_iter()
+            .flat_map(|section| section.split('\\'))
+            .filter(|part| !part.is_empty()),
+    ) {
         path.push('\\');
-        path.push_str(section);
+        path.push_str(part);
     }
     Ok(wide(&path))
 }
@@ -51,9 +53,13 @@ fn status(status: u32) -> io::Result<()> {
 }
 
 fn open(path: &[u16], access: u32) -> io::Result<Option<Key>> {
+    open_from(HKEY_CURRENT_USER, path, access)
+}
+
+fn open_from(parent: HKEY, path: &[u16], access: u32) -> io::Result<Option<Key>> {
     let mut key = ptr::null_mut();
     // SAFETY: the subkey is terminated and Windows writes the handle into `key`.
-    let result = unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, path.as_ptr(), 0, access, &mut key) };
+    let result = unsafe { RegOpenKeyExW(parent, path.as_ptr(), 0, access, &mut key) };
     match result {
         ERROR_SUCCESS => Ok(Some(Key(key))),
         ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND => Ok(None),
@@ -138,12 +144,6 @@ pub(super) fn all(app: &str, section: &str) -> io::Result<Vec<(String, String)>>
 }
 
 pub(super) fn save(app: &str, section: &str, name: &str, value: &str) -> io::Result<()> {
-    if name.is_empty() || name.contains('\0') {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "invalid VBA setting name",
-        ));
-    }
     let path = setting_path(app, Some(section))?;
     let mut key = ptr::null_mut();
     // SAFETY: path is terminated and the output pointer is a live HKEY slot.
@@ -172,17 +172,13 @@ pub(super) fn save(app: &str, section: &str, name: &str, value: &str) -> io::Res
 pub(super) fn delete(app: &str, section: Option<&str>, value: Option<&str>) -> io::Result<()> {
     let path = setting_path(app, section)?;
     if let Some(value) = value {
-        if section.is_none() {
-            return Err(io::Error::from(io::ErrorKind::InvalidInput));
-        }
         let key =
             open(&path, KEY_SET_VALUE)?.ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
         let value = wide(value);
         // SAFETY: the value name is terminated and the owning section key is live.
         status(unsafe { RegDeleteValueW(key.0, value.as_ptr()) })
     } else if section.is_some() {
-        // SAFETY: the path is a nonempty owned string below the VBA settings key.
-        status(unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, path.as_ptr()) })
+        delete_section(HKEY_CURRENT_USER, &path)
     } else {
         delete_app(&path)
     }
@@ -191,8 +187,8 @@ pub(super) fn delete(app: &str, section: Option<&str>, value: Option<&str>) -> i
 fn delete_app(path: &[u16]) -> io::Result<()> {
     let app = open(path, KEY_ENUMERATE_SUB_KEYS)?
         .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
-    // A registry key name is at most 255 UTF-16 units, plus the terminator.
-    let mut name = [0u16; 256];
+    // Excel's settings1 capture successfully stores a 256-unit section.
+    let mut name = vec![0u16; 257];
     loop {
         let mut len = name.len() as u32;
         // SAFETY: the app handle and writable name and length buffers are live.
@@ -211,13 +207,75 @@ fn delete_app(path: &[u16]) -> io::Result<()> {
         if result == ERROR_NO_MORE_ITEMS {
             break;
         }
+        if result == ERROR_MORE_DATA {
+            name.resize(name.len() * 2, 0);
+            continue;
+        }
         status(result)?;
-        // Excel stops at a section with subkeys after deleting the preceding sections.
-        // RegDeleteKeyW deletes one leaf, so the next section will be at index zero.
-        // SAFETY: the app is live and the successful enumeration returned a terminated name.
-        status(unsafe { RegDeleteKeyW(app.0, name.as_ptr()) })?;
+        // A leaf deletion shifts the next section to index zero. A section with
+        // children loses its own values and stops the application deletion.
+        delete_section(app.0, &name[..=len as usize])?;
     }
     drop(app);
     // SAFETY: path is terminated and identifies the now-empty application under HKCU.
     status(unsafe { RegDeleteKeyW(HKEY_CURRENT_USER, path.as_ptr()) })
+}
+
+fn delete_section(parent: HKEY, path: &[u16]) -> io::Result<()> {
+    // SAFETY: the parent is live and path is a terminated key name.
+    let result = unsafe { RegDeleteKeyW(parent, path.as_ptr()) };
+    if result != ERROR_ACCESS_DENIED {
+        return status(result);
+    }
+    let section = open_from(
+        parent,
+        path,
+        KEY_ENUMERATE_SUB_KEYS | KEY_QUERY_VALUE | KEY_SET_VALUE,
+    )?
+    .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
+    let mut child = [0u16; 257];
+    let mut len = child.len() as u32;
+    // SAFETY: the key is live and child and len are writable.
+    let first_child = unsafe {
+        RegEnumKeyExW(
+            section.0,
+            0,
+            child.as_mut_ptr(),
+            &mut len,
+            ptr::null(),
+            ptr::null_mut(),
+            ptr::null_mut(),
+            ptr::null_mut(),
+        )
+    };
+    if first_child != ERROR_MORE_DATA {
+        if first_child == ERROR_NO_MORE_ITEMS {
+            return status(result);
+        }
+        status(first_child)?;
+    }
+    let mut name = vec![0u16; 16_384];
+    loop {
+        let mut len = name.len() as u32;
+        // SAFETY: the key is live and the writable buffer has len units.
+        let result = unsafe {
+            RegEnumValueW(
+                section.0,
+                0,
+                name.as_mut_ptr(),
+                &mut len,
+                ptr::null(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+            )
+        };
+        if result == ERROR_NO_MORE_ITEMS {
+            break;
+        }
+        status(result)?;
+        // SAFETY: RegEnumValueW returned a terminated value name.
+        status(unsafe { RegDeleteValueW(section.0, name.as_ptr()) })?;
+    }
+    status(result)
 }

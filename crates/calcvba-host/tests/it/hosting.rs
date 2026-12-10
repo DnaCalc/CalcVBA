@@ -1561,3 +1561,51 @@ End Property
         assert_eq!(actual.as_bstr().unwrap().as_str(), "First Ready");
     }
 }
+
+#[test]
+fn owning_iif_returns_the_selected_label_and_evaluates_both_parts() {
+    use calcvba_host_api::{TypedContext, Value};
+
+    let source = r#"
+Public Sub Caption(ByVal selected As Boolean, ByVal denominator As Long, ByRef label As Variant)
+    label = CStr(IIf(selected, "Active", 8 / denominator))
+End Sub
+"#;
+    for backend in backends() {
+        let session = Module::load("Labels", source)
+            .unwrap()
+            .into_session(backend)
+            .unwrap();
+        let caption = session
+            .bind("Labels", "Caption", ProcedureKind::Sub)
+            .unwrap();
+        let mut context = TypedContext {
+            remaining_blocks: 1_000,
+        };
+        for (selected, expected) in [(true, "Active"), (false, "4")] {
+            let mut args = [
+                Value::Boolean(selected),
+                Value::Long(2),
+                Value::Variant(Variant::empty()),
+            ];
+            session
+                .call_values_with_writebacks(&caption, &mut args, &mut context)
+                .unwrap();
+            assert!(
+                matches!(&args[2], Value::Variant(value) if value.as_bstr().is_some_and(|text| text.as_str() == expected))
+            );
+        }
+        let mut args = [
+            Value::Boolean(true),
+            Value::Long(0),
+            Value::Variant(Variant::from_string("unchanged")),
+        ];
+        assert!(matches!(
+            session.call_values_with_writebacks(&caption, &mut args, &mut context),
+            Err(Error::Runtime { number: 11, .. })
+        ));
+        assert!(
+            matches!(&args[2], Value::Variant(value) if value.as_bstr().is_some_and(|text| text.as_str() == "unchanged"))
+        );
+    }
+}

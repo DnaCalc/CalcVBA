@@ -9390,6 +9390,7 @@ impl calcvba_runtime::events::EventExecutor for Vm3<'_> {
                 Err(calcvba_runtime::events::MemberFault::from_number(28))
             }
             Err(error) => {
+                let compile = matches!(error, Vm3Error::VbaCompile(_));
                 let fault = self.callback_fault(error);
                 self.exec.err_engine.pending_fault = None;
                 Err(calcvba_runtime::events::MemberFault {
@@ -9398,6 +9399,7 @@ impl calcvba_runtime::events::EventExecutor for Vm3<'_> {
                     source: fault.source.unwrap_or_default(),
                     help_file: fault.help_file.unwrap_or_default(),
                     help_context: fault.help_context.unwrap_or(0),
+                    compile,
                 })
             }
         }
@@ -9455,6 +9457,7 @@ impl calcvba_runtime::events::EventExecutor for Vm3<'_> {
                 Ok(Variant::empty())
             }
             Err(error) => {
+                let compile = matches!(error, Vm3Error::VbaCompile(_));
                 let fault = self.callback_fault(error);
                 self.exec.err_engine.pending_fault = None;
                 Err(calcvba_runtime::events::MemberFault {
@@ -9463,6 +9466,7 @@ impl calcvba_runtime::events::EventExecutor for Vm3<'_> {
                     source: fault.source.unwrap_or_default(),
                     help_file: fault.help_file.unwrap_or_default(),
                     help_context: fault.help_context.unwrap_or(0),
+                    compile,
                 })
             }
         }

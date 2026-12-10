@@ -582,6 +582,7 @@ impl calcvba_runtime::events::MemberInvoker for ProjectRuntimeSession {
                     source,
                     help_file,
                     help_context,
+                    compile: false,
                 }
             })
     }

@@ -178,6 +178,7 @@ impl MemberInvoker for ComhostSessionInvoker {
                     .into(),
                 help_file: Utf16String::new(),
                 help_context: 0,
+                compile: false,
             }),
         }
     }

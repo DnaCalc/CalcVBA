@@ -582,6 +582,7 @@ unsafe fn last_error(context: *mut Context, status: i32) -> MemberFault {
         source: text(source),
         help_file: text(help_file),
         help_context,
+        compile: false,
     }
 }
 

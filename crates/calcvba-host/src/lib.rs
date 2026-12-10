@@ -1371,6 +1371,9 @@ impl<'a> Session<'a> {
         ) {
             None => Err(Error::Reentry),
             Some(Ok(value)) => Ok(value),
+            Some(Err(fault)) if fault.compile => {
+                Err(Error::Compile(fault.description.to_string_lossy()))
+            }
             Some(Err(fault)) => Err(Error::Runtime {
                 number: fault.number,
                 description: fault.description.to_string_lossy(),

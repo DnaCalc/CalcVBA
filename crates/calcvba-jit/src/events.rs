@@ -155,8 +155,9 @@ impl EventExecutor for JitEventExecutor {
             let Some(exec) = (unsafe { jit_exec_state_mut(state) }) else {
                 return Err(MemberFault::from_number(51));
             };
-            exec.err_engine.clone()
+            (exec.err_engine.clone(), exec.events.pending_abort.is_some())
         };
+        let (saved_err, aborting) = saved_err;
         // SAFETY: `state` and `run` are the active run's roots, unborrowed inside the host call.
         let result = unsafe { invoke_project_procedure_values(run, state, unit, proc, &args) };
         // SAFETY: the call returned; `ExecState` is unborrowed.
@@ -176,6 +177,17 @@ impl EventExecutor for JitEventExecutor {
                 Ok(Variant::empty())
             }
             Err(_) => {
+                // A procedure that failed to compile left its diagnostic as the run's abort.
+                if !aborting
+                    && let Some(calcvba_rt_abi::RunAbort::Compile(message)) =
+                        &exec.events.pending_abort
+                {
+                    let mut fault = MemberFault::from_number(51);
+                    fault.description = message.as_str().into();
+                    fault.compile = true;
+                    *exec.err_engine = *saved_err;
+                    return Err(fault);
+                }
                 let err = &exec.err_engine.err;
                 let number = if err.number != 0 { err.number } else { 51 };
                 let fault = MemberFault {
@@ -188,6 +200,7 @@ impl EventExecutor for JitEventExecutor {
                     source: err.source.clone(),
                     help_file: err.help_file.clone(),
                     help_context: err.help_context,
+                    compile: false,
                 };
                 *exec.err_engine = *saved_err;
                 Err(fault)
@@ -349,6 +362,7 @@ impl EventExecutor for JitEventExecutor {
                     source: err.source.clone(),
                     help_file: err.help_file.clone(),
                     help_context: err.help_context,
+                    compile: false,
                 };
                 *exec.err_engine = *saved_err;
                 fault
@@ -489,6 +503,7 @@ impl EventExecutor for JitEventExecutor {
                                             source: fault.source.unwrap_or_default(),
                                             help_file: fault.help_file.unwrap_or_default(),
                                             help_context: fault.help_context.unwrap_or(0),
+                                            compile: false,
                                         })
                                 }
                                 Err(_) => Err(read_and_restore_fault(state, saved_err.clone())),
@@ -514,6 +529,7 @@ impl EventExecutor for JitEventExecutor {
                                 source: fault.source.unwrap_or_default(),
                                 help_file: fault.help_file.unwrap_or_default(),
                                 help_context: fault.help_context.unwrap_or(0),
+                                compile: false,
                             }),
                         }
                     }

@@ -1626,3 +1626,97 @@ End Sub
         assert!(matches!(&args[3], api::Value::Variant(value) if value.as_i16() == Some(-3)));
     }
 }
+
+#[test]
+fn reentrant_document_command_with_a_compile_error_returns_it_on_both_engines() {
+    // A command run through Application.Run whose body fails to bind reports the compile
+    // diagnostic to the host at once, and the outer run ends with the same compile error.
+    use api::RuntimeProvider;
+
+    struct RunTarget {
+        session: Rc<dyn api::Session>,
+        target: api::BoundProcedure,
+        result: RefCell<Option<Result<Variant, api::Error>>>,
+    }
+    impl HostObjectServices for RunTarget {
+        fn invoke_early(
+            &self,
+            call: &EarlyMemberCall<'_>,
+            _: &mut [Variant],
+            _: &mut api::TypedContext,
+        ) -> Result<Variant, api::TypedFault> {
+            assert_eq!(call.name, "Run");
+            let result = self.session.call_bound_reentrant(&self.target, &[]);
+            *self.result.borrow_mut() = Some(result);
+            Ok(Variant::empty())
+        }
+    }
+
+    let mut project = api::Project::module(
+        "Api",
+        "Public Sub Probe(ByVal app As AlphaLib.Root)\n    app.Run \"Sheet1.Go\"\nEnd Sub\n",
+    );
+    project.modules.push(api::SourceModule {
+        name: "Sheet1".into(),
+        source: "Option Explicit\nPublic Sub Go()\n    Smo1Undefined = 1\nEnd Sub\n".into(),
+    });
+    project
+        .references
+        .push(api::TypeLibraryReference::named("AlphaLib"));
+    let host = Arc::new(TestHost {
+        base: HostBuilder::new().build(),
+        root: std::sync::Mutex::new(None),
+    });
+    let provider = Provider::with_host(host)
+        .with_type_libraries(Rc::new(TwoLibResolver))
+        .with_document_modules(vec![("Sheet1".into(), "AlphaLib.SheetDoc".into())])
+        .with_portability_mode(calcvba_host::portability::Mode::WindowsFaithful);
+    for backend in [api::Backend::Interpreter, api::Backend::Jit]
+        .into_iter()
+        .filter(|backend| *backend != api::Backend::Jit || cfg!(feature = "jit"))
+    {
+        let session: Rc<dyn api::Session> =
+            Rc::from(provider.load(&project, backend, api::HOST_API_ABI).unwrap());
+        let go = session
+            .bind("Sheet1", "Go", api::ProcedureKind::Sub)
+            .unwrap();
+        let world = Rc::new(World::default());
+        let sheet = make_object(world.clone(), NodeKind::Sheet("Main".into()));
+        session.attach_document("Sheet1", &sheet).unwrap();
+        let callback = Rc::new(RunTarget {
+            session: Rc::clone(&session),
+            target: go,
+            result: RefCell::new(None),
+        });
+        // SAFETY: payload and services retain this same owned Rc identity.
+        let app = unsafe {
+            HostObject::new_with_services(
+                IID_ROOT,
+                vec![],
+                callback.clone(),
+                Rc::as_ptr(&callback).cast(),
+                callback.clone(),
+            )
+        };
+        let probe = session
+            .bind("Api", "Probe", api::ProcedureKind::Sub)
+            .unwrap();
+        let outer = session.call_bound(
+            &probe,
+            &[Variant::from_object_ref(app.object_ref())],
+            10_000,
+        );
+        let inner = callback.result.borrow_mut().take();
+        let Some(Err(api::Error::Compile(message))) = inner else {
+            panic!("{backend:?}: reentrant result {inner:?}");
+        };
+        assert!(
+            message.contains("Variable not defined"),
+            "{backend:?}: {message}"
+        );
+        let Err(api::Error::Compile(outer)) = outer else {
+            panic!("{backend:?}: outer result {outer:?}");
+        };
+        assert_eq!(outer, message, "{backend:?}");
+    }
+}

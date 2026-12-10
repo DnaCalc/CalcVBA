@@ -31,6 +31,9 @@ pub struct MemberFault {
     pub source: Utf16String,
     pub help_file: Utf16String,
     pub help_context: i32,
+    /// The procedure failed to compile before any of its statements ran; `description` holds
+    /// the diagnostic, and the run that made the call ends with the same compile error.
+    pub compile: bool,
 }
 
 impl MemberFault {
@@ -41,6 +44,7 @@ impl MemberFault {
             source: Utf16String::new(),
             help_file: Utf16String::new(),
             help_context: 0,
+            compile: false,
         }
     }
 }

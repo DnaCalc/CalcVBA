@@ -1417,6 +1417,7 @@ mod tests {
                     source: "Widget".into(),
                     help_file: crate::Utf16String::new(),
                     help_context: 7,
+                    compile: false,
                 }),
                 RuntimeMemberBacking::Proc(5) => {
                     let f = |i: usize| args[i].as_f64().or(args[i].as_f32().map(f64::from));
@@ -2165,6 +2166,7 @@ mod tests {
                         source: "Square".into(),
                         help_file: "sq.chm".into(),
                         help_context: 11,
+                        compile: false,
                     }),
                     RuntimeMemberBacking::Proc(200) => {
                         let s = object
@@ -2179,6 +2181,7 @@ mod tests {
                         source: "IShape".into(),
                         help_file: "shape.chm".into(),
                         help_context: 22,
+                        compile: false,
                     }),
                     _ => Err(MemberFault::from_number(438)),
                 }

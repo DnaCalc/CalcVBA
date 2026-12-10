@@ -195,6 +195,39 @@ fn vba_functions_with_scalar_results_cannot_be_let_targets() {
 }
 
 #[test]
+fn excel_range_sort_keeps_the_first_repeated_constant_order_argument() {
+    use calcvba_bundle::coreir::{CoreArg, CoreCallee, CoreConst, CoreStmt, CoreValue};
+
+    let _offline = calcvba_com::ComPolicyScope::enter(|_, _| Err("offline test".into()));
+    let source = "Option Explicit\nPublic Sub Probe()\n    Dim r As Excel.Range\n\
+                  r.Sort Key1:=r, Order1:=xlAscending, Order1:=xlDescending, \
+                  Order2:=xlAscending, Order2:=xlAscending\nEnd Sub\n";
+    let (ws, project) = excel_project(source);
+    compiles(&ws, project);
+    let core =
+        calcvba_bind::bind_program(&ws.compiler_manifest(project), &*ws.type_libraries()).unwrap();
+    let args = core.procs[0]
+        .body
+        .iter()
+        .find_map(|stmt| match stmt {
+            CoreStmt::Eval(CoreValue::Call {
+                callee: CoreCallee::EarlyCom { name, .. },
+                args,
+            }) if name.eq_ignore_ascii_case("Sort") => Some(args),
+            _ => None,
+        })
+        .unwrap();
+    // The receiver occupies the first argument slot. Order1 and Order2 are
+    // the second and fifth parameters of Range.Sort.
+    for arg in [&args[2], &args[5]] {
+        assert!(
+            matches!(arg, CoreArg::ByVal(CoreValue::Const(CoreConst::I32(1)))),
+            "{arg:?}"
+        );
+    }
+}
+
+#[test]
 fn saved_excel_references_check_required_arguments_and_read_only_members() {
     let _offline = calcvba_com::ComPolicyScope::enter(|_, _| Err("offline test".into()));
     // Both shapes were refused by Debug > Compile in Excel 16.0.20625.20174.

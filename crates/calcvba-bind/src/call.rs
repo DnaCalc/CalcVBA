@@ -1144,7 +1144,7 @@ impl<'a> ProcLower<'a> {
         arglist: Option<SyntaxNode<'_>>,
         member: &TypeLibMemberMetadata,
     ) -> Result<Vec<CoreArg>, BindError> {
-        self.bind_com_args_inner(arglist, member, None)
+        self.bind_com_args_inner(arglist, member, None, false)
     }
 
     /// Arguments for a COM `Property Let`/`Set` assignment. The indexed arguments
@@ -1155,7 +1155,7 @@ impl<'a> ProcLower<'a> {
         arglist: Option<SyntaxNode<'_>>,
         member: &TypeLibMemberMetadata,
     ) -> Result<Vec<CoreArg>, BindError> {
-        self.bind_com_args_inner(arglist, member, Some(1))
+        self.bind_com_args_inner(arglist, member, Some(1), false)
     }
 
     fn bind_com_args_inner(
@@ -1163,6 +1163,7 @@ impl<'a> ProcLower<'a> {
         arglist: Option<SyntaxNode<'_>>,
         member: &TypeLibMemberMetadata,
         reserved_visible_tail: Option<usize>,
+        first_sort_order_wins: bool,
     ) -> Result<Vec<CoreArg>, BindError> {
         let items = match arglist {
             Some(a) => a.arg_items(),
@@ -1264,6 +1265,23 @@ impl<'a> ProcLower<'a> {
                         });
                     };
                     if slots[slot_index].is_some() {
+                        // Excel Range.Sort keeps the first Order1 or Order2
+                        // value. A repeated sort-order constant needs no evaluation.
+                        if first_sort_order_wins
+                            && matches!(folded.as_str(), "order1" | "order2")
+                            && self.bind_expr(value).is_ok_and(|bound| {
+                                matches!(
+                                    bound.value,
+                                    CoreValue::Const(
+                                        CoreConst::I16(1 | 2)
+                                            | CoreConst::I32(1 | 2)
+                                            | CoreConst::I64(1 | 2)
+                                    )
+                                )
+                            })
+                        {
+                            continue;
+                        }
                         let param_name = member
                             .parameter_names
                             .get(visible[slot_index])
@@ -3806,23 +3824,33 @@ impl<'a> ProcLower<'a> {
                     // Emit descriptor-ordered args; typed COM named args are
                     // validated/reordered here, while ByRef still aliases from the
                     // typelib's [out]/[in,out] parameter type.
-                    let method_args = match self.bind_com_args(arglist, com_member) {
-                        Ok(args) => args,
-                        Err(BindError::WrongNumberOfArgumentsOrInvalidPropertyAssignment)
-                            if arglist.is_some()
-                                && member_kind == ProjectMemberKind::PropertyGet
-                                && visible_com_param_indices(com_member).is_empty() =>
+                    let excel_range_sort = member.eq_ignore_ascii_case("Sort")
+                        && (interface_name.eq_ignore_ascii_case("Excel.Range")
+                            || com_member.interface_iid.is_some_and(|iid| {
+                                Some(iid)
+                                    == calcvba_com::ComInterfaceIid::parse(
+                                        "00020846-0000-0000-C000-000000000046",
+                                    )
+                            }));
+                    let method_args =
+                        match self.bind_com_args_inner(arglist, com_member, None, excel_range_sort)
                         {
-                            return self.bind_com_property_get_default_member_call(
-                                member,
-                                interface_name,
-                                com_member,
-                                recv.value,
-                                arglist,
-                            );
-                        }
-                        Err(err) => return Err(err),
-                    };
+                            Ok(args) => args,
+                            Err(BindError::WrongNumberOfArgumentsOrInvalidPropertyAssignment)
+                                if arglist.is_some()
+                                    && member_kind == ProjectMemberKind::PropertyGet
+                                    && visible_com_param_indices(com_member).is_empty() =>
+                            {
+                                return self.bind_com_property_get_default_member_call(
+                                    member,
+                                    interface_name,
+                                    com_member,
+                                    recv.value,
+                                    arglist,
+                                );
+                            }
+                            Err(err) => return Err(err),
+                        };
                     Ok(value_bound(
                         self.early_com_call(
                             ComCallSelector::Named(member),

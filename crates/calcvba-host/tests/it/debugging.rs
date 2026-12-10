@@ -477,6 +477,68 @@ mod document_events {
     }
 
     #[test]
+    fn a_document_with_a_compile_error_attaches_and_faults_on_the_event() {
+        // mac1 case 46, Excel 16.0.20625.20174. The in-process document model
+        // makes the event observable without requiring Office or a UI.
+        let mut project = manifest();
+        project.modules[1].source = "Private Sub SheetDoc_Changed(ByVal Target As AlphaLib.Item)\n    Counter = 99\n    Doc1.Mac1NoSuchMember\nEnd Sub\n".into();
+        let module = Module::load_project_with_portability(
+            &project,
+            &TwoLibResolver,
+            portability::Mode::WindowsFaithful,
+        )
+        .unwrap();
+        for backend in [Backend::Interpreter, Backend::Jit] {
+            let session = module.clone().into_session(backend).unwrap();
+            let world = Rc::new(World::default());
+            let sheet = make_object(world.clone(), NodeKind::Sheet("Main".into()));
+            session.attach_document("Doc1", &sheet).unwrap();
+            let read = session
+                .bind("Api", "ReadCounter", ProcedureKind::Function)
+                .unwrap();
+            assert_eq!(
+                session.call_bound(&read, &[], 10_000).unwrap().as_i32(),
+                Some(0)
+            );
+
+            let callback = world.callbacks.borrow().last().cloned().unwrap();
+            assert!(callback(&mut [api::Value::Object(None)]).is_err());
+            let Some(calcvba_host::Error::Compile(message)) = session.take_event_error() else {
+                panic!("expected a deferred compile error from {backend:?}");
+            };
+            assert!(
+                message.contains("Method or data member not found"),
+                "{message}"
+            );
+            assert!(message.contains("Mac1NoSuchMember"), "{message}");
+            // The host can also deliver the lifecycle notification directly, as
+            // it does for Workbook_Open after attaching its documents.
+            let outcome = session.deliver_document_event(
+                "Doc1",
+                crate::service_early_binding::IID_SHEET_EVENTS,
+                1545,
+                &mut [api::Value::Object(None)],
+                &mut api::TypedContext {
+                    remaining_blocks: 10_000,
+                },
+            );
+            let Err(calcvba_host::Error::Compile(delivered)) = outcome else {
+                panic!("expected a compile error from direct delivery on {backend:?}: {outcome:?}");
+            };
+            assert_eq!(delivered, message);
+            assert_eq!(
+                session.call_bound(&read, &[], 10_000).unwrap().as_i32(),
+                Some(0)
+            );
+            session.reset().unwrap();
+            assert_eq!(
+                session.call_bound(&read, &[], 10_000).unwrap().as_i32(),
+                Some(0)
+            );
+        }
+    }
+
+    #[test]
     fn a_document_event_handler_runs_in_frames_and_stops_at_its_breakpoint() {
         let module = Module::load_project_for_debugging(
             &manifest(),

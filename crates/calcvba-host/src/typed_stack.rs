@@ -1,6 +1,9 @@
 //! Retained call/ByRef/error mechanics shared by the two typed backends.
 //! Each backend still executes its original OxFunc arithmetic and host calls.
-use calcvba_host_api::{ScalarBits, TypedContext, Value, ValueType as ScalarType};
+use calcvba_host_api::{
+    ScalarBits, TypedContext, UNHANDLED_EVENT_ABORT, UnhandledEventFailure, Value,
+    ValueType as ScalarType,
+};
 use calcvba_ir::{
     BlockId, CalcConst, CalcInst, CalcOperand, CalcPlace, CalcProgram, CalcTerminator, ErrField,
     FuncId,
@@ -32,6 +35,7 @@ pub(crate) struct TypedStack {
     terminations: std::collections::VecDeque<(i32, i32, i32)>,
     owns_drain: bool,
     automatic: std::rc::Rc<crate::events::AutomaticEvents>,
+    compile_error: Option<String>,
 }
 impl TypedStack {
     fn abort_event_fault(
@@ -39,7 +43,14 @@ impl TypedStack {
         programs: &[&CalcProgram],
         context: &TypedContext,
     ) -> Result<(), i32> {
-        if let Some(fault) = calcvba_host_api::take_unhandled_event_fault(context) {
+        if let Some(failure) = calcvba_host_api::take_unhandled_event_failure(context) {
+            let fault = match failure {
+                UnhandledEventFailure::Runtime(fault) => fault,
+                UnhandledEventFailure::Compile(message) => {
+                    self.compile_error = Some(message);
+                    return Err(UNHANDLED_EVENT_ABORT);
+                }
+            };
             let number = fault.number;
             let unit = programs[self.frames.last().ok_or(5)?.program]
                 .unit_name
@@ -221,6 +232,9 @@ impl TypedStack {
         Ok(result)
     }
     pub(crate) fn error(&mut self, number: i32, source: &str) -> crate::Error {
+        if let Some(message) = self.compile_error.take() {
+            return crate::Error::Compile(message);
+        }
         if number == -1 {
             return crate::Error::BudgetExceeded;
         }
@@ -274,6 +288,7 @@ impl TypedStack {
             terminations: Default::default(),
             owns_drain: false,
             automatic,
+            compile_error: None,
         }
     }
     /// Alias the root's ByRef parameters to host cells: `cells[i]` (when given and the
@@ -589,6 +604,9 @@ impl TypedStack {
                     let result = self.control(programs, entries, context, host);
                     self.abort_event_fault(programs, context)?;
                     if let Err(number) = result {
+                        if self.compile_error.is_some() {
+                            return Err(number);
+                        }
                         if std::env::var_os("CALCVBA_TYPED_TRACE").is_some()
                             || std::env::var_os("OXVBA_TYPED_TRACE").is_some()
                         {
@@ -726,6 +744,11 @@ impl TypedStack {
                             }
                             _ => return Err(13),
                         });
+                    }
+                    if *id == calcvba_bundle::NativeImplId::DeferredCompileError {
+                        self.compile_error =
+                            Some(calcvba_rt_abi::deferred_compile_message(&values));
+                        return Err(UNHANDLED_EVENT_ABORT);
                     }
                     let value = self.invoke_builtin(
                         *id,

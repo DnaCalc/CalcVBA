@@ -64,7 +64,8 @@ pub fn owning_builtin(id: calcvba_bundle::NativeImplId) -> bool {
     use calcvba_bundle::NativeImplId::*;
     matches!(
         id,
-        IsMissing
+        DeferredCompileError
+            | IsMissing
             | IsArray
             | VarType
             | CStr

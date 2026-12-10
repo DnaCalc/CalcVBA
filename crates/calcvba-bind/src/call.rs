@@ -4385,8 +4385,6 @@ impl<'a> ProcLower<'a> {
     }
 }
 
-/// Canonicalize storage-equivalent declarations before enforcing exact ByRef
-/// type matching.
 pub(crate) fn is_excel_range(interface: &str, member: &TypeLibMemberMetadata) -> bool {
     interface.eq_ignore_ascii_case("Excel.Range")
         || member.interface_iid.is_some_and(|iid| {
@@ -4394,6 +4392,8 @@ pub(crate) fn is_excel_range(interface: &str, member: &TypeLibMemberMetadata) ->
         })
 }
 
+/// Canonicalize storage-equivalent declarations before enforcing exact ByRef
+/// type matching.
 fn canonical_byref_type(ty: VarTypeRef) -> VarTypeRef {
     match ty {
         VarTypeRef::FixedString(_) => VarTypeRef::Builtin(BuiltinType::String),

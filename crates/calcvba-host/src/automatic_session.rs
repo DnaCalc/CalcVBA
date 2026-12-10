@@ -108,11 +108,14 @@ impl OwnedSession {
             let result = api::with_native_call(context, || {
                 events.deliver(key, generation, handler, arguments)
             });
-            if let Some(fault) = api::take_unhandled_event_fault(context) {
-                return Err(Error::Runtime {
-                    number: fault.number,
-                    description: fault.description,
-                    vba_source: fault.source.unwrap_or_default(),
+            if let Some(failure) = api::take_unhandled_event_failure(context) {
+                return Err(match failure {
+                    api::UnhandledEventFailure::Runtime(fault) => Error::Runtime {
+                        number: fault.number,
+                        description: fault.description,
+                        vba_source: fault.source.unwrap_or_default(),
+                    },
+                    api::UnhandledEventFailure::Compile(message) => Error::Compile(message),
                 });
             }
             result.map_err(|number| {
@@ -323,6 +326,13 @@ impl Session<'_> {
             Error::BudgetExceeded => -1,
             _ => 5,
         };
+        if let Error::Compile(message) = error {
+            api::publish_unhandled_event_failure(
+                context,
+                api::UnhandledEventFailure::Compile(message),
+            );
+            return code;
+        }
         let (description, source) = match error {
             Error::Runtime {
                 description,

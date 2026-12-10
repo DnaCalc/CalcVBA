@@ -32,7 +32,7 @@ use std::{
 
 const IID_ROOT: InterfaceId = [0x10; 16];
 const IID_SHEET: InterfaceId = [0x11; 16];
-const IID_SHEET_EVENTS: InterfaceId = [0x12; 16];
+pub(crate) const IID_SHEET_EVENTS: InterfaceId = [0x12; 16];
 const IID_ITEM: InterfaceId = [0x13; 16];
 const IID_PANEL: InterfaceId = [0x21; 16];
 const IID_CONTENT: InterfaceId = [0x22; 16];

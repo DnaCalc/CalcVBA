@@ -1,23 +1,34 @@
 //! Same-thread context borrowing across a synchronous native call.
-use crate::{Error, TypedContext};
+use crate::{Error, TypedContext, TypedFault};
 use std::cell::{Cell, RefCell};
 mod sync;
 pub use sync::{NativeCallbackSync, with_native_callback_sync};
 thread_local! {
     static CONTEXT: Cell<*mut TypedContext> = const { Cell::new(std::ptr::null_mut()) };
     static BORROWED: Cell<bool> = const { Cell::new(false) };
-    static EVENT_FAULT: RefCell<Option<(usize, crate::TypedFault)>> = const { RefCell::new(None) };
+    static EVENT_FAULT: RefCell<Option<(usize, UnhandledEventFailure)>> = const { RefCell::new(None) };
 }
 /// Internal control result: an unhandled event aborts the triggering VBA call,
 /// independently of that caller's On Error policy. It is never a VBA number.
 pub const UNHANDLED_EVENT_ABORT: i32 = -2;
-pub fn publish_unhandled_event_fault(context: &TypedContext, fault: crate::TypedFault) {
+
+/// An event handler stopped with a VBA runtime fault or a deferred diagnostic.
+pub enum UnhandledEventFailure {
+    Runtime(TypedFault),
+    Compile(String),
+}
+
+pub fn publish_unhandled_event_fault(context: &TypedContext, fault: TypedFault) {
+    publish_unhandled_event_failure(context, UnhandledEventFailure::Runtime(fault));
+}
+
+pub fn publish_unhandled_event_failure(context: &TypedContext, failure: UnhandledEventFailure) {
     if CONTEXT.with(Cell::get) != std::ptr::from_ref(context).cast_mut() {
         return;
     }
     EVENT_FAULT.with(|slot| {
         if slot.borrow().is_none() {
-            *slot.borrow_mut() = Some((std::ptr::from_ref(context).addr(), fault));
+            *slot.borrow_mut() = Some((std::ptr::from_ref(context).addr(), failure));
         }
     });
 }
@@ -28,14 +39,29 @@ pub fn has_unhandled_event_fault(context: &TypedContext) -> bool {
             .is_some_and(|(key, _)| *key == std::ptr::from_ref(context).addr())
     })
 }
-pub fn take_unhandled_event_fault(context: &TypedContext) -> Option<crate::TypedFault> {
+pub fn take_unhandled_event_fault(context: &TypedContext) -> Option<TypedFault> {
+    match take_event_failure_if(context, |failure| {
+        matches!(failure, UnhandledEventFailure::Runtime(_))
+    })? {
+        UnhandledEventFailure::Runtime(fault) => Some(fault),
+        UnhandledEventFailure::Compile(_) => None,
+    }
+}
+
+pub fn take_unhandled_event_failure(context: &TypedContext) -> Option<UnhandledEventFailure> {
+    take_event_failure_if(context, |_| true)
+}
+
+fn take_event_failure_if(
+    context: &TypedContext,
+    accepts: impl FnOnce(&UnhandledEventFailure) -> bool,
+) -> Option<UnhandledEventFailure> {
     EVENT_FAULT.with(|slot| {
-        if slot
-            .borrow()
-            .as_ref()
-            .is_some_and(|(key, _)| *key == std::ptr::from_ref(context).addr())
-        {
-            slot.borrow_mut().take().map(|(_, fault)| fault)
+        let mut slot = slot.borrow_mut();
+        if slot.as_ref().is_some_and(|(key, failure)| {
+            *key == std::ptr::from_ref(context).addr() && accepts(failure)
+        }) {
+            slot.take().map(|(_, failure)| failure)
         } else {
             None
         }

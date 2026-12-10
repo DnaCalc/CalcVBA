@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 const COMPILE_ERROR: u32 = 5;
 const EXECUTION_ERROR: u32 = 6;
+const PORTABILITY_ERROR: u32 = 7;
 
 #[link(wasm_import_module = "calcvba_browser")]
 unsafe extern "C" {
@@ -238,12 +239,14 @@ fn execute(
             portability::Host::Browser,
             services,
         )
-        .map_err(|error| (COMPILE_ERROR, error.render_human()))?;
-    let (core, procedures) = calcvba_bind::bind_program_with_procedures(
+        .map_err(|error| (PORTABILITY_ERROR, error.render_human()))?;
+    let (core, procedures) = calcvba_bind::bind_program_with_procedures_located(
         &manifest,
         &calcvba_symbol::CatalogTypeLibResolver,
+        portability::Mode::Native,
+        false,
     )
-    .map_err(|error| (COMPILE_ERROR, error.to_string()))?;
+    .map_err(|error| (COMPILE_ERROR, error.to_diagnostic().render_human()))?;
     let program = calcvba_ir::elaborate::elaborate(&core)
         .map_err(|error| (COMPILE_ERROR, error.to_string()))?;
     let entry = procedures

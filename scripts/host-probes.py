@@ -27,10 +27,10 @@ Build the runner first:
             Playwright's chrome-headless-shell; each run is one runVba call with a fresh virtual
             C: drive and its own settings store)
 
-The comparison follows the workspace tests that run the same probes: spec_pass_excel.rs (en-ZA;
-a module Excel refused to compile must be refused) and vba_library_excel.rs (en-ZA; the HEAVY
-cases are left out unless --heavy is given; a module that fails as a whole is rerun one case at
-a time). Each run gets a fresh folder as its C: drive, current directory and HOME, with TEMP and
+The spec_pass_excel.rs workspace tests use en-ZA and require the mapped diagnostic for each
+Excel compile refusal. The vba_library_excel.rs tests use en-ZA and leave out HEAVY cases unless
+--heavy is given. Any module that fails as a whole is rerun one case at a time.
+Each run gets a fresh folder as its C: drive, current directory and HOME, with TEMP and
 the settings store inside it, so SpecStmt's file keys and the library's file-system modules run
 too; their rows are also counted apart (file_rows), as the Linux tests leave them to other
 tests. On Windows the drive is the real one and the settings are the registry's, so run one job
@@ -122,7 +122,7 @@ def case_number(line):
 
 
 def process_outcome(done, runner):
-    """Return one of completed, compile, execution or infrastructure, with its text."""
+    """Return completed, compile, execution, portability or infrastructure with its text."""
     if done.returncode == 0:
         return "completed", done.stdout.decode("utf-8", "replace")
     text = done.stderr.decode("utf-8", "replace")
@@ -132,6 +132,8 @@ def process_outcome(done, runner):
         return "compile", text
     if done.returncode == 3 and text.startswith(f"{runner}: execution: "):
         return "execution", text
+    if done.returncode == 4 and text.startswith(f"{runner}: portability: "):
+        return "portability", text
     return "infrastructure", f"exit status {done.returncode}: {text}"
 
 
@@ -377,6 +379,33 @@ def main_module(module):
     return ("Main", ".bas", f"Public Function Run() As String\n    Run = {module}.Run()\nEnd Function\n")
 
 
+# Each spec-pass .excel.txt refusal records the VBE message and selected source.
+# Map that case to CalcVBA's diagnostic code and the detail that identifies its cause.
+SPEC_COMPILE_DIAGNOSTICS = {
+    "CmpByRefVariantElem": ("BIND-E-BYREF-TYPE-MISMATCH", "ByRef argument type mismatch"),
+    "CmpCallByVal": ("BIND-E-TYPE-MISMATCH", "Type mismatch"),
+    "CmpCatBytes": ("BIND-E-TYPE-MISMATCH", "Type mismatch"),
+    "CmpCcDup": ("SYM-E-SYNTAX", "Duplicate definition: conditional compilation constant"),
+    "CmpCcString": ("SYM-E-SYNTAX", "Type mismatch: conditional compilation condition is a string"),
+    "CmpEnumFwd": ("SYM-E-INVALID-CONST-VALUE", "invalid constant value for `X`"),
+    "CmpNamedThenPos": ("BIND-E-MALFORMED-CONSTRUCT", "positional argument cannot follow named argument"),
+    "CmpOptBase2": ("SYN-E-PARSE", "Expected: 0 or 1"),
+    "CmpOptCompareFoo": ("SYN-E-PARSE", "Expected: Text or Binary"),
+    "CmpOptExplicit2": ("SYN-E-PARSE", "Duplicate Option statement"),
+    "CmpPropMismatch": ("SYM-E-INCOMPATIBLE-PROPERTY-ACCESSOR", "incompatible Property Let accessor"),
+}
+COMPILE_DIAGNOSTIC = re.compile(r"(?:[^:]+: compile: )?error \[[^:\]]+:([A-Z0-9-]+)\]: (.*)")
+
+
+def matches_compile_refusal(module, stage, text):
+    expected = SPEC_COMPILE_DIAGNOSTICS.get(module)
+    if stage != "compile" or expected is None:
+        return False
+    actual = COMPILE_DIAGNOSTIC.match(text)
+    code, detail = expected
+    return actual is not None and actual[1] == code and detail in actual[2]
+
+
 def spec(runner, pool, locale):
     test = (TESTS / "it/spec_pass_excel.rs").read_text(encoding="utf-8")
     modules = rust_list(test, "const CASES: &[(&str, &str, &str)] = cases!(", ");")
@@ -401,7 +430,7 @@ def spec(runner, pool, locale):
     for module, expected, (stage, text) in pool.map(one, modules):
         if expected.startswith("compile error:"):
             refusals += 1
-            if stage == "compile":
+            if matches_compile_refusal(module, stage, text):
                 refused += 1
             else:
                 differences.append(("spec", module, expected.splitlines()[0], f"{stage}: {text[:200]}"))

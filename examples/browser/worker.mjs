@@ -66,7 +66,7 @@ self.onmessage = async ({ data }) => {
                     } else {
                         message = {
                             kind: kind === 1 ? "result" : "error",
-                            stage: kind === 5 ? "compile" : kind === 6 ? "execution" : undefined,
+                            stage: { 5: "compile", 6: "execution", 7: "portability" }[kind],
                             text,
                         };
                     }

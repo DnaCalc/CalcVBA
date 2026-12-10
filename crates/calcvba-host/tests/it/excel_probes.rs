@@ -90,6 +90,8 @@ for path do
         */CmpCallByVal.bas) echo 'calcvba-run-modules: execution: fixture error' >&2; exit 3;;
         */CmpCatBytes.bas) echo 'calcvba-run-modules: usage: fixture error' >&2; exit 2;;
         */CmpCcDup.bas) echo 'calcvba-run-modules: compile: fixture ended before reporting' >&2; kill -KILL "$$";;
+        */CmpByRefVariantElem.bas) echo 'calcvba-run-modules: compile: error [bind:BIND-E-TYPE-MISMATCH]: Type mismatch' >&2; exit 2;;
+        */CmpEnumFwd.bas) echo 'calcvba-run-modules: portability: fixture refusal' >&2; exit 4;;
     esac
 done
 exec "$CALCVBA_PROBE_REAL_RUNNER" "$@"
@@ -101,12 +103,14 @@ exec "$CALCVBA_PROBE_REAL_RUNNER" "$@"
     fs::remove_dir_all(dir).unwrap();
     let summary: serde_json::Value = serde_json::from_str(&summary).unwrap();
     assert_eq!(summary["spec"]["refusals"], COMPILE_REFUSALS);
-    assert_eq!(summary["spec"]["refused"], COMPILE_REFUSALS - 3);
-    assert_eq!(differences.lines().count(), 3, "{differences}");
+    assert_eq!(summary["spec"]["refused"], COMPILE_REFUSALS - 5);
+    assert_eq!(differences.lines().count(), 5, "{differences}");
     for (module, stage) in [
         ("CmpCallByVal", "execution"),
         ("CmpCatBytes", "infrastructure"),
         ("CmpCcDup", "infrastructure"),
+        ("CmpByRefVariantElem", "compile"),
+        ("CmpEnumFwd", "portability"),
     ] {
         assert!(
             differences.lines().any(|line| {

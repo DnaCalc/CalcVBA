@@ -46,7 +46,7 @@ async function worker([site, job]) {
     } catch (error) {
         const stage = error?.stage;
         process.stderr.write(`node worker: ${stage ?? "setup"}: ${error?.message ?? error}`);
-        process.exitCode = stage === "compile" ? 2 : stage === "execution" ? 3 : 1;
+        process.exitCode = { compile: 2, execution: 3, portability: 4 }[stage] ?? 1;
     }
 }
 

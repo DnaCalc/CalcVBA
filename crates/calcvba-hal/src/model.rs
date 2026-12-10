@@ -169,6 +169,10 @@ pub struct HostPolicy {
     /// Directories searched for an unqualified Windows Declare library name on Linux.
     /// The host puts the workbook directory before any additional configured directories.
     pub native_library_dirs: Vec<std::path::PathBuf>,
+    /// Linux native callback contracts, keyed by absolute library path, exported name and
+    /// zero-based parameter index. The function must finish using the callback before returning.
+    pub synchronous_native_callbacks:
+        std::collections::BTreeSet<(std::path::PathBuf, String, usize)>,
     pub allow_com_activation: bool,
     pub deterministic_mode: bool,
     pub ui_virtualization: UiVirtualizationMode,
@@ -217,6 +221,7 @@ impl HostPolicy {
             codepage: None,
             allow_dynamic_link: true,
             native_library_dirs: Vec::new(),
+            synchronous_native_callbacks: Default::default(),
             allow_com_activation: true,
             deterministic_mode: false,
             ui_virtualization: UiVirtualizationMode::Disabled,
@@ -362,6 +367,7 @@ impl Default for HostPolicy {
             codepage: None,
             allow_dynamic_link: false,
             native_library_dirs: Vec::new(),
+            synchronous_native_callbacks: Default::default(),
             allow_com_activation: true,
             deterministic_mode: true,
             ui_virtualization: UiVirtualizationMode::ScriptedResponses,

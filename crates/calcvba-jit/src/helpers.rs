@@ -5325,10 +5325,15 @@ pub(crate) unsafe extern "C" fn rt_jit_declare_call_to_slot(
                 });
             }
         }
+        // SAFETY: copy the host reference so the typed state borrow ends before FFI.
+        let Some(exec) = (unsafe { jit_exec_state_mut(state) }) else {
+            return ST_FAULT;
+        };
+        let host = exec.host;
         // `AddressOf` values become thunk addresses registered for this call.
         // SAFETY: the run's roots stay live for the Declare call, which holds no run borrow.
-        let _callbacks = match unsafe {
-            crate::callbacks::register_callbacks(state, run, &descriptor, &mut cells)
+        let mut callbacks = match unsafe {
+            crate::callbacks::register_callbacks(state, run, host.policy(), &descriptor, &mut cells)
         } {
             Ok(callbacks) => callbacks,
             Err(fault) => {
@@ -5391,15 +5396,11 @@ pub(crate) unsafe extern "C" fn rt_jit_declare_call_to_slot(
             param_by_ref: &descriptor.param_by_ref,
             return_type,
         };
-        let host = {
-            // SAFETY: copy the host reference so the typed state borrow ends before FFI.
-            let exec = match unsafe { jit_exec_state_mut(state) } {
-                Some(exec) => exec,
-                None => return ST_FAULT,
-            };
-            exec.host
-        };
         let invoke = host.dynlink().invoke_declare(&view, &call_args);
+        let callback_failure = callbacks
+            .as_mut()
+            .and_then(|callbacks| callbacks.executor_mut().take_failure());
+        drop(callbacks);
         // SAFETY: the host call returned; the state is not borrowed.
         if let Some(status) = unsafe { crate::events::event_abort_status(state) } {
             return status;
@@ -5411,6 +5412,18 @@ pub(crate) unsafe extern "C" fn rt_jit_declare_call_to_slot(
                 return ST_FAULT;
             };
             exec.err_engine.last_dll_error = last_dll_error;
+        }
+        if let Some(failure) = callback_failure {
+            return match failure {
+                crate::callbacks::CallbackFailure::Fault(fault) => {
+                    // SAFETY: the callback returned and the state can be borrowed again.
+                    if let Some(exec) = unsafe { jit_exec_state_mut(state) } {
+                        exec.err_engine.raise(fault, current_unit_source(run));
+                    }
+                    ST_FAULT
+                }
+                crate::callbacks::CallbackFailure::Status(status) => status,
+            };
         }
         let ret = match invoke {
             Ok(value) => value,

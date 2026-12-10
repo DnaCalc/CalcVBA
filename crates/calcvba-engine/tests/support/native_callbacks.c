@@ -37,6 +37,25 @@ EXPORT int32_t ProbeFault(Visit visit) {
 }
 
 #ifndef _WIN32
+typedef int64_t (CALLBACK *WideVisit)(int64_t);
+static _Thread_local uintptr_t outer_callback;
+
+EXPORT int32_t ProbeNestOuter(Visit visit) {
+    uintptr_t previous = outer_callback;
+    outer_callback = (uintptr_t)visit;
+    int32_t result = visit(9, 0);
+    outer_callback = previous;
+    return result;
+}
+
+EXPORT int64_t ProbeNestInner(WideVisit visit) {
+    // Compare the addresses before calling through a different ABI.
+    if ((uintptr_t)visit == outer_callback) {
+        return -1;
+    }
+    return visit(INT64_C(4294967303));
+}
+
 typedef struct {
     Visit visit;
     int32_t result;

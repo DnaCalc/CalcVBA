@@ -1,7 +1,134 @@
-//! The native signature both runtime engines use for a synchronous AddressOf call.
+//! The contract, signature and result of a synchronous AddressOf call.
 
+use calcvba_bundle::ExternalCallDescriptor;
+use calcvba_hal::HostPolicy;
 use calcvba_ir::{CalcFunc, CalcTy};
-use calcvba_runtime::{CallbackSignature, CallbackType};
+use calcvba_runtime::{
+    CallbackExecutor, CallbackRegistration, CallbackSignature, CallbackThunkError, CallbackType,
+    Variant, register_callback_with_signature,
+};
+use std::path::Path;
+use std::ptr::NonNull;
+
+pub const LINUX_THUNKS: bool = cfg!(all(target_os = "linux", target_arch = "x86_64"));
+
+pub fn is_synchronous(
+    policy: &HostPolicy,
+    descriptor: &ExternalCallDescriptor,
+    parameter: usize,
+) -> bool {
+    if descriptor.ordinal_alias {
+        return false;
+    }
+    if LINUX_THUNKS {
+        let declared_path = Path::new(&descriptor.library);
+        return declared_path.is_absolute()
+            && policy
+                .synchronous_native_callbacks
+                .iter()
+                .any(|(path, name, index)| {
+                    path == declared_path && name == &descriptor.alias && *index == parameter
+                });
+    }
+    parameter == 0
+        && (descriptor.library.eq_ignore_ascii_case("user32")
+            || descriptor.library.eq_ignore_ascii_case("user32.dll"))
+        && ["CallWindowProcW", "CallWindowProcA", "CallWindowProc"]
+            .iter()
+            .any(|name| descriptor.alias.eq_ignore_ascii_case(name))
+}
+
+/// One native call owns its registrations and executor. A nested call has its own executor
+/// and cannot reuse a thunk for a procedure number from the enclosing call.
+pub struct ScopedCallbacks<T> {
+    registrations: Vec<CallbackRegistration>,
+    executor: Box<T>,
+}
+
+impl<T: CallbackExecutor> ScopedCallbacks<T> {
+    pub fn new(executor: T) -> Self {
+        Self {
+            registrations: Vec::new(),
+            executor: Box::new(executor),
+        }
+    }
+
+    pub fn executor_mut(&mut self) -> &mut T {
+        &mut self.executor
+    }
+
+    /// # Safety
+    /// The native caller must use the matching signature and finish all calls to this address
+    /// before the registrations are dropped. The executor's engine state must stay live.
+    pub unsafe fn register(
+        &mut self,
+        proc: usize,
+        signature: Option<&CallbackSignature>,
+    ) -> Result<Variant, CallbackThunkError> {
+        // SAFETY: the Box is non-null and stays in place for every registered argument.
+        let executor = unsafe { NonNull::new_unchecked(&raw mut *self.executor) };
+        // SAFETY: the executor's Box outlives the registrations, and the caller supplies the
+        // native call's lifetime and ABI contract.
+        let registration = unsafe {
+            register_callback_with_signature(executor.as_ptr() as usize, proc, executor, signature)?
+        };
+        let address = registration.address();
+        self.registrations.push(registration);
+        Ok(Variant::from_i64(address as i64))
+    }
+}
+
+pub struct CallbackOutcome<E> {
+    pub failure: Option<E>,
+}
+
+impl<E> Default for CallbackOutcome<E> {
+    fn default() -> Self {
+        Self { failure: None }
+    }
+}
+
+impl<E> CallbackOutcome<E> {
+    pub fn invoke(&mut self, call: impl FnOnce() -> Result<Variant, E>) -> isize {
+        if self.failure.is_some() {
+            return 0;
+        }
+        match call() {
+            Ok(value) => callback_result(&value),
+            Err(error) => {
+                self.failure = Some(error);
+                0
+            }
+        }
+    }
+}
+
+pub fn argument(raw: isize, ty: &CalcTy) -> Variant {
+    match ty {
+        CalcTy::Byte => Variant::from_u8(raw as u8),
+        CalcTy::Integer => Variant::from_i16(raw as i16),
+        CalcTy::Long => Variant::from_i32(raw as i32),
+        CalcTy::LongLong => Variant::from_i64(raw as i64),
+        CalcTy::Bool => Variant::from_bool(raw != 0),
+        _ => Variant::from_i64(raw as i64),
+    }
+}
+
+fn callback_result(value: &Variant) -> isize {
+    if let Some(value) = value.as_i64() {
+        value as isize
+    } else if let Some(value) = value.as_i32() {
+        value as isize
+    } else if let Some(value) = value.as_i16() {
+        value as isize
+    } else if let Some(value) = value.as_u8() {
+        value as isize
+    } else if let Some(value) = value.as_bool() {
+        if value { -1 } else { 0 }
+    } else {
+        0
+    }
+}
 
 fn integer_type(ty: &CalcTy) -> Option<CallbackType> {
     Some(match ty {

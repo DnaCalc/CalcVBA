@@ -51,6 +51,7 @@ use calcvba_ir::value::{
 use calcvba_ir::{
     BlockId, CalcFunc, CalcInst, CalcProgram, CalcTerminator, CalcTy, FuncId, ImportId, LocalId,
 };
+use calcvba_rt_abi::native_callback::{self, CallbackOutcome, ScopedCallbacks};
 use calcvba_rt_abi::{
     ClassOperandPick, ErrorMode, EventBinding, ExecState, Fault, FaultAction, LoadedProgram,
     MarshalArgRef, ObjectMemberRoute, ProcInvoker, ResumePoint, ResumeTarget, SavedErrState,
@@ -72,9 +73,7 @@ use calcvba_runtime::object_ref::{
 };
 use calcvba_runtime::safe_array::{SafeArray, SafeArrayBound};
 use calcvba_runtime::variant::VarType;
-use calcvba_runtime::{
-    CallbackExecutor, CallbackRegistration, Variant, VbaRecord, register_callback_with_signature,
-};
+use calcvba_runtime::{CallbackExecutor, Variant, VbaRecord};
 
 /// `DISP_E_PARAMNOTFOUND` — the sentinel an omitted optional argument carries into a
 /// callee slot, so `IsMissing`/`IsError` observe it exactly as vm2 does.
@@ -8581,28 +8580,42 @@ impl<'h> Vm3<'h> {
                 .map(|rt| Cow::Owned(format!("{rt:?}"))),
         };
 
-        let _callback_regs =
-            self.prepare_native_callback_args(descriptor, &param_type_strings, &mut cells)?;
-        let call_args = com_call_args(args, &cells);
         let host = self.exec.host;
+        let vm = self as *mut Self;
+        // SAFETY: preparation borrows the VM through the same root used by both callback
+        // routes. That borrow ends before FFI can reenter the VM.
+        let mut callbacks =
+            unsafe { (&*vm).prepare_native_callback_args(descriptor, &mut cells, vm)? };
+        let call_args = com_call_args(args, &cells);
         let invoke = {
-            let _events = self.event_scope();
+            let executor = vm as *mut dyn calcvba_runtime::events::EventExecutor;
+            // SAFETY: the VM is live and no VM borrow spans the synchronous native call.
+            let _events = unsafe {
+                calcvba_runtime::events::ExecutorScope::enter(NonNull::new_unchecked(executor))
+            };
             host.dynlink().invoke_declare(&view, &call_args)
         };
+        let callback_error = callbacks
+            .as_mut()
+            .and_then(|callbacks| callbacks.executor_mut().outcome.failure.take());
+        drop(callbacks);
         self.take_event_abort()?;
         // VBA refreshes `Err.LastDllError` after every `Declare` call (the OS last-error the
         // HAL captured immediately after the native call); non-native lanes report 0.
         self.exec.err_engine.last_dll_error = self.exec.host.dynlink().last_dll_error();
+        if let Some(error) = callback_error {
+            return Err(error);
+        }
         invoke.map_err(|err| Vm3Error::Fault(Fault::from_hal(err)))
     }
 
     fn prepare_native_callback_args(
-        &mut self,
+        &self,
         descriptor: &calcvba_bundle::ExternalCallDescriptor,
-        param_type_strings: &[String],
         cells: &mut [Option<Variant>],
-    ) -> Result<Vec<CallbackRegistration>, Vm3Error> {
-        let mut registrations = Vec::new();
+        vm: *mut Self,
+    ) -> Result<Option<ScopedCallbacks<Vm3NativeCallbackExecutor<'h>>>, Vm3Error> {
+        let mut callbacks = None;
         for (index, value) in cells.iter_mut().enumerate() {
             let Some(value) = value.as_mut() else {
                 continue;
@@ -8610,26 +8623,31 @@ impl<'h> Vm3<'h> {
             let Some(proc_token) = value.as_proc_ref() else {
                 continue;
             };
-            let is_long_ptr = param_type_strings.get(index).map(String::as_str) == Some("LongPtr");
+            let is_long_ptr = descriptor.param_types.get(index)
+                == Some(&calcvba_bundle::DeclareParamType::LongPtr);
             let by_ref = descriptor.param_by_ref.get(index).copied().unwrap_or(false);
             if !is_long_ptr || by_ref {
                 return Err(Vm3Error::Unimplemented {
                     what: "AddressOf proc passed to an unsupported Declare parameter",
                 });
             }
-            let linux = cfg!(all(target_os = "linux", target_arch = "x86_64"));
-            if !linux && !Self::is_synchronous_native_callback_descriptor(descriptor) {
+            if !native_callback::is_synchronous(self.exec.host.policy(), descriptor, index) {
+                if native_callback::LINUX_THUNKS {
+                    return Err(Vm3Error::Fault(Fault::internal(
+                        "AddressOf needs a synchronous native callback contract",
+                    )));
+                }
                 return Err(Vm3Error::Unimplemented {
                     what: "AddressOf proc passed to a non-synchronous Declare callback parameter",
                 });
             }
-            let signature = if linux {
+            let signature = if native_callback::LINUX_THUNKS {
                 Some(
                     self.exec
                         .programs
                         .get(self.cur)
                         .and_then(|program| program.program.funcs.get(proc_token))
-                        .and_then(calcvba_rt_abi::native_callback::signature)
+                        .and_then(native_callback::signature)
                         .ok_or_else(|| {
                             Vm3Error::Fault(Fault::new(
                                 5,
@@ -8640,106 +8658,58 @@ impl<'h> Vm3<'h> {
             } else {
                 None
             };
-            let owner = self as *mut Self as usize;
-            let executor = NonNull::from(&mut *self);
-            // SAFETY: the registration survives this synchronous Declare. The VM stays on this thread.
-            let registration = unsafe {
-                register_callback_with_signature(owner, proc_token, executor, signature.as_ref())
-            }
-            .map_err(|err| match err {
-                calcvba_runtime::CallbackThunkError::Exhausted => {
-                    Vm3Error::Fault(Fault::new(7, err.to_string()))
-                }
-                calcvba_runtime::CallbackThunkError::UnsupportedPlatform => {
-                    Vm3Error::Unimplemented {
-                        what: "AddressOf native callback thunks on this platform",
+            let callbacks = callbacks.get_or_insert_with(|| {
+                ScopedCallbacks::new(Vm3NativeCallbackExecutor {
+                    vm,
+                    program: self.cur,
+                    outcome: CallbackOutcome::default(),
+                })
+            });
+            // SAFETY: the synchronous contract bounds the thunk's use. The VM stays live on
+            // this thread until Declare completes and its registrations are dropped.
+            *value =
+                unsafe { callbacks.register(proc_token, signature.as_ref()) }.map_err(|err| {
+                    match err {
+                        calcvba_runtime::CallbackThunkError::Exhausted => {
+                            Vm3Error::Fault(Fault::new(7, err.to_string()))
+                        }
+                        calcvba_runtime::CallbackThunkError::UnsupportedPlatform => {
+                            Vm3Error::Unimplemented {
+                                what: "AddressOf native callback thunks on this platform",
+                            }
+                        }
+                        calcvba_runtime::CallbackThunkError::UnsupportedSignature => {
+                            Vm3Error::Fault(Fault::new(5, err.to_string()))
+                        }
                     }
-                }
-                calcvba_runtime::CallbackThunkError::UnsupportedSignature => {
-                    Vm3Error::Fault(Fault::new(5, err.to_string()))
-                }
-            })?;
-            *value = Variant::from_i64(registration.address() as i64);
-            registrations.push(registration);
+                })?;
         }
-        Ok(registrations)
+        Ok(callbacks)
     }
 
-    fn is_synchronous_native_callback_descriptor(
-        descriptor: &calcvba_bundle::ExternalCallDescriptor,
-    ) -> bool {
-        let library = descriptor.library.to_ascii_lowercase();
-        let symbol = descriptor.alias.to_ascii_lowercase();
-        matches!(library.as_str(), "user32" | "user32.dll")
-            && matches!(
-                symbol.as_str(),
-                "callwindowprocw" | "callwindowproca" | "callwindowproc"
-            )
-    }
-
-    fn run_native_callback_proc(&mut self, proc_token: usize, raw_args: &[isize]) -> isize {
+    fn run_native_callback_proc(
+        &mut self,
+        target_prog: usize,
+        proc_token: usize,
+        raw_args: &[isize],
+    ) -> Result<Variant, Vm3Error> {
         let proc = FuncId(proc_token);
-        let target_prog = self.cur;
         let Some(callee) = self
             .exec
             .programs
             .get(target_prog)
             .and_then(|program| program.program.funcs.get(proc.0))
         else {
-            return 0;
+            return Err(Vm3Error::Fault(Fault::internal("missing native callback")));
         };
         let args: Vec<Variant> = callee
             .locals
             .iter()
             .take(callee.param_count)
             .zip(raw_args.iter().copied())
-            .map(|(local, raw)| Self::callback_arg_for_type(raw, &local.ty))
+            .map(|(local, raw)| native_callback::argument(raw, &local.ty))
             .collect();
-        match <Self as ProcInvoker>::invoke_callback_proc_with_values(
-            self,
-            target_prog,
-            proc,
-            args,
-            true,
-        ) {
-            Ok(ret) => Self::callback_return_to_isize(&ret),
-            // `End` in a callback ends the whole run once the Declare that called back returns.
-            Err(Vm3Error::Halted) => {
-                self.exec
-                    .events
-                    .pending_abort
-                    .get_or_insert(calcvba_rt_abi::RunAbort::End);
-                0
-            }
-            Err(_) => 0,
-        }
-    }
-
-    fn callback_arg_for_type(raw: isize, ty: &CalcTy) -> Variant {
-        match ty {
-            CalcTy::Byte => Variant::from_u8(raw as u8),
-            CalcTy::Integer => Variant::from_i16(raw as i16),
-            CalcTy::Long => Variant::from_i32(raw as i32),
-            CalcTy::LongLong => Variant::from_i64(raw as i64),
-            CalcTy::Bool => Variant::from_bool(raw != 0),
-            _ => Variant::from_i64(raw as i64),
-        }
-    }
-
-    fn callback_return_to_isize(value: &Variant) -> isize {
-        if let Some(value) = value.as_i64() {
-            value as isize
-        } else if let Some(value) = value.as_i32() {
-            value as isize
-        } else if let Some(value) = value.as_i16() {
-            value as isize
-        } else if let Some(value) = value.as_u8() {
-            value as isize
-        } else if let Some(value) = value.as_bool() {
-            if value { -1 } else { 0 }
-        } else {
-            0
-        }
+        <Self as ProcInvoker>::invoke_callback_proc_with_values(self, target_prog, proc, args, true)
     }
 
     fn run_callback_proc_with_values(
@@ -8751,7 +8721,7 @@ impl<'h> Vm3<'h> {
     ) -> Result<Variant, Vm3Error> {
         let saved_cur = self.cur;
         // Suppressed native callback handlers must not overwrite the caller-visible Err object.
-        let suppressed_err_engine = suppress.then(|| self.exec.err_engine.clone());
+        let suppressed_err_engine = suppress.then(|| (*self.exec.err_engine).clone());
         let base = self.frames.len();
         let mut frame = self.new_frame_in(target_prog, proc)?;
         for (i, v) in args.into_iter().enumerate() {
@@ -8782,13 +8752,9 @@ impl<'h> Vm3<'h> {
         self.maybe_drain();
         self.debug_end_after_drain()?;
         if let Some(saved) = suppressed_err_engine {
-            self.exec.err_engine = saved;
+            *self.exec.err_engine = saved;
         }
-        match result {
-            Ok(()) => Ok(ret),
-            Err(Vm3Error::Fault(_)) if suppress => Ok(Variant::empty()),
-            Err(e) => Err(e),
-        }
+        result.map(|()| ret)
     }
 
     fn guard_call_depth(&self, func: &CalcFunc) -> Result<u64, Vm3Error> {
@@ -9503,9 +9469,18 @@ impl calcvba_runtime::events::EventExecutor for Vm3<'_> {
     }
 }
 
-impl CallbackExecutor for Vm3<'_> {
+struct Vm3NativeCallbackExecutor<'h> {
+    vm: *mut Vm3<'h>,
+    program: usize,
+    outcome: CallbackOutcome<Vm3Error>,
+}
+
+impl CallbackExecutor for Vm3NativeCallbackExecutor<'_> {
     fn invoke_callback(&mut self, proc_token: usize, args: &[isize]) -> isize {
-        self.run_native_callback_proc(proc_token, args)
+        // SAFETY: the VM is suspended inside the synchronous native call on this thread.
+        self.outcome.invoke(|| unsafe {
+            (&mut *self.vm).run_native_callback_proc(self.program, proc_token, args)
+        })
     }
 }
 

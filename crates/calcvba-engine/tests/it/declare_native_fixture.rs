@@ -96,6 +96,23 @@ fn faithful_policy() -> HostPolicy {
     }
 }
 
+fn callback_policy(library: &Path) -> HostPolicy {
+    let mut policy = faithful_policy();
+    for (name, parameter) in [
+        ("ProbeSort", 2),
+        ("ProbeEnumerate", 0),
+        ("ProbeFault", 0),
+        ("ProbeNestOuter", 0),
+        ("ProbeNestInner", 0),
+        ("ProbeOtherThread", 0),
+    ] {
+        policy
+            .synchronous_native_callbacks
+            .insert((library.to_path_buf(), name.into(), parameter));
+    }
+    policy
+}
+
 fn probe_long(library: &str) -> String {
     format!(
         r#"Private Declare PtrSafe Function NativeLong Lib "{library}" Alias "ProbeLong" (ByVal x As Long) As Long
@@ -190,10 +207,119 @@ fn native_callbacks_sort_enumerate_and_keep_the_caller_error() {
         .replace("NAT1_LIBRARY", library.to_str().expect("fixture path"));
     assert_result(
         &source,
+        callback_policy(&library),
+        PolicyMode::Full,
+        "-2,1,4,4|3:-2:4294967303;-1:4294967303;0:4294967303;|17|55:17:-2;-1;",
+    );
+}
+
+#[test]
+fn address_of_requires_a_synchronous_native_contract() {
+    let fixture = Fixture::new();
+    let library = fixture.compile("native_callbacks.c", "", "nat1_callbacks", 0);
+    let source = r#"Private Declare PtrSafe Function CallProbe Lib "NAT1_LIBRARY" Alias "ProbeFault" (ByVal visit As LongPtr) As Long
+Public result As String
+Private visits As Long
+
+Private Function VisitItem(ByVal item As Long, ByVal context As LongPtr) As Long
+    visits = visits + 1
+    VisitItem = item
+End Function
+
+Public Sub Main()
+    Dim value As Long
+    value = 55
+    On Error Resume Next
+    value = CallProbe(AddressOf VisitItem)
+    result = CStr(Err.Number) & ":" & CStr(value) & ":" & CStr(visits)
+End Sub
+"#;
+    assert_result(
+        &source.replace("NAT1_LIBRARY", library.to_str().expect("fixture path")),
         faithful_policy(),
         PolicyMode::Full,
-        "-2,1,4,4|3:-2:4294967303;-1:4294967303;0:4294967303;|17|0:0",
+        "5:55:0",
     );
+}
+
+#[test]
+fn nested_linked_callbacks_keep_their_own_signature() {
+    use calcvba_symbol::manifest as sym;
+
+    let fixture = Fixture::new();
+    let library = fixture.compile("native_callbacks.c", "", "nat1_callbacks", 0);
+    let project = |name: &str, kind, source: &str| sym::SymbolProjectManifest {
+        project_name: name.into(),
+        project_kind: kind,
+        modules: vec![sym::ModuleUnit {
+            module_name: "Callbacks".into(),
+            module_kind: sym::ModuleKind::Procedural,
+            attributes: sym::ModuleAttributes::named("Callbacks"),
+            source: source.replace("NAT1_LIBRARY", library.to_str().expect("fixture path")),
+        }],
+        references: Vec::new(),
+        reference_projects: Vec::new(),
+        conditional_constants: Default::default(),
+        conditional_compilation_target: Default::default(),
+        codepage: None,
+    };
+    let inner = project(
+        "Inner",
+        sym::ProjectKind::Library,
+        r#"Private Declare PtrSafe Function InnerCall Lib "NAT1_LIBRARY" Alias "ProbeNestInner" (ByVal visit As LongPtr) As LongLong
+Private Function Callback(ByVal value As LongLong) As LongLong
+    Callback = value + 1^
+End Function
+
+Public Function RunNested() As LongLong
+    RunNested = InnerCall(AddressOf Callback)
+End Function
+"#,
+    );
+    let mut outer = project(
+        "Outer",
+        sym::ProjectKind::Source,
+        r#"Private Declare PtrSafe Function OuterCall Lib "NAT1_LIBRARY" Alias "ProbeNestOuter" (ByVal visit As LongPtr) As Long
+Public result As String
+Private nested As LongLong
+
+Private Function Callback(ByVal item As Long, ByVal context As LongPtr) As Long
+    nested = RunNested()
+    Callback = item
+End Function
+
+Public Sub Main()
+    Dim value As Long
+    value = OuterCall(AddressOf Callback)
+    result = CStr(value) & ":" & CStr(nested)
+End Sub
+"#,
+    );
+    outer.references.push(sym::ProjectReference::Project {
+        referenced_project_name: inner.project_name.clone(),
+    });
+    outer
+        .reference_projects
+        .push(sym::ReferencedProjectManifest {
+            project_name: inner.project_name.clone(),
+            project_kind: inner.project_kind,
+            modules: inner.modules.clone(),
+            conditional_constants: Default::default(),
+            conditional_compilation_target: None,
+        });
+    let closure = [inner, outer];
+    for (name, config) in [("vm3", HostConfig::vm3()), ("jit", HostConfig::jit())] {
+        let mut engine = Engine::new(config);
+        engine.set_host_policy(callback_policy(&library));
+        let values = engine
+            .execute_project_closure_with_variant_snapshot(&closure)
+            .unwrap_or_else(|error| panic!("{name}: {error:?}"));
+        let result = values
+            .iter()
+            .find_map(|value| value.as_bstr().map(|text| text.to_string()))
+            .unwrap();
+        assert_eq!(result, "9:4294967304", "{name}");
+    }
 }
 
 #[test]
@@ -215,7 +341,7 @@ End Sub
 "#;
     assert_result(
         &source.replace("NAT1_LIBRARY", library.to_str().expect("fixture path")),
-        faithful_policy(),
+        callback_policy(&library),
         PolicyMode::Full,
         "0:0",
     );

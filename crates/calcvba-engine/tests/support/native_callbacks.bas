@@ -8,6 +8,7 @@ Private Declare PtrSafe Function NativeFault Lib "NAT1_LIBRARY" Alias "ProbeFaul
 
 Public result As String
 Private visited As String
+Private faultVisits As String
 
 Private Function CompareItems(ByVal leftAddress As LongPtr, ByVal rightAddress As LongPtr) As Long
     CompareItems = Sgn(NativeRead(leftAddress) - NativeRead(rightAddress))
@@ -25,7 +26,9 @@ Private Function FaultInsideHandler(ByVal item As Long, ByVal context As LongPtr
 End Function
 
 Private Function UnhandledFault(ByVal item As Long, ByVal context As LongPtr) As Long
-    Err.Raise item
+    faultVisits = faultVisits & CStr(item) & ";"
+    If item = -1 Then Err.Raise 17
+    UnhandledFault = 1
 End Function
 
 Public Sub Main()
@@ -35,7 +38,8 @@ Public Sub Main()
     count = NativeEnumerate(AddressOf VisitItem, 4294967303^)
     code = NativeFault(AddressOf FaultInsideHandler)
     On Error Resume Next
-    unhandled = NativeFault(AddressOf UnhandledFault)
+    unhandled = 55
+    unhandled = NativeEnumerate(AddressOf UnhandledFault, 0)
     result = CStr(data(1)) & "," & CStr(data(2)) & "," & CStr(data(3)) & "," & CStr(data(4)) _
-        & "|" & CStr(count) & ":" & visited & "|" & CStr(code) & "|" & CStr(unhandled) & ":" & CStr(Err.Number)
+        & "|" & CStr(count) & ":" & visited & "|" & CStr(code) & "|" & CStr(unhandled) & ":" & CStr(Err.Number) & ":" & faultVisits
 End Sub

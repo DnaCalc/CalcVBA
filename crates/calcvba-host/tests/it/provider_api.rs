@@ -2,6 +2,34 @@
 //! application composition edge, so the library never links a concrete backend.
 use calcvba_host_api::{self as api, RuntimeProvider, SessionExt};
 
+#[test]
+fn host_compile_error_names_the_missing_member_and_its_module() {
+    let _offline = calcvba_com::ComPolicyScope::enter(|_, _| Err("offline test".into()));
+    let mut project = api::Project::module(
+        "CheckMember",
+        "Public Sub Probe()\n    Dim ws As Excel.Worksheet\n    ws.NoSuchLaneMember\nEnd Sub\n",
+    );
+    project.references.push(api::TypeLibraryReference {
+        name: "Excel".into(),
+        libid: Some("00020813-0000-0000-C000-000000000046".into()),
+        major: Some(1),
+        minor: Some(9),
+        lcid: None,
+        import_library: None,
+    });
+    let Err(api::Error::Compile(message)) =
+        calcvba_host::provider::Provider::default().compile(&project)
+    else {
+        panic!("the unknown Worksheet member should fail compilation");
+    };
+    assert!(
+        message.contains("Method or data member not found"),
+        "{message}"
+    );
+    assert!(message.contains("NoSuchLaneMember"), "{message}");
+    assert!(message.contains("CheckMember"), "{message}");
+}
+
 fn client(provider: &dyn api::RuntimeProvider, backend: api::Backend) {
     let info = provider.info();
     assert_eq!(info.host_api_abi, api::HOST_API_ABI);

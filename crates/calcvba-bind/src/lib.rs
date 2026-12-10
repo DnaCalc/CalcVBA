@@ -110,6 +110,16 @@ pub fn bind_program_located(
     typelibs: &dyn TypeLibResolver,
     mode: Mode,
 ) -> Result<CoreProgram, LocatedBindError> {
+    bind_located_with(manifest, typelibs, mode, false, |core, _, _| core)
+}
+
+fn bind_located_with<T>(
+    manifest: &SymbolProjectManifest,
+    typelibs: &dyn TypeLibResolver,
+    mode: Mode,
+    source_map: bool,
+    finish: impl FnOnce(CoreProgram, &ResolutionEnvironment, &SymbolProjectManifest) -> T,
+) -> Result<T, LocatedBindError> {
     let effective =
         calcvba_symbol::scripting::with_builtin_scripting(manifest, typelibs.dictionary_source());
     // The site is in the module's own text, not the text the compiler bound.
@@ -126,10 +136,19 @@ pub fn bind_program_located(
         return Err(in_own_text(semantic::located_symbol_error(error)));
     };
     let sites = ErrorSites::default();
-    bind_one_with(&env, &effective, mode, &sites, None, None).map_err(|error| {
+    let core = bind_one_with(
+        &env,
+        &effective,
+        mode,
+        &sites,
+        source_map.then_some(manifest),
+        None,
+    )
+    .map_err(|error| {
         let site = sites.take(&error);
         in_own_text(LocatedBindError { error, site })
-    })
+    })?;
+    Ok(finish(core, &env, &effective))
 }
 
 /// Compiler-owned procedure identity for hosting. Includes project-private
@@ -157,14 +176,7 @@ pub fn bind_program_with_procedures_and_portability(
     typelibs: &dyn TypeLibResolver,
     mode: Mode,
 ) -> Result<(CoreProgram, Vec<ModuleProcedure>), BindError> {
-    let manifest =
-        &*calcvba_symbol::scripting::with_builtin_scripting(manifest, typelibs.dictionary_source());
-    let env = build_resolution_environment(manifest, typelibs)?;
-    let core = bind_one(&env, manifest, mode)?;
-    let procedures = module_procedures(&env, manifest, &core, |_, kind| {
-        kind == &ModuleKind::Procedural
-    });
-    Ok((core, procedures))
+    bind_program_with_procedures_located(manifest, typelibs, mode, false).map_err(|e| e.error)
 }
 
 /// [`bind_program_with_procedures_and_portability`] for a debug compilation, as
@@ -175,21 +187,29 @@ pub fn bind_program_with_procedures_and_source_map(
     typelibs: &dyn TypeLibResolver,
     mode: Mode,
 ) -> Result<(CoreProgram, Vec<ModuleProcedure>), BindError> {
-    let effective =
-        calcvba_symbol::scripting::with_builtin_scripting(manifest, typelibs.dictionary_source());
-    let env = build_resolution_environment(&effective, typelibs)?;
-    let core = bind_one_with(
-        &env,
-        &effective,
+    bind_program_with_procedures_located(manifest, typelibs, mode, true).map_err(|e| e.error)
+}
+
+/// Bind a host project and collect its procedures, retaining source locations on errors.
+/// Set `source_map` to retain statement locations in the compiled program for debugging.
+pub fn bind_program_with_procedures_located(
+    manifest: &SymbolProjectManifest,
+    typelibs: &dyn TypeLibResolver,
+    mode: Mode,
+    source_map: bool,
+) -> Result<(CoreProgram, Vec<ModuleProcedure>), LocatedBindError> {
+    bind_located_with(
+        manifest,
+        typelibs,
         mode,
-        &ErrorSites::default(),
-        Some(manifest),
-        None,
-    )?;
-    let procedures = module_procedures(&env, &effective, &core, |_, kind| {
-        kind == &ModuleKind::Procedural
-    });
-    Ok((core, procedures))
+        source_map,
+        |core, env, effective| {
+            let procedures = module_procedures(env, effective, &core, |_, kind| {
+                kind == &ModuleKind::Procedural
+            });
+            (core, procedures)
+        },
+    )
 }
 
 fn module_procedures(

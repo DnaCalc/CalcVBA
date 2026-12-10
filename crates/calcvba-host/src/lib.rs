@@ -240,12 +240,13 @@ impl Module {
         // A debug compilation keeps its type libraries ([`Self::load_project_for_debugging`]).
         debug: Option<Arc<dyn TypeLibResolver>>,
     ) -> Result<Self, Error> {
-        let (core, catalogue) = if debug.is_some() {
-            calcvba_bind::bind_program_with_procedures_and_source_map(manifest, resolver, mode)
-        } else {
-            calcvba_bind::bind_program_with_procedures_and_portability(manifest, resolver, mode)
-        }
-        .map_err(|e| Error::Compile(e.to_string()))?;
+        let (core, catalogue) = calcvba_bind::bind_program_with_procedures_located(
+            manifest,
+            resolver,
+            mode,
+            debug.is_some(),
+        )
+        .map_err(|e| Error::Compile(e.to_diagnostic().render_human()))?;
         // The host's typed-stack interpreter has no `VT_BYREF` cells yet (step 10 of the
         // VARIANT-layout programme moves it onto the shared session): elements and fields passed
         // ByRef keep copy-in and copy-out here, as in native builds.

@@ -229,7 +229,7 @@ impl<'a> Activation<'a> {
     /// # Safety
     /// Same retained canonical-store contract as new, with extended typed values.
     pub unsafe fn new_values(
-        layout: &ScalarLayout,
+        layout: &Rc<ScalarLayout>,
         args: &[ValueSlot<'_>],
         globals: *mut Variant,
         global_len: usize,
@@ -237,8 +237,8 @@ impl<'a> Activation<'a> {
     ) -> Result<Activation<'static>, i32> {
         // SAFETY: forwards the complete owning frame contract.
         unsafe {
-            Activation::build_values(
-                std::borrow::Cow::Owned(layout.clone()),
+            Activation::build_shared(
+                FrameLayout::Owned(Rc::clone(layout)),
                 args,
                 globals,
                 global_len,
@@ -286,6 +286,17 @@ impl<'a> Activation<'a> {
             std::borrow::Cow::Borrowed(layout) => FrameLayout::Borrowed(layout),
             std::borrow::Cow::Owned(layout) => FrameLayout::Owned(Rc::new(layout)),
         };
+        // SAFETY: forwards the caller's complete frame contract.
+        unsafe { Self::build_shared(layout, args, globals, global_len, entry_pc, finite_inputs) }
+    }
+    unsafe fn build_shared(
+        layout: FrameLayout<'a>,
+        args: &[ValueSlot<'_>],
+        globals: *mut Variant,
+        global_len: usize,
+        entry_pc: u32,
+        finite_inputs: bool,
+    ) -> Result<Self, i32> {
         if args.len() != layout.parameters.len()
             || args
                 .iter()
@@ -355,12 +366,8 @@ impl<'a> Activation<'a> {
         } else {
             (std::ptr::null_mut(), 0)
         };
-        let (variants, variant_len) = if layout.slots.contains(&ScalarType::Variant) {
-            let count = layout.slots[..layout.global_base]
-                .iter()
-                .filter(|ty| **ty == ScalarType::Variant)
-                .count();
-            let cells = (0..count + SCRATCH_CAPACITY)
+        let (variants, variant_len) = if layout.local_variant_cells > 0 {
+            let cells = (0..layout.local_variant_cells + SCRATCH_CAPACITY)
                 .map(|_| Variant::empty())
                 .collect::<Vec<_>>()
                 .into_boxed_slice();
@@ -621,7 +628,7 @@ impl<'a> Activation<'a> {
     /// The caller keeps the entire stack exclusively running on this thread.
     pub unsafe fn child(
         parent: &mut Activation<'_>,
-        layout: &ScalarLayout,
+        layout: &Rc<ScalarLayout>,
         args: &[calcvba_ir::CalcArg],
         entry_pc: u32,
     ) -> Result<Activation<'static>, i32> {
@@ -642,7 +649,7 @@ impl<'a> Activation<'a> {
     /// The boxed parent remains stable and uniquely runs under the stack guards.
     pub unsafe fn child_with_globals(
         parent: &mut Activation<'_>,
-        layout: &ScalarLayout,
+        layout: &Rc<ScalarLayout>,
         args: &[calcvba_ir::CalcArg],
         entry_pc: u32,
         globals: *mut Variant,

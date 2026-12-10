@@ -181,3 +181,49 @@ fn api_slot_calls_and_reentrant_range_callbacks_allocate_no_heap_or_variants() {
         );
     }
 }
+
+#[test]
+fn owning_calls_do_not_scale_with_or_box_for_unrelated_globals() {
+    // cvr2 finding 8: an owning entry without Variant locals takes no Variant cells at entry,
+    // though the project's globals include boxed numbers and many other cells.
+    use calcvba_host_api::{self as api, RuntimeProvider};
+    let body = "Public Function Answer() As Double\nAnswer = 42\nEnd Function\n";
+    let mut wide = String::from("Public Counter As Integer\nPublic Stamp As Date\n");
+    for index in 0..2000 {
+        wide.push_str(&format!("Public Wide{index} As Long\n"));
+    }
+    for backend in typed_host::backends() {
+        let mut counts = Vec::new();
+        for globals in [String::new(), wide.clone()] {
+            let session = calcvba_host::provider::Provider::default()
+                .load(
+                    &api::Project::module("Math", format!("{globals}{body}")),
+                    backend,
+                    api::HOST_API_ABI,
+                )
+                .unwrap();
+            let entry = session
+                .bind_values("Math", "Answer", &[], api::ValueType::Double)
+                .unwrap();
+            let mut context = api::TypedContext {
+                remaining_blocks: 1_000_000,
+            };
+            let call = |context: &mut api::TypedContext| {
+                assert!(matches!(
+                    session.call_values(&entry, &[], context).unwrap(),
+                    api::Value::Double(42.0)
+                ));
+            };
+            call(&mut context);
+            ALLOCATIONS.with(|n| n.set(Some(0)));
+            for _ in 0..100 {
+                call(&mut context);
+            }
+            counts.push(ALLOCATIONS.with(|n| n.replace(None).unwrap()));
+        }
+        assert_eq!(
+            counts[1], counts[0],
+            "{backend:?}: allocations with and without globals"
+        );
+    }
+}

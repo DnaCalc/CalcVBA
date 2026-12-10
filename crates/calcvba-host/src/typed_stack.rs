@@ -451,7 +451,7 @@ impl TypedStack {
         // SAFETY: this stack retains the canonical session stores and owns the child.
         let activation = unsafe {
             Activation::new_values(
-                typed.layout(),
+                typed.shared_layout(),
                 args,
                 self.stores[unit].0,
                 self.stores[unit].1,
@@ -1072,7 +1072,7 @@ impl TypedStack {
                     let activation = unsafe {
                         Activation::child_with_globals(
                             &mut self.frames.last_mut().ok_or(5)?.activation,
-                            typed.layout(),
+                            typed.shared_layout(),
                             args,
                             typed.entry_pc(),
                             self.stores[unit].0,
@@ -1169,7 +1169,7 @@ impl TypedStack {
                     let activation = unsafe {
                         Activation::child_with_globals(
                             &mut self.frames.last_mut().ok_or(5)?.activation,
-                            typed.layout(),
+                            typed.shared_layout(),
                             &operands,
                             typed.entry_pc(),
                             self.stores[current].0,

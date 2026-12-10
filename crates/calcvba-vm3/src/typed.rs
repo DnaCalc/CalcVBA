@@ -7,7 +7,8 @@ use calcvba_rt_abi::host_entry::{
 
 pub struct TypedInterpreter<'p> {
     func: &'p CalcFunc,
-    layout: ScalarLayout,
+    /// Shared with every activation of this procedure; entry never copies it.
+    layout: std::rc::Rc<ScalarLayout>,
     blocks: Vec<(calcvba_ir::BlockId, usize, u32)>,
 }
 impl<'p> TypedInterpreter<'p> {
@@ -52,11 +53,14 @@ impl<'p> TypedInterpreter<'p> {
         }
         Ok(Self {
             func,
-            layout,
+            layout: std::rc::Rc::new(layout),
             blocks,
         })
     }
     pub fn layout(&self) -> &ScalarLayout {
+        &self.layout
+    }
+    pub fn shared_layout(&self) -> &std::rc::Rc<ScalarLayout> {
         &self.layout
     }
     pub fn entry_pc(&self) -> u32 {
@@ -127,7 +131,7 @@ impl<'p> TypedInterpreter<'p> {
         context: &mut TypedContext,
         operations: u64,
     ) -> Result<i32, i32> {
-        if !std::ptr::eq(&self.layout, frame.layout()) && self.layout != *frame.layout() {
+        if !std::ptr::eq(&*self.layout, frame.layout()) && *self.layout != *frame.layout() {
             return Err(5);
         }
         // SAFETY: this interpreter uniquely owns the admitted frame while running.

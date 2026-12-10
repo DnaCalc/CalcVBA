@@ -418,6 +418,9 @@ pub struct ScalarLayout {
     pub default_faults: std::collections::HashMap<[u8; 16], i32>,
     /// Globals have virtual physical indices after the actual frame slots.
     pub global_base: usize,
+    /// The frame's own Variant cells; entry allocates these and never scans the globals.
+    /// Scratch for a global read is allocated when a value first needs it.
+    pub local_variant_cells: usize,
     pub assignment_iids: std::collections::HashMap<String, Option<[u8; 16]>>,
     unsupported_globals: std::collections::HashSet<usize>,
     boxed_global_numbers: std::collections::HashMap<usize, N>,
@@ -1784,6 +1787,10 @@ impl ScalarLayout {
                 }
             }
         }
+        let local_variant_cells = slots[..global_base]
+            .iter()
+            .filter(|ty| **ty == ScalarType::Variant)
+            .count();
         let layout = Self {
             library_news: program.map(|p| p.imports.iter().enumerate().filter_map(|(i, import)| {
                 let library = calcvba_bundle::vba_library_bundle();
@@ -1841,6 +1848,7 @@ impl ScalarLayout {
             host_calls,
             default_calls,
             default_faults,
+            local_variant_cells,
             global_base,
             assignment_iids,
             unsupported_globals,
@@ -3338,9 +3346,16 @@ mod tests {
                 inputs.push(api::ValueSlot::Variant(key));
             }
             // SAFETY: the function has no project globals and the input remains live.
-            let mut activation =
-                unsafe { Activation::new_values(&layout, &inputs, std::ptr::null_mut(), 0, 0) }
-                    .unwrap();
+            let mut activation = unsafe {
+                Activation::new_values(
+                    &std::rc::Rc::new(layout),
+                    &inputs,
+                    std::ptr::null_mut(),
+                    0,
+                    0,
+                )
+            }
+            .unwrap();
             let mut context = api::TypedContext {
                 remaining_blocks: 10,
             };

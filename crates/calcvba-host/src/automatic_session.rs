@@ -261,7 +261,7 @@ impl Session<'_> {
         // context; all are accessed only under the owning same-thread lease.
         let activation = unsafe {
             calcvba_rt_abi::host_entry::activation::Activation::new_values(
-                typed.layout(),
+                typed.shared_layout(),
                 args,
                 stores[unit].0,
                 stores[unit].1,

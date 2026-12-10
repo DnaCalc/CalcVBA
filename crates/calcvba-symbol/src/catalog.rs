@@ -311,6 +311,7 @@ pub const fn intrinsic_entry(id: NativeImplId) -> IntrinsicEntry {
         // ── DateTime ──
         Calendar => e(Calendar, &["Calendar"], sig(0, 0), Ordinary),
         CalendarLet => e(CalendarLet, &[], sig(1, 1), Ordinary),
+        DateLet => e(DateLet, &[], sig(1, 1), Ordinary),
         MacID => e_params(MacID, &["MacID"], sig(1, 1), &["Constant"], Ordinary),
         MacScript => e_params(MacScript, &["MacScript"], sig(1, 1), &["Script"], Ordinary),
         // VBA for Mac's own functions, which only a Mac project can name

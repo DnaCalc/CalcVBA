@@ -267,6 +267,32 @@ End Sub
 }
 
 #[test]
+fn date_statement_reports_permission_denied() {
+    // Excel 16.0.20625.20174, smc8 Date = Date capture.
+    let program = compile_plain(
+        r#"Option Explicit
+Public Observed As String
+Public Sub Main()
+    On Error Resume Next
+    Date = Date
+    Observed = CStr(Err.Number) & "|" & Err.Description
+End Sub
+"#,
+    );
+    let comparison = compare_entry(&[program]);
+    assert!(comparison.differences().is_empty(), "{comparison:?}");
+    let expected = Canon::StringBytes(
+        "70|Permission denied"
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect(),
+    );
+    for run in [&comparison.vm3, &comparison.jit] {
+        assert_eq!(run.outcome.result.as_ref().unwrap()[0], expected, "{run:?}");
+    }
+}
+
+#[test]
 fn power_operator_is_left_associative_like_excel_vba() {
     let programs = [compile_plain(
         r#"

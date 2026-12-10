@@ -275,6 +275,8 @@ native_impl_ids! {
     GrantAccessToMultipleFiles,
     /// Halt a hosted workbook at the entry to a procedure that failed to bind.
     DeferredCompileError,
+    /// Attempt to set the current date with `Date = value`.
+    DateLet,
 }
 
 /// The `VBA`-typelib-style module a library function belongs to. Provenance for
@@ -346,10 +348,10 @@ impl NativeImplId {
             | AscW | Space | StringRepeat | StrReverse | StrConv | Format | FormatNumber
             | FormatCurrency | FormatPercent | FormatDateTime | Filter => M::Strings,
             Abs | Int | Fix | Sgn | Round | Sqr | Sin | Cos | Log | Exp | Atn | Tan => M::Math,
-            Calendar | CalendarLet | DateSerial | TimeSerial | DateValue | TimeValue | DateAdd
-            | DateDiff | Year | Month | Day | Weekday | Hour | Minute | Second | MonthName
-            | WeekdayName | DatePart | DateNow | TimeNow | DateNowText | TimeNowText | Now
-            | Timer => M::DateTime,
+            Calendar | CalendarLet | DateLet | DateSerial | TimeSerial | DateValue | TimeValue
+            | DateAdd | DateDiff | Year | Month | Day | Weekday | Hour | Minute | Second
+            | MonthName | WeekdayName | DatePart | DateNow | TimeNow | DateNowText
+            | TimeNowText | Now | Timer => M::DateTime,
             Hex | Oct | CStr | Str | Val | CDate | CVDate | CVErr | CBool | CByte | CInt | CLng
             | CLngLng | CLngPtr | CSng | CDbl | CCur | CDec | CVar | MacID => M::Conversion,
             Rnd | Randomize => M::Random,
@@ -522,7 +524,7 @@ impl NativeImplId {
             Tan => "Tan",
             // ── DateTime ──
             Calendar => "Calendar",
-            CalendarLet => return None,
+            CalendarLet | DateLet => return None,
             MacID => "MacID",
             MacScript => "MacScript",
             AppleScriptTask => "AppleScriptTask",
@@ -773,7 +775,7 @@ impl NativeImplId {
             Abs | Int | Fix | Sgn | Sqr | Sin | Cos | Log | Exp | Atn | Tan => 1,
             Round => 2,
             // ── DateTime ──
-            CalendarLet | MacID | MacScript | GrantAccessToMultipleFiles => 1,
+            CalendarLet | DateLet | MacID | MacScript | GrantAccessToMultipleFiles => 1,
             AppleScriptTask => 3,
             Calendar | IMEStatus => 0,
             Year | Month | Day | Hour | Minute | Second | DateValue | TimeValue => 1,
@@ -893,6 +895,7 @@ impl NativeImplId {
         ) || matches!(
             self,
             NativeImplId::DateNow
+                | NativeImplId::DateLet
                 | NativeImplId::TimeNow
                 | NativeImplId::DateNowText
                 | NativeImplId::TimeNowText

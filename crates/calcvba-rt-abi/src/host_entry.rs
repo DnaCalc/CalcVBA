@@ -124,6 +124,7 @@ pub fn owning_builtin(id: calcvba_bundle::NativeImplId) -> bool {
             | Calendar
             | CalendarLet
             | DateNow
+            | DateLet
             | Now
             | Timer
             | DateSerial

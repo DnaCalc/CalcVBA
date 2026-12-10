@@ -248,7 +248,7 @@ impl<'a> ProcLower<'a> {
         {
             return Ok(stmts);
         }
-        let calendar_binding = match target_node.kind() {
+        let intrinsic_target = match target_node.kind() {
             SyntaxKind::IdentExpr => target_node
                 .ident_name_token()
                 .and_then(|t| self.resolve(t.text)),
@@ -257,14 +257,41 @@ impl<'a> ProcLower<'a> {
                 .and_then(|t| self.qualified_namespace_member_binding(target_node, t.text)),
             _ => None,
         };
-        if calendar_binding.is_some_and(|b| matches!(b.route, DispatchRoute::ExternMember { ref unit, ref owner, ref member, has_receiver: false, .. } if unit == "VBA" && owner == "DateTime" && member == "Calendar")) {
-            if intent == AssignmentIntent::Set {
-                return Err(BindError::InvalidAssignment("Set assignment to Calendar".into()));
+        if let Some(DispatchRoute::ExternMember {
+            unit,
+            owner,
+            member,
+            has_receiver: false,
+            ..
+        }) = intrinsic_target.map(|binding| binding.route)
+            && unit == "VBA"
+            && owner == "DateTime"
+        {
+            match member.as_str() {
+                "Date"
+                    if intent == AssignmentIntent::Let
+                        && target_node.kind() == SyntaxKind::IdentExpr
+                        && target_node.type_suffix_token().is_none() =>
+                {
+                    let value = self.bind_default_member_value_context(val, value_node)?;
+                    return Ok(vec![CoreStmt::Eval(CoreValue::Call {
+                        callee: CoreCallee::Native(NativeImplId::DateLet),
+                        args: vec![CoreArg::ByVal(value.value)],
+                    })]);
+                }
+                "Calendar" => {
+                    if intent == AssignmentIntent::Set {
+                        return Err(BindError::InvalidAssignment(
+                            "Set assignment to Calendar".into(),
+                        ));
+                    }
+                    return Ok(vec![CoreStmt::Eval(CoreValue::Call {
+                        callee: CoreCallee::Native(NativeImplId::CalendarLet),
+                        args: vec![CoreArg::ByVal(val.value)],
+                    })]);
+                }
+                _ => {}
             }
-            return Ok(vec![CoreStmt::Eval(CoreValue::Call {
-                callee: CoreCallee::Native(NativeImplId::CalendarLet),
-                args: vec![CoreArg::ByVal(val.value.clone())],
-            })]);
         }
         if let Some(stmts) = self.try_foreign_assignment(target_node, intent, &val)? {
             return Ok(stmts);

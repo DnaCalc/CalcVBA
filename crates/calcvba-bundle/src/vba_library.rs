@@ -382,7 +382,7 @@ mod tests {
                 M::Strings | M::Math | M::DateTime | M::Conversion | M::Random | M::Financial => {
                     !matches!(
                         id,
-                        MidStmt | MidBStmt | LSetStmt | RSetStmt | Like | CalendarLet
+                        MidStmt | MidBStmt | LSetStmt | RSetStmt | Like | CalendarLet | DateLet
                     )
                 }
                 M::Information => information_by_name(id),

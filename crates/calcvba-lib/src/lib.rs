@@ -449,6 +449,8 @@ pub fn invoke_context_free(
         MonthName => pure::month_name(args),
         WeekdayName => pure::weekday_name(args),
         DateNow => host::date_now(host),
+        // The VBA session has no permission to change the system clock.
+        DateLet => Err(LibError::new(70, "Permission denied")),
         TimeNow => host::time_now(host),
         DateNowText => host::date_now_text(host),
         TimeNowText => host::time_now_text(host),

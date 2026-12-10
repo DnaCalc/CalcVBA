@@ -1,4 +1,4 @@
-use calcvba_office::{Error, OfficeFile, ReadLimits};
+use calcvba_office::{Error, ModuleKind, OfficeFile, Project, ReadLimits};
 use std::{
     io::{Cursor, Read, Write},
     path::PathBuf,
@@ -41,8 +41,7 @@ fn limits_and_document_identity_are_checked_before_saving() {
     file.project.modules.retain(|m| m.name != "Sheet1");
     assert!(matches!(file.to_bytes(), Err(Error::Unsupported(_))));
 }
-#[test]
-fn locked_project_sources_are_refused() {
+fn lock_for_viewing(bin: Vec<u8>) -> Vec<u8> {
     // MS-OVBA 2.4.3.2, the published seed/key example with fUserProtected=1.
     let seed = 7u8;
     let key = 0xdfu8;
@@ -61,7 +60,7 @@ fn locked_project_sources_are_refused() {
         .iter()
         .map(|b| format!("{b:02X}"))
         .collect::<String>();
-    let mut cfb = cfb::CompoundFile::open(Cursor::new(project_bin())).unwrap();
+    let mut cfb = cfb::CompoundFile::open(Cursor::new(bin)).unwrap();
     let mut project = String::new();
     cfb.open_stream("/PROJECT")
         .unwrap()
@@ -82,10 +81,32 @@ fn locked_project_sources_are_refused() {
         .unwrap()
         .write_all(project.as_bytes())
         .unwrap();
-    assert!(matches!(
-        calcvba_office::Project::read_bin(&cfb.into_inner().into_inner()),
-        Err(Error::Locked)
-    ));
+    cfb.into_inner().into_inner()
+}
+
+#[test]
+fn locked_project_sources_are_refused() {
+    let blob = lock_for_viewing(project_bin());
+    assert!(matches!(Project::read_bin(&blob), Err(Error::Locked)));
+}
+
+#[test]
+fn view_locked_project_can_be_loaded_for_execution() {
+    // Excel 16.0.20625.20174 ran the authored Probe from both the Macro dialog
+    // and Application.Run while VBProject.Protection remained vbext_pp_locked.
+    let mut authored = Project::read_bin(&project_bin()).unwrap();
+    authored
+        .put_module(
+            "LockedProbe",
+            ModuleKind::Standard,
+            "Public Function Probe() As Long\r\n    Probe = 17\r\nEnd Function\r\n",
+        )
+        .unwrap();
+    let expected = authored.to_manifest().unwrap();
+    let blob = lock_for_viewing(authored.to_bin().unwrap());
+    let loaded = Project::read_bin_for_execution(&blob, &ReadLimits::default()).unwrap();
+    assert_eq!(loaded.to_manifest().unwrap(), expected);
+    assert!(matches!(loaded.to_bin(), Err(Error::Locked)));
 }
 #[test]
 fn malformed_directory_offsets_and_duplicate_module_names_are_refused() {

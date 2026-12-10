@@ -244,11 +244,17 @@ impl Project {
     /// Reads a `vbaProject.bin` blob: the compound storage, the `dir` stream, the code page,
     /// the references and every module's decompressed source. Nothing is compiled or run.
     pub fn read_bin(bytes: &[u8]) -> Result<Self> {
-        storage::read_project(bytes, &ReadLimits::default())
+        Self::read_bin_with_limits(bytes, &ReadLimits::default())
     }
     /// [`Project::read_bin`] under the caller's size limits.
     pub fn read_bin_with_limits(bytes: &[u8], limits: &ReadLimits) -> Result<Self> {
-        storage::read_project(bytes, limits)
+        storage::read_project(bytes, limits, storage::ReadPurpose::Source)
+    }
+    /// Loads a project blob for workbook macro execution under the caller's size limits.
+    /// Excel permits execution of macros in a project locked for viewing. Use
+    /// [`Self::read_bin_with_limits`] when opening source for inspection or editing.
+    pub fn read_bin_for_execution(bytes: &[u8], limits: &ReadLimits) -> Result<Self> {
+        storage::read_project(bytes, limits, storage::ReadPurpose::Execution)
     }
     /// Sets the code (the body without `Attribute` lines) of the module `name`, adding a
     /// standard or class module of that name when the project has none. An existing module

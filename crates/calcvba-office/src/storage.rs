@@ -87,7 +87,10 @@ impl OfficeFile {
             };
             let rels = zip_bytes(&mut zip, &rels_name, limits.directory_bytes)?;
             let part = relationship(&rels, "vbaProject", parent)?.ok_or(Error::NoProject)?;
-            let project = read_project(&zip_bytes(&mut zip, &part, limits.project_bytes)?, limits)?;
+            let project = Project::read_bin_with_limits(
+                &zip_bytes(&mut zip, &part, limits.project_bytes)?,
+                limits,
+            )?;
             let documents = documents(&project);
             Ok(Self {
                 project,
@@ -108,7 +111,7 @@ impl OfficeFile {
             } else {
                 extract_project(&cfb, &root, limits.project_bytes)?
             };
-            let project = read_project(&bin, limits)?;
+            let project = Project::read_bin_with_limits(&bin, limits)?;
             let container = if root == "/" {
                 Container::Project
             } else {
@@ -430,7 +433,16 @@ fn vb_name_follows_dir(source: String, name: &str) -> String {
     source
 }
 
-pub(crate) fn read_project(bytes: &[u8], limits: &ReadLimits) -> Result<Project> {
+pub(crate) enum ReadPurpose {
+    Source,
+    Execution,
+}
+
+pub(crate) fn read_project(
+    bytes: &[u8],
+    limits: &ReadLimits,
+    purpose: ReadPurpose,
+) -> Result<Project> {
     if bytes.len() > limits.project_bytes {
         return Err(Error::Limit("project bytes"));
     }
@@ -457,7 +469,10 @@ pub(crate) fn read_project(bytes: &[u8], limits: &ReadLimits) -> Result<Project>
         )?,
         properties.codepage,
     )?);
-    check_protection(&project_stream)?;
+    match check_protection(&project_stream) {
+        Err(Error::Locked) if matches!(purpose, ReadPurpose::Execution) => {}
+        result => result?,
+    }
     let classes = declared_classes(&project_stream)?;
     // The dir's HelpFile is the project's (directory::read takes it as Excel does). Excel opens a
     // project whose PROJECT HelpFile line disagrees with the dir and reports the dir's path

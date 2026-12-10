@@ -81,6 +81,12 @@ pub enum BindError {
     /// A property with no setter used as a target instead of a default member.
     #[error("Can't assign to read-only property")]
     ReadOnlyProperty,
+    /// Set cannot replace the strongly typed object returned by a get-only property.
+    #[error("Invalid use of property")]
+    InvalidUseOfProperty,
+    /// A VBA library function returning a scalar was used as a Let target.
+    #[error("Function call on left-hand side of assignment must return Variant or Object")]
+    FunctionAssignmentNeedsObject,
     /// A parameter declared as an array cannot be explicitly `ByVal` in VBA.
     #[error("Array argument must be ByRef")]
     ArrayArgumentMustBeByRef,
@@ -230,6 +236,16 @@ impl BindError {
                 "BIND-E-INVALID-ASSIGNMENT",
                 DiagnosticPhase::Bind,
                 "Can't assign to read-only property",
+            ),
+            BindError::InvalidUseOfProperty => Diagnostic::error(
+                "BIND-E-INVALID-ASSIGNMENT",
+                DiagnosticPhase::Bind,
+                "Invalid use of property",
+            ),
+            BindError::FunctionAssignmentNeedsObject => Diagnostic::error(
+                "BIND-E-INVALID-ASSIGNMENT",
+                DiagnosticPhase::Bind,
+                self.to_string(),
             ),
             BindError::ArrayArgumentMustBeByRef => Diagnostic::error(
                 "BIND-E-ARRAY-ARGUMENT-MUST-BYREF",

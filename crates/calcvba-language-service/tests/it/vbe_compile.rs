@@ -119,6 +119,82 @@ fn excel_range_returning_properties_assign_through_the_default_member() {
 }
 
 #[test]
+fn excel_document_assignments_use_the_enclosing_hosts_property() {
+    let _offline = calcvba_com::ComPolicyScope::enter(|_, _| Err("offline test".into()));
+    let source = "Option Explicit\nPublic Sub Probe()\n    Name = \"LaneProbe\"\nEnd Sub\n";
+    for (name, host) in [
+        ("Sheet1", "Excel.Worksheet"),
+        ("ThisWorkbook", "Excel.Workbook"),
+    ] {
+        let (mut ws, project) = excel_project("");
+        let mut document = module(name, ModuleKind::Document, source);
+        document.attributes.host_document_type = Some(host.into());
+        let mut manifest = ws.compiler_manifest(project);
+        manifest.modules.push(document);
+        ws.close_project(project).unwrap();
+        let project = ws.add_project(manifest).unwrap();
+        if name == "Sheet1" {
+            compiles(&ws, project);
+        } else {
+            assert_eq!(
+                compile_error(&ws, project),
+                (
+                    "Can't assign to read-only property".into(),
+                    3,
+                    5,
+                    11,
+                    "Name =".into()
+                ),
+            );
+        }
+    }
+}
+
+#[test]
+fn excel_set_of_a_read_only_property_depends_on_its_declared_type() {
+    let _offline = calcvba_com::ComPolicyScope::enter(|_, _| Err("offline test".into()));
+    // VBE Debug > Compile, smc7 ActiveCell probe and the extra Set/Let rows.
+    for target in ["ActiveCell", "Application.ActiveCell"] {
+        let source = format!(
+            "Sub Probe()\n    Set {target} = ThisWorkbook.Worksheets(1).Range(\"A2\")\nEnd Sub\n"
+        );
+        let (ws, project) = excel_project(&source);
+        let (message, _, _, _, selected) = compile_error(&ws, project);
+        assert_eq!(message, "Invalid use of property");
+        assert_eq!(
+            selected,
+            format!("{} =", target.trim_start_matches("Application"))
+        );
+    }
+    let (ws, project) = excel_project(
+        "Sub Probe()\n    Set Selection = ThisWorkbook.Worksheets(1).Range(\"A2\")\n\
+         Set Application.ActiveSheet = ThisWorkbook.Worksheets(1)\n    ActiveWorkbook = 17\n\
+         End Sub\n",
+    );
+    compiles(&ws, project);
+}
+
+#[test]
+fn vba_functions_with_scalar_results_cannot_be_let_targets() {
+    // VBE Debug > Compile, smc7 ProbeVal and MsgBox control.
+    for function in ["Val", "MsgBox"] {
+        let source = format!("Public Sub Probe()\n    {function} = 17\nEnd Sub\n");
+        let (ws, project) = one_module("Probe", ModuleKind::Procedural, &source);
+        assert_eq!(
+            compile_error(&ws, project),
+            (
+                "Function call on left-hand side of assignment must return Variant or Object"
+                    .into(),
+                2,
+                5,
+                7 + function.len() as u32,
+                format!("{function} ="),
+            ),
+        );
+    }
+}
+
+#[test]
 fn saved_excel_references_check_required_arguments_and_read_only_members() {
     let _offline = calcvba_com::ComPolicyScope::enter(|_, _| Err("offline test".into()));
     // Both shapes were refused by Debug > Compile in Excel 16.0.20625.20174.

@@ -18,7 +18,7 @@ use calcvba_symbol::signature::{BuiltinType, Signature, VarTypeRef};
 use calcvba_syntax::red::{ArgItem, CaseSpec};
 use calcvba_syntax::{SyntaxElement, SyntaxKind, SyntaxNode};
 
-use crate::call::err_field;
+use crate::call::{com_member_return_type, err_field};
 use crate::error::BindError;
 use crate::expr::comparison_binop;
 use crate::semantic::ComCallSelector;
@@ -269,7 +269,38 @@ impl<'a> ProcLower<'a> {
         if let Some(stmts) = self.try_foreign_assignment(target_node, intent, &val)? {
             return Ok(stmts);
         }
-        if let Some(stmts) = self.try_property_assignment(target_node, intent, &val, value_node)? {
+        let property = self
+            .try_property_assignment(target_node, intent, &val, value_node)
+            .inspect_err(|error| {
+                if matches!(
+                    error,
+                    BindError::ReadOnlyProperty
+                        | BindError::InvalidUseOfProperty
+                        | BindError::FunctionAssignmentNeedsObject
+                ) && let Some(equal) = node
+                    .child_tokens()
+                    .into_iter()
+                    .find(|token| token.kind == SyntaxKind::Eq)
+                {
+                    let start = target_node
+                        .member_name_token()
+                        .and_then(|member| crate::member_selection(target_node, member.text))
+                        .map(|(start, _)| start)
+                        .or_else(|| {
+                            target_node
+                                .first_significant_token()
+                                .map(|token| token.offset)
+                        });
+                    if let Some(start) = start {
+                        self.g.sites.note_span(
+                            start,
+                            equal.offset + equal.text.len() as u32,
+                            error,
+                        );
+                    }
+                }
+            })?;
+        if let Some(stmts) = property {
             return Ok(stmts);
         }
         let (place, target_ty) = self.bind_place(target_node)?;
@@ -579,6 +610,19 @@ impl<'a> ProcLower<'a> {
                 let Some(binding) = self.resolve(name) else {
                     return Ok(None);
                 };
+                let needs_object = match &binding.route {
+                    DispatchRoute::Native(NativeImplId::Val | NativeImplId::MsgBox) => true,
+                    DispatchRoute::ExternMember {
+                        unit,
+                        member,
+                        has_receiver: false,
+                        ..
+                    } if unit == "VBA" => matches!(member.as_str(), "Val" | "MsgBox"),
+                    _ => false,
+                };
+                if intent == AssignmentIntent::Let && needs_object {
+                    return Err(BindError::FunctionAssignmentNeedsObject);
+                }
                 if intent == AssignmentIntent::Let
                     && matches!(&binding.route, DispatchRoute::Value)
                     && let Some(sym) = binding.symbol
@@ -587,10 +631,35 @@ impl<'a> ProcLower<'a> {
                 {
                     return self.bind_default_member_property_let(name, &ty, default_binding, &rhs);
                 }
-                if matches!(
-                    binding.route,
-                    DispatchRoute::AppObjectMember { .. } | DispatchRoute::ComMember { .. }
-                ) {
+                if let DispatchRoute::AppObjectMember { type_name, class } = &binding.route {
+                    let recv = self.app_object_receiver(type_name, class);
+                    if let Some(Binding {
+                        route:
+                            DispatchRoute::ComMember {
+                                interface_name,
+                                member,
+                                invoke_kind,
+                                ..
+                            },
+                        ..
+                    }) = self.resolve_member(&recv.ty, name, Some(kind)).or_else(|| {
+                        self.resolve_member(&recv.ty, name, Some(ProjectMemberKind::PropertyGet))
+                    }) && invoke_kind != TypeLibMemberInvokeKind::Method
+                    {
+                        return self
+                            .bind_com_property_assignment(
+                                target,
+                                name,
+                                kind,
+                                &rhs,
+                                recv.value,
+                                (&interface_name, &member, invoke_kind),
+                            )
+                            .map(Some);
+                    }
+                    return self.bind_call_result_default_let(target, kind, &rhs);
+                }
+                if matches!(binding.route, DispatchRoute::ComMember { .. }) {
                     return self.bind_call_result_default_let(target, kind, &rhs);
                 }
                 if !is_property_route(&binding.route) {
@@ -668,11 +737,6 @@ impl<'a> ProcLower<'a> {
                     );
                     Ok(Some(vec![CoreStmt::Eval(call)]))
                 };
-                let read_only = |this: &mut Self| {
-                    this.bind_call_result_default_let(target, kind, &rhs)?
-                        .map(Some)
-                        .ok_or(BindError::ReadOnlyProperty)
-                };
                 match self.resolve_member(&recv.ty, member, Some(kind)) {
                     // A project class/interface property must have the requested
                     // accessor. The project symbol provider resolves the property
@@ -705,20 +769,16 @@ impl<'a> ProcLower<'a> {
                                 ..
                             },
                         ..
-                    }) => {
-                        if invoke_kind == TypeLibMemberInvokeKind::PropertyGet {
-                            return read_only(self);
-                        }
-                        let call = self.early_com_call(
-                            ComCallSelector::Named(member),
+                    }) => self
+                        .bind_com_property_assignment(
+                            target,
+                            member,
                             kind,
-                            &interface_name,
-                            &com_member,
+                            &rhs,
                             recv.value,
-                            vec![CoreArg::ByVal(rhs.clone())],
-                        );
-                        Ok(Some(vec![CoreStmt::Eval(call)]))
-                    }
+                            (&interface_name, &com_member, invoke_kind),
+                        )
+                        .map(Some),
                     // A cross-project coclass property put/set: late dispatch by name
                     // in the receiver's bundle.
                     Some(Binding {
@@ -742,21 +802,34 @@ impl<'a> ProcLower<'a> {
                             member,
                             Some(ProjectMemberKind::PropertyGet),
                         );
-                        if matches!(
-                            self.resolve_member(
-                                &read.ty,
-                                member,
-                                Some(ProjectMemberKind::PropertyGet)
-                            ),
-                            Some(Binding {
-                                route: DispatchRoute::ComMember {
+                        if let Some(Binding {
+                            route:
+                                DispatchRoute::ComMember {
+                                    interface_name,
+                                    member: getter,
                                     invoke_kind: TypeLibMemberInvokeKind::PropertyGet,
                                     ..
                                 },
-                                ..
-                            })
+                            ..
+                        }) = self.resolve_member(
+                            &read.ty,
+                            member,
+                            Some(ProjectMemberKind::PropertyGet),
                         ) {
-                            return read_only(self);
+                            return self
+                                .bind_com_property_assignment(
+                                    target,
+                                    member,
+                                    kind,
+                                    &rhs,
+                                    read.value,
+                                    (
+                                        &interface_name,
+                                        &getter,
+                                        TypeLibMemberInvokeKind::PropertyGet,
+                                    ),
+                                )
+                                .map(Some);
                         }
                         if self.binds_unknown_member_late(&recv.ty) {
                             if let Some(collector) = self.g.collector {
@@ -770,6 +843,52 @@ impl<'a> ProcLower<'a> {
             }
             _ => Ok(None),
         }
+    }
+
+    fn bind_com_property_assignment(
+        &mut self,
+        target: SyntaxNode<'_>,
+        name: &str,
+        kind: ProjectMemberKind,
+        rhs: &CoreValue,
+        receiver: CoreValue,
+        (interface, member, invoke): (
+            &str,
+            &calcvba_com::TypeLibMemberMetadata,
+            TypeLibMemberInvokeKind,
+        ),
+    ) -> Result<Vec<CoreStmt>, BindError> {
+        if invoke == TypeLibMemberInvokeKind::PropertyGet {
+            if kind == ProjectMemberKind::PropertySet {
+                let result = com_member_return_type(member);
+                if matches!(&result, VarTypeRef::Object(name)
+                    if name.eq_ignore_ascii_case("Object") || name.eq_ignore_ascii_case("IDispatch"))
+                {
+                    // Set of a get-only Object property is a late property put,
+                    // which may raise VBA error 438 (Excel Selection and ActiveSheet).
+                    return Ok(vec![CoreStmt::Eval(self.late_member_call(
+                        name,
+                        kind,
+                        receiver,
+                        vec![CoreArg::ByVal(rhs.clone())],
+                    ))]);
+                }
+                if matches!(result, VarTypeRef::Object(_)) {
+                    return Err(BindError::InvalidUseOfProperty);
+                }
+            }
+            return self
+                .bind_call_result_default_let(target, kind, rhs)?
+                .ok_or(BindError::ReadOnlyProperty);
+        }
+        Ok(vec![CoreStmt::Eval(self.early_com_call(
+            ComCallSelector::Named(name),
+            kind,
+            interface,
+            member,
+            receiver,
+            vec![CoreArg::ByVal(rhs.clone())],
+        ))])
     }
 
     fn bind_call_stmt(&mut self, node: SyntaxNode<'_>) -> Result<Vec<CoreStmt>, BindError> {

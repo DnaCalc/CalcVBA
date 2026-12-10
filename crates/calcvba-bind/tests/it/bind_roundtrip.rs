@@ -5903,6 +5903,38 @@ fn late_bound_member_call_on_object() {
 }
 
 #[test]
+fn parameterless_com_property_can_index_result_with_unavailable_default_metadata() {
+    let mut project = manifest(
+        "Public Function SelectedPane(ByVal view As Excel.Window, ByVal position As Long) As Object
+    Set SelectedPane = view.Panes(position)
+End Function",
+    );
+    project.references.push(ProjectReference::TypeLibrary {
+        name: "Excel".into(),
+        guid: Some("00020813-0000-0000-C000-000000000046".into()),
+        version_major: Some(1),
+        version_minor: Some(9),
+        lcid: None,
+        import_lib: None,
+    });
+
+    let program = bind_program(&project, &calcvba_symbol::CatalogTypeLibResolver).unwrap();
+    let callees = all_value_callees(&program);
+    assert!(callees.iter().any(|callee| matches!(
+        callee,
+        CoreCallee::EarlyCom { name, .. } if name == "Panes"
+    )));
+    assert!(callees.iter().any(|callee| matches!(
+        callee,
+        CoreCallee::LateDispatch {
+            default_member: true,
+            kind: Some(calcvba_bundle::ProjectMemberKind::PropertyGet),
+            ..
+        }
+    )));
+}
+
+#[test]
 fn late_bound_object_index_lowers_to_default_member_get() {
     let src = "Sub Main()\n    Dim o As Object\n    Dim r\n    r = o(1)\nEnd Sub\n";
     let program = bind(src);

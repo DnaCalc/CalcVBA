@@ -4090,6 +4090,20 @@ impl<'a> ProcLower<'a> {
         );
         let property_ty = com_member_return_type(property_member);
         let Some(default_binding) = self.resolve_default_member(&property_ty) else {
+            if matches!(property_ty, VarTypeRef::Object(_))
+                && self.is_late_bound_receiver(&property_ty)
+            {
+                let args = self.bind_late_dispatch_args(arglist)?;
+                return Ok(value_bound(
+                    self.late_default_member_call(
+                        property_name,
+                        ProjectMemberKind::PropertyGet,
+                        property_value,
+                        args,
+                    ),
+                    VarTypeRef::Variant,
+                ));
+            }
             return Err(BindError::WrongNumberOfArgumentsOrInvalidPropertyAssignment);
         };
         match default_binding.route {

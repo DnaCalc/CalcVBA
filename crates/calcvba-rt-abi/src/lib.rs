@@ -2186,7 +2186,18 @@ pub unsafe extern "C" fn rt_lib_invoke_with_policy(
             };
             exec.host
         };
-        let result = calcvba_lib::invoke_context_free(id, argv, host);
+        let mut context = host_entry::TypedContext {
+            remaining_blocks: u64::MAX,
+        };
+        let result = match host_entry::host_form_lifecycle(id, argv, &mut context) {
+            Some(result) => result.map_err(|fault| {
+                calcvba_lib::ContextFreeInvokeError::Library(calcvba_lib::LibError::new(
+                    fault.number,
+                    fault.description,
+                ))
+            }),
+            None => calcvba_lib::invoke_context_free(id, argv, host),
+        };
         // A WithEvents handler that left an error unhandled during the call (DoEvents, MsgBox)
         // ends the run past every `On Error` (design doc, step 8c).
         // SAFETY: the host call returned; a short borrow of the live state.

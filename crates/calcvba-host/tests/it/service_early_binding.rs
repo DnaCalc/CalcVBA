@@ -504,6 +504,22 @@ impl HostObjectServices for Node {
         _args: &mut [Variant],
         _: &mut api::TypedContext,
     ) -> Result<Variant, api::TypedFault> {
+        // A form the host shows loads and unloads itself (frm1); the test records it.
+        if let NodeKind::Sheet(name) = &self.kind
+            && let Some(member @ ("Load" | "Unload")) = call.name.as_deref()
+            && matches!(call.kind, DynamicMemberKind::Method)
+        {
+            let mut cells = self.world.cells.borrow_mut();
+            let trace = cells
+                .get("lifecycle")
+                .and_then(|value| value.as_bstr().map(|text| text.to_string()))
+                .unwrap_or_default();
+            cells.insert(
+                "lifecycle".into(),
+                Variant::from_string(format!("{trace}{member} {name};").as_str()),
+            );
+            return Ok(Variant::empty());
+        }
         if let NodeKind::Item(key) = &self.kind
             && call.name.is_none()
             && matches!(call.kind, DynamicMemberKind::Get)
@@ -1718,5 +1734,72 @@ fn reentrant_document_command_with_a_compile_error_returns_it_on_both_engines() 
             panic!("{backend:?}: outer result {outer:?}");
         };
         assert_eq!(outer, message, "{backend:?}");
+    }
+}
+
+#[test]
+fn unload_and_load_reach_the_host_form_and_refuse_other_objects() {
+    // frm1: Unload and Load of a host-shown form call that form's own Load and Unload, on
+    // both engines and both routes; any other object keeps error 361.
+    use api::RuntimeProvider;
+    let mut project = api::Project::module(
+        "Api",
+        "Public Sub CloseDoc()\n    Unload Doc1\n    Load Doc1\nEnd Sub\n\
+         Public Function CloseOther() As Long\n    Dim c As New Collection\n    On Error Resume Next\n    Unload c\n    CloseOther = Err.Number\nEnd Function\n",
+    );
+    project.modules.push(api::SourceModule {
+        name: "Doc1".into(),
+        source: "Public Marker As Long\n".into(),
+    });
+    project.references = vec![
+        api::TypeLibraryReference::named("AlphaLib"),
+        api::TypeLibraryReference::named("BetaLib"),
+    ];
+    let host = Arc::new(TestHost {
+        base: HostBuilder::new().build(),
+        root: std::sync::Mutex::new(None),
+    });
+    let provider = Provider::with_host(host)
+        .with_type_libraries(Rc::new(TwoLibResolver))
+        .with_document_modules(vec![("Doc1".into(), "AlphaLib.SheetDoc".into())]);
+    for backend in [api::Backend::Interpreter, api::Backend::Jit]
+        .into_iter()
+        .filter(|backend| *backend != api::Backend::Jit || cfg!(feature = "jit"))
+    {
+        let session = provider.load(&project, backend, api::HOST_API_ABI).unwrap();
+        let world = Rc::new(World::default());
+        let sheet = make_object(world.clone(), NodeKind::Sheet("Main".into()));
+        session.attach_document("Doc1", &sheet).unwrap();
+        let close = session
+            .bind("Api", "CloseDoc", api::ProcedureKind::Sub)
+            .unwrap();
+        session
+            .call_bound(&close, &[], 10_000)
+            .unwrap_or_else(|error| panic!("{backend:?} dynamic: {error:?}"));
+        let close = session
+            .bind_values("Api", "CloseDoc", &[], api::ValueType::Void)
+            .unwrap();
+        let mut context = api::TypedContext {
+            remaining_blocks: 10_000,
+        };
+        session
+            .call_values(&close, &[], &mut context)
+            .unwrap_or_else(|error| panic!("{backend:?} owning: {error:?}"));
+        assert_eq!(
+            world.cells.borrow()["lifecycle"]
+                .as_bstr()
+                .unwrap()
+                .as_str(),
+            "Unload Main;Load Main;Unload Main;Load Main;",
+            "{backend:?}"
+        );
+        let other = session
+            .bind("Api", "CloseOther", api::ProcedureKind::Function)
+            .unwrap();
+        assert_eq!(
+            session.call_bound(&other, &[], 10_000).unwrap().as_i32(),
+            Some(361),
+            "{backend:?}"
+        );
     }
 }

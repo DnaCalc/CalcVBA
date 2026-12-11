@@ -201,9 +201,9 @@ impl TypedStack {
                 context,
             );
         }
-        // These functions inspect object identity/type. Resolving a default getter here
+        // These functions inspect or act on the object itself. Resolving a default getter here
         // would inspect its result instead, or fail for objects without a default member.
-        if !matches!(native, N::TypeName | N::IsObject) {
+        if !matches!(native, N::TypeName | N::IsObject | N::Load | N::Unload) {
             for value in &mut values {
                 *value = calcvba_rt_abi::host_entry::value::resolve_default(
                     value.clone(),
@@ -211,6 +211,11 @@ impl TypedStack {
                     context,
                 )?;
             }
+        }
+        if let Some(result) =
+            calcvba_rt_abi::host_entry::host_form_lifecycle(native, &values, context)
+        {
+            return result.map_err(|fault| fault.number);
         }
         if calcvba_lib::is_contextual(native) {
             let args = calcvba_host_api::with_native_call(context, || {

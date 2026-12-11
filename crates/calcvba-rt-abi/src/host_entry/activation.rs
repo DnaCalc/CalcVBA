@@ -409,34 +409,45 @@ impl<'a> Activation<'a> {
                 variant_index += 1;
             }
         }
-        for &index in &frame.layout.boxed_integer_locals {
-            // SAFETY: the layout assigns each local an initialized, frame-owned Variant.
+        let zero = |target| {
+            calcvba_eval::arith::coerce_numeric(&Variant::from_i16(0), target).map_err(|e| e.code)
+        };
+        let result = frame
+            .layout
+            .boxed_numeric_result
+            .map(|target| (frame.layout.return_slot, target));
+        for (index, target) in frame.layout.boxed_locals.clone().into_iter().chain(result) {
+            // SAFETY: the layout assigns each boxed local an initialized, frame-owned Variant.
             unsafe {
                 write_owned(
                     &mut frame.raw,
                     index,
                     ScalarType::Variant,
-                    Value::Variant(Variant::from_i16(0)),
-                )?;
-            }
-        }
-        if let Some(ty) = frame.layout.boxed_numeric_result {
-            let default = match ty {
-                ScalarType::Date => Variant::from_date_f64(0.0),
-                ScalarType::Currency => Variant::from_currency_scaled_i64(0),
-                _ => unreachable!("boxed numeric return type"),
-            };
-            // SAFETY: the return slot is an initialized, frame-owned Variant.
-            unsafe {
-                write_owned(
-                    &mut frame.raw,
-                    frame.layout.return_slot,
-                    ScalarType::Variant,
-                    Value::Variant(default),
+                    Value::Variant(zero(target)?),
                 )?;
             }
         }
         for (i, arg) in args.iter().enumerate() {
+            if let Some(&(_, target)) = frame.layout.boxed_parameters.iter().find(|(p, _)| *p == i)
+            {
+                // A ByVal argument converts to the declared type, as VBA converts it at the
+                // call; a ByRef argument is the caller's cell of that type, aliased later.
+                let ValueSlot::Variant(value) = arg else {
+                    return Err(13);
+                };
+                let value = calcvba_eval::arith::coerce_numeric(value, target)
+                    .map_err(|error| error.code)?;
+                // SAFETY: the parameter slot is an initialized, frame-owned Variant.
+                unsafe {
+                    write_owned(
+                        &mut frame.raw,
+                        i,
+                        ScalarType::Variant,
+                        Value::Variant(value),
+                    )?;
+                }
+                continue;
+            }
             let bits = arg.bits();
             // SAFETY: args retain all object borrows and this frame owns storage.
             unsafe {

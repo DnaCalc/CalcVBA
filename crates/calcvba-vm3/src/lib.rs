@@ -8395,6 +8395,25 @@ impl<'h> Vm3<'h> {
         if id == NativeImplId::ErrorText && argv.is_empty() {
             return Ok(Variant::from_string(&self.exec.err_engine.err.description));
         }
+        let mut context = calcvba_rt_abi::host_entry::TypedContext {
+            remaining_blocks: self.exec.remaining_steps.unwrap_or(u64::MAX),
+        };
+        let lifecycle = {
+            let _events = self.event_scope();
+            calcvba_rt_abi::host_entry::host_form_lifecycle(id, argv, &mut context)
+        };
+        if let Some(result) = lifecycle {
+            self.take_event_abort()?;
+            return result.map_err(|fault| {
+                Vm3Error::Fault(Fault {
+                    code: fault.number,
+                    message: fault.description.as_str().into(),
+                    source: fault.source.map(|s| s.as_str().into()),
+                    help_file: fault.help_file.map(|s| s.as_str().into()),
+                    help_context: fault.help_context,
+                })
+            });
+        }
         if let Some(class) =
             calcvba_rt_abi::object_types::builtin_dictionary_class(self.cur_program(), id, argv)
         {

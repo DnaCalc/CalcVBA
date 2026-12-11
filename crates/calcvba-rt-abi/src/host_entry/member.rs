@@ -22,6 +22,33 @@ pub(super) fn host_view(
     })
 }
 
+/// `Load` and `Unload` of a form the host shows (frm1): the form's host object, reached as
+/// the object or as the document attached to its module, loads or unloads itself. `None`
+/// when the call is not one of these or the object has no host form that answers it; the
+/// library then raises its own error (361 for any other object).
+pub fn host_form_lifecycle(
+    id: calcvba_bundle::NativeImplId,
+    argv: &[calcvba_runtime::Variant],
+    context: &mut TypedContext,
+) -> Option<Result<calcvba_runtime::Variant, calcvba_host_api::TypedFault>> {
+    use calcvba_host_api::object::{DynamicMemberCall, DynamicMemberKind};
+    let name = match id {
+        calcvba_bundle::NativeImplId::Load => "Load",
+        calcvba_bundle::NativeImplId::Unload => "Unload",
+        _ => return None,
+    };
+    let host = host_view(&argv.first()?.as_object_ref()?)?;
+    let call = DynamicMemberCall {
+        name: Some(name.into()),
+        kind: DynamicMemberKind::Method,
+        arguments: Vec::new(),
+    };
+    match host.invoke_dynamic(&call, &mut [], context) {
+        Err(fault) if fault.number == 438 => None,
+        result => Some(result),
+    }
+}
+
 /// # Safety
 /// The caller retains the admitted frame and uniquely executing context.
 pub(super) unsafe fn invoke_by_name(

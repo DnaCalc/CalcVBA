@@ -20,6 +20,7 @@ pub use aggregate::array_flat_index;
 pub mod collection;
 mod iteration;
 mod member;
+pub use member::host_form_lifecycle;
 pub mod value;
 
 /// The object-default interpretation of an index operation. Native lowering
@@ -163,6 +164,90 @@ pub fn owning_builtin(id: calcvba_bundle::NativeImplId) -> bool {
             | MsgBox
             | CreateObject
             | AppObject
+            // Library calls that take and return values only, as the dynamic route runs
+            // them through the same calcvba-lib dispatch (dc-d9sx1). Statements that write
+            // back through ByRef (Input #, Get #, Mid$ =, LSet) stay out.
+            | DebugPrint
+            | Load
+            | Unload
+            | DoEvents
+            | Abs
+            | Sqr
+            | AscB
+            | ChrB
+            | InStrB
+            | MidB
+            | CLngPtr
+            | Choose
+            | Switch
+            | Partition
+            | QbColor
+            | Beep
+            | Command
+            | Environ
+            | Dir
+            | DateNowText
+            | TimeNow
+            | TimeNowText
+            | Ddb
+            | Fv
+            | IPmt
+            | Irr
+            | Mirr
+            | NPer
+            | Npv
+            | PPmt
+            | Pmt
+            | Pv
+            | Rate
+            | Sln
+            | Syd
+            | Rnd
+            | Randomize
+            | GetSetting
+            | SaveSetting
+            | DeleteSetting
+            | GetAllSettings
+            | FreeFile
+            | FileOpen
+            | FileClose
+            | FileReset
+            | FileKill
+            | FileMkDir
+            | FileRmDir
+            | FileCurDir
+            | FileChDir
+            | FileChDrive
+            | FileLen
+            | FileCopy
+            | FileRename
+            | FileGetAttr
+            | FileSetAttr
+            | FileDateTime
+            | FileEof
+            | FileLof
+            | FileLoc
+            | FileSeek
+            | FileAttr
+            | FilePrint
+            | FileWrite
+            | FilePut
+            | FileWidth
+            | FileWidthFunction
+            | FileLock
+            | FileUnlock
+            | FileInputChars
+            | FileInputBytes
+            | ConsolePrint
+            | InputBox
+            | Shell
+            | SendKeys
+            | AppActivate
+            | GetObject
+            | IMEStatus
+            | MacID
+            | MacScript
+            | AppleScriptTask
     )
 }
 
@@ -408,8 +493,11 @@ pub struct ScalarLayout {
     pub extern_calls: std::collections::HashMap<calcvba_ir::ImportId, LinkedCall>,
     pub result: ScalarType,
     pub return_slot: usize,
-    boxed_numeric_result: Option<ScalarType>,
-    boxed_integer_locals: Vec<usize>,
+    /// The declared subtype of a result, local or parameter that an owning frame carries
+    /// in a Variant cell (Byte, Integer, LongLong, Single, Currency, Date, Decimal).
+    boxed_numeric_result: Option<calcvba_bundle::NumericCoerceTarget>,
+    boxed_locals: Vec<(usize, calcvba_bundle::NumericCoerceTarget)>,
+    boxed_parameters: Vec<(usize, calcvba_bundle::NumericCoerceTarget)>,
     boxed_event_parameters: Vec<(usize, ScalarType)>,
     pub specialized_variant_temps: Vec<usize>,
     literal_integer_temps: std::collections::HashSet<usize>,
@@ -987,10 +1075,22 @@ impl ScalarLayout {
                 })
                 .ok_or_else(|| format!("typed entry carrier {ty:?} is not supported"))
         };
-        let boxed_numeric = |ty: &CalcTy| match ty {
-            CalcTy::Date if owning && !native_numbers => Some(ScalarType::Date),
-            CalcTy::Currency if owning && !native_numbers => Some(ScalarType::Currency),
-            _ => None,
+        // An owning frame keeps VBA's narrower numeric types in Variant cells of their
+        // declared subtype, as it does for temporaries and project globals.
+        let boxed_numeric = |ty: &CalcTy| {
+            use calcvba_bundle::NumericCoerceTarget as N;
+            if !owning || native_numbers {
+                return None;
+            }
+            Some(match ty {
+                CalcTy::Byte => N::Byte,
+                CalcTy::Integer => N::Integer,
+                CalcTy::LongLong => N::LongLong,
+                CalcTy::Single => N::Single,
+                CalcTy::Currency => N::Currency,
+                CalcTy::Date => N::Date,
+                _ => return None,
+            })
         };
         let return_scalar = |ty: &CalcTy| {
             if boxed_numeric(ty).is_some() {
@@ -1035,7 +1135,11 @@ impl ScalarLayout {
                         .ok_or("missing callee parameter metadata")?;
                     by_ref.push(p.by_ref);
                     optional.push(p.optional);
-                    parameters.push(scalar(&local.ty)?);
+                    parameters.push(if boxed_numeric(&local.ty).is_some() {
+                        ScalarType::Variant
+                    } else {
+                        scalar(&local.ty)?
+                    });
                 }
                 let result = callee
                     .return_local
@@ -1300,7 +1404,8 @@ impl ScalarLayout {
                 }
             }
         }
-        let mut boxed_integer_locals = Vec::new();
+        let mut boxed_locals = Vec::new();
+        let mut boxed_parameters = Vec::new();
         let mut boxed_event_parameters = Vec::new();
         let mut physical = func
             .locals
@@ -1309,12 +1414,16 @@ impl ScalarLayout {
             .map(|(index, local)| {
                 if result.is_some_and(|slot| slot.0 == index) {
                     return_scalar(&local.ty).map(Some)
-                } else if owning
-                    && !native_numbers
-                    && index >= func.param_count
-                    && local.ty == CalcTy::Integer
+                } else if let Some(target) = boxed_numeric(&local.ty)
+                    && !(owning_event_handler
+                        && index < func.param_count
+                        && matches!(local.ty, CalcTy::Integer | CalcTy::Single))
                 {
-                    boxed_integer_locals.push(index);
+                    if index < func.param_count {
+                        boxed_parameters.push((index, target));
+                    } else {
+                        boxed_locals.push((index, target));
+                    }
                     Ok(Some(ScalarType::Variant))
                 } else if owning_event_handler
                     && index < func.param_count
@@ -1842,7 +1951,8 @@ impl ScalarLayout {
             boxed_numeric_result: result
                 .and_then(|id| func.locals.get(id.0))
                 .and_then(|local| boxed_numeric(&local.ty)),
-            boxed_integer_locals,
+            boxed_locals,
+            boxed_parameters,
             boxed_event_parameters,
             specialized_variant_temps,
             literal_integer_temps,

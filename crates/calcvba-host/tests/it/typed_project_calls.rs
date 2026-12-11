@@ -628,7 +628,8 @@ fn graph_validation_preflight_visibility_and_cache_identity() {
         unsupported.projects[1].project.modules[0].source = unsupported.projects[1].project.modules
             [0]
         .source
-        .replace("n = n + delta", "n = Abs(-1)");
+        // Error(n) reads the run's Err state, which the owning route does not admit.
+        .replace("n = n + delta", "n = Len(Error(5))");
         let session = provider
             .load_graph(&unsupported, &[], backend, api::HOST_API_ABI)
             .unwrap();

@@ -477,6 +477,133 @@ mod document_events {
     }
 
     #[test]
+    fn a_document_handler_runs_do_events_as_the_dynamic_route_does() {
+        // dc-d9sx1: the handler reaches the same DoEvents as a module procedure called
+        // through the dynamic route, with the session's host.
+        let mut project = manifest();
+        project.modules[0].source = format!("{API}Public Sub Pump()\n    DoEvents\nEnd Sub\n");
+        project.modules[1].source = "Private Sub SheetDoc_Changed(ByVal Target As AlphaLib.Item)\n    DoEvents\n    Counter = Counter + 1\nEnd Sub\n".into();
+        let module = Module::load_project_with_portability(
+            &project,
+            &TwoLibResolver,
+            portability::Mode::WindowsFaithful,
+        )
+        .unwrap();
+        for backend in [Backend::Interpreter, Backend::Jit] {
+            let session = module.clone().into_session(backend).unwrap();
+            let pump = session.bind("Api", "Pump", ProcedureKind::Sub).unwrap();
+            let dynamic = session.call_bound(&pump, &[], 10_000).map(|_| ());
+            let world = Rc::new(World::default());
+            let sheet = make_object(world.clone(), NodeKind::Sheet("Main".into()));
+            session
+                .attach_document("Doc1", &sheet)
+                .unwrap_or_else(|error| panic!("{backend:?}: {error:?}"));
+            let callback = world.callbacks.borrow().last().cloned().unwrap();
+            let fired = callback(&mut [api::Value::Object(None)]);
+            let handler = session.take_event_error();
+            match &dynamic {
+                Ok(()) => assert!(
+                    fired.is_ok() && handler.is_none(),
+                    "{backend:?}: {handler:?}"
+                ),
+                Err(calcvba_host::Error::Runtime { number, .. }) => assert!(
+                    matches!(handler, Some(calcvba_host::Error::Runtime { number: n, .. }) if n == *number),
+                    "{backend:?}: dynamic {dynamic:?}, handler {handler:?}"
+                ),
+                other => panic!("{backend:?}: {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn a_document_handler_calls_procedures_with_narrow_numeric_parameters() {
+        // frm1 (DNA Calc forms): a procedure a handler reaches with Integer, Byte, Single,
+        // Date or Currency parameters, ByVal or ByRef, attaches and runs as in Excel.
+        for ty in ["Integer", "Byte", "Single", "Date", "Currency"] {
+            let mut project = manifest();
+            project.modules[1].source = format!(
+                "Private Sub SheetDoc_Changed(ByVal Target As AlphaLib.Item)\n    Dim v As {ty}\n    v = 2\n    Bump v\n    Counter = Counter + Twice(v)\nEnd Sub\n\
+Private Sub Bump(ByRef n As {ty})\n    n = n + 1\nEnd Sub\n\
+Private Function Twice(ByVal n As {ty}) As Long\n    Twice = CLng(n) * 2\nEnd Function\n"
+            );
+            let module = Module::load_project_with_portability(
+                &project,
+                &TwoLibResolver,
+                portability::Mode::WindowsFaithful,
+            )
+            .unwrap();
+            for backend in [Backend::Interpreter, Backend::Jit] {
+                let session = module.clone().into_session(backend).unwrap();
+                let world = Rc::new(World::default());
+                let sheet = make_object(world.clone(), NodeKind::Sheet("Main".into()));
+                session
+                    .attach_document("Doc1", &sheet)
+                    .unwrap_or_else(|error| panic!("{backend:?} {ty}: {error:?}"));
+                let callback = world.callbacks.borrow().last().cloned().unwrap();
+                let fired = callback(&mut [api::Value::Object(None)]);
+                assert!(fired.is_ok(), "{backend:?} {ty}: {fired:?}");
+                let read = session
+                    .bind("Api", "ReadCounter", ProcedureKind::Function)
+                    .unwrap();
+                assert_eq!(
+                    session.call_bound(&read, &[], 10_000).unwrap().as_i32(),
+                    Some(6),
+                    "{backend:?} {ty}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_document_handler_runs_library_calls_the_dynamic_route_accepts() {
+        // ans1 dc-9zeyv: an attached handler with Debug.Print (and the library calls mac1's
+        // cohort reaches) attaches and runs, as Excel runs it when the event fires.
+        for statement in [
+            "Debug.Print \"activate probe\"",
+            "Debug.Print \"a\"; 1, Target Is Nothing",
+            "Dim d As Date: d = Date",
+            "Dim n As Date: n = Now",
+            "Dim t As Single: t = Timer",
+            "Dim s As String: s = Format(1.5, \"0.00\") & Left$(\"abc\", 1)",
+            "Dim v As Variant: v = Array(1, 2): Counter = Counter + UBound(v) - 1",
+        ] {
+            let mut project = manifest();
+            project.modules[1].source = format!(
+                "Private Sub SheetDoc_Changed(ByVal Target As AlphaLib.Item)\n    {statement}\n    Counter = Counter + 1\nEnd Sub\n"
+            );
+            let module = Module::load_project_with_portability(
+                &project,
+                &TwoLibResolver,
+                portability::Mode::WindowsFaithful,
+            )
+            .unwrap();
+            for backend in [Backend::Interpreter, Backend::Jit] {
+                let session = module.clone().into_session(backend).unwrap();
+                let world = Rc::new(World::default());
+                let sheet = make_object(world.clone(), NodeKind::Sheet("Main".into()));
+                session
+                    .attach_document("Doc1", &sheet)
+                    .unwrap_or_else(|error| panic!("{backend:?} {statement}: {error:?}"));
+                let callback = world.callbacks.borrow().last().cloned().unwrap();
+                let fired = callback(&mut [api::Value::Object(None)]);
+                assert!(
+                    fired.is_ok(),
+                    "{backend:?} {statement}: {fired:?} {:?}",
+                    session.take_event_error()
+                );
+                let read = session
+                    .bind("Api", "ReadCounter", ProcedureKind::Function)
+                    .unwrap();
+                assert_eq!(
+                    session.call_bound(&read, &[], 10_000).unwrap().as_i32(),
+                    Some(1),
+                    "{backend:?} {statement}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn a_document_with_a_compile_error_attaches_and_faults_on_the_event() {
         // mac1 case 46, Excel 16.0.20625.20174. The in-process document model
         // makes the event observable without requiring Office or a UI.

@@ -165,8 +165,19 @@ pub fn owning_builtin(id: calcvba_bundle::NativeImplId) -> bool {
             | CreateObject
             | AppObject
             // Library calls that take and return values only, as the dynamic route runs
-            // them through the same calcvba-lib dispatch (dc-d9sx1). Statements that write
-            // back through ByRef (Input #, Get #, Mid$ =, LSet) stay out.
+            // them through the same calcvba-lib dispatch (dc-d9sx1). The statements that
+            // change a variable (Input #, Line Input #, Get #, Mid$ =, LSet, RSet) are bound
+            // as `variable = f(values)`.
+            | MidStmt
+            | MidBStmt
+            | LSetStmt
+            | RSetStmt
+            | FileInput
+            | FileLineInput
+            | FileGetInto
+            | FileRead
+            | ConsoleInput
+            | ConsoleLineInput
             | DebugPrint
             | Load
             | Unload

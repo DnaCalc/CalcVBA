@@ -605,6 +605,7 @@ Private Function Twice(ByVal n As {ty}) As Long\n    Twice = CLng(n) * 2\nEnd Fu
             "Dim t As Single: t = Timer",
             "Dim s As String: s = Format(1.5, \"0.00\") & Left$(\"abc\", 1)",
             "Dim v As Variant: v = Array(1, 2): Counter = Counter + UBound(v) - 1",
+            "Dim s As String: s = \"abcd\": Mid$(s, 2, 1) = \"X\": LSet s = \"ab\": RSet s = s & \"\"",
         ] {
             let mut project = manifest();
             project.modules[1].source = format!(

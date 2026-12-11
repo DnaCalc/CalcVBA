@@ -607,6 +607,8 @@ Private Function Twice(ByVal n As {ty}) As Long\n    Twice = CLng(n) * 2\nEnd Fu
             "Dim v As Variant: v = Array(1, 2): Counter = Counter + UBound(v) - 1",
             "Dim s As String: s = \"abcd\": Mid$(s, 2, 1) = \"X\": LSet s = \"ab\": RSet s = s & \"\"",
             "On Error Resume Next: Err.Raise 5: Dim t As String: t = Error$: If t <> Error(5) Then Exit Sub",
+            "Dim s As String: s = Left(\"abc\", Length:=2) & Format(Expression:=1.5, Format:=\"0.0\")",
+            "Dim s As String: s = Replace(\"aXbX\", \"X\", \"-\", Count:=1)",
         ] {
             let mut project = manifest();
             project.modules[1].source = format!(

@@ -1163,11 +1163,13 @@ impl ScalarLayout {
                 );
             }
         }
+        // Fields live in the instance's Variant cells; a fixed-length String field keeps its
+        // width through the IR's coercion on every store, as on the dynamic route.
         if owning
-            && classes.iter().flat_map(|class| &class.fields).any(|field| {
-                native_scalar_type(&field.ty).is_none()
-                    || (!native_numbers && matches!(field.ty, CalcTy::FixedStr(_)))
-            })
+            && classes
+                .iter()
+                .flat_map(|class| &class.fields)
+                .any(|field| native_scalar_type(&field.ty).is_none())
         {
             return Err("typed source class field has no owning carrier".into());
         }
@@ -1522,6 +1524,9 @@ impl ScalarLayout {
             }
             if !owning && *ty == CalcTy::Variant {
                 None
+            } else if owning && matches!(ty, CalcTy::FixedStr(_)) {
+                // The IR coerces each store to the declared width.
+                Some(ScalarType::String)
             } else if owning
                 && !native_numbers
                 && matches!(
@@ -2888,8 +2893,7 @@ impl ScalarLayout {
                             | CalcCoerceTarget::ImplicitVariant
                     ) || (self.slots[self.slot(*dst)?] == ScalarType::Variant
                         && matches!(target, CalcCoerceTarget::Numeric(_)))
-                        || (self.native_numbers
-                            && matches!(target, CalcCoerceTarget::FixedStr(_)))) =>
+                        || matches!(target, CalcCoerceTarget::FixedStr(_))) =>
             {
                 self.slot(*dst)?;
                 self.operand_type(src)?;

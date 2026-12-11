@@ -198,8 +198,9 @@ pub fn needs_helper(inst: &CalcInst, layout: &ScalarLayout) -> bool {
         | CalcInst::VariantChanged { .. } => true,
         CalcInst::Coerce { dst, src, target } => layout.operand_type(src).is_ok_and(|from| {
             layout.slot(*dst).is_ok_and(|i| {
-                (layout.slots[i] == ScalarType::Variant
-                    && matches!(target, calcvba_ir::CalcCoerceTarget::Numeric(_)))
+                matches!(target, calcvba_ir::CalcCoerceTarget::FixedStr(_))
+                    || (layout.slots[i] == ScalarType::Variant
+                        && matches!(target, calcvba_ir::CalcCoerceTarget::Numeric(_)))
                     || (from != layout.slots[i]
                         && !(from == ScalarType::Long && layout.slots[i] == ScalarType::Double))
             })
@@ -445,8 +446,10 @@ pub unsafe extern "C" fn evaluate(
                             arith::coerce_numeric(&src, *target)
                         }
                         calcvba_ir::CalcCoerceTarget::Str => arith::coerce_string(&src),
+                        calcvba_ir::CalcCoerceTarget::FixedStr(width) => {
+                            arith::coerce_fixed_string(&src, *width as usize)
+                        }
                         calcvba_ir::CalcCoerceTarget::ImplicitVariant => Ok(src),
-                        _ => return Err(5),
                     }
                     .map_err(|e| e.code)?;
                     (*dst, result)

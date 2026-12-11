@@ -477,6 +477,45 @@ mod document_events {
     }
 
     #[test]
+    fn a_document_with_a_fixed_length_string_field_attaches_and_runs() {
+        // mac1 (3 projects): a fixed-length String field made every owning attachment fail
+        // ("typed source class field has no owning carrier"). The field keeps its length.
+        let mut project = manifest();
+        project.modules[1].source = "Private label As String * 5\n\
+Private Sub SheetDoc_Changed(ByVal Target As AlphaLib.Item)\n    label = \"abcdefg\"\n    Counter = Len(label) * 10 + Len(Trim$(label))\n    label = \"ab\"\n    If label = \"ab   \" Then Counter = Counter + 100\nEnd Sub\n"
+            .into();
+        let module = Module::load_project_with_portability(
+            &project,
+            &TwoLibResolver,
+            portability::Mode::WindowsFaithful,
+        )
+        .unwrap();
+        for backend in [Backend::Interpreter, Backend::Jit] {
+            let session = module.clone().into_session(backend).unwrap();
+            let world = Rc::new(World::default());
+            let sheet = make_object(world.clone(), NodeKind::Sheet("Main".into()));
+            session
+                .attach_document("Doc1", &sheet)
+                .unwrap_or_else(|error| panic!("{backend:?}: {error:?}"));
+            let callback = world.callbacks.borrow().last().cloned().unwrap();
+            let fired = callback(&mut [api::Value::Object(None)]);
+            assert!(
+                fired.is_ok(),
+                "{backend:?}: {fired:?} {:?}",
+                session.take_event_error()
+            );
+            let read = session
+                .bind("Api", "ReadCounter", ProcedureKind::Function)
+                .unwrap();
+            assert_eq!(
+                session.call_bound(&read, &[], 10_000).unwrap().as_i32(),
+                Some(155),
+                "{backend:?}"
+            );
+        }
+    }
+
+    #[test]
     fn a_document_handler_runs_do_events_as_the_dynamic_route_does() {
         // dc-d9sx1: the handler reaches the same DoEvents as a module procedure called
         // through the dynamic route, with the session's host.

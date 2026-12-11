@@ -137,13 +137,26 @@ fn bind_located_with<T>(
         }
         located
     };
+    // A workbook opens with a module that does not parse; each procedure holding a parse
+    // error reports it when it is run (mac1 case 69). Any other error stops the build.
+    let workbook = matches!(pass, BindPass::WorkbookExecution);
     let (env, mut errors) =
-        calcvba_symbol::build_resolution_environment_located(&effective, typelibs, false);
+        calcvba_symbol::build_resolution_environment_located(&effective, typelibs, workbook);
     let Some(env) = env else {
         let error = errors.pop().expect("a build that stops has its error");
         return Err(in_own_text(semantic::located_symbol_error(error)));
     };
     let sites = ErrorSites::default();
+    if !errors.is_empty() {
+        match deferred_syntax_errors(&env, &errors) {
+            Some(deferred) => *sites.deferred_syntax.borrow_mut() = deferred,
+            None => {
+                return Err(in_own_text(semantic::located_symbol_error(
+                    errors.swap_remove(0),
+                )));
+            }
+        }
+    }
     let core = bind_one_with(
         &env,
         &effective,
@@ -157,6 +170,62 @@ fn bind_located_with<T>(
         in_own_text(LocatedBindError { error, site })
     })?;
     Ok(finish(core, &env, &effective))
+}
+
+/// Each parse error of a workbook module as the diagnostic of the procedure holding it:
+/// (folded module name, procedure start, rendered diagnostic). `None` when an error is not a
+/// parse error or lies outside every procedure.
+fn deferred_syntax_errors(
+    env: &ResolutionEnvironment,
+    errors: &[calcvba_symbol::LocatedSymbolError],
+) -> Option<Vec<(String, u32, String)>> {
+    let mut deferred: Vec<(String, u32, String)> = Vec::new();
+    for located in errors {
+        let calcvba_symbol::SymbolModelError::Parse {
+            module,
+            source_text,
+            errors,
+        } = &located.error
+        else {
+            return None;
+        };
+        let cst = env
+            .modules()
+            .find(|m| m.module_name.eq_ignore_ascii_case(module))?;
+        for error in errors {
+            let declaration = cst.syntax.child_nodes().into_iter().find(|node| {
+                let (start, end) = node.text_range();
+                matches!(
+                    node.kind(),
+                    SyntaxKind::SubDecl | SyntaxKind::FunctionDecl | SyntaxKind::PropertyDecl
+                ) && start <= error.offset
+                    && error.offset <= end
+            })?;
+            let start = declaration.text_range().0;
+            let folded = fold_identifier(module);
+            if deferred
+                .iter()
+                .any(|(m, at, _)| *m == folded && *at == start)
+            {
+                continue;
+            }
+            let diagnostic = LocatedBindError {
+                error: BindError::Symbol(calcvba_symbol::SymbolModelError::Parse {
+                    module: module.clone(),
+                    source_text: source_text.clone(),
+                    errors: vec![error.clone()],
+                }),
+                site: Some(BindErrorSite {
+                    module: module.clone(),
+                    span: calcvba_diagnostics::SourceSpan::point(error.offset),
+                }),
+            }
+            .to_diagnostic()
+            .render_human();
+            deferred.push((folded, start, diagnostic));
+        }
+    }
+    Some(deferred)
 }
 
 /// Compiler-owned procedure identity for hosting. Includes project-private
@@ -637,7 +706,23 @@ fn bind_one_seeded(
         };
         let source_module =
             (source_map.is_some() && unavailable_library.is_none()).then_some(module);
-        let bound_body = if let Some(description) = unavailable_library {
+        let syntax_error = lower.proc_modules.get(procs.len()).and_then(|name| {
+            let folded = fold_identifier(name);
+            let start = decl.text_range().0;
+            sites
+                .deferred_syntax
+                .borrow()
+                .iter()
+                .find(|(m, at, _)| *m == folded && *at == start)
+                .map(|(_, _, diagnostic)| diagnostic.clone())
+        });
+        let bound_body = if let Some(diagnostic) = syntax_error {
+            blocked = true;
+            unbound(vec![CoreStmt::Eval(CoreValue::Call {
+                callee: CoreCallee::Native(calcvba_bundle::NativeImplId::DeferredCompileError),
+                args: vec![CoreArg::ByVal(CoreValue::Const(CoreConst::Str(diagnostic)))],
+            })])
+        } else if let Some(description) = unavailable_library {
             unavailable_reference(description)
         } else {
             sites.enter_module(lower.proc_modules.get(procs.len()).copied());
@@ -1535,6 +1620,8 @@ struct Lower<'a> {
 struct ErrorSites {
     module: RefCell<Option<String>>,
     recorded: RefCell<Option<(BindErrorSite, String)>>,
+    /// Workbook procedures that do not parse: (folded module, procedure start, diagnostic).
+    deferred_syntax: RefCell<Vec<(String, u32, String)>>,
 }
 
 impl ErrorSites {

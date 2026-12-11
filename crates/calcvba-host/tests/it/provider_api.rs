@@ -427,3 +427,63 @@ fn reentrant_calls_refuse_an_object_owned_by_another_session() {
         );
     }
 }
+
+#[test]
+fn a_saved_syntax_error_in_one_module_refuses_only_its_procedure() {
+    use calcvba_host::portability::Mode;
+
+    // mac1 case 69, Excel 16.0.20625: the workbook opens without a dialog, ProbeReady runs,
+    // and ProbeBroken reports its compile error before its first statement.
+    let _offline = calcvba_com::ComPolicyScope::enter(|_, _| Err("offline test".into()));
+    for (broken, diagnostic) in [
+        (
+            "Public Sub ProbeBroken()\n    Marker = 99\n",
+            "Expected End Sub",
+        ),
+        (
+            "Public Sub ProbeBroken()\n    Marker = 99\n    Marker = = 1\nEnd Sub\n",
+            "Syntax error",
+        ),
+    ] {
+        let mut project = api::Project::module(
+            "Main",
+            "Public Marker As Long\nPublic Function ProbeReady() As Long\n    ProbeReady = 17 + Marker\nEnd Function\n",
+        );
+        project.modules.push(api::SourceModule {
+            name: "BrokenModule".into(),
+            source: broken.into(),
+        });
+        project.modules.push(api::SourceModule {
+            name: "ThisWorkbook".into(),
+            source: "Option Explicit\n".into(),
+        });
+        let provider = calcvba_host::provider::Provider::default()
+            .with_document_modules(vec![("ThisWorkbook".into(), "Excel.Workbook".into())])
+            .with_portability_mode(Mode::WindowsFaithful);
+        for backend in [api::Backend::Interpreter, api::Backend::Jit] {
+            let session = provider
+                .load(&project, backend, api::HOST_API_ABI)
+                .unwrap_or_else(|e| panic!("{backend:?}, {diagnostic}: {e}"));
+            let ready = session
+                .bind("Main", "ProbeReady", api::ProcedureKind::Function)
+                .unwrap();
+            assert_eq!(
+                session.call_bound(&ready, &[], 10_000).unwrap().as_i32(),
+                Some(17)
+            );
+            let broken = session
+                .bind("BrokenModule", "ProbeBroken", api::ProcedureKind::Sub)
+                .unwrap_or_else(|e| panic!("{backend:?}, {diagnostic}: {e}"));
+            let outcome = session.call_bound(&broken, &[], 10_000);
+            let Err(api::Error::Compile(message)) = outcome else {
+                panic!("{backend:?}, {diagnostic}: {outcome:?}");
+            };
+            assert!(message.contains(diagnostic), "{backend:?}: {message}");
+            assert_eq!(
+                session.call_bound(&ready, &[], 10_000).unwrap().as_i32(),
+                Some(17),
+                "{backend:?}: Marker stays 0"
+            );
+        }
+    }
+}

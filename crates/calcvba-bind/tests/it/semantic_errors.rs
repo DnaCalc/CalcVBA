@@ -803,3 +803,27 @@ Public Sub BadEntry()\r\n    Dim wide As Long, narrow As Integer\r\n    {stateme
         assert!(found[0].2.starts_with(message), "{statement}: {found:?}");
     }
 }
+
+#[test]
+fn a_duplicate_named_argument_marks_the_value_in_a_call_and_the_name_in_a_statement() {
+    // smo1 W1 and smc7, Excel 16.0.20625: "Named argument already specified" selects the
+    // second value in a function call and the procedure's name in a call statement.
+    for (statement, marked) in [
+        ("Debug.Print Left(\"abcdef\", Length:=2, Length:=3)", "3"),
+        ("Debug.Print Mid(\"abcdef\", 2, Start:=3)", "3"),
+        ("Debug.Print Twice(n:=1, n:=4)", "4"),
+        ("T a:=1, a:=2", "T"),
+    ] {
+        let source = format!(
+            "Sub T(a As Long)\r\nEnd Sub\r\nFunction Twice(n As Long) As Long\r\nEnd Function\r\n\
+Sub Main()\r\n    {statement}\r\nEnd Sub\r\n"
+        );
+        let found = errors(&[("Main", &source)]);
+        assert_eq!(found.len(), 1, "{statement}: {found:?}");
+        assert_eq!(found[0].1, marked, "{statement}: {found:?}");
+        assert!(
+            found[0].2.starts_with("Named argument already specified"),
+            "{statement}: {found:?}"
+        );
+    }
+}

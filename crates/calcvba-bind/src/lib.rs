@@ -1638,6 +1638,16 @@ impl ErrorSites {
     }
 
     fn note_node(&self, node: SyntaxNode<'_>, error: &BindError) {
+        // In a function call the VBE selects the value given a second time (smo1 W1); a
+        // call statement keeps the procedure's name below.
+        if matches!(error, BindError::NamedArgumentAlreadySpecified)
+            && node.kind() == SyntaxKind::IndexExpr
+            && let Some(value) = duplicate_named_value(node)
+        {
+            let (start, end) = value.text_range();
+            self.note_span(start, end, error);
+            return;
+        }
         let wrong_count = matches!(
             error,
             BindError::WrongNumberOfArgumentsOrInvalidPropertyAssignment
@@ -1734,6 +1744,32 @@ impl ErrorSites {
     fn take(&self, error: &BindError) -> Option<BindErrorSite> {
         let (site, message) = self.recorded.borrow_mut().take()?;
         (message == error.to_string()).then_some(site)
+    }
+}
+
+/// The value of the named argument that repeats a parameter in the call `node`: a name given
+/// twice, or the one named argument when a positional argument filled its parameter.
+fn duplicate_named_value(node: SyntaxNode<'_>) -> Option<SyntaxNode<'_>> {
+    use calcvba_syntax::red::ArgItem;
+    let items = node.index_arg_list()?.arg_items();
+    let named: Vec<_> = items
+        .iter()
+        .filter_map(|item| match item {
+            ArgItem::Named { name, value } => Some((unbracket_identifier(name.text), *value)),
+            _ => None,
+        })
+        .collect();
+    for (index, (name, value)) in named.iter().enumerate() {
+        if named[..index]
+            .iter()
+            .any(|(earlier, _)| earlier.eq_ignore_ascii_case(name))
+        {
+            return Some(*value);
+        }
+    }
+    match named.as_slice() {
+        [(_, value)] => Some(*value),
+        _ => None,
     }
 }
 

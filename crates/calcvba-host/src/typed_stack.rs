@@ -194,6 +194,12 @@ impl TypedStack {
         host: &dyn calcvba_hal::HostServices,
     ) -> Result<calcvba_runtime::Variant, i32> {
         use calcvba_bundle::NativeImplId as N;
+        if native == N::ErrorText && values.is_empty() {
+            // `Error` with no argument is the description of the current error.
+            // SAFETY: a short read of the leased Err state; no callback spans it.
+            let description = unsafe { &*self.error }.err.description.clone();
+            return Ok(calcvba_runtime::Variant::from_string(&description));
+        }
         if matches!(native, N::IsMissing | N::IsArray | N::VarType | N::CStr) {
             return calcvba_rt_abi::host_entry::value::invoke_unary_builtin(
                 native,

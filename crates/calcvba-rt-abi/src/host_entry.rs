@@ -168,6 +168,7 @@ pub fn owning_builtin(id: calcvba_bundle::NativeImplId) -> bool {
             // them through the same calcvba-lib dispatch (dc-d9sx1). The statements that
             // change a variable (Input #, Line Input #, Get #, Mid$ =, LSet, RSet) are bound
             // as `variable = f(values)`.
+            | ErrorText
             | MidStmt
             | MidBStmt
             | LSetStmt

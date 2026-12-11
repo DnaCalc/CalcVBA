@@ -83,9 +83,18 @@ pub fn dispatch(
             "Object doesn't support this property or method",
         ));
     }
+    // The loaded forms, in load order; Item is 0-based (frm1: UserForms(0) is the first made).
+    let forms = object.native_collection_snapshot().unwrap_or_default();
     match name.to_ascii_lowercase().as_str() {
-        "count" if args.is_empty() => Ok(Variant::from_i16(0)),
+        "count" if args.is_empty() => Ok(Variant::from_i16(forms.len() as i16)),
         "_newenum" if args.is_empty() => Ok(Variant::from_object_ref(object.clone())),
+        "" | "item" if args.len() == 1 => {
+            let index = crate::as_i32(&args[0])?;
+            usize::try_from(index)
+                .ok()
+                .and_then(|index| forms.get(index).cloned())
+                .ok_or_else(|| LibError::new(9, "Subscript out of range"))
+        }
         "" | "item" => Err(LibError::new(9, "Subscript out of range")),
         _ => Err(LibError::new(
             438,

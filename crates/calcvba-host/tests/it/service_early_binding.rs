@@ -1803,3 +1803,137 @@ fn unload_and_load_reach_the_host_form_and_refuse_other_objects() {
         );
     }
 }
+
+/// `MSForms` with a `UserForm` document type, standing in for the host's forms library: the
+/// AlphaLib `SheetDoc` shape under the forms name (frm1, dc-v5vv1).
+struct FormsResolver;
+impl FormsResolver {
+    fn alpha(request: &TypeLibResolveRequest) -> Option<TypeLibResolveRequest> {
+        request
+            .reference_name
+            .eq_ignore_ascii_case("MSForms")
+            .then(|| TypeLibResolveRequest {
+                reference_name: "AlphaLib".into(),
+                requested_coclass: request.requested_coclass.as_ref().map(|name| {
+                    if name.eq_ignore_ascii_case("UserForm") {
+                        "SheetDoc".into()
+                    } else {
+                        name.clone()
+                    }
+                }),
+                importlib_hint: None,
+                libid_hint: None,
+                major_version_hint: None,
+                minor_version_hint: None,
+                lcid_hint: None,
+            })
+    }
+}
+impl TypeLibResolver for FormsResolver {
+    fn interface_iid(
+        &self,
+        request: &TypeLibResolveRequest,
+        blob: &TypeLibMetadataBlob,
+    ) -> Option<ComInterfaceIid> {
+        match Self::alpha(request) {
+            Some(alpha) => TwoLibResolver.interface_iid(&alpha, blob),
+            None => TwoLibResolver.interface_iid(request, blob),
+        }
+    }
+    fn resolve(&self, request: &TypeLibResolveRequest) -> Option<TypeLibMetadataBlob> {
+        let Some(alpha) = Self::alpha(request) else {
+            return TwoLibResolver.resolve(request);
+        };
+        let mut blob = TwoLibResolver.resolve(&alpha)?;
+        blob.identity.reference_name = "MSForms".into();
+        blob.identity.requested_coclass = request.requested_coclass.clone();
+        blob.identity.importlib = "test:MSForms".into();
+        blob.identity.cache_key = format!(
+            "test:MSForms:{}",
+            request.requested_coclass.as_deref().unwrap_or("*")
+        );
+        for name in &mut blob.coclass_names {
+            if name == "SheetDoc" {
+                *name = "UserForm".into();
+            }
+        }
+        for event in &mut blob.events {
+            if event.coclass.as_deref() == Some("SheetDoc") {
+                event.coclass = Some("UserForm".into());
+            }
+        }
+        Some(blob)
+    }
+}
+
+#[test]
+fn user_forms_lists_the_forms_the_host_has_loaded() {
+    // frm1 Windows answers (dc-v5vv1): Load makes UserForms.Count 1, Unload makes it 0, and
+    // UserForms(0) is the first form made. The host loads a form by attaching it.
+    let mut project = api::Project::module(
+        "Api",
+        "Public Function Forms() As String\n    Dim all As Object, f As Object, names As String\n    Set all = UserForms\n    For Each f In all\n        names = names & IIf(f Is Form1, \"Form1\", \"Form2\") & \",\"\n    Next\n    Forms = all.Count & \":\" & names\n    If all.Count > 0 Then Forms = Forms & IIf(all(0) Is Form1, \"Form1\", \"Form2\")\nEnd Function\n",
+    );
+    for name in ["Form1", "Form2"] {
+        project.modules.push(api::SourceModule {
+            name: name.into(),
+            source: "Public Marker As Long\n".into(),
+        });
+    }
+    project.references = vec![
+        api::TypeLibraryReference::named("MSForms"),
+        api::TypeLibraryReference::named("AlphaLib"),
+    ];
+    let host = Arc::new(TestHost {
+        base: HostBuilder::new().build(),
+        root: std::sync::Mutex::new(None),
+    });
+    let module = Provider::with_host(host)
+        .with_type_libraries(Rc::new(FormsResolver))
+        .with_document_modules(vec![
+            ("Form1".into(), "MSForms.UserForm".into()),
+            ("Form2".into(), "MSForms.UserForm".into()),
+        ])
+        .compile(&project)
+        .unwrap();
+    for backend in [Backend::Interpreter, Backend::Jit]
+        .into_iter()
+        .filter(|backend| *backend != Backend::Jit || cfg!(feature = "jit"))
+    {
+        let session = module.clone().into_session(backend).unwrap();
+        let forms = session
+            .bind("Api", "Forms", ProcedureKind::Function)
+            .unwrap();
+        let read = |session: &calcvba_host::OwnedSession| {
+            session
+                .call_bound(&forms, &[], 10_000)
+                .unwrap_or_else(|error| panic!("{backend:?}: {error:?}"))
+                .as_bstr()
+                .unwrap()
+                .to_string()
+        };
+        assert_eq!(read(&session), "0:", "{backend:?}");
+        let world = Rc::new(World::default());
+        let second = make_object(world.clone(), NodeKind::Sheet("Second".into()));
+        let first = make_object(world.clone(), NodeKind::Sheet("First".into()));
+        session.attach_document("Form2", &second).unwrap();
+        session.attach_document("Form1", &first).unwrap();
+        assert_eq!(read(&session), "2:Form2,Form1,Form2", "{backend:?}");
+        session.detach_document("Form2").unwrap();
+        assert_eq!(read(&session), "1:Form1,Form1", "{backend:?}");
+        // The owning route reads the same collection.
+        session
+            .bind_values(&forms, &[], api::ValueType::String)
+            .unwrap();
+        let mut context = api::TypedContext {
+            remaining_blocks: 10_000,
+        };
+        let value = session
+            .call_values(&forms, &[], &mut context)
+            .unwrap_or_else(|error| panic!("{backend:?} owning: {error:?}"));
+        assert!(
+            matches!(&value, api::Value::String(text) if text.as_str() == "1:Form1,Form1"),
+            "{backend:?}: {value:?}"
+        );
+    }
+}

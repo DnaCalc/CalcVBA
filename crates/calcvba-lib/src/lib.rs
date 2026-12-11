@@ -132,6 +132,44 @@ impl Default for LibContext {
     }
 }
 
+impl LibContext {
+    /// A form the host loaded joins `UserForms`, after the forms already loaded.
+    pub fn form_loaded(&mut self, form: &calcvba_runtime::ObjectRef) {
+        let forms = self
+            .user_forms
+            .get_or_insert_with(objects::new_user_forms)
+            .as_object_ref()
+            .expect("UserForms object");
+        let identity = form.is_identity();
+        forms.with_native_collection(|forms| {
+            if !forms.values().iter().any(|f| {
+                f.as_object_ref()
+                    .is_some_and(|f| f.is_identity() == identity)
+            }) {
+                let _ = forms.add(Variant::from_object_ref(form.clone()), None, None, None);
+            }
+        });
+    }
+
+    /// A form the host unloaded leaves `UserForms`.
+    pub fn form_unloaded(&mut self, form: &calcvba_runtime::ObjectRef) {
+        let Some(forms) = self.user_forms.as_ref().and_then(Variant::as_object_ref) else {
+            return;
+        };
+        let identity = form.is_identity();
+        forms.with_native_collection(|forms| {
+            if let Some(index) = forms.values().iter().position(|f| {
+                f.as_object_ref()
+                    .is_some_and(|f| f.is_identity() == identity)
+            }) {
+                let _ = forms.remove(&calcvba_runtime::collection::Selector::Index(
+                    index as i32 + 1,
+                ));
+            }
+        });
+    }
+}
+
 impl Drop for LibContext {
     fn drop(&mut self) {
         if self.calendar_set {

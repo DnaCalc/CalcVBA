@@ -170,6 +170,7 @@ pub fn owning_builtin(id: calcvba_bundle::NativeImplId) -> bool {
             | DebugPrint
             | Load
             | Unload
+            | UserForms
             | DoEvents
             | Abs
             | Sqr

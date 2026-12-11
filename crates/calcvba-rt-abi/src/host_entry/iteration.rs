@@ -81,6 +81,15 @@ pub(super) unsafe fn evaluate(
                             Ok(items.next().map(Value::Variant))
                         })
                     }
+                } else if calcvba_lib::objects::is_object(&reference)
+                    && let Some(items) =
+                        calcvba_runtime::ObjectRefExt::native_collection_snapshot(&reference)
+                {
+                    // A VBA library collection (UserForms) enumerates its items.
+                    let mut items = items.into_iter();
+                    calcvba_host_api::HostEnumerator::new(move |_| {
+                        Ok(items.next().map(Value::Variant))
+                    })
                 } else {
                     let object = super::member::host_view(&reference).ok_or(438)?;
                     object.enumerator(context)?

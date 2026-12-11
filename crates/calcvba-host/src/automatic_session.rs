@@ -171,6 +171,10 @@ impl Session<'_> {
         let owner =
             unsafe { classes.predeclared(unit, document.class) }.and_then(|v| v.as_object_ref());
         if let Some(owner) = owner {
+            if let Some(library) = self.form_library(document) {
+                // SAFETY: the session's library state; no execution is running (checked above).
+                unsafe { (*library).form_unloaded(&owner) };
+            }
             self.automatic.clear_owner(unit, &owner);
             owner.project_field_set(calcvba_bundle::HOST_DOCUMENT_FIELD, Variant::nothing());
         }
@@ -600,7 +604,7 @@ impl Session<'_> {
         self.automatic
             .set(
                 unit,
-                owner,
+                owner.clone(),
                 binding,
                 Variant::from_object_ref(source.object_ref()),
                 self.programs[unit],
@@ -611,6 +615,22 @@ impl Session<'_> {
             .documents
             .borrow_mut()
             .insert((unit, document.class), source);
+        if let Some(library) = self.form_library(document) {
+            // SAFETY: the session's library state; no execution is running (checked above).
+            unsafe { (*library).form_loaded(&owner) };
+        }
         Ok(())
+    }
+    /// The library state whose `UserForms` lists `document`, when it is a UserForm the host
+    /// loads and unloads by attaching and detaching it.
+    fn form_library(&self, document: &DocumentModule) -> Option<*mut calcvba_lib::LibContext> {
+        if !document.host_type.eq_ignore_ascii_case("MSForms.UserForm") {
+            return None;
+        }
+        Some(match &self.executable {
+            Executable::Interpreter(state) => state.borrow_mut().typed_library_raw(),
+            #[cfg(feature = "jit")]
+            Executable::Jit(_, state) => state.borrow_mut().typed_library_raw(),
+        })
     }
 }

@@ -214,7 +214,32 @@ pub(super) unsafe fn invoke_dynamic(
         },
         arguments: specifications,
     };
-    let result = if reference.native_collection_snapshot().is_some() {
+    let result = if calcvba_lib::objects::is_object(&reference)
+        && !calcvba_lib::objects::is_err(&reference)
+    {
+        // A VBA library object (UserForms, RegExp): its own members, as on the dynamic route.
+        let kind = match invoke_kind {
+            K::Method => calcvba_bundle::ProjectMemberKind::Method,
+            K::PropertyGet => calcvba_bundle::ProjectMemberKind::PropertyGet,
+            K::PropertyPut => calcvba_bundle::ProjectMemberKind::PropertyLet,
+            K::PropertyPutRef => calcvba_bundle::ProjectMemberKind::PropertySet,
+        };
+        let names = vec![None; values.len()];
+        calcvba_lib::objects::dispatch(
+            &reference,
+            call.name.as_deref().unwrap_or(""),
+            kind,
+            &values,
+            &names,
+        )
+        .map_err(|error| calcvba_host_api::TypedFault {
+            number: error.code,
+            description: error.message.to_string_lossy(),
+            source: None,
+            help_file: None,
+            help_context: None,
+        })
+    } else if reference.native_collection_snapshot().is_some() {
         super::collection::invoke(
             &reference,
             call.name.as_deref().unwrap_or("Item"),

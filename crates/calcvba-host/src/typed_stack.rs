@@ -94,9 +94,10 @@ impl TypedStack {
             return Ok(false);
         };
         let reference = self.operand(recv)?;
+        // A VBA library object (UserForms) answers its own members on the general route.
         let Some(object) = reference
             .as_object_ref()
-            .filter(|o| o.is_project_instance())
+            .filter(|o| o.is_project_instance() && !calcvba_lib::objects::is_object(o))
         else {
             return Ok(false);
         };

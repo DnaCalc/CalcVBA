@@ -438,3 +438,57 @@ fn writing_a_binary_workbook_keeps_the_outer_streams_and_discards_cache_bytes() 
         file.project.to_manifest().unwrap()
     );
 }
+
+#[test]
+fn removing_a_deleted_sheets_document_writes_the_project_without_it() {
+    // mac1 case 74, Excel 16.0.20625: after a macro deletes a sheet, its document module and
+    // code are gone at once and stay gone after saving and reopening. The host deletes the
+    // sheet and removes its document.
+    let mut project = Project::read_bin(&part("dictionary")).unwrap();
+    project.add_worksheet_document("Sheet2").unwrap();
+    project
+        .put_module(
+            "Sheet2",
+            ModuleKind::Document,
+            "Public Sub Gone()\nEnd Sub\n",
+        )
+        .unwrap();
+    let project = Project::read_bin(&project.to_bin().unwrap()).unwrap();
+    let mut project = project;
+    let others: Vec<_> = project
+        .modules
+        .iter()
+        .filter(|module| module.name != "Sheet1")
+        .cloned()
+        .collect();
+    for refused in ["Sheet9", "dir"] {
+        assert!(project.remove_document(refused).is_err(), "{refused}");
+    }
+    if let Some(standard) = project
+        .modules
+        .iter()
+        .find(|module| module.kind != ModuleKind::Document)
+        .map(|module| module.name.clone())
+    {
+        assert!(project.remove_document(&standard).is_err(), "{standard}");
+    }
+    let workspace_line = |project: &Project| {
+        project
+            .project_stream
+            .lines()
+            .any(|line| line.starts_with("Sheet1="))
+    };
+    assert!(workspace_line(&project));
+    project.remove_document("sheet1").unwrap();
+    let written = Project::read_bin(&project.to_bin().unwrap()).unwrap();
+    assert!(!workspace_line(&written));
+    assert!(!written.project_stream.contains("Document=Sheet1"));
+    assert_eq!(written.modules, others);
+    let manifest = written.to_manifest().unwrap();
+    assert!(
+        manifest
+            .modules
+            .iter()
+            .all(|module| !module.module_name.eq_ignore_ascii_case("Sheet1"))
+    );
+}

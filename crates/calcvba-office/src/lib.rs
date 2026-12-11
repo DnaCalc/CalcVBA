@@ -294,6 +294,27 @@ impl Project {
         self.add_excel_document(name, "workbook", "00020819-0000-0000-C000-000000000046")
     }
 
+    /// Removes the document module `name` with its code, as Excel does when a macro deletes
+    /// the sheet (mac1 case 74). The workbook host deletes the sheet itself.
+    pub fn remove_document(&mut self, name: &str) -> Result<()> {
+        let index = self
+            .modules
+            .iter()
+            .position(|module| module.name.eq_ignore_ascii_case(name))
+            .ok_or_else(|| invalid(format!("no module {name:?}")))?;
+        if self.modules[index].kind != ModuleKind::Document {
+            return Err(Error::Unsupported(format!(
+                "module {} is a {:?} module, not a document",
+                self.modules[index].name, self.modules[index].kind
+            )));
+        }
+        let mut changed = self.clone();
+        changed.modules.remove(index);
+        changed.validate()?;
+        *self = changed;
+        Ok(())
+    }
+
     fn add_excel_document(&mut self, name: &str, document: &str, base: &str) -> Result<()> {
         let mut chars = name.chars();
         if !chars.next().is_some_and(char::is_alphabetic)

@@ -796,7 +796,22 @@ fn updated_project_stream(project: &Project) -> String {
         }
         lines.push((*line).into());
     }
-    lines.extend(original[section..].iter().map(|line| (*line).to_owned()));
+    // The [Workspace] section has a window line per module; a removed module's goes too.
+    let mut workspace = false;
+    for line in &original[section..] {
+        if line.starts_with('[') {
+            workspace = line.eq_ignore_ascii_case("[Workspace]");
+        } else if workspace
+            && let Some((name, _)) = line.split_once('=')
+            && !project
+                .modules
+                .iter()
+                .any(|module| module.name.eq_ignore_ascii_case(name))
+        {
+            continue;
+        }
+        lines.push((*line).to_owned());
+    }
     lines.join("\r\n") + "\r\n"
 }
 

@@ -8,16 +8,17 @@
 //! member metadata from arbitrary registered type libraries. Test fixture
 //! typelibs are handled separately behind `cfg(test)` / `fixture-typelibs`.
 
+#[cfg(any(test, target_os = "windows"))]
+use crate::typelib::TypeLibMemberInvokeKind;
 #[cfg(target_os = "windows")]
 use crate::typelib::{
-    OptionalParamDefault, TypeLibEventDispatchPath, TypeLibEventMetadata, TypeLibMemberInvokeKind,
-    TypeLibMemberMetadata, TypeLibMetadataBlob, TypeLibParamType, TypeLibRecordField,
-    TypeLibRecordFieldKind, TypeLibRecordInfo, TypeLibRecordLayout, TypeLibResolvedIdentity,
-    TypeLibWireType,
+    OptionalParamDefault, TypeLibEventDispatchPath, TypeLibEventMetadata, TypeLibMemberMetadata,
+    TypeLibMetadataBlob, TypeLibParamType, TypeLibRecordField, TypeLibRecordFieldKind,
+    TypeLibRecordInfo, TypeLibRecordLayout, TypeLibResolvedIdentity, TypeLibWireType,
 };
 #[cfg(target_os = "windows")]
 use crate::windows_client::COM_S_OK;
-#[cfg(target_os = "windows")]
+#[cfg(any(test, target_os = "windows"))]
 use std::collections::BTreeMap;
 #[cfg(target_os = "windows")]
 use std::convert::TryFrom;
@@ -32,6 +33,57 @@ use windows_sys::Win32::System::Registry::{
     HKEY, HKEY_CLASSES_ROOT, KEY_READ, REG_SZ, RegCloseKey, RegEnumKeyExW, RegOpenKeyExW,
     RegQueryValueExW,
 };
+
+#[cfg(any(test, target_os = "windows"))]
+struct MemberIndex<T>(BTreeMap<String, NameEntries<T>>);
+
+#[cfg(any(test, target_os = "windows"))]
+struct NameEntries<T> {
+    first_kind: TypeLibMemberInvokeKind,
+    entries: BTreeMap<TypeLibMemberInvokeKind, T>,
+}
+
+#[cfg(any(test, target_os = "windows"))]
+impl<T> Default for MemberIndex<T> {
+    fn default() -> Self {
+        Self(BTreeMap::new())
+    }
+}
+
+#[cfg(any(test, target_os = "windows"))]
+impl<T> MemberIndex<T> {
+    fn insert(&mut self, name: &str, kind: TypeLibMemberInvokeKind, value: T) {
+        self.0
+            .entry(name.to_ascii_lowercase())
+            .or_insert_with(|| NameEntries {
+                first_kind: kind,
+                entries: BTreeMap::new(),
+            })
+            .entries
+            .entry(kind)
+            .or_insert(value);
+    }
+}
+
+#[cfg(any(test, target_os = "windows"))]
+fn find_member_on_faces<'a, T: 'a>(
+    faces: impl IntoIterator<Item = &'a MemberIndex<T>>,
+    name: &str,
+    kind: TypeLibMemberInvokeKind,
+) -> Option<&'a T> {
+    let name = name.to_ascii_lowercase();
+    for face in faces {
+        if let Some(entries) = face.0.get(&name) {
+            // A name match on an earlier face takes precedence over a later face,
+            // even when the later face has the requested invoke kind.
+            return entries
+                .entries
+                .get(&kind)
+                .or_else(|| entries.entries.get(&entries.first_kind));
+        }
+    }
+    None
+}
 
 // ── ITypeLib / ITypeInfo vtable definitions ──
 
@@ -2838,6 +2890,16 @@ unsafe fn optional_param_default_for(
 unsafe fn extract_members_from_typeinfo(
     ptinfo: *mut c_void,
 ) -> Result<Vec<TypeLibMemberMetadata>, String> {
+    read_member_descriptors(ptinfo, None)
+}
+
+/// The partner's raw offsets use GetDocumentation names, whereas its ABI
+/// shape uses GetNames. Record each independently while the FUNCDESC is open.
+#[cfg(target_os = "windows")]
+unsafe fn read_member_descriptors(
+    ptinfo: *mut c_void,
+    raw_slots: Option<&mut MemberIndex<i16>>,
+) -> Result<Vec<TypeLibMemberMetadata>, String> {
     let vtbl = *(ptinfo as *const *const ITypeInfoVtbl);
     let mut pattr: *mut TYPEATTR = std::ptr::null_mut();
     let hr = ((*vtbl).get_type_attr)(ptinfo, &mut pattr);
@@ -2875,6 +2937,13 @@ unsafe fn extract_members_from_typeinfo(
     ((*vtbl).release_type_attr)(ptinfo, pattr);
 
     let mut members = Vec::new();
+    let enrich_dispatch = raw_slots.is_none() && is_dual && typekind == TKIND_DISPATCH;
+    let mut dispatch_slots = MemberIndex::default();
+    let mut slots = match raw_slots {
+        Some(slots) => Some(slots),
+        None if enrich_dispatch => Some(&mut dispatch_slots),
+        None => None,
+    };
     for func_idx in 0..func_count {
         let mut pfuncdesc: *mut FUNCDESC = std::ptr::null_mut();
         let hr = ((*vtbl).get_func_desc)(ptinfo, func_idx, &mut pfuncdesc);
@@ -2885,6 +2954,11 @@ unsafe fn extract_members_from_typeinfo(
         let fd = &*pfuncdesc;
         let memid = fd.memid;
         let invkind = fd.invkind;
+        if let Some(slots) = slots.as_deref_mut()
+            && let Some(name) = function_documentation_name(ptinfo, vtbl, memid)
+        {
+            slots.insert(&name, invkind_to_member_invoke_kind(invkind), fd.oVft);
+        }
         let callconv_is_stdcall = fd.callconv == CC_STDCALL;
         // Clamp like the audit path: `cParams` is i16 in COM-owned memory, and a
         // corrupt typelib reporting a negative count would sign-extend into a
@@ -3112,11 +3186,10 @@ unsafe fn extract_members_from_typeinfo(
     // `{42C642C1-…}` has cbSizeVft=176 / 22 scrrun.dll-backed slots). Cross to that partner
     // and patch each member's slot/IID/bound/typekind/param-shape so the vtable gate admits
     // it — exactly as the live `::<invoke-result>` recovery path does for DAO sub-objects.
-    if is_dual && typekind == TKIND_DISPATCH {
-        // SAFETY: `ptinfo` is the live dispinterface ITypeInfo for this whole function;
-        // the enrichment only performs AV-free ITypeInfo reads (the single partner
-        // crossing + GetTypeAttr/GetFuncDesc), releasing every reference it acquires.
-        unsafe { enrich_dual_dispinterface_members(ptinfo, &mut members) };
+    if enrich_dispatch && let Some(slots) = slots {
+        // SAFETY: `ptinfo` remains live. The enrichment uses ITypeInfo reads and
+        // releases each reference it acquires.
+        unsafe { enrich_dual_dispinterface_members(ptinfo, slots, &mut members) };
     }
 
     Ok(members)
@@ -3124,17 +3197,16 @@ unsafe fn extract_members_from_typeinfo(
 
 /// Patch a dual DISPINTERFACE face's members with the partner INTERFACE facts the
 /// vtable gate needs (slot / IID / AV-bound / `Interface` typekind / real param shape).
-/// Crosses to the FDUAL partner ONCE (vs `partner_interface_slot_facts`'s per-member
-/// crossing) and reuses the open partner ITypeInfo for every member's oVft + param-shape
-/// recovery, so a directly-typelib-bound dual (e.g. `Scripting.Dictionary`) recovers
-/// callable slots without N redundant crossings. Members that already carry a slot, or
-/// whose member is absent on every partner face, are left untouched. AV-free.
+/// Reads the partner and each base face once. The indexes have the same order as
+/// `partner_interface_slot_facts`: partner, bases, then dispatch for offsets only.
+/// Members that already carry a slot stay intact.
 ///
 /// # Safety
 /// `disp_ti` must be a live dispinterface ITypeInfo pointer for the duration of the call.
 #[cfg(target_os = "windows")]
 unsafe fn enrich_dual_dispinterface_members(
     disp_ti: *mut c_void,
+    dispatch_slots: &MemberIndex<i16>,
     members: &mut [TypeLibMemberMetadata],
 ) {
     let Some(partner_ti) = cross_to_partner_interface(disp_ti) else {
@@ -3158,6 +3230,7 @@ unsafe fn enrich_dual_dispinterface_members(
     if let Some((interface_iid, vtable_slot_bound)) = attrs
         && !interface_iid.is_null()
     {
+        let faces = read_partner_member_faces(partner_ti);
         // SLOT-SELECTION: the typelib-bind spec map is keyed by `(memid, invoke_kind)`
         // (see `ComBinding::member_specs`), so a read/write property's get/put/putref
         // FUNCDESCs — which SHARE a memid (Scripting `Item`, `Key`, `CompareMode`) — are
@@ -3173,12 +3246,10 @@ unsafe fn enrich_dual_dispinterface_members(
             // Resolve the member's oVft from whichever face describes it (partner
             // INTERFACE, its base chain, or the dispinterface face), disambiguating a
             // read/write property's get/put/putref FUNCDESCs by `invoke_kind`.
-            let Some(ovft) =
-                member_ovft_with_source(partner_ti, disp_ti, &member.name, member.invoke_kind)
+            let slots = faces.iter().map(|face| &face.slots).chain([dispatch_slots]);
+            let Some(slot) = find_member_on_faces(slots, &member.name, member.invoke_kind)
+                .and_then(|offset| vtable_slot_index_from_ovft(*offset))
             else {
-                continue;
-            };
-            let Some(slot) = vtable_slot_index_from_ovft(ovft) else {
                 continue;
             };
             member.vtable_slot = Some(slot);
@@ -3188,25 +3259,30 @@ unsafe fn enrich_dual_dispinterface_members(
             // Replace the dispinterface param shape with the partner INTERFACE's real
             // vtable-ABI shape (hidden `[lcid]` + `[out,retval]`-aware) so the marshaller
             // passes the slot the args its ABI actually expects.
-            if let Some(shape) =
-                partner_member_param_shape(partner_ti, &member.name, member.invoke_kind)
-            {
+            let shapes = faces.iter().map(|face| &face.shapes);
+            if let Some(shape) = find_member_on_faces(shapes, &member.name, member.invoke_kind) {
                 // Adopt the partner's NAMES too (not just the types): a PUT's value
                 // arg is a real partner param the dispinterface FUNCDESC omits, so a
                 // stale name list would mis-count the args on the IDispatch fallback.
-                member.parameter_names = shape.parameter_names;
-                member.parameter_types = shape.parameter_types;
-                member.parameter_wire_types = shape.parameter_wire_types;
-                member.parameter_iids = shape.parameter_iids;
-                member.parameter_optional = shape.parameter_optional;
-                member.parameter_optional_defaults = shape.parameter_optional_defaults;
+                member.parameter_names.clone_from(&shape.parameter_names);
+                member.parameter_types.clone_from(&shape.parameter_types);
+                member
+                    .parameter_wire_types
+                    .clone_from(&shape.parameter_wire_types);
+                member.parameter_iids.clone_from(&shape.parameter_iids);
+                member
+                    .parameter_optional
+                    .clone_from(&shape.parameter_optional);
+                member
+                    .parameter_optional_defaults
+                    .clone_from(&shape.parameter_optional_defaults);
                 member.return_type = shape.return_type;
-                member.return_wire_type = shape.return_wire_type;
+                member.return_wire_type.clone_from(&shape.return_wire_type);
             }
         }
     }
 
-    // Release the partner ITypeInfo (the base chain released itself inside the resolvers).
+    // Release the partner ITypeInfo; read_partner_member_faces releases the bases.
     let partner_vtbl = *(partner_ti as *const *const ITypeInfoVtbl);
     ((*partner_vtbl).release)(partner_ti);
 }
@@ -3248,7 +3324,7 @@ struct PartnerInterfaceFacts {
 
 /// The partner INTERFACE member's vtable-ABI parameter shape (parallel vectors,
 /// already LCID/retval-aware via `extract_members_from_typeinfo`).
-#[cfg(target_os = "windows")]
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
 struct PartnerMemberParamShape {
     /// The partner FUNCDESC's parameter NAMES, parallel to `parameter_types`. A
     /// property-PUT's value argument is a real partner-interface param (e.g.
@@ -3264,6 +3340,63 @@ struct PartnerMemberParamShape {
     parameter_optional_defaults: Vec<OptionalParamDefault>,
     return_type: Option<TypeLibParamType>,
     return_wire_type: Option<TypeLibWireType>,
+}
+
+#[cfg(target_os = "windows")]
+#[derive(Default)]
+struct InterfaceMembers {
+    slots: MemberIndex<i16>,
+    shapes: MemberIndex<TypeLibMemberMetadata>,
+}
+
+/// `partner` stays owned by the caller. Each base is retained until its own
+/// descriptors and base link have been read.
+#[cfg(target_os = "windows")]
+unsafe fn read_partner_member_faces(partner: *mut c_void) -> Vec<InterfaceMembers> {
+    let mut faces = Vec::new();
+    let mut current = partner;
+    for depth in 0..=8 {
+        let mut face = InterfaceMembers::default();
+        if let Ok(members) = read_member_descriptors(current, Some(&mut face.slots)) {
+            for member in members {
+                let name = member.name.clone();
+                face.shapes.insert(&name, member.invoke_kind, member);
+            }
+        }
+        faces.push(face);
+
+        let vtbl = *(current as *const *const ITypeInfoVtbl);
+        let mut href = 0;
+        let mut base = null_mut();
+        let next = depth < 8
+            && ((*vtbl).get_ref_type_of_impl_type)(current, 0, &mut href) == COM_S_OK
+            && ((*vtbl).get_ref_type_info)(current, href, &mut base) == COM_S_OK
+            && !base.is_null();
+        if depth > 0 {
+            ((*vtbl).release)(current);
+        }
+        if !next {
+            break;
+        }
+        current = base;
+    }
+    faces
+}
+
+#[cfg(target_os = "windows")]
+unsafe fn function_documentation_name(
+    info: *mut c_void,
+    vtbl: *const ITypeInfoVtbl,
+    member: i32,
+) -> Option<String> {
+    let mut name = null_mut();
+    let result =
+        ((*vtbl).get_documentation)(info, member, &mut name, null_mut(), null_mut(), null_mut());
+    if result == COM_S_OK {
+        bstr_to_string_and_free(name)
+    } else {
+        None
+    }
 }
 
 /// Cross from a dual `dispinterface` ITypeInfo to its FDUAL PARTNER
@@ -3304,7 +3437,7 @@ unsafe fn cross_to_partner_interface(disp_ti: *mut c_void) -> Option<*mut c_void
 ///
 /// # Safety
 /// `ptinfo` must be a live ITypeInfo pointer for the duration of the call.
-#[cfg(target_os = "windows")]
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
 unsafe fn member_ovft_by_name(
     ptinfo: *mut c_void,
     name: &str,
@@ -3337,17 +3470,7 @@ unsafe fn member_ovft_by_name(
         let ovft = (*pfuncdesc).oVft;
         let func_kind = invkind_to_member_invoke_kind((*pfuncdesc).invkind);
         // Member name via GetDocumentation(memid): name into the first out-arg.
-        let mut pname: *mut u16 = null_mut();
-        let hr_doc = ((*vtbl).get_documentation)(
-            ptinfo,
-            memid,
-            &mut pname,
-            null_mut(),
-            null_mut(),
-            null_mut(),
-        );
-        if hr_doc == COM_S_OK
-            && let Some(member_name) = bstr_to_string_and_free(pname)
+        if let Some(member_name) = function_documentation_name(ptinfo, vtbl, memid)
             && member_name.eq_ignore_ascii_case(name)
         {
             if func_kind == invoke_kind {
@@ -3373,7 +3496,7 @@ unsafe fn member_ovft_by_name(
 ///
 /// # Safety
 /// `partner_ti` and `disp_ti` must be live ITypeInfo pointers for the call.
-#[cfg(target_os = "windows")]
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
 unsafe fn member_ovft_with_source(
     partner_ti: *mut c_void,
     disp_ti: *mut c_void,
@@ -3433,7 +3556,7 @@ unsafe fn member_ovft_with_source(
 ///
 /// # Safety
 /// `partner_ti` must be a live ITypeInfo pointer for the duration of the call.
-#[cfg(target_os = "windows")]
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
 unsafe fn partner_member_param_shape(
     partner_ti: *mut c_void,
     name: &str,
@@ -5417,5 +5540,52 @@ mod tests {
                 "Excel Range {{00020846}} must classify NON-PSOA (PSDispatch → IDispatch)"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod dual_member_index_tests {
+    use super::{MemberIndex, find_member_on_faces};
+    use crate::typelib::TypeLibMemberInvokeKind::{
+        Method, PropertyGet, PropertyPut, PropertyPutRef,
+    };
+
+    #[test]
+    fn dual_member_search_prefers_an_exact_kind_within_each_face() {
+        let mut slots = MemberIndex::default();
+        slots.insert("Item", PropertyGet, 8);
+        slots.insert("item", PropertyPut, 16);
+        slots.insert("ITEM", PropertyPut, 24);
+        assert_eq!(
+            find_member_on_faces([&slots], "itEM", PropertyPut),
+            Some(&16)
+        );
+        assert_eq!(
+            find_member_on_faces([&slots], "item", PropertyPutRef),
+            Some(&8)
+        );
+        assert_eq!(find_member_on_faces([&slots], "Items", Method), None);
+    }
+
+    #[test]
+    fn dual_member_search_uses_partner_then_bases_then_dispatch_for_slots_only() {
+        let mut partner = MemberIndex::default();
+        partner.insert("Count", PropertyGet, -8);
+        let mut first_base = MemberIndex::default();
+        first_base.insert("Count", PropertyPut, 16);
+        first_base.insert("Close", Method, 24);
+        let mut second_base = MemberIndex::default();
+        second_base.insert("Close", Method, 32);
+        let mut dispatch = MemberIndex::default();
+        dispatch.insert("Count", PropertyPut, 40);
+        dispatch.insert("Value", PropertyGet, 48);
+
+        let interfaces = [&partner, &first_base, &second_base];
+        let slots = [&partner, &first_base, &second_base, &dispatch];
+        // Even a malformed raw offset on an earlier face blocks a later value.
+        assert_eq!(find_member_on_faces(slots, "Count", PropertyPut), Some(&-8));
+        assert_eq!(find_member_on_faces(slots, "Close", Method), Some(&24));
+        assert_eq!(find_member_on_faces(slots, "Value", PropertyGet), Some(&48));
+        assert_eq!(find_member_on_faces(interfaces, "Value", PropertyGet), None);
     }
 }

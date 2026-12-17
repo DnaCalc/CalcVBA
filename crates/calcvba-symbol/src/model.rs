@@ -283,6 +283,10 @@ pub enum SymbolModelError {
         procedure: String,
         parameter: String,
     },
+    /// A statement, or text that is none, between a module's procedures (Excel 16.0.20625,
+    /// VBE Debug > Compile: `begin`, the first word selected).
+    #[error("Invalid outside procedure")]
+    InvalidOutsideProcedure,
     #[error("invalid constant value for `{name}`")]
     InvalidConstValue { name: String },
     #[error("Friend is only valid in object modules: `{name}`")]
@@ -341,6 +345,12 @@ impl SymbolModelError {
                 "Duplicate declaration in current scope",
             )
             .with_help(format!("Rename `{name}` or move it to a different scope than the existing {namespace:?} declaration.")),
+            SymbolModelError::InvalidOutsideProcedure => Diagnostic::error(
+                "SYM-E-INVALID-OUTSIDE-PROCEDURE",
+                DiagnosticPhase::Symbol,
+                "Invalid outside procedure",
+            )
+            .with_help("Move the statement into a Sub, Function or Property."),
             SymbolModelError::DuplicateDefTypeLetter { letter } => Diagnostic::error(
                 "SYM-E-DUPLICATE-DEFTYPE-RANGE",
                 DiagnosticPhase::Symbol,

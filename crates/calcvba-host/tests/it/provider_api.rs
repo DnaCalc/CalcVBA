@@ -487,3 +487,130 @@ fn a_saved_syntax_error_in_one_module_refuses_only_its_procedure() {
         }
     }
 }
+
+/// A workbook project: `Main.ProbeReady` returns 17, `Bad` is the module under test and
+/// `Report` is an empty module.
+fn workbook_with_bad_module(bad: &str) -> (calcvba_host::provider::Provider, api::Project) {
+    let mut project = api::Project::module(
+        "Main",
+        "Public Function ProbeReady() As Long\n    ProbeReady = 17\nEnd Function\n",
+    );
+    for (name, source) in [
+        ("Bad", bad),
+        ("Report", "\n"),
+        ("ThisWorkbook", "Option Explicit\n"),
+    ] {
+        project.modules.push(api::SourceModule {
+            name: name.into(),
+            source: source.into(),
+        });
+    }
+    let provider = calcvba_host::provider::Provider::default()
+        .with_document_modules(vec![("ThisWorkbook".into(), "Excel.Workbook".into())])
+        .with_portability_mode(calcvba_host::portability::Mode::WindowsFaithful);
+    (provider, project)
+}
+
+#[test]
+fn an_error_in_a_procedure_body_refuses_only_that_procedure() {
+    // smc4 step 1 (dc-711ye), Excel 16.0.20625 with Compile On Demand: the good module's
+    // function returns 7 and an error in another module's body appears when that is called.
+    // The first five are Excel's cases and messages; the rest follow the same rule.
+    let _offline = calcvba_com::ComPolicyScope::enter(|_, _| Err("offline test".into()));
+    let array_call = "Sub NeedDouble(x() As Double)\nEnd Sub\nPublic Sub Probe()\n    Dim V As Variant\n    NeedDouble V\nEnd Sub\n";
+    for (bad, diagnostic) in [
+        (
+            "Public Sub Probe()\n    Report = 42\nEnd Sub\n",
+            "Expected variable or procedure, not module",
+        ),
+        (
+            array_call,
+            "Type mismatch: array or user-defined type expected",
+        ),
+        (
+            "Public Sub Probe()\n    With Application\nEnd Sub\n",
+            "Expected End With",
+        ),
+        (
+            "Public Sub Probe()\n    If True Then\nEnd Sub\n",
+            "Block If without End If",
+        ),
+        ("Public Sub Probe()", "Expected End Sub"),
+        (
+            "Public Sub Probe()\n    GoTo Nowhere\nEnd Sub\n",
+            "Label not defined",
+        ),
+        ("Public Sub Probe()\nA:\nA:\nEnd Sub\n", "duplicate label"),
+        (
+            "Public Sub Probe()\n    Dim a As Long\n    Dim a As Long\nEnd Sub\n",
+            "Duplicate declaration in current scope",
+        ),
+        (
+            "Public Sub Probe()\n    Dim a(3) As Long, b(3) As Long\n    a = b\nEnd Sub\n",
+            "Can't assign to array",
+        ),
+        (
+            "Public Sub Probe()\n    Debug.Print Me.Name\nEnd Sub\n",
+            "Invalid use of Me keyword",
+        ),
+        (
+            "Public Sub Probe()\n    Dim i As Long, c As New Collection\n    For Each i In c\n    Next\nEnd Sub\n",
+            "For Each control variable must be Variant or Object",
+        ),
+    ] {
+        let (provider, project) = workbook_with_bad_module(bad);
+        for backend in [api::Backend::Interpreter, api::Backend::Jit] {
+            let session = provider
+                .load(&project, backend, api::HOST_API_ABI)
+                .unwrap_or_else(|e| panic!("{backend:?}, {diagnostic}: {e}"));
+            let ready = session
+                .bind("Main", "ProbeReady", api::ProcedureKind::Function)
+                .unwrap();
+            let broken = session
+                .bind("Bad", "Probe", api::ProcedureKind::Sub)
+                .unwrap_or_else(|e| panic!("{backend:?}, {diagnostic}: {e}"));
+            for _ in 0..2 {
+                assert_eq!(
+                    session.call_bound(&ready, &[], 10_000).unwrap().as_i32(),
+                    Some(17)
+                );
+                let outcome = session.call_bound(&broken, &[], 10_000);
+                let Err(api::Error::Compile(message)) = outcome else {
+                    panic!("{backend:?}, {diagnostic}: {outcome:?}");
+                };
+                assert!(message.contains(diagnostic), "{backend:?}: {message}");
+            }
+        }
+    }
+}
+
+#[test]
+fn an_error_outside_every_procedure_body_stops_the_project() {
+    // smc4 cases d-func and d-begin, Excel 16.0.20625: no macro of the project runs, the
+    // good module's included.
+    let _offline = calcvba_com::ComPolicyScope::enter(|_, _| Err("offline test".into()));
+    for (bad, diagnostic) in [
+        (
+            "Public Function Probe(String s)\nEnd Function\n",
+            "Expected: ",
+        ),
+        ("begin\nend.\n", "Invalid outside procedure"),
+    ] {
+        let (provider, project) = workbook_with_bad_module(bad);
+        let Err(error) = provider.load(&project, api::Backend::Interpreter, api::HOST_API_ABI)
+        else {
+            panic!("{diagnostic}: the project loaded");
+        };
+        assert!(error.to_string().contains(diagnostic), "{error}");
+    }
+}
+
+#[test]
+fn module_level_declarations_and_directives_are_not_statements() {
+    let (provider, project) = workbook_with_bad_module(
+        "Attribute VB_Name = \"Bad\"\nOption Explicit\nOption Base 1\nDefLng A-C\nRem a remark\n' another\nPublic X As Long: Private Y As Long\nGlobal Z As Long\nPrivate Const K = 2\nPrivate Type T\n    F As Long\nEnd Type\nPrivate Enum E\n    One\nEnd Enum\n#If VBA7 Then\nPrivate W As LongPtr\n#End If\nPublic Sub Probe()\nEnd Sub\n",
+    );
+    provider
+        .load(&project, api::Backend::Interpreter, api::HOST_API_ABI)
+        .unwrap_or_else(|e| panic!("{e}"));
+}

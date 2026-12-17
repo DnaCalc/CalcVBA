@@ -59,6 +59,9 @@ impl<'a> ProcLower<'a> {
                         {
                             return Ok((place, bound.ty));
                         }
+                        if self.binding_is_module(&binding) {
+                            return Err(self.module_as_value_error(name));
+                        }
                         Err(BindError::InvalidAssignment(format!(
                             "`{name}` is not an assignable variable"
                         )))

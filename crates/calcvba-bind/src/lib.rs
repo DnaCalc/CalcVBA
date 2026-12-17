@@ -137,7 +137,7 @@ fn bind_located_with<T>(
         }
         located
     };
-    // A workbook opens with a module that does not parse; each procedure holding a parse
+    // A workbook opens with a module that does not parse; each procedure whose body holds an
     // error reports it when it is run (mac1 case 69). Any other error stops the build.
     let workbook = matches!(pass, BindPass::WorkbookExecution);
     let (env, mut errors) =
@@ -172,9 +172,34 @@ fn bind_located_with<T>(
     Ok(finish(core, &env, &effective))
 }
 
-/// Each parse error of a workbook module as the diagnostic of the procedure holding it:
-/// (folded module name, procedure start, rendered diagnostic). `None` when an error is not a
-/// parse error or lies outside every procedure.
+/// The procedure of `cst` whose body holds `offset`. `None` outside every procedure and in a
+/// procedure's declaration line: an error there stops every macro of the project (smc4 cases
+/// d-func and d-begin, Excel 16.0.20625), so no one procedure can report it.
+fn procedure_body_at<'a>(
+    cst: SyntaxNode<'a>,
+    source_text: &str,
+    offset: u32,
+    unclosed: bool,
+) -> Option<SyntaxNode<'a>> {
+    let declaration = cst.child_nodes().into_iter().find(|node| {
+        let (start, end) = node.text_range();
+        matches!(
+            node.kind(),
+            SyntaxKind::SubDecl | SyntaxKind::FunctionDecl | SyntaxKind::PropertyDecl
+        ) && start <= offset
+            && offset <= end
+    })?;
+    if unclosed {
+        return Some(declaration);
+    }
+    let name = declaration.proc_name_token()?;
+    let between = source_text.get(name.offset as usize..offset as usize)?;
+    let continued = between.replace("\r\n", "\n").replace(" _\n", " ");
+    continued.contains(['\n', ':']).then_some(declaration)
+}
+
+/// Each error in a procedure's body as that procedure's diagnostic: (folded module name,
+/// procedure start, rendered diagnostic). `None` when an error lies in no body.
 fn deferred_syntax_errors(
     env: &ResolutionEnvironment,
     errors: &[calcvba_symbol::LocatedSymbolError],
@@ -187,20 +212,36 @@ fn deferred_syntax_errors(
             errors,
         } = &located.error
         else {
-            return None;
+            // A rejected local declaration (`Dim a` twice).
+            let module = located.module.as_deref()?;
+            let (start, end) = located.span?;
+            let cst = env
+                .modules()
+                .find(|m| m.module_name.eq_ignore_ascii_case(module))?;
+            let declaration = procedure_body_at(cst.syntax, &cst.syntax.text(), start, false)?;
+            let at = declaration.text_range().0;
+            let folded = fold_identifier(module);
+            if !deferred.iter().any(|(m, a, _)| *m == folded && *a == at) {
+                let diagnostic = located
+                    .error
+                    .to_diagnostic()
+                    .with_source(
+                        calcvba_diagnostics::DiagnosticSource::module(module)
+                            .with_span(calcvba_diagnostics::SourceSpan::new(start, end)),
+                    )
+                    .render_human();
+                deferred.push((folded, at, diagnostic));
+            }
+            continue;
         };
         let cst = env
             .modules()
             .find(|m| m.module_name.eq_ignore_ascii_case(module))?;
         for error in errors {
-            let declaration = cst.syntax.child_nodes().into_iter().find(|node| {
-                let (start, end) = node.text_range();
-                matches!(
-                    node.kind(),
-                    SyntaxKind::SubDecl | SyntaxKind::FunctionDecl | SyntaxKind::PropertyDecl
-                ) && start <= error.offset
-                    && error.offset <= end
-            })?;
+            // A body that never ends is reported at the module's last token, which can be on
+            // the declaration line itself.
+            let unclosed = error.message.starts_with("Expected End ");
+            let declaration = procedure_body_at(cst.syntax, source_text, error.offset, unclosed)?;
             let start = declaration.text_range().0;
             let folded = fold_identifier(module);
             if deferred
@@ -748,14 +789,9 @@ fn bind_one_seeded(
                     unavailable_reference("The Solver project is unavailable on this host".into())
                 }
                 Ok(bound) => bound,
-                Err(
-                    error @ (BindError::MethodOrDataMemberNotFound { .. }
-                    | BindError::WrongNumberOfArgumentsOrInvalidPropertyAssignment
-                    | BindError::ByRefTypeMismatch { .. }
-                    | BindError::VariableNotDefined { .. }
-                    | BindError::SubOrFunctionNotDefined { .. }
-                    | BindError::ArgumentNotOptional { .. }),
-                ) if matches!(pass, BindPass::WorkbookExecution) => {
+                // Excel compiles a body when its module is first called: whatever is wrong in
+                // this one, the other procedures run (smc4 step 1, Excel 16.0.20625).
+                Err(error) if matches!(pass, BindPass::WorkbookExecution) => {
                     let site = sites.take(&error);
                     let diagnostic = LocatedBindError { error, site }
                         .to_diagnostic()

@@ -183,6 +183,32 @@ pub fn scan_module_with(
             DefaultTypeTable::default()
         }
     };
+    for node in module_syntax.child_nodes() {
+        if matches!(
+            node.kind(),
+            SyntaxKind::SubDecl
+                | SyntaxKind::FunctionDecl
+                | SyntaxKind::PropertyDecl
+                | SyntaxKind::DeclareStmt
+                | SyntaxKind::EventDecl
+                | SyntaxKind::TypeBlock
+                | SyntaxKind::EnumBlock
+                | SyntaxKind::DimStmt
+                | SyntaxKind::ConstStmt
+                | SyntaxKind::ImplementsStmt
+                | SyntaxKind::OptionStmt
+                | SyntaxKind::AttributeStmt
+        ) || !matches!(parse_deftype_directive(node), Ok(None))
+        {
+            continue;
+        }
+        if let Some(first) = significant_tokens_deep(node).first() {
+            errors.reject(
+                SymbolModelError::InvalidOutsideProcedure,
+                Some(first.range()),
+            )?;
+        }
+    }
     let option_base = module_option_base(module_syntax);
     let module_name = source_attributes
         .vb_name

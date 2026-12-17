@@ -70,7 +70,7 @@ pub enum BindError {
     #[error("ambiguous name detected: {name}")]
     AmbiguousName { name: String },
     /// A module namespace was used where VBA requires a variable or procedure.
-    #[error("expected variable or procedure, not module: {name}")]
+    #[error("Expected variable or procedure, not module: {name}")]
     ExpectedVariableOrProcedureNotModule { name: String },
     /// A statement-position call target did not resolve to any Sub or Function.
     #[error("Sub or Function not defined: {name}")]
@@ -226,9 +226,11 @@ impl BindError {
             BindError::ExpectedVariableOrProcedureNotModule { name } => Diagnostic::error(
                 "BIND-E-EXPECTED-VARIABLE-OR-PROCEDURE-NOT-MODULE",
                 DiagnosticPhase::Bind,
-                format!("expected variable or procedure, not module: {name}"),
+                "Expected variable or procedure, not module",
             )
-            .with_help("Use `Module.Member` qualification, or rename the colliding public member."),
+            .with_help(format!(
+                "`{name}` is a module. Use `{name}.Member`, or rename the colliding public member."
+            )),
             BindError::SubOrFunctionNotDefined { name } => Diagnostic::error(
                 "BIND-E-SUB-OR-FUNCTION-NOT-DEFINED",
                 DiagnosticPhase::Bind,
@@ -480,7 +482,7 @@ mod tests {
         assert!(
             diagnostic
                 .message
-                .contains("expected variable or procedure, not module: Clash")
+                .contains("Expected variable or procedure, not module")
         );
     }
 

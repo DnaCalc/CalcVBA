@@ -2647,10 +2647,10 @@ impl<'a> Parser<'a> {
                     kind: ParseErrorKind::OwnSpan { end: self.offset },
                 });
             } else {
-                self.error_own("expected `End With`");
+                self.error_own("Expected End With");
             }
         } else {
-            self.error_own("expected `End With`");
+            self.error_own("Expected End With");
         }
         self.eat_to_clause_end();
 
@@ -4230,7 +4230,7 @@ End Property
             (
                 "with",
                 "Sub T()\nWith obj\n    .Value = 1\nEnd Sub\n",
-                "expected `End With`",
+                "Expected End With",
             ),
         ];
 

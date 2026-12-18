@@ -557,6 +557,16 @@ fn an_error_in_a_procedure_body_refuses_only_that_procedure() {
             "Public Sub Probe()\n    Dim i As Long, c As New Collection\n    For Each i In c\n    Next\nEnd Sub\n",
             "For Each control variable must be Variant or Object",
         ),
+        // A line after a procedure's end belongs to that procedure (a143eb2b..., Sheet1;
+        // Excel 16.0.20625: the procedure after the line and the other modules run).
+        (
+            "Public Sub Probe()\nEnd Sub\n    Range(\"B25\").Select\nPublic Function Next1()\n    Next1 = 2\nEnd Function\n",
+            "Invalid outside procedure",
+        ),
+        (
+            "Public Sub Probe()\nEnd Sub\nend.\n",
+            "Invalid outside procedure",
+        ),
     ] {
         let (provider, project) = workbook_with_bad_module(bad);
         for backend in [api::Backend::Interpreter, api::Backend::Jit] {
@@ -585,6 +595,33 @@ fn an_error_in_a_procedure_body_refuses_only_that_procedure() {
 }
 
 #[test]
+fn a_line_after_a_procedure_refuses_that_procedure_and_not_the_next() {
+    // Excel 16.0.20625, a stray statement between A and B: A reports "Compile error" when it
+    // runs; B, the other modules' UDFs and their macros return their values.
+    let _offline = calcvba_com::ComPolicyScope::enter(|_, _| Err("offline test".into()));
+    let (provider, project) = workbook_with_bad_module(
+        "Public Function A() As Long\n    A = 1\nEnd Function\n    Range(\"B25\").Select\nPublic Function B() As Long\n    B = 2\nEnd Function\n",
+    );
+    for backend in [api::Backend::Interpreter, api::Backend::Jit] {
+        let session = provider
+            .load(&project, backend, api::HOST_API_ABI)
+            .unwrap_or_else(|e| panic!("{backend:?}: {e}"));
+        let call = |name: &str| {
+            let bound = session
+                .bind("Bad", name, api::ProcedureKind::Function)
+                .unwrap();
+            session.call_bound(&bound, &[], 10_000)
+        };
+        assert_eq!(call("B").unwrap().as_i32(), Some(2), "{backend:?}");
+        let outcome = call("A");
+        let Err(api::Error::Compile(message)) = &outcome else {
+            panic!("{backend:?}: {outcome:?}");
+        };
+        assert!(message.contains("Invalid outside procedure"), "{message}");
+    }
+}
+
+#[test]
 fn an_error_outside_every_procedure_body_stops_the_project() {
     // smc4 cases d-func and d-begin, Excel 16.0.20625: no macro of the project runs, the
     // good module's included.
@@ -595,6 +632,10 @@ fn an_error_outside_every_procedure_body_stops_the_project() {
             "Expected: ",
         ),
         ("begin\nend.\n", "Invalid outside procedure"),
+        (
+            "    Range(\"B25\").Select\nPublic Sub Probe()\nEnd Sub\n",
+            "Invalid outside procedure",
+        ),
     ] {
         let (provider, project) = workbook_with_bad_module(bad);
         let Err(error) = provider.load(&project, api::Backend::Interpreter, api::HOST_API_ABI)

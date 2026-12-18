@@ -172,23 +172,36 @@ fn bind_located_with<T>(
     Ok(finish(core, &env, &effective))
 }
 
-/// The procedure of `cst` whose body holds `offset`. `None` outside every procedure and in a
-/// procedure's declaration line: an error there stops every macro of the project (smc4 cases
-/// d-func and d-begin, Excel 16.0.20625), so no one procedure can report it.
+/// The procedure that reports an error at `offset`: the one whose body holds it, or for a line
+/// after a procedure's end, that procedure (Excel 16.0.20625 runs the procedure after the line and
+/// every other module, and reports the error when the one before it runs). `None` before the first
+/// procedure and in a procedure's declaration line: an error there stops every macro of the
+/// project (smc4 cases d-func and d-begin), so no one procedure can report it.
 fn procedure_body_at<'a>(
     cst: SyntaxNode<'a>,
     source_text: &str,
     offset: u32,
     unclosed: bool,
 ) -> Option<SyntaxNode<'a>> {
-    let declaration = cst.child_nodes().into_iter().find(|node| {
+    let procedures: Vec<SyntaxNode<'a>> = cst
+        .child_nodes()
+        .into_iter()
+        .filter(|node| {
+            matches!(
+                node.kind(),
+                SyntaxKind::SubDecl | SyntaxKind::FunctionDecl | SyntaxKind::PropertyDecl
+            )
+        })
+        .collect();
+    let Some(declaration) = procedures.iter().copied().find(|node| {
         let (start, end) = node.text_range();
-        matches!(
-            node.kind(),
-            SyntaxKind::SubDecl | SyntaxKind::FunctionDecl | SyntaxKind::PropertyDecl
-        ) && start <= offset
-            && offset <= end
-    })?;
+        start <= offset && offset <= end
+    }) else {
+        return procedures
+            .into_iter()
+            .take_while(|node| node.text_range().1 < offset)
+            .last();
+    };
     if unclosed {
         return Some(declaration);
     }
@@ -212,7 +225,7 @@ fn deferred_syntax_errors(
             errors,
         } = &located.error
         else {
-            // A rejected local declaration (`Dim a` twice).
+            // A rejected local declaration (`Dim a` twice) or a statement outside procedures.
             let module = located.module.as_deref()?;
             let (start, end) = located.span?;
             let cst = env

@@ -228,10 +228,10 @@ Public Function SampleInvoices(ByVal n As Long) As Double
 End Function
 
 Public Function SampleLoads(ByVal n As Long) As Double
-    Dim i As Long, scale As Long, span As Double
+    Dim i As Long, factor As Long, span As Double
     For i = 1 To n
-        scale = EngineeringMath.AddLongs(1, i Mod 64)
-        span = EngineeringMath.Hypotenuse(3# * scale, 4# * scale)
+        factor = EngineeringMath.AddLongs(1, i Mod 64)
+        span = EngineeringMath.Hypotenuse(3# * factor, 4# * factor)
         SampleLoads = SampleLoads + EngineeringMath.ScaleLoad(span, 1.25)
     Next i
 End Function

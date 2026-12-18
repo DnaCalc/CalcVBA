@@ -1,5 +1,69 @@
 # VBA performance against Excel
 
+## Windows, December 18
+
+64-bit Excel 16.0.20625 and release CalcVBA 068a791e7 ran on GOVERT-OMEN (AMD Ryzen 7
+4800H) one after the other, with nothing else building. The method is the one described under
+[Reproduce](#reproduce): Excel timed each workload inside VBA on a private desktop; CalcVBA timed
+bound procedure calls; each figure is the median of five calls after a warm-up.
+
+| Workload | Size | Excel ms | VM3 ms (ratio) | JIT ms (ratio) | JIT / VM3 | Checksum vs. Excel |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| LoopLong | 500,000 | 10.976 | 74.055 (6.75×) | 211.615 (19.28×) | 2.86× | exact |
+| LoopDouble | 300,000 | 11.296 | 75.210 (6.66×) | 475.692 (42.11×) | 6.32× | 9 ULP |
+| StrBuild | 20,000 | 11.232 | 15.372 (1.37×) | 69.312 (6.17×) | 4.51× | exact |
+| StrFuncs | 20,000 | 26.288 | 47.422 (1.80×) | 151.339 (5.76×) | 3.19× | exact |
+| ArrayScan | 20,000 | 0.713 | 4.181 (5.87×) | 25.890 (36.32×) | 6.19× | exact |
+| ArraySort | 4,096 | 2.856 | 19.437 (6.81×) | 142.005 (49.72×) | 7.31× | exact |
+| Coll | 5,000 | 32.386 | 7.038 (0.22×) | 23.958 (0.74×) | 3.40× | exact |
+| Dict | 2,000 | 9.919 | 11.679 (1.18×) | 17.997 (1.81×) | 1.54× | exact |
+| UdtArray | 50,000 | 4.098 | 16.919 (4.13×) | 239.811 (58.52×) | 14.17× | exact |
+| ClassCalls | 50,000 | 5.419 | 26.085 (4.81×) | 179.272 (33.08×) | 6.87× | exact |
+| LateClassCalls | 50,000 | 97.197 | 28.590 (0.29×) | 212.119 (2.18×) | 7.42× | exact |
+| WorksheetSum | 5,000 | 15.168 | 6.513 (0.43×) | 11.241 (0.74×) | 1.73× | exact |
+| FileLines | 1,000 | 4.377 | 20.517 (4.69×) | 24.350 (5.56×) | 1.19× | exact |
+| Recursion | 21 | 2.076 | 11.435 (5.51×) | 51.936 (25.02×) | 4.54× | exact |
+| VariantMix | 100,000 | 27.518 | 55.698 (2.02×) | 363.435 (13.21×) | 6.53× | exact |
+| Amort | 2,000 | 41.549 | 50.107 (1.21×) | 104.179 (2.51×) | 2.08× | exact |
+| SampleInvoices | 20,000 | 4.317 | 32.506 (7.53×) | 140.881 (32.63×) | 4.33× | exact |
+| SampleLoads | 20,000 | 5.125 | 36.465 (7.11×) | 133.922 (26.13×) | 3.67× | exact |
+| RangeBlock | 2,000 | 5.114 | — | — | — | — |
+| RangeCells | 2,000 | 129.021 | — | — | — | — |
+| UdfRecalculate | 10,000 | 54.585 | — | — | — | — |
+
+All 18 standalone workloads finished on both engines, and 17 return Excel's exact checksum.
+The [Excel TSV](../../conformance/perf/vba-bench/excel-20261218.tsv) and
+[CalcVBA TSV](../../conformance/perf/vba-bench/windows-20261218.tsv) keep every run.
+
+- **VM3 is now within 7.6× of Excel on every workload**, and faster than Excel on Coll,
+  LateClassCalls and WorksheetSum. On November 22, on this machine, it was up to 183× slower
+  (LoopLong 2,707 ms, now 74 ms; ArrayScan 181 ms, now 4.2 ms).
+- **The JIT is slower than VM3 on all 18 workloads**: 1.2× on FileLines, 14× on UdtArray. Its
+  five runs are steady (LoopLong 205-227 ms), and its preparation takes longer too (LoopLong 291
+  ms against 70 ms). The firehorse Linux run on November 23 found the same order. DNA Calc
+  tries the JIT first when a load names no engine (`calc-vba` `load_module_in`), so a
+  workbook gets the slower engine by default.
+- **Spreadsheet-host workloads.** RangeBlock, RangeCells and UdfRecalculate have Excel timings
+  only. They still need a CalcVBA run through DNA Calc's spreadsheet host.
+
+### LoopDouble: Excel's x87 intermediates
+
+`acc = acc + Sqr(x) / (1# + x)` gives `40981B23AA82125B` in Excel and `40981B23AA821252` in
+CalcVBA. Excel evaluates the right-hand side in x87 extended precision (64-bit significand) and
+rounds to Double only when it stores `acc`. A reference sum done that way gives `…125B`
+exactly. The same sum in Double arithmetic gives CalcVBA's `…1252`. CalcVBA's financial
+functions in `calcvba-lib` already model these intermediates. Ordinary VBA expressions in VM3
+and the JIT do not.
+
+### `Scale` is refused as a variable name
+
+On November 23, `SampleLoads` was added with `Dim i As Long, scale As Long`. Excel refuses
+the module with "Compile error: Syntax error" on that line, and CalcVBA accepts it. The
+variable is now `factor`. Excel timed the renamed module. The CalcVBA binary above was built
+before the rename, with `scale`, and the computation is the same.
+
+## Windows and Linux, November 22
+
 The 2026-11-22 run compares 64-bit Excel 16.0.20527.20196 and release
 CalcVBA on GOVERT-OMEN (AMD Ryzen 7 4800H). The 19 workloads and their sizes
 are in [cases.tsv](../../conformance/perf/vba-bench/cases.tsv). Excel compiled
@@ -165,7 +229,9 @@ default-member route still retains its receiver across the call.
 
 ## VM3 performance
 
-The same-machine Windows ratios justify VM3 speed work. LoopLong,
+This section describes the November 22 measurements. By December 18, VM3 was within
+7.6× of Excel on every workload (see the first table). On November 22, the same-machine
+Windows ratios justified VM3 speed work. LoopLong,
 ArrayScan, ArraySort, and UdtArray each took more than 100 times Excel's
 time. LoopLong also had the largest absolute VM3 median in the set.
 The JIT accelerated these workloads, and each still took substantially

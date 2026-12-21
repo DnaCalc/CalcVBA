@@ -197,10 +197,11 @@ impl WindowsComBridge {
         // the receiver throughout this synchronous same-apartment call. No state
         // lock spans the foreign call. The shared marshaller validates the exact
         // descriptor and QIs the declared IID before reading its bounded slot.
-        let mut result = if !member.is_dual
-            && member.source_typekind == Some(crate::SourceTypeKind::Dispatch)
-            && member.vtable_slot.is_none()
-        {
+        // A member that is not dual is called by its fixed DISPID: a pure dispinterface's,
+        // and an application object's, whose members the symbol provider marks so even when
+        // the library is dual (DAO's DBEngine behind an unqualified OpenDatabase). Its loader
+        // facts may still name a vtable slot, which this call must not use.
+        let mut result = if !member.is_dual {
             self.invoke_static_dispinterface(&dispatch, member, &spec, &args)?
         } else {
             // SAFETY: the retained receiver and immutable compiler metadata meet

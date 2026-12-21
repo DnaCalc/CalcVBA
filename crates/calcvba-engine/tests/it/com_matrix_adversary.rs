@@ -118,8 +118,11 @@ fn a5_dao_login_timeout_propput_ordering() {
     // is a clean property-put round-trip (read-before != after). The DBEngine put is
     // the closest reliable [propput] surface. verdict = IIf(before <> 33 And
     // after = 33, 33, 0) = 33.
+    // DAO keeps one engine state per process, so each leg first puts the value back:
+    // the late leg's 33 would otherwise be the early leg's `before`.
     let body = "Dim verdict As Long\n\
          Dim before As Long\n\
+         eng.LoginTimeout = 20\n\
          before = eng.LoginTimeout\n\
          eng.LoginTimeout = 33\n\
          Dim after As Long\n\
@@ -128,8 +131,37 @@ fn a5_dao_login_timeout_propput_ordering() {
     let late = run_clean(&dao_late(body));
     let early = run_clean_with_references_prefer_vtable(&dao_early(body), dao_ref());
     let do_run = run_clean_with_references_dispatch_only(&dao_early(body), dao_ref());
-    // get + put + get = 3 eligible vtable calls on the in-process DBEngine.
-    assert_differential("A5", late, early, Some(do_run), find_verdict, 33, Some(3));
+    // DBEngine is DAO's application object, whose members are called by DISPID
+    // (f5480cc17), also through a variable declared As DAO.DBEngine: no vtable call.
+    assert_differential("A5", late, early, Some(do_run), find_verdict, 33, Some(0));
+}
+
+// ── A5b: unqualified application-object members (DAO DBEngine) ───────────────
+
+#[test]
+#[ignore = "live COM; run explicitly"]
+fn a5b_dao_app_object_unqualified_members() {
+    // With a DAO reference, VBA binds an unqualified CreateDatabase / OpenDatabase to
+    // the library's application object DBEngine, which the session creates once. Its
+    // members are called by DISPID; before the fix the dual library's vtable facts sent
+    // them to the vtable path, which refused them (error 5). verdict = 7.
+    let db = TempDbPath::new("a5b_dao");
+    let lit = db.as_vba_literal();
+    let body = format!(
+        "Dim verdict As Long\n\
+         Set db = CreateDatabase(\"{lit}\", \";LANGID=0x0409;CP=1252;COUNTRY=0\")\n\
+         db.Execute \"CREATE TABLE T (N LONG)\"\n\
+         db.Execute \"INSERT INTO T (N) VALUES (7)\"\n\
+         db.Close\n\
+         Set db = OpenDatabase(\"{lit}\")\n\
+         verdict = db.OpenRecordset(\"SELECT N FROM T\").Fields(0).Value\n\
+         db.Close\n"
+    );
+    match run_clean_with_references_prefer_vtable(&dao_early(&body), dao_ref()) {
+        Err(e) if is_component_absent(&e) => eprintln!("A5b skipped: DAO not registered ({e})"),
+        Err(e) => panic!("A5b: unqualified DAO application-object call failed: {e}"),
+        Ok((snapshot, _)) => assert_eq!(find_verdict(&snapshot), Some(7), "A5b: {snapshot:?}"),
+    }
 }
 
 // ── A6: per-call QI/pin leak, in-process (exact vtable==1000) ─────────────────

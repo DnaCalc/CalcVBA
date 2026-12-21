@@ -3257,10 +3257,87 @@ impl<'a> ProcLower<'a> {
                 ret,
             ));
         }
+        if let Some(bound) = self.bind_com_bang_member(&recv, key)? {
+            return Ok(bound);
+        }
         Ok(value_bound(
             self.late_default_member_call(key, ProjectMemberKind::PropertyGet, recv.value, args),
             VarTypeRef::Variant,
         ))
+    }
+
+    /// `recv!key` on a typed COM object, bound early as VBA does: the default member
+    /// called with the key, or, when the default member takes no argument (DAO's
+    /// `Recordset.Fields`), the key applied to its result (`rs!Name` is
+    /// `rs.Fields.Item("Name")`). `None` when the chain leaves the typed surface.
+    fn bind_com_bang_member(
+        &mut self,
+        recv: &Bound,
+        key: &str,
+    ) -> Result<Option<Bound>, BindError> {
+        let mut value = recv.value.clone();
+        let mut ty = recv.ty.clone();
+        // A default member taking no argument may itself return such an object; VBA
+        // follows the chain, which ends at a member that takes the key.
+        for _ in 0..4 {
+            let VarTypeRef::Object(_) = &ty else {
+                return Ok(None);
+            };
+            let Some(default) = self.resolve_default_member(&ty) else {
+                return Ok(None);
+            };
+            let DispatchRoute::ComMember {
+                member_name,
+                member_kind,
+                interface_name,
+                member,
+                ..
+            } = default.route
+            else {
+                return Ok(None);
+            };
+            let kind = match member_kind {
+                ProjectMemberKind::Method => ProjectMemberKind::Method,
+                _ => ProjectMemberKind::PropertyGet,
+            };
+            let visible = visible_com_param_indices(&member);
+            let selector = ComCallSelector::Default {
+                receiver: key,
+                name: &member_name,
+            };
+            match visible.first() {
+                None => {
+                    value = self.early_com_call(
+                        selector,
+                        kind,
+                        &interface_name,
+                        &member,
+                        value,
+                        Vec::new(),
+                    );
+                    ty = com_member_return_type(&member);
+                }
+                Some(&first)
+                    if matches!(
+                        member.parameter_types.get(first),
+                        Some(TypeLibParamType::Variant | TypeLibParamType::String)
+                    ) && visible[1..]
+                        .iter()
+                        .all(|&i| com_param_is_optional(&member, i)) =>
+                {
+                    let args = vec![CoreArg::ByVal(CoreValue::Const(CoreConst::Str(
+                        key.to_string(),
+                    )))];
+                    let ret = com_member_return_type(&member);
+                    return Ok(Some(value_bound(
+                        self.early_com_call(selector, kind, &interface_name, &member, value, args),
+                        ret,
+                    )));
+                }
+                Some(_) => return Ok(None),
+            }
+        }
+        Ok(None)
     }
 
     /// `Module.Member(args)` or `Enum.Member` where the receiver is a bare

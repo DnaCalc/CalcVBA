@@ -5943,9 +5943,7 @@ fn coclass_typed_com_result_binds_its_default_interface_early() {
     let mut project = manifest(
         "Public Function FieldReads(ByVal rs As DAO.Recordset) As Variant
     FieldReads = rs.Fields.Item(0).Value
-    With rs
-        FieldReads = !Name.Value
-    End With
+    FieldReads = rs!Name.Value
 End Function",
     );
     project.references.push(ProjectReference::TypeLibrary {
@@ -5964,10 +5962,14 @@ End Function",
         .filter(|callee| matches!(callee, CoreCallee::LateDispatch { .. }))
         .collect();
     assert!(late.is_empty(), "late-bound callees: {late:?}");
-    assert!(callees.iter().any(|callee| matches!(
-        callee,
-        CoreCallee::EarlyCom { name, .. } if name == "Value"
-    )));
+    let early = |member: &str| {
+        callees
+            .iter()
+            .filter(|callee| matches!(callee, CoreCallee::EarlyCom { name, .. } if name == member))
+            .count()
+    };
+    // `!Name` is `.Fields.Item("Name")`: an early Item call beside the written one.
+    assert_eq!((early("Item"), early("Value")), (2, 2), "{callees:?}");
 }
 
 #[test]

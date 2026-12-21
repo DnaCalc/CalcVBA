@@ -5934,6 +5934,42 @@ End Function",
     )));
 }
 
+/// DAO's `Fields.Item` returns the `Field` coclass, which VBA binds as its default
+/// interface: a chained field read, by name or through `!`, stays early-bound (bd-anrip).
+#[cfg(windows)]
+#[test]
+#[ignore = "live typelib: needs ACE DAO registered"]
+fn coclass_typed_com_result_binds_its_default_interface_early() {
+    let mut project = manifest(
+        "Public Function FieldReads(ByVal rs As DAO.Recordset) As Variant
+    FieldReads = rs.Fields.Item(0).Value
+    With rs
+        FieldReads = !Name.Value
+    End With
+End Function",
+    );
+    project.references.push(ProjectReference::TypeLibrary {
+        name: "DAO".into(),
+        guid: Some("4AC9E1DA-5BAD-4AC7-86E3-24F4CDCECA28".into()),
+        version_major: Some(12),
+        version_minor: Some(0),
+        lcid: None,
+        import_lib: None,
+    });
+
+    let program = bind_program(&project, &calcvba_symbol::CatalogTypeLibResolver).unwrap();
+    let callees = all_value_callees(&program);
+    let late: Vec<_> = callees
+        .iter()
+        .filter(|callee| matches!(callee, CoreCallee::LateDispatch { .. }))
+        .collect();
+    assert!(late.is_empty(), "late-bound callees: {late:?}");
+    assert!(callees.iter().any(|callee| matches!(
+        callee,
+        CoreCallee::EarlyCom { name, .. } if name == "Value"
+    )));
+}
+
 #[test]
 fn late_bound_object_index_lowers_to_default_member_get() {
     let src = "Sub Main()\n    Dim o As Object\n    Dim r\n    r = o(1)\nEnd Sub\n";

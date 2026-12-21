@@ -1116,6 +1116,14 @@ unsafe fn typedesc_to_interface_binding_name(
                     qualified_typeinfo_binding_name(ref_ptinfo)
                 } else if typekind == TKIND_ALIAS {
                     typedesc_to_interface_binding_name(ref_ptinfo, &(*ref_attr).tdesc_alias)
+                } else if typekind == TKIND_COCLASS {
+                    // A coclass-typed value (DAO's Fields.Item returns Field) is its default
+                    // interface, as VBA binds it.
+                    coclass_default_interface(ref_ptinfo).and_then(|iface| {
+                        let name = qualified_typeinfo_binding_name(iface);
+                        release_typeinfo(iface);
+                        name
+                    })
                 } else {
                     None
                 };
@@ -1129,6 +1137,69 @@ unsafe fn typedesc_to_interface_binding_name(
         }
         _ => None,
     }
+}
+
+/// The default (not source) interface of a coclass, or its first interface when none is
+/// marked default, with a reference the caller releases.
+///
+/// # Safety
+/// `coclass_ptinfo` must be a live coclass `ITypeInfo`.
+#[cfg(target_os = "windows")]
+unsafe fn coclass_default_interface(coclass_ptinfo: *mut c_void) -> Option<*mut c_void> {
+    let vtbl = *(coclass_ptinfo as *const *const ITypeInfoVtbl);
+    let mut pattr: *mut TYPEATTR = std::ptr::null_mut();
+    if ((*vtbl).get_type_attr)(coclass_ptinfo, &mut pattr) != COM_S_OK || pattr.is_null() {
+        return None;
+    }
+    let impl_count = (*pattr).cimpl_types as u32;
+    ((*vtbl).release_type_attr)(coclass_ptinfo, pattr);
+    let mut fallback: Option<*mut c_void> = None;
+    for impl_idx in 0..impl_count {
+        let mut flags: i32 = 0;
+        if ((*vtbl).get_impl_type_flags)(coclass_ptinfo, impl_idx, &mut flags) != COM_S_OK
+            || flags & IMPLTYPEFLAG_FSOURCE != 0
+        {
+            continue;
+        }
+        let mut href: u32 = 0;
+        if ((*vtbl).get_ref_type_of_impl_type)(coclass_ptinfo, impl_idx, &mut href) != COM_S_OK {
+            continue;
+        }
+        let mut iface: *mut c_void = std::ptr::null_mut();
+        if ((*vtbl).get_ref_type_info)(coclass_ptinfo, href, &mut iface) != COM_S_OK
+            || iface.is_null()
+        {
+            continue;
+        }
+        if flags & IMPLTYPEFLAG_FDEFAULT != 0 {
+            if let Some(other) = fallback {
+                release_typeinfo(other);
+            }
+            return Some(iface);
+        }
+        if fallback.is_none() {
+            fallback = Some(iface);
+        } else {
+            release_typeinfo(iface);
+        }
+    }
+    fallback
+}
+
+/// The IID an interface `ITypeInfo` describes.
+///
+/// # Safety
+/// `ptinfo` must be a live `ITypeInfo`.
+#[cfg(target_os = "windows")]
+unsafe fn typeinfo_iid(ptinfo: *mut c_void) -> Option<crate::ComInterfaceIid> {
+    let vtbl = *(ptinfo as *const *const ITypeInfoVtbl);
+    let mut pattr: *mut TYPEATTR = std::ptr::null_mut();
+    if ((*vtbl).get_type_attr)(ptinfo, &mut pattr) != COM_S_OK || pattr.is_null() {
+        return None;
+    }
+    let iid = crate::ComInterfaceIid::from_guid(&(*pattr).guid);
+    ((*vtbl).release_type_attr)(ptinfo, pattr);
+    (!iid.is_null()).then_some(iid)
 }
 
 #[cfg(target_os = "windows")]
@@ -1455,6 +1526,12 @@ unsafe fn typedesc_to_iid(
                     (!iid.is_null()).then_some(iid)
                 } else if typekind == TKIND_ALIAS {
                     typedesc_to_iid(ref_ptinfo, &(*ref_attr).tdesc_alias)
+                } else if typekind == TKIND_COCLASS {
+                    coclass_default_interface(ref_ptinfo).and_then(|iface| {
+                        let iid = typeinfo_iid(iface);
+                        release_typeinfo(iface);
+                        iid
+                    })
                 } else {
                     None
                 };

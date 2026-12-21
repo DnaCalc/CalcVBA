@@ -2836,7 +2836,20 @@ impl ScalarLayout {
                                 | calcvba_ir::CalcCallArg::ByValOverride(_)
                                 | calcvba_ir::CalcCallArg::Named { by_ref: None, .. }
                         );
-                    if from != ty.carrier() && !boxed_native_input && !converted_native_value {
+                    // A Boolean is its -1/0 Long word, which is VBA's Boolean-to-Long
+                    // conversion (an enum parameter given False: CutCopyMode = False).
+                    let boolean_as_long = from == ScalarType::Boolean
+                        && ty.carrier() == ScalarType::Long
+                        && matches!(
+                            arg,
+                            calcvba_ir::CalcCallArg::Operand(_)
+                                | calcvba_ir::CalcCallArg::ByValOverride(_)
+                        );
+                    if from != ty.carrier()
+                        && !boxed_native_input
+                        && !converted_native_value
+                        && !boolean_as_long
+                    {
                         return Err("typed host argument carrier mismatch".into());
                     }
                 }

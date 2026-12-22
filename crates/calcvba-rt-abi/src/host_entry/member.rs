@@ -13,14 +13,7 @@ use calcvba_runtime::ObjectRefExt;
 
 /// Document source instances retain the native host identity in a reserved
 /// compiler field. Untyped host members and Is use that same identity.
-pub(super) fn host_view(
-    reference: &calcvba_runtime::ObjectRef,
-) -> Option<calcvba_host_api::HostObject> {
-    calcvba_host_api::HostObject::from_object_ref(reference).or_else(|| {
-        let native = reference.project_field_get(calcvba_bundle::HOST_DOCUMENT_FIELD)?;
-        calcvba_host_api::HostObject::from_object_ref(&native.as_object_ref()?)
-    })
-}
+pub(super) use calcvba_hal::host_objects::host_object as host_view;
 
 /// `Load` and `Unload` of a form the host shows (frm1): the form's host object, reached as
 /// the object or as the document attached to its module, loads or unloads itself. `None`
@@ -318,7 +311,6 @@ pub(super) unsafe fn invoke(
         Value::RuntimeObject(reference) => host_view(&reference).ok_or(13)?,
         _ => return Err(13),
     };
-    let indices = calcvba_com::typed_slots::plan::visible_indices(descriptor);
     if receiver.header().slot_count == 0 && receiver.has_services() {
         let target = if receiver.header().iid == plan.iid {
             receiver
@@ -328,7 +320,7 @@ pub(super) unsafe fn invoke(
                 .map_err(|number| if number == 429 { 429 } else { 438 })?
         };
         let has_named = args.iter().any(|a| matches!(a, CalcCallArg::Named { .. }));
-        let mapped_indices = calcvba_com::typed_slots::plan::service_param_indices(
+        let parameters = calcvba_com::typed_slots::plan::ServiceParameters::new(
             descriptor,
             args.len(),
             has_named,
@@ -343,21 +335,8 @@ pub(super) unsafe fn invoke(
             if let CalcCallArg::Named { name: n, .. } = arg {
                 name = Some(n.clone());
             }
-            let native_index = if let Some(param_name) = name.as_deref() {
-                indices.iter().copied().find(|&idx| {
-                    descriptor
-                        .parameter_names
-                        .get(idx)
-                        .is_some_and(|n| n.eq_ignore_ascii_case(param_name))
-                })
-            } else {
-                mapped_indices
-                    .as_ref()
-                    .and_then(|m| m.get(i).copied())
-                    .or_else(|| indices.get(i).copied())
-            };
-            let by_ref_param = native_index
-                .is_some_and(|idx| calcvba_com::typed_slots::plan::is_by_ref(descriptor, idx));
+            let native_index = parameters.index(i, name.as_deref());
+            let by_ref_param = parameters.is_by_ref(native_index);
             let value = match arg {
                 CalcCallArg::Operand(op)
                 | CalcCallArg::ByValOverride(op)
@@ -387,11 +366,7 @@ pub(super) unsafe fn invoke(
                         )
                     }?
                 }
-                CalcCallArg::Omitted => native_index
-                    .and_then(|idx| calcvba_com::typed_slots::plan::default_value(descriptor, idx))
-                    .unwrap_or_else(|| {
-                        calcvba_runtime::Variant::from_error_code(0x8002_0004u32 as i32)
-                    }),
+                CalcCallArg::Omitted => parameters.omitted(native_index),
                 CalcCallArg::Const(v) => calcvba_runtime::Variant::from_i32(*v),
             };
             // SAFETY: exact admitted target and retained caller storage.
@@ -421,10 +396,7 @@ pub(super) unsafe fn invoke(
             let value = if value_operand
                 .is_some_and(|operand| layout.operand_type(operand) == Ok(ScalarType::Variant))
                 && value.as_error_code() != Some(0x8002_0004u32 as i32)
-                && let Some(carrier) = native_index.and_then(|index| {
-                    calcvba_com::typed_slots::plan::carrier(descriptor.parameter_types[index])
-                })
-                && carrier != ScalarType::Variant
+                && let Some(carrier) = parameters.carrier(native_index)
             {
                 to_variant(from_variant(carrier, value)?)
             } else {
@@ -539,6 +511,7 @@ pub(super) unsafe fn invoke(
     if args.len() > calcvba_host_api::MAX_TYPED_ARGS {
         return Err(438);
     }
+    let indices = calcvba_com::typed_slots::plan::visible_indices(descriptor);
     let mut values: [Value; calcvba_host_api::MAX_TYPED_ARGS] =
         std::array::from_fn(|_| Value::Empty);
     let mut aliases = std::array::from_fn::<_, { calcvba_host_api::MAX_TYPED_ARGS }, _>(|i| i);

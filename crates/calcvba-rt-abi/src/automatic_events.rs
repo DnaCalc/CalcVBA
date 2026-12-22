@@ -16,9 +16,10 @@ pub struct AutomaticEventState {
     pub forms: HashMap<(usize, usize), std::rc::Rc<FormRegistration>>,
     pub bindings: HashMap<BindingKey, AutomaticBinding>,
     pub next_generation: u64,
-    /// Set by the host session, for a WithEvents variable set in VM3 frames.
+    /// Set by the host session, for a WithEvents variable set on the general route.
     pub bind: Option<BindSource>,
-    /// Whether a WithEvents variable ever got a source here (not only documents and forms).
+    /// Whether a WithEvents variable ever got a source here (not only documents and forms). Its
+    /// owner then tells of its releases ([`calcvba_runtime::ObjectRefExt::watch_releases`]).
     pub variables: bool,
 }
 
@@ -38,6 +39,41 @@ pub struct FormRegistration {
 }
 
 impl AutomaticEventState {
+    /// Subscribes a WithEvents variable to an object of the host's own model, as the typed route
+    /// does. `false`: the source is Nothing, another project's object or an outside one, or no
+    /// host session serves this run; the variable then has no subscription here.
+    pub fn subscribe(
+        state: &std::cell::RefCell<Self>,
+        (unit, owner, binding): (usize, &ObjectRef, i32),
+        source: &Variant,
+        program: &calcvba_ir::CalcProgram,
+    ) -> Result<bool, crate::Fault> {
+        use calcvba_runtime::ObjectRefExt;
+        let own = source
+            .as_object_ref()
+            .is_some_and(|object| crate::outside::host_object(&object).is_some());
+        let bind = state.borrow().bind.clone();
+        let (true, Some(bind)) = (own, bind) else {
+            Self::unsubscribe(state, (unit, owner.raw(), binding));
+            return Ok(false);
+        };
+        bind(unit, owner.clone(), binding, source.clone(), program)
+            .map_err(|number| crate::Fault::new(number, crate::default_error_message(number)))?;
+        Ok(true)
+    }
+    /// Ends a WithEvents variable's subscription. Dropping it is a host call.
+    pub fn unsubscribe(state: &std::cell::RefCell<Self>, key: BindingKey) {
+        let held = state.borrow_mut().bindings.remove(&key);
+        drop(held);
+    }
+    /// Ends each subscription of an instance's WithEvents variables.
+    pub fn unsubscribe_owner(state: &std::cell::RefCell<Self>, unit: usize, owner: i32) {
+        // All of them end before the first is dropped: dropping one can raise an event.
+        let held: Vec<_> = (state.borrow_mut().bindings)
+            .extract_if(|key, _| key.0 == unit && key.1 == owner)
+            .collect();
+        drop(held);
+    }
     /// The source a WithEvents variable holds.
     pub fn source(&self, unit: usize, owner: &ObjectRef, binding: i32) -> Option<Variant> {
         use calcvba_runtime::ObjectRefExt;

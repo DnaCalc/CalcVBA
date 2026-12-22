@@ -140,6 +140,7 @@ impl OwnedSession {
         args: &[Variant],
         max_steps: u64,
     ) -> Result<Variant, Error> {
+        self.ensure_event_dispatcher();
         self.cell.with_dependent(|_, s| {
             let value = s.call_bound(handle, args, max_steps);
             // A Reset the IDE asked for during the call happens once it has returned.
@@ -155,6 +156,7 @@ impl OwnedSession {
         args: &[Variant],
         max_steps: u64,
     ) -> Result<calcvba_host_api::CallProgress, Error> {
+        self.ensure_event_dispatcher();
         self.cell.with_dependent(|_, s| {
             let progress = s.call_bound_waiting(handle, args, max_steps);
             s.reset_after_progress(progress)

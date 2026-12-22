@@ -6,6 +6,7 @@ pub mod capability;
 pub mod dynamic_bridge;
 pub mod error;
 mod file_open;
+pub mod host_objects;
 pub mod model;
 pub mod output_tap;
 pub mod outside;

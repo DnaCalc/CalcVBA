@@ -1166,6 +1166,8 @@ pub(crate) struct CompatObjectBase {
     pub(crate) parked_for_termination: AtomicBool,
     pub(crate) running_termination: AtomicBool,
     pub(crate) terminated: AtomicBool,
+    /// Event subscriptions hold this instance ([`ObjectRefExt::watch_releases`]).
+    releases_watched: AtomicBool,
 }
 
 pub(crate) static COMPAT_OBJECT_VTBL: IUnknownVtbl = IUnknownVtbl {
@@ -1455,8 +1457,22 @@ pub(crate) unsafe extern "system" fn compat_release(this: *mut c_void) -> u32 {
     // SAFETY: as in `compat_add_ref`, `this` is a live `CompatObjectBase` kept alive by the
     // reference the caller is releasing right now. `AcqRel` synchronizes with all prior releases
     // on any thread before inspecting fields below when `remaining == 0`.
+    let watcher = unsafe {
+        if (*owner).releases_watched.load(Ordering::Relaxed) {
+            (*owner).object_owner.channel.upgrade()
+        } else {
+            None
+        }
+    };
+    // SAFETY: as above.
     let previous = unsafe { (*owner).ref_count.fetch_sub(1, Ordering::AcqRel) };
     let remaining = previous.saturating_sub(1);
+    if remaining != 0
+        && let Some(channel) = watcher
+    {
+        channel.has_pending.store(true, Ordering::Release);
+        return remaining;
+    }
     if remaining == 0 {
         // SAFETY: even at refcount 0 the box is still allocated — this call alone decides whether
         // to park, defer to the owner thread, or free it. `identity`, `owner_thread`, and
@@ -1953,6 +1969,10 @@ pub trait ObjectRefExt: Sized {
     /// Class_Terminate is not scheduled when Class_Initialize failed.
     fn mark_initialization_failed(&self);
 
+    /// The program looks at its next statement ([`has_pending_terminations`]) when a reference to
+    /// this instance goes: what is left may be only its event subscriptions.
+    fn watch_releases(&self);
+
     fn class_descriptor(&self) -> &'static RuntimeClassDescriptor;
 
     fn try_class_descriptor(&self) -> Option<&'static RuntimeClassDescriptor>;
@@ -2247,6 +2267,16 @@ impl ObjectRefExt for ObjectRef {
         // SAFETY: guarded by the `is_compat_object()` check above (vtbl identity), so `owner` is
         // the live `CompatObjectBase` kept alive by this `ObjectRef`'s retained reference.
         unsafe { (*owner).identity.terminates_on_release }
+    }
+
+    fn watch_releases(&self) {
+        if self.is_project_instance() {
+            let owner = compat_owner_from_unknown(self.raw_iunknown());
+            // SAFETY: the private vtable proves this retained project box.
+            unsafe {
+                (*owner).releases_watched.store(true, Ordering::Relaxed);
+            }
+        }
     }
 
     fn mark_initialization_failed(&self) {
@@ -2574,6 +2604,7 @@ fn from_compat_object(
         parked_for_termination: AtomicBool::new(false),
         running_termination: AtomicBool::new(false),
         terminated: AtomicBool::new(false),
+        releases_watched: AtomicBool::new(false),
     });
     let raw = Box::into_raw(boxed);
     // Link every embedded and implemented COM face back to `raw` using raw-pointer projection so

@@ -83,9 +83,7 @@ pub fn matches_type(
             },
         );
     }
-    Ok(host
-        .com()
-        .object_type_name(object.clone())
+    Ok(calcvba_hal::host_objects::type_name(host, object)
         .map_err(Fault::from_hal)?
         .is_some_and(|actual| {
             actual.eq_ignore_ascii_case(name)
@@ -181,7 +179,7 @@ pub fn set_type_mismatch<'p>(
     // With no type library to ask, a portable object's class says which of its types it is.
     cfg!(not(windows))
         && portable::is_class_type(bare)
-        && matches!(host.com().object_type_name(object.clone()), Ok(Some(class))
+        && matches!(calcvba_hal::host_objects::type_name(host, object), Ok(Some(class))
             if portable::class_is_type(&class, bare) == Some(false))
 }
 

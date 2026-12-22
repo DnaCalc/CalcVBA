@@ -4,17 +4,24 @@
 use calcvba_bundle::NativeImplId;
 use calcvba_com::TypeLibMemberMetadata;
 use calcvba_com::call::{
-    ComArg, ComCallKind, ComEnumerator, ComEventConnection, ComFault, ComMember,
+    ComArg, ComArgValue, ComCallKind, ComEnumerator, ComEventConnection, ComFault, ComMember,
 };
+use calcvba_com::route::{Route, note_route};
+use calcvba_com::typed_slots::plan::ServiceParameters;
+use calcvba_hal::host_objects;
+pub use calcvba_hal::host_objects::host_object;
 use calcvba_hal::outside::{
     Asked, OutsideRequest, SourceBinding, SourceLocation, arguments, request, request_on,
 };
 use calcvba_hal::traits::TypeLibMemberInvokeKind;
 use calcvba_hal::{AuditHandle, HalResult, HostServices};
+use calcvba_host_api::TypedFault;
+use calcvba_host_api::object::{EarlyMemberCall, HostObject};
 use calcvba_ir::{BlockId, CalcProgram, FuncId};
 use calcvba_runtime::{ObjectRef, Variant};
 
 use crate::Fault;
+use crate::host_entry::value::from_variant;
 
 /// The code that is running: a block of a function of a loaded program.
 #[derive(Clone, Copy)]
@@ -85,7 +92,7 @@ pub fn call_late(
             location: site.and_then(|site| site.location()),
             ..Asked::default()
         },
-        || host.com().invoke_object(object, member, kind, args),
+        || host_objects::call_late(host, object, member, kind, args),
     )
 }
 
@@ -110,8 +117,74 @@ pub fn call_early(
             location: site.and_then(|site| site.location()),
             ..Asked::default()
         },
-        || host.com().invoke_early_bound_object(object, member, args),
+        || match host_objects::answering(object) {
+            Some(own) => call_own_early(host, &own, member, args),
+            None => host.com().invoke_early_bound_object(object, member, args),
+        },
     )
+}
+
+/// An early-bound call that the object answers itself. As in an `IDispatch` call, it learns that
+/// an argument was left out; the typed route ([`crate::host_entry`]) gives the declared default.
+fn call_own_early(
+    host: &dyn HostServices,
+    own: &HostObject,
+    member: &TypeLibMemberMetadata,
+    args: &[ComArg<'_>],
+) -> HalResult<Variant> {
+    const OPERATION: &str = "invoke_early_bound_object";
+    note_route(Route::HostObject);
+    let failed = |number: i32| {
+        host_objects::failure(
+            host,
+            OPERATION,
+            TypedFault {
+                number,
+                description: crate::default_error_message(number),
+                source: None,
+                help_file: None,
+                help_context: None,
+            },
+        )
+    };
+    let interface = member
+        .interface_iid
+        .map_or(own.header().iid, |iid| iid.to_bytes());
+    let view = if own.header().iid == interface {
+        own.clone()
+    } else {
+        own.resolve_interface(interface)
+            .map_err(|number| failed(if number == 429 { 429 } else { 438 }))?
+    };
+    let has_named = args.iter().any(|argument| argument.name.is_some());
+    let parameters = ServiceParameters::new(member, args.len(), has_named);
+    let filled: Vec<_> = args
+        .iter()
+        .enumerate()
+        .map(|(index, argument)| parameters.index(index, argument.name))
+        .collect();
+    let mut arguments =
+        host_objects::Arguments::new(own, args, |index| parameters.is_by_ref(filled[index]));
+    for ((argument, value), &parameter) in args.iter().zip(&mut arguments.values).zip(&filled) {
+        if let ComArgValue::Value(_) | ComArgValue::ByValOverride(_) = argument.value
+            && value.as_error_code() != Some(0x8002_0004_u32 as i32)
+            && let Some(carrier) = parameters.carrier(parameter)
+        {
+            let converted = from_variant(carrier, value.clone()).map_err(failed)?;
+            *value = converted.into();
+        }
+    }
+    arguments.call(host, OPERATION, |arguments, values, context| {
+        let call = EarlyMemberCall {
+            interface,
+            member_id: member.token,
+            vtable_slot: member.vtable_slot,
+            name: &member.name,
+            kind: host_objects::member_kind(call_kind(member.invoke_kind)),
+            arguments: &arguments,
+        };
+        view.invoke_early(&call, values, context)
+    })
 }
 
 /// The enumerator of a `For Each`. A failure to give an item is recorded as the loop's.
@@ -129,7 +202,7 @@ pub fn enumerate(
             location: location(),
             ..Asked::default()
         },
-        || host.com().object_enumerator(object),
+        || host_objects::enumerate(host, object),
     )?;
     Ok(match host.audit_log() {
         Some(log) => Box::new(LoggedEnumerator {
@@ -162,7 +235,9 @@ impl ComEnumerator for LoggedEnumerator {
     }
 }
 
-/// The sink of a `WithEvents` variable for the source interface `interface` (an IID).
+/// The sink of a `WithEvents` variable for the source interface `interface` (an IID), on an object
+/// outside the host's own model. The host session subscribes to its own objects
+/// ([`crate::automatic_events::AutomaticEventState::subscribe`]).
 pub fn subscribe(
     host: &dyn HostServices,
     site: Option<CodeSite<'_>>,

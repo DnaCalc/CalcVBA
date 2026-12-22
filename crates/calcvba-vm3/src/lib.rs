@@ -51,6 +51,7 @@ use calcvba_ir::value::{
 use calcvba_ir::{
     BlockId, CalcFunc, CalcInst, CalcProgram, CalcTerminator, CalcTy, FuncId, ImportId, LocalId,
 };
+use calcvba_rt_abi::automatic_events::AutomaticEventState;
 use calcvba_rt_abi::native_callback::{self, CallbackOutcome, ScopedCallbacks};
 use calcvba_rt_abi::outside;
 use calcvba_rt_abi::{
@@ -5712,15 +5713,11 @@ impl<'h> Vm3<'h> {
                         .get_mut(&key)
                         .and_then(|state| state.enumerator.take());
                     if let Some(mut enumerator) = enumerator {
-                        let next = {
-                            let _events = self.event_scope();
-                            enumerator.next_item()
-                        };
+                        let next = self.call_host_member(|| enumerator.next_item());
                         if let Some(state) = self.for_each.get_mut(&key) {
                             state.enumerator = Some(enumerator);
                         }
-                        self.take_event_abort()?;
-                        next.map_err(|fault| Vm3Error::Fault(Fault::from_com(fault)))?
+                        next?.map_err(|fault| Vm3Error::Fault(Fault::from_com(fault)))?
                     } else if let Some(state) = self.for_each.get(&key) {
                         if state.position >= state.elements.len() {
                             None
@@ -5950,14 +5947,14 @@ impl<'h> Vm3<'h> {
                 let v = self.operand(value)?;
                 // Replacing a binding tears down its old host (COM) subscriptions first.
                 self.unsubscribe_com_key(key);
-                let host_key = (self.cur, owner_ref.raw(), *binding);
-                if is_nothing(&v) {
-                    self.unsubscribe_host_key(host_key);
-                    self.exec.events.withevents.remove(&key);
-                } else if self.subscribe_host_source(&owner_ref, *binding, &v)? {
+                let automatic = self.exec.events.automatic.clone();
+                let variable = (self.cur, &owner_ref, *binding);
+                let program = self.exec.programs[self.cur].program;
+                let subscribed = AutomaticEventState::subscribe(&automatic, variable, &v, program)
+                    .map_err(Vm3Error::Fault)?;
+                if subscribed || is_nothing(&v) {
                     self.exec.events.withevents.remove(&key);
                 } else {
-                    self.unsubscribe_host_key(host_key);
                     // A COM/foreign source is wired through the host's connection points (the
                     // shared, live-tested HAL `subscribe_event`); a project source dispatches
                     // internally via `RaiseEvent` (no host subscription). Mirrors vm2's
@@ -5985,7 +5982,8 @@ impl<'h> Vm3<'h> {
                 let owner_ref = variant_to_object(&self.operand(owner)?)?;
                 let owner_raw = owner_ref.raw();
                 self.unsubscribe_com_owner(owner_raw);
-                self.unsubscribe_host_owner(self.cur, Some(owner_raw));
+                let automatic = self.exec.events.automatic.clone();
+                AutomaticEventState::unsubscribe_owner(&automatic, self.cur, owner_raw);
                 self.exec
                     .events
                     .withevents
@@ -7617,77 +7615,17 @@ impl<'h> Vm3<'h> {
         calcvba_hal::wait::pause();
     }
 
-    /// Subscribes a WithEvents variable to an object of the host's own model, as the typed route
-    /// does. `false`: the source is another project's object or an outside one, or no host
-    /// session serves this VM.
-    fn subscribe_host_source(
-        &mut self,
-        owner: &ObjectRef,
-        binding: i32,
-        source: &Variant,
-    ) -> Result<bool, Vm3Error> {
-        let own = source
-            .as_object_ref()
-            .and_then(|object| calcvba_host_api::HostObject::from_object_ref(&object))
-            .is_some();
-        let bind = self.exec.events.automatic.borrow().bind.clone();
-        let (true, Some(bind)) = (own, bind) else {
-            return Ok(false);
-        };
-        let unit = self.cur;
-        let program = self.exec.programs[unit].program;
-        bind(unit, owner.clone(), binding, source.clone(), program)
-            .map_err(|number| Vm3Error::Fault(Fault::new(number, default_error_message(number))))?;
-        self.exec.events.automatic.borrow_mut().variables = true;
-        Ok(true)
-    }
-
-    /// Ends a WithEvents variable's subscription to a host object. Dropping it is a host call.
-    fn unsubscribe_host_key(&mut self, key: calcvba_rt_abi::automatic_events::BindingKey) {
-        let held = self
-            .exec
-            .events
-            .automatic
-            .borrow_mut()
-            .bindings
-            .remove(&key);
-        drop(held);
-    }
-
-    /// Ends each subscription of an instance's WithEvents variables to host objects.
-    fn unsubscribe_host_owner(&mut self, unit: usize, owner: Option<i32>) {
-        let held = {
-            let automatic = self.exec.events.automatic.borrow();
-            let keys = automatic.bindings.keys().copied();
-            keys.filter(|key| key.0 == unit && Some(key.1) == owner)
-                .collect::<Vec<_>>()
-        };
-        for key in held {
-            self.unsubscribe_host_key(key);
-        }
-    }
-
     fn maybe_drain(&mut self) {
-        if self.exec.events.automatic.borrow().variables {
-            calcvba_rt_abi::automatic_events::AutomaticEventState::collect(
-                &self.exec.events.automatic,
-            );
-        }
         calcvba_rt_abi::drain_terminations(
             self,
             |vm| &mut vm.exec,
             |vm, bundle, proc, me| {
                 // After `End` no further `Class_Terminate` runs: the End statement page, "without
                 // invoking the ... Terminate event".
-                let owner = me.as_object_ref().map(|owner| owner.raw());
                 if vm.halting || vm.debug_drain_ended() {
-                    vm.unsubscribe_host_owner(bundle, owner);
                     return false;
                 }
-                let ended = vm.run_proc_with_me(bundle, proc, me, &[]);
-                // `Class_Terminate` could still read its WithEvents variables.
-                vm.unsubscribe_host_owner(bundle, owner);
-                match ended {
+                match vm.run_proc_with_me(bundle, proc, me, &[]) {
                     Ok(_) => false,
                     // A debugger ended the run at a stop inside this `Class_Terminate`.
                     Err(Vm3Error::Halted) => {
@@ -8579,12 +8517,7 @@ impl<'h> Vm3<'h> {
         }
         let host = self.exec.host;
         let site = self.code_site();
-        let enumerator = {
-            let _events = self.event_scope();
-            outside::enumerate(host, site, &obj)
-        };
-        self.take_event_abort()?;
-        enumerator
+        self.call_host_member(|| outside::enumerate(host, site, &obj))?
             .map(ForEachItems::Enumerator)
             .map_err(Fault::from_hal)
             .map_err(Vm3Error::Fault)
@@ -8863,12 +8796,13 @@ impl<'h> Vm3<'h> {
 
     fn call_host_member<T>(&mut self, call: impl FnOnce() -> T) -> Result<T, Vm3Error> {
         let steps = self.exec.steps;
-        let (result, spent) = {
+        let (result, end) = {
             let _events = self.event_scope();
             steps.with_callbacks(call)
         };
+        let paid = self.exec.settle_callbacks(end);
         self.take_event_abort()?;
-        if !self.exec.consume_execution_steps(spent) {
+        if !paid {
             return Err(Vm3Error::BudgetExceeded);
         }
         Ok(result)

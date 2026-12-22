@@ -142,6 +142,15 @@ impl ComInterfaceIid {
             data4: iid.data4,
         })
     }
+    /// The 16 bytes of the IID in memory order.
+    pub fn to_bytes(self) -> [u8; 16] {
+        let mut bytes = [0; 16];
+        bytes[..4].copy_from_slice(&self.data1.to_le_bytes());
+        bytes[4..6].copy_from_slice(&self.data2.to_le_bytes());
+        bytes[6..8].copy_from_slice(&self.data3.to_le_bytes());
+        bytes[8..].copy_from_slice(&self.data4);
+        bytes
+    }
     /// True for the all-zero IID (`IID_NULL`), which is never a usable interface.
     pub fn is_null(&self) -> bool {
         self.data1 == 0 && self.data2 == 0 && self.data3 == 0 && self.data4 == [0; 8]

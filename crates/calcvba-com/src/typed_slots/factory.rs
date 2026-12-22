@@ -38,6 +38,10 @@ fn native_input(
 }
 
 impl calcvba_host_api::HostObjectServices for NativeServices {
+    /// The untyped route reaches the native object itself, through the host.
+    fn answers_members(&self) -> bool {
+        false
+    }
     fn subscribe_event(
         &self,
         descriptor: &calcvba_host_api::object::EventDescriptor,

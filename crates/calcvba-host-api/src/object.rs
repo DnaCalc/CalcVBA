@@ -94,6 +94,9 @@ struct ObjectStorage {
 type InterfaceResolver = dyn Fn(InterfaceId) -> Result<HostObject, i32>;
 struct ResolverService(Box<InterfaceResolver>);
 impl HostObjectServices for ResolverService {
+    fn answers_members(&self) -> bool {
+        false
+    }
     fn resolve_interface(&self, iid: InterfaceId) -> Result<HostObject, i32> {
         self.0(iid)
     }
@@ -233,6 +236,25 @@ impl HostObject {
     }
     pub fn has_services(&self) -> bool {
         self.storage.services.is_some()
+    }
+    /// Whether calls of the object's members go to its own services rather than to the host.
+    pub fn answers_members(&self) -> bool {
+        self.storage
+            .services
+            .as_ref()
+            .is_some_and(|services| services.answers_members())
+    }
+    pub fn changes_arguments(&self) -> bool {
+        (self.storage.services.as_ref()).is_some_and(|services| services.changes_arguments())
+    }
+    pub fn type_name(&self) -> Option<String> {
+        self.storage.services.as_ref()?.type_name()
+    }
+    pub fn default_value(
+        &self,
+        context: &mut TypedContext,
+    ) -> Option<Result<calcvba_runtime::Variant, crate::TypedFault>> {
+        self.storage.services.as_ref()?.default_value(context)
     }
     pub fn invoke_dynamic(
         &self,

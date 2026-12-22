@@ -65,6 +65,28 @@ pub trait HostObjectServices {
         false
     }
 
+    /// Whether the object answers calls of its members, or only offers its interfaces.
+    fn answers_members(&self) -> bool {
+        true
+    }
+    /// Whether a member ever changes one of its arguments. An object whose members only read them
+    /// spares the caller's variables the writing back.
+    fn changes_arguments(&self) -> bool {
+        true
+    }
+    /// The class name `TypeName` gives. `None` leaves the question to the host.
+    fn type_name(&self) -> Option<String> {
+        None
+    }
+    /// The default member's value where VBA reads it without arguments (`VarType(x)`). `None`
+    /// leaves the question to the host.
+    fn default_value(
+        &self,
+        _context: &mut TypedContext,
+    ) -> Option<Result<calcvba_runtime::Variant, crate::TypedFault>> {
+        None
+    }
+
     fn subscribe_event(
         &self,
         _descriptor: &super::EventDescriptor,

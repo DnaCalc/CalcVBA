@@ -11,7 +11,7 @@ use calcvba_com::route::{Route, note_route};
 use calcvba_com::{ComCallbackToken, ComMemberToken, ComSubscriptionToken};
 use calcvba_hal::error::{HalError, HostErrorInfo};
 use calcvba_hal::outside::{self, Asked, OutsideRequest, SourceBinding};
-use calcvba_hal::{CapabilityId, HalResult, HostServices};
+use calcvba_hal::{CapabilityId, HalResult, HostServices, host_objects};
 use calcvba_runtime::ObjectRefExt;
 use calcvba_runtime::Variant;
 use calcvba_runtime::coerce::coerce_to;
@@ -930,10 +930,7 @@ pub fn evaluate_foreign(args: &[Variant], host: &dyn HostServices) -> LibResult<
             arguments: vec![outside::argument(Some(&text), None, values)],
             ..Asked::default()
         },
-        || {
-            host.com()
-                .evaluate_foreign_variant(object.clone(), text.clone())
-        },
+        || host_objects::evaluate_foreign(host, &object, &text),
     )?;
     Ok(value)
 }

@@ -1140,7 +1140,9 @@ impl<'h> Vm3<'h> {
         if name.is_some() || object.is_project_instance() {
             return name;
         }
-        self.exec.host.com().object_type_name(object).ok().flatten()
+        calcvba_hal::host_objects::type_name(self.exec.host, &object)
+            .ok()
+            .flatten()
     }
 
     fn set_debug_mode(&mut self, step: DebugStep) {

@@ -231,7 +231,7 @@ pub fn tokenize(source: &str) -> Vec<(SyntaxKind, &str)> {
             if can_have_type_suffix(kind)
                 && i < bytes.len()
                 && (is_type_suffix(bytes[i]) || is_caret_suffix(bytes, i))
-                && !is_bang_member_operator(bytes, i)
+                && !is_bang_member_operator(source, i)
             {
                 let ts = i;
                 i += 1;
@@ -491,20 +491,15 @@ fn can_have_type_suffix(kind: SyntaxKind) -> bool {
     kind == SyntaxKind::Ident || kind.is_keyword()
 }
 
-fn is_bang_member_operator(bytes: &[u8], i: usize) -> bool {
-    bytes[i] == b'!'
-        && i + 1 < bytes.len()
-        && (is_identifier_start(bytes[i + 1]) || bytes[i + 1] == b'[')
-}
-
-fn is_identifier_start(b: u8) -> bool {
-    b.is_ascii_alphabetic() || b == b'_'
+fn is_bang_member_operator(source: &str, i: usize) -> bool {
+    source[i..].strip_prefix('!').is_some_and(|rest| {
+        rest.starts_with(|next: char| matches!(next, '[' | '_') || is_unicode_ident_start(next))
+    })
 }
 
 /// A non-ASCII character that may begin a VBA identifier. VBA/VB permit Unicode
 /// letters in identifiers, so any Unicode alphabetic char qualifies. (ASCII
-/// starts are handled by the byte fast path; this is only consulted for
-/// `char >= 0x80`.)
+/// starts are handled by the byte fast path.)
 fn is_unicode_ident_start(ch: char) -> bool {
     ch.is_alphabetic()
 }
@@ -796,6 +791,14 @@ mod tests {
             ]
         );
         assert_eq!(tokenize("x!")[1], (SyntaxKind::TypeSuffix, "!"));
+        for text in ["x!)", "x! = 1", "x!\u{2003}"] {
+            assert_eq!(tokenize(text)[1], (SyntaxKind::TypeSuffix, "!"), "{text:?}");
+        }
+        // The name after `!` may start with any letter.
+        assert_eq!(
+            tokenize("obj!\u{c9}lan")[1..3],
+            [(SyntaxKind::Bang, "!"), (SyntaxKind::Ident, "\u{c9}lan")]
+        );
     }
 
     #[test]

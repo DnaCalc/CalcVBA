@@ -353,3 +353,25 @@ fn a_syntax_error_does_not_hide_compile_errors_elsewhere() {
         "total"
     );
 }
+
+const BANG_MEMBERS: &str = "Sub Note(ByVal one As Variant, Optional ByVal two As Variant)\r\nEnd Sub\r\n\
+Sub Store(rs As Object, items As Object)\r\nDim x!\r\nx! = 1\r\n\
+With rs\r\n.AddNew\r\n!Date = Now\r\n!Code = !Other + 1\r\nx = !Code\r\nSet !Field = items\r\n\
+!Code.Value = 1\r\n![Two Words] = 2\r\n!A!B = 3: !Name = 4\r\n10 !Open = 5\r\nhere: !Close = 6\r\n\
+If !A Then !B = 1 Else !C = 2\r\nSelect Case !A\r\nCase 1: !B = 1\r\nCase Else: !B = 2\r\nEnd Select\r\n\
+!\u{c9}lan = 7: items!\u{c9}lan = !\u{c9}lan\r\nDebug.Print !A; !B, !C\r\nNote !A, !B\r\n\
+Open !Path For Input As #1\r\nPrint #1, !A\r\nClose #1\r\n.Update\r\nEnd With\r\nEnd Sub\r\n";
+
+/// `!name` in a With block reads as the compiler reads it, and the pretty listing leaves it as it
+/// stands: `Note !A` is a call with an argument, `Note!A` a member of `Note` (dc-z07hc).
+#[test]
+fn a_bang_member_in_a_with_block_is_clean_and_listed_as_written() {
+    let (mut ws, project) = workspace(&[("Module1", BANG_MEMBERS)]);
+    assert_eq!(ws.diagnostics(project), vec![]);
+    let module = ws.modules(project)[0];
+    let all = calcvba_language_service::TextRange::new(0, BANG_MEMBERS.len() as u32);
+    let base = ws.snapshot();
+    let (next, _) = ws.with_pretty_listing(module, &[all]);
+    ws.try_apply(base, next).unwrap();
+    assert_eq!(ws.module_text(module).unwrap(), BANG_MEMBERS);
+}

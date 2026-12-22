@@ -5570,10 +5570,21 @@ impl<'h> Vm3<'h> {
                 array,
                 dimension,
             } => {
-                let arr = self.array_of(array)?;
-                let bounds = arr
-                    .bounds()
-                    .ok_or_else(|| Vm3Error::Fault(Fault::new(9, "array has no bounds")))?;
+                // Read the bounds where the array stands: a loop over a large array asks for them
+                // at every turn, and `array_of` copies every element.
+                let in_place = match array {
+                    CalcOperand::Use(place) => self
+                        .read_loc_ref(self.resolve(place))?
+                        .and_then(Variant::safearray_bounds_len),
+                    CalcOperand::Const(_) => None,
+                };
+                let bounds = match in_place {
+                    Some((bounds, _)) => bounds,
+                    None => self
+                        .array_of(array)?
+                        .bounds()
+                        .ok_or_else(|| Vm3Error::Fault(Fault::new(9, "array has no bounds")))?,
+                };
                 let bound = &bounds[self.array_bound_index(dimension.as_ref(), &bounds)?];
                 let value = match which {
                     BoundWhich::Lower => bound.lower,

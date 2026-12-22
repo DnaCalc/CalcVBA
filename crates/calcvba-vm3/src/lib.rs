@@ -3328,7 +3328,14 @@ impl<'h> Vm3<'h> {
             return Ok(n);
         }
         let v = self.eval_packed_op(top, cur_prog, code, op)?;
-        array_subscript(&v).map_err(arith_fault)
+        self.subscript_long(v)
+    }
+
+    /// An array subscript as a Long; an object stands for its default member's value
+    /// (`names(rs!Id)`).
+    fn subscript_long(&mut self, value: Variant) -> Result<i32, Vm3Error> {
+        let value = self.arithmetic_value(value)?;
+        array_subscript(&value).map_err(arith_fault)
     }
 
     #[inline]
@@ -6413,7 +6420,7 @@ impl<'h> Vm3<'h> {
         }
         if let ([index_op], [bound]) = (indices, bounds) {
             let index_v = self.operand(index_op)?;
-            let raw = array_subscript(&index_v).map_err(arith_fault)?;
+            let raw = self.subscript_long(index_v)?;
             let offset = i64::from(raw) - i64::from(bound.lower);
             if offset < 0 || offset >= i64::from(bound.count) {
                 return Err(Vm3Error::Fault(Fault::standard(9)));
@@ -6424,7 +6431,7 @@ impl<'h> Vm3<'h> {
         let mut stride = 1usize;
         for (index_op, bound) in indices.iter().zip(bounds) {
             let index_v = self.operand(index_op)?;
-            let raw = array_subscript(&index_v).map_err(arith_fault)?;
+            let raw = self.subscript_long(index_v)?;
             let offset = i64::from(raw) - i64::from(bound.lower);
             if offset < 0 || offset >= i64::from(bound.count) {
                 return Err(Vm3Error::Fault(Fault::standard(9)));
@@ -9370,7 +9377,7 @@ impl<'h> Vm3<'h> {
                     let mut subscripts = Vec::with_capacity(indices.len());
                     for index in indices {
                         let value = self.operand(index)?;
-                        let subscript = array_subscript(&value).map_err(arith_fault)?;
+                        let subscript = self.subscript_long(value)?;
                         subscripts.push(i64::from(subscript));
                     }
                     AddressStep::Index(subscripts)

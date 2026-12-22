@@ -5038,6 +5038,12 @@ pub(crate) unsafe extern "C" fn rt_jit_addr_of_to_slot(
             CalcAddrBase::ObjectField { .. } => values.next(),
             CalcAddrBase::Place(_) | CalcAddrBase::ExternGlobal(_) => None,
         };
+        let mut subscripts: Vec<Variant> = values.collect();
+        // SAFETY: no run or state borrow is live, and the storage is located only afterwards.
+        if let Err(status) = unsafe { read_object_subscripts(run, state, &mut subscripts) } {
+            return status;
+        }
+        let mut values = subscripts.into_iter();
         let mut steps = Vec::with_capacity(path.len());
         for step in path {
             steps.push(match step {
@@ -5892,6 +5898,35 @@ unsafe fn compiled_subscripts(
         .collect()
 }
 
+/// Read the default member of each object among an array's subscripts (`names(rs!Id)`), as VM3
+/// does. It may run VBA code, so the caller reads the array afterwards.
+///
+/// # Safety
+/// `run` and `state` are live and not borrowed.
+unsafe fn read_object_subscripts(
+    run: *mut JitRun,
+    state: *mut RawExecState,
+    subscripts: &mut [Variant],
+) -> Result<(), i32> {
+    for value in subscripts {
+        if value.vtype() == VarType::Object {
+            // SAFETY: the caller's live roots; the subscript is an owned value.
+            *value = unsafe { arithmetic_value_for_jit(state, run, value.clone()) }?;
+        }
+    }
+    Ok(())
+}
+
+/// Whether a frame slot holds an array now. An object there takes its subscripts as they are.
+///
+/// # Safety
+/// `run` is live and not mutably borrowed.
+unsafe fn slot_holds_array(run: *mut JitRun, area: u32, index: u32) -> bool {
+    // SAFETY: the shared borrow ends with this call.
+    let run_ref = unsafe { &*run };
+    slot_ref(run_ref, area, index).is_some_and(|slot| read_slot(slot).holds_array())
+}
+
 /// Array subscripts converted to Long, as VM3 converts them.
 ///
 /// # Safety
@@ -5934,7 +5969,7 @@ pub(crate) unsafe extern "C" fn rt_jit_project_field_array_get_to_slot(
         }
         // SAFETY: the compiled caller writes the subscripts `dimensions` describes; no run or
         // state borrow is live.
-        let subscripts = match unsafe { compiled_subscripts(run, state, indices, dimensions) } {
+        let mut subscripts = match unsafe { compiled_subscripts(run, state, indices, dimensions) } {
             Ok(subscripts) => subscripts,
             Err(status) => return status,
         };
@@ -5953,6 +5988,17 @@ pub(crate) unsafe extern "C" fn rt_jit_project_field_array_get_to_slot(
             Ok(object) => object,
             Err(status) => return status,
         };
+        if dimensions < 0
+            && object
+                .with_project_field(field, |stored| {
+                    stored.is_some_and(|stored| stored.as_object_ref().is_none())
+                })
+                .unwrap_or(false)
+            // SAFETY: the field borrow ended; no run or state borrow is live.
+            && let Err(status) = unsafe { read_object_subscripts(run, state, &mut subscripts) }
+        {
+            return status;
+        }
         let fast =
             object
                 .with_project_field(field, |stored| {
@@ -6043,7 +6089,7 @@ pub(crate) unsafe extern "C" fn rt_jit_project_field_array_set(
         }
         // SAFETY: the compiled caller writes the subscripts `dimensions` describes; no run or
         // state borrow is live.
-        let subscripts = match unsafe { compiled_subscripts(run, state, indices, dimensions) } {
+        let mut subscripts = match unsafe { compiled_subscripts(run, state, indices, dimensions) } {
             Ok(subscripts) => subscripts,
             Err(status) => return status,
         };
@@ -6072,6 +6118,17 @@ pub(crate) unsafe extern "C" fn rt_jit_project_field_array_set(
             Ok(object) => object,
             Err(status) => return status,
         };
+        if dimensions < 0
+            && object
+                .with_project_field(field, |stored| {
+                    stored.is_some_and(|stored| stored.as_object_ref().is_none())
+                })
+                .unwrap_or(false)
+            // SAFETY: the field borrow ended; no run or state borrow is live.
+            && let Err(status) = unsafe { read_object_subscripts(run, state, &mut subscripts) }
+        {
+            return status;
+        }
         let fast =
             object
                 .with_project_field_mut(field, |stored| {
@@ -7041,6 +7098,14 @@ pub(crate) unsafe extern "C" fn rt_jit_array_get_variant_to_slot(
                     .map(Variant::from_i32),
             );
         }
+        if dynamic
+            // SAFETY: `run` is live and no borrow of it spans this read.
+            && unsafe { slot_holds_array(run, array_area, array_index) }
+            // SAFETY: no run or state borrow is live.
+            && let Err(status) = unsafe { read_object_subscripts(run, state, &mut values) }
+        {
+            return status;
+        }
         let array = {
             // SAFETY: this source borrow is bounded before possible default-member entry.
             let run_ref = unsafe { &*run };
@@ -7258,6 +7323,14 @@ pub(crate) unsafe extern "C" fn rt_jit_array_set_variant_slot(
                     .copied()
                     .map(Variant::from_i32),
             );
+        }
+        if dynamic
+            // SAFETY: `run` is live and no borrow of it spans this read.
+            && unsafe { slot_holds_array(run, array_area, array_index) }
+            // SAFETY: no run or state borrow is live.
+            && let Err(status) = unsafe { read_object_subscripts(run, state, &mut subscripts) }
+        {
+            return status;
         }
         // SAFETY: null was rejected and the compiled caller writes one descriptor to
         // a stack slot that stays live for this helper call.

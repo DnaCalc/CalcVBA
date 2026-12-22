@@ -2192,6 +2192,73 @@ impl SafeArray {
         true
     }
 
+    /// `ReDim Preserve` in place: give the last dimension another upper bound, keeping the
+    /// descriptor and moving (not copying) the elements that stay. New elements are zero, or ""
+    /// in a String array. `false`, with nothing changed, unless `bounds` differ from the
+    /// array's own in that bound alone, or when it holds VBA UDTs, is fixed-size or not
+    /// allocated, or memory for the new storage cannot be had.
+    ///
+    /// The storage starts with the elements of the smallest last subscript, so those that stay
+    /// are a prefix of both the old and the new one.
+    pub fn resize_last_dimension(&mut self, bounds: &[SafeArrayBound]) -> bool {
+        let Some(old_bounds) = self.bounds() else {
+            return false;
+        };
+        let (Some((last, rest)), Some((old_last, old_rest))) =
+            (bounds.split_last(), old_bounds.split_last())
+        else {
+            return false;
+        };
+        if rest != old_rest
+            || last.lower != old_last.lower
+            || self.record.is_some()
+            || self.is_fixed_size()
+        {
+            return false;
+        }
+        let (Ok(old_len), Ok(len)) = (bounds_total_len(&old_bounds), bounds_total_len(bounds))
+        else {
+            return false;
+        };
+        let Some(kind) = SafeArrayElementKind::from_vartype(self.element_vartype()) else {
+            return false;
+        };
+        let Ok(mut other) = Self::allocate(bounds, ElementType::Intrinsic(kind), true) else {
+            return false;
+        };
+        if let Some(iid) = self.iid() {
+            other.set_iid(iid);
+        }
+        if kind == SafeArrayElementKind::BStr {
+            for index in old_len..len {
+                let Ok(empty) = BStr::from_utf16_units(&[]) else {
+                    return false;
+                };
+                // SAFETY: `other` has `len` BSTR elements, all null so far.
+                unsafe {
+                    let data = (*other.header.as_ptr()).pv_data.cast::<*mut u16>();
+                    data.add(index).write(empty.into_raw_bstr());
+                }
+            }
+        }
+        if !self.swap_storage(&mut other) {
+            return false;
+        }
+        let kept = old_len.min(len) * element_size_of(self);
+        if kept != 0 {
+            // SAFETY: both storages are live, distinct and hold at least `kept` bytes. The
+            // elements move: zeroed ones (Empty, a null BSTR, Nothing) own nothing, so `other`
+            // drops only the elements the new bounds leave out.
+            unsafe {
+                let to = (*self.header.as_ptr()).pv_data.cast::<u8>();
+                let from = (*other.header.as_ptr()).pv_data.cast::<u8>();
+                to.copy_from_nonoverlapping(from, kept);
+                from.write_bytes(0, kept);
+            }
+        }
+        true
+    }
+
     pub fn raw_safearray_ptr(&self) -> *mut core::ffi::c_void {
         self.header.as_ptr().cast()
     }

@@ -10,8 +10,9 @@ improve too. The build, the interface and the function sweep come first; this ru
   VM3 (Linux, made-up host answers). The JIT has no fallback to VM3: what it cannot compile it
   refuses, and the shapes still refused are in [ARCHITECTURE.md](../ARCHITECTURE.md#jit-refusals).
   Native COM and `Declare` on Windows were not part of the survey.
-- **Both still differ from Excel** in the precision of Double expressions (dc-tey4.12), the order of
-  procedure calls in an expression (dc-ocdkd) and outside COM objects (dc-fntyg).
+- **Both still differ from Excel** in outside COM objects (dc-fntyg). The precision of Double
+  expressions (dc-tey4.12) and the order of procedure calls in an expression (dc-ocdkd) are Excel's
+  since 22 December, in every case Excel has answered.
 - **The JIT is about level with Excel.** Over the 18 workloads its time is 1.06 times Excel's
   (geometric mean; VM3 is at 2.15). Windows, warm calls, JIT at 84d33b613 and Excel on 18 December:
 
@@ -72,6 +73,9 @@ arithmetic gives a wrong last bit now and then. Measured here on 22 December:
 
 The routines must set the x87 control word: Windows does not promise 64-bit precision to a thread.
 
+An interpreter of the steps on the x87 stack takes 9 to 17 ns for one to three operations, where the
+software arithmetic took 28 to 155 ns and Doubles that carry their error 47 to 108 ns (AMD EPYC).
+
 ## Steps
 
 Each step lands only with equal results on VM3 and the JIT: the differential tests, the survey and
@@ -87,6 +91,11 @@ the benchmark checksums. Each records its figures in [VBA_PERFORMANCE.md](VBA_PE
 2. **Exact Double expressions inline** (dc-tey4.12, dc-3xpyp), in one of the two ways above.
    *Done when* the extended-precision cases match Excel and LoopDouble is at least twice as fast as
    Excel.
+   Done on 22 December: the cases match. A typed expression is one instruction, `CalcInst::Real`,
+   whose steps `calcvba_eval::real` runs for both engines, on x64 on the x87 stack
+   (`real/x87.rs`). The JIT calls it from one place, `emit_real`. Still to do: the inline code
+   there. Until then the workloads with Double arithmetic are slower than with plain SSE
+   ([figures](VBA_PERFORMANCE.md#linux-december-22-double-expressions-with-excels-precision)).
 3. **Cheap calls.** Frames on one preallocated stack, only the parts a procedure uses, numbers
    passed and returned in registers, then small procedures inlined. Recursion depth, `Err`, `Erl`
    and `Class_Terminate` keep their order. *Done when* Recursion, SampleLoads, SampleInvoices and

@@ -36,10 +36,30 @@ the median of three rounds, those for before are one round. The last six program
 Both engines return the same checksum bits on every workload, and the first 18 still return the
 ones they did. VariantGrid was slow in both engines because `UBound` copied the array. Dict is
 CalcVBA's own Dictionary class, written in VBA and used where Windows has none to offer. Windows
-and Excel have not been timed again. The arithmetic is still ordinary binary64, so LoopDouble's
-last bits still differ from Excel's (dc-tey4.12).
+and Excel have not been timed again. The arithmetic here is ordinary binary64; the next section has
+it with Excel's precision.
 
 Link-time optimisation (`lto = "thin"`) made no difference to these figures.
+
+## Linux, December 22: Double expressions with Excel's precision
+
+2e7821d03 against the same code with dc-tey4.12, dc-ocdkd and dc-3xpyp: ms, the best of 15 to 25 warm
+runs taken in turns on a busy AMD EPYC machine. LoopDouble now returns Excel's `40981B23AA82125B` on
+both engines. The other checksums are unchanged.
+
+| Workload | VM3 before | VM3 after | JIT before | JIT after |
+| --- | ---: | ---: | ---: | ---: |
+| LoopDouble | 76.9 | 80.9 | 4.3 | 18.5 |
+| Amort | 62.2 | 60.0 | 31.8 | 30.6 |
+| SampleInvoices | 39.9 | 30.8 | 0.7 | 3.3 |
+| SampleLoads | 43.6 | 36.6 | 0.7 | 2.6 |
+| VariantMix | 54.4 | 69.6 | 23.8 | 22.2 |
+| UdtArray | 16.2 | 19.9 | 1.7 | 3.2 |
+| ClassCalls | 30.6 | 36.3 | 0.6 | 1.1 |
+| LateClassCalls | 33.8 | 38.7 | 0.8 | 1.1 |
+
+The JIT calls one helper for each expression. Inline code for it is step 2 of
+[JIT_SPEED.md](JIT_SPEED.md).
 
 ## Linux, December 22: the JIT before and after inline code
 
@@ -134,12 +154,11 @@ The [Excel TSV](../../conformance/perf/vba-bench/excel-20261218.tsv) and
 
 ### LoopDouble: Excel's x87 intermediates
 
-`acc = acc + Sqr(x) / (1# + x)` gives `40981B23AA82125B` in Excel and `40981B23AA821252` in
+`acc = acc + Sqr(x) / (1# + x)` gave `40981B23AA82125B` in Excel and `40981B23AA821252` in
 CalcVBA. Excel evaluates the right-hand side in x87 extended precision (64-bit significand) and
 rounds to Double only when it stores `acc`. A reference sum done that way gives `…125B`
-exactly. The same sum in Double arithmetic gives CalcVBA's `…1252`. CalcVBA's financial
-functions in `calcvba-lib` already model these intermediates. Ordinary VBA expressions in VM3
-and the JIT do not.
+exactly. The same sum in Double arithmetic gives `…1252`, which CalcVBA gave until December 22
+(dc-tey4.12).
 
 ### `Scale` is refused as a variable name
 

@@ -257,17 +257,8 @@ pub fn resolve_known_typelib_identity(
         }
     }
 
-    if let Some(coclass_name) = request.requested_coclass.as_deref() {
-        let prog_id_name = format!("{}.{}", request.reference_name.trim(), coclass_name.trim());
-        if let Ok(identity) =
-            crate::windows_typelib_loader::resolve_typelib_identity_from_prog_id(&prog_id_name)
-        {
-            return Some(identity);
-        }
-    }
-
-    // Fallback: try live registry-based typelib loading
-    crate::windows_typelib_loader::resolve_typelib_identity_from_registry(request).ok()
+    // Only the main catalogue selects and authorizes native lookups.
+    None
 }
 
 #[cfg(any(test, feature = "fixture-typelibs"))]
@@ -3027,7 +3018,7 @@ mod tests {
     #[cfg(target_os = "windows")]
     #[test]
     fn scripting_filesystemobject_live_typelib_lookup_resolves_member_subset() {
-        let identity = resolve_known_typelib_identity(&TypeLibResolveRequest {
+        let identity = crate::resolve_known_typelib_identity(&TypeLibResolveRequest {
             reference_name: "Scripting".to_string(),
             requested_coclass: Some("FileSystemObject".to_string()),
             importlib_hint: Some("scrrun.dll".to_string()),

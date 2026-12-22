@@ -103,8 +103,9 @@ pub use typelib_cache::TypeLibMetadataCacheState;
 pub(crate) use typelib_catalog::map_member_metadata_to_spec;
 pub use typelib_catalog::{
     TypeLibMemberLookupResult, activation_prog_id_from_typelib_metadata, build_typelib_metadata,
-    event_spec_from_typelib_metadata, known_typelib_identity_for_prog_id_name,
-    member_spec_from_typelib_metadata, member_token_and_spec_from_typelib_metadata_name,
+    embedded_typelib_metadata, event_spec_from_typelib_metadata,
+    known_typelib_identity_for_prog_id_name, member_spec_from_typelib_metadata,
+    member_token_and_spec_from_typelib_metadata_name,
     resolve_default_member_token_and_spec_from_typelib_metadata, resolve_known_typelib_identity,
     resolve_member_token_and_spec_from_typelib_metadata_name,
     resolve_typelib_identity_for_prog_id_name, resolve_typelib_interface_metadata,

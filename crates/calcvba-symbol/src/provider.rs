@@ -250,11 +250,40 @@ pub trait TypeLibResolver {
             )?
             .iid;
         }
-        let iid = blob.members.first()?.interface_iid?;
-        blob.members
-            .iter()
-            .all(|member| member.interface_iid == Some(iid))
-            .then_some(iid)
+        member_iid(blob)
+    }
+}
+
+fn member_iid(blob: &calcvba_com::TypeLibMetadataBlob) -> Option<calcvba_com::ComInterfaceIid> {
+    let iid = blob.members.first()?.interface_iid?;
+    blob.members
+        .iter()
+        .all(|member| member.interface_iid == Some(iid))
+        .then_some(iid)
+}
+
+/// Resolve from the shipped descriptors alone, including for interface IIDs.
+/// This resolver needs no ambient native COM permissions.
+pub struct EmbeddedTypeLibResolver;
+
+impl TypeLibResolver for EmbeddedTypeLibResolver {
+    fn resolve(
+        &self,
+        request: &calcvba_com::TypeLibResolveRequest,
+    ) -> Option<calcvba_com::TypeLibMetadataBlob> {
+        calcvba_com::embedded_typelib_metadata(request)
+    }
+
+    fn interface_iid(
+        &self,
+        _: &calcvba_com::TypeLibResolveRequest,
+        blob: &calcvba_com::TypeLibMetadataBlob,
+    ) -> Option<calcvba_com::ComInterfaceIid> {
+        member_iid(blob)
+    }
+
+    fn dictionary_source(&self) -> DictionarySource {
+        DictionarySource::Engine
     }
 }
 

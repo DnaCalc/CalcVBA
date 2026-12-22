@@ -7,6 +7,13 @@ use calcvba_symbol::manifest::ModuleKind::{Class, Procedural};
 /// As DAO's `Recordset`: the default member only reads, and gives an object with a `Value`.
 /// `Set rs!Name = x` puts an object in the place of the field.
 const RS: &str = "Public Kin As Rs\n\
+Private one As New Field\n\
+Public Property Get Current() As Object\n    Set Current = one\nEnd Property\n\
+Public Property Get Plain(ByVal key As String) As Variant\n    Plain = 1\nEnd Property\n\
+Public Function Find(ByVal key As String, Optional ByVal other As String) As Object\n\
+    If other = \"\" Then Set Find = one Else Set Find = Item(other)\n\
+End Function\n\
+Public Function Whole() As Object\n    Set Whole = one\nEnd Function\n\
 Private names As New Collection, slots(3) As Long\n\
 Public Property Get Item(ByVal key As String) As Object\n\
 Attribute Item.VB_UserMemId = 0\n\
@@ -496,6 +503,87 @@ fn an_object_gives_its_value_as_in_excel() {
     let cases: Vec<&Case> = MEASURED.iter().collect();
     for executor in [Executor::Vm3, Executor::Jit] {
         for dim in ["Rs", "Object", "Variant"] {
+            assert_eq!(
+                differences(executor, "Rs", dim, &cases),
+                Vec::<String>::new(),
+                "{executor:?} As {dim}"
+            );
+        }
+    }
+}
+
+/// Late writes through members that only read, and what else reads an object's value. Answers of
+/// Excel 16.0.20625 (2026-12-22, dc-z07hc, second round).
+const MEASURED_LATE: &[Case] = &[
+    ("property", ".Current = 5\nr = .Current.Value", "5"),
+    (
+        "function with an index",
+        ".Find(\"k\") = 5\nr = .Current.Value",
+        "5",
+    ),
+    (
+        "function with a named index",
+        ".Find(other:=\"b\", key:=\"a\") = 5\nr = !b.Value & .Current.Value",
+        "5",
+    ),
+    (
+        "function without arguments",
+        ".Whole = 5",
+        "error 450 Wrong number of arguments or invalid property assignment",
+    ),
+    (
+        "a getter's number",
+        ".Plain(\"k\") = 5",
+        "error 451 Property let procedure not defined and property get procedure did not return an object",
+    ),
+    (
+        "Set through a getter",
+        "Set .Plain(\"k\") = New Field",
+        "error 450 Wrong number of arguments or invalid property assignment",
+    ),
+    (
+        "no such member",
+        ".Missing(\"k\") = 5",
+        "error 438 Object doesn't support this property or method",
+    ),
+    (
+        "object",
+        "!X = 7: .Current = !X\nr = TypeName(.Current.Value) & .Current.Value",
+        "Integer7",
+    ),
+    (
+        "error value",
+        "!X = CVErr(2042)\nr = IsError(!X) & IsNull(!X)",
+        "TrueFalse",
+    ),
+    (
+        "text",
+        "!X = \"12\"\nr = IsNumeric(!X) & IsDate(!X)",
+        "TrueFalse",
+    ),
+    ("type", "!X = 5\nr = VarType(!X) & TypeName(!X)", "2Field"),
+    (
+        "for bounds",
+        "!A = 1: !B = 3\nFor i = !A To !B\nr = r & i & \";\"\nNext\nr = r & TypeName(i)",
+        "1;2;3;Integer",
+    ),
+    (
+        "nothing",
+        "r = IsNull(.Kin) & IsEmpty(.Kin) & IsNumeric(.Kin) & IsDate(.Kin) & IsError(.Kin)",
+        "FalseFalseFalseFalseFalse",
+    ),
+    (
+        "nothing as a condition",
+        "r = IIf(.Kin, 1, 2)",
+        "error 91 Object variable or With block variable not set",
+    ),
+];
+
+#[test]
+fn a_late_write_goes_through_what_a_member_returns_as_in_excel() {
+    let cases: Vec<&Case> = MEASURED_LATE.iter().collect();
+    for executor in [Executor::Vm3, Executor::Jit] {
+        for dim in ["Object", "Variant"] {
             assert_eq!(
                 differences(executor, "Rs", dim, &cases),
                 Vec::<String>::new(),

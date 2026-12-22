@@ -341,8 +341,11 @@ fn note_builtin(prediction: &mut Prediction, id: NativeImplId, args: &[Arg<'_>])
                 prediction.add(Capability::FsRead, "Open");
             }
         }
-        NativeImplId::CreateObject | NativeImplId::NewComObject | NativeImplId::GetObject => {
-            // CreateObject(progid); GetObject(path, class).
+        NativeImplId::CreateObject
+        | NativeImplId::NewComObject
+        | NativeImplId::AppObject
+        | NativeImplId::GetObject => {
+            // CreateObject(progid); AppObject(clsid); GetObject(path, class).
             let progid = if id == NativeImplId::GetObject {
                 const_str(args, 1).or_else(|| const_str(args, 0))
             } else {

@@ -123,6 +123,7 @@ mod tests {
         let exit = CalcBlock::new(BlockId(2), CalcTerminator::Return);
 
         let main = CalcFunc {
+            lines: Default::default(),
             name: "Main".to_string(),
             kind: ProcedureKind::Sub,
             locals: vec![CalcLocal {
@@ -473,6 +474,7 @@ mod tests {
 
     fn class_receiver_func_with_kind(name: &str, kind: ProcedureKind) -> CalcFunc {
         CalcFunc {
+            lines: Default::default(),
             name: name.to_string(),
             kind,
             locals: vec![CalcLocal {
@@ -497,6 +499,7 @@ mod tests {
 
     fn class_property_setter_func(name: &str, kind: ProcedureKind, value_by_ref: bool) -> CalcFunc {
         CalcFunc {
+            lines: Default::default(),
             name: name.to_string(),
             kind,
             locals: vec![
@@ -1263,6 +1266,7 @@ mod tests {
         let landing = CalcBlock::new(BlockId(1), CalcTerminator::Return);
 
         let main = CalcFunc {
+            lines: Default::default(),
             name: "Main".to_string(),
             kind: ProcedureKind::Sub,
             locals: vec![

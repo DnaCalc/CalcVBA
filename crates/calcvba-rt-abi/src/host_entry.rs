@@ -163,6 +163,7 @@ pub fn owning_builtin(id: calcvba_bundle::NativeImplId) -> bool {
             | Rgb
             | MsgBox
             | CreateObject
+            | NewComObject
             | AppObject
             // Library calls that take and return values only, as the dynamic route runs
             // them through the same calcvba-lib dispatch (dc-d9sx1). The statements that
@@ -1588,6 +1589,7 @@ impl ScalarLayout {
                             callee:
                                 calcvba_ir::CalcNativeCallee::Builtin(
                                     calcvba_bundle::NativeImplId::CreateObject
+                                    | calcvba_bundle::NativeImplId::NewComObject
                                     | calcvba_bundle::NativeImplId::AppObject,
                                 ),
                             ..
@@ -3259,6 +3261,7 @@ mod tests {
         };
         let program = CalcProgram {
             funcs: vec![CalcFunc {
+                lines: Default::default(),
                 name: "Main".into(),
                 kind: calcvba_bundle::ProcedureKind::Sub,
                 locals: vec![CalcLocal {
@@ -3439,6 +3442,7 @@ mod tests {
             let program = CalcProgram {
                 com_interfaces: vec![ComInterface::Com(interface)],
                 funcs: vec![CalcFunc {
+                    lines: Default::default(),
                     name: "GetName".into(),
                     kind: calcvba_bundle::ProcedureKind::Function,
                     locals,
@@ -3550,6 +3554,7 @@ mod tests {
     fn malformed_scalar_places_and_blocks_are_refused_before_codegen() {
         use calcvba_ir::{BlockId, CalcBlock, CalcLocal, LocalId, TempId};
         let mut func = CalcFunc {
+            lines: Default::default(),
             name: "Malformed".into(),
             kind: calcvba_bundle::ProcedureKind::Function,
             locals: vec![CalcLocal {

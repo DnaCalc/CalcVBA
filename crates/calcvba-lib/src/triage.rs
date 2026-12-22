@@ -34,7 +34,7 @@ pub const fn capabilities_of(id: NativeImplId) -> &'static [Capability] {
         GetSetting | GetAllSettings | SaveSetting | DeleteSetting => &[C::Settings],
         SendKeys | AppActivate => &[C::UiKeys],
         MsgBox | InputBox => &[C::UiDialog],
-        CreateObject | GetObject | AppObject => &[C::ComActivate],
+        CreateObject | NewComObject | GetObject | AppObject => &[C::ComActivate],
         // No policy request: pure functions, handle operations after an open, console,
         // time, diagnostics and the events of an already activated object.
         Len
@@ -341,12 +341,12 @@ fn note_builtin(prediction: &mut Prediction, id: NativeImplId, args: &[Arg<'_>])
                 prediction.add(Capability::FsRead, "Open");
             }
         }
-        NativeImplId::CreateObject | NativeImplId::GetObject => {
+        NativeImplId::CreateObject | NativeImplId::NewComObject | NativeImplId::GetObject => {
             // CreateObject(progid); GetObject(path, class).
-            let progid = if id == NativeImplId::CreateObject {
-                const_str(args, 0)
-            } else {
+            let progid = if id == NativeImplId::GetObject {
                 const_str(args, 1).or_else(|| const_str(args, 0))
+            } else {
+                const_str(args, 0)
             };
             match progid {
                 Some(text) if !text.is_empty() => prediction.add(Capability::ComActivate, text),

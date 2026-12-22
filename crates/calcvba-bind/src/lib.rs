@@ -703,6 +703,7 @@ fn bind_one_seeded(
             BindPass::Compile | BindPass::WorkbookExecution => None,
         },
         proc_modules: collect_proc_decl_modules(env),
+        module_lines: env.modules().map(|_| std::cell::OnceCell::new()).collect(),
         own_texts: source_map
             .map(|own| source::OwnTexts::new(env, manifest, own))
             .unwrap_or_default(),
@@ -782,7 +783,7 @@ fn bind_one_seeded(
             sites.enter_module(lower.proc_modules.get(procs.len()).copied());
             let before_imports = lower.imports.borrow().imports.len();
             let bound = lower
-                .bind_proc_body(info, *decl, source_module)
+                .bind_proc_body(info, *decl, module, source_module)
                 .inspect_err(|error| {
                     // An error raised outside any statement (an undefined label found
                     // after the body) is placed on the procedure's name.
@@ -840,6 +841,11 @@ fn bind_one_seeded(
         }
         procs.push(CoreProc {
             name: info.name.clone(),
+            module: lower
+                .proc_modules
+                .get(procs.len())
+                .map(|name| name.to_string())
+                .unwrap_or_default(),
             kind: info.kind,
             params: info.params.clone(),
             locals: bound_body.locals,
@@ -861,6 +867,7 @@ fn bind_one_seeded(
         let proc = ProcId(procs.len());
         procs.push(CoreProc {
             name: "__vba_global_initialize".to_string(),
+            module: String::new(),
             kind: ProcedureKind::Sub,
             params: Vec::new(),
             locals: Vec::new(),
@@ -1657,6 +1664,8 @@ struct Lower<'a> {
     /// In a debug compilation, each module's text as written, when the compiler bound a
     /// rewritten copy.
     own_texts: source::OwnTexts,
+    /// Where each module's lines start, by module index, made when a body is bound.
+    module_lines: Vec<std::cell::OnceCell<Vec<u32>>>,
 }
 
 /// The place of the error the binder is returning: the module being bound and
@@ -1985,7 +1994,7 @@ impl Lower<'_> {
             let args = vec![CoreArg::ByVal(CoreValue::Const(CoreConst::Str(prog_id)))];
             return Ok((
                 CoreValue::Call {
-                    callee: CoreCallee::Native(NativeImplId::CreateObject),
+                    callee: CoreCallee::Native(NativeImplId::NewComObject),
                     args,
                 },
                 VarTypeRef::Object(name.to_string()),
@@ -2006,7 +2015,7 @@ impl Lower<'_> {
             CoreValue::NewExtern { import } => Ok(CoreAsNew::ExternClass { import }),
             CoreValue::Call { callee, args } => match (callee, args.as_slice()) {
                 (
-                    CoreCallee::Native(NativeImplId::CreateObject),
+                    CoreCallee::Native(NativeImplId::NewComObject),
                     [CoreArg::ByVal(CoreValue::Const(CoreConst::Str(prog_id)))],
                 ) => Ok(CoreAsNew::ComClass {
                     prog_id: prog_id.clone(),
@@ -2292,6 +2301,8 @@ struct ProcLower<'a> {
     /// Numeric-line metadata parallel to `label_order`: `Some(n)` for a label
     /// definition whose source token is an integer line number.
     label_lines: Vec<Option<i32>>,
+    /// The module (its index) whose statements this procedure binds, for their lines.
+    module: Option<u32>,
     /// Debug compilations: the module (source-map index) whose statements this
     /// procedure binds; each bound statement list then carries `CoreStmt::Source` spans.
     source_module: Option<u32>,

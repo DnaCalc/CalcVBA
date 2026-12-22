@@ -187,11 +187,14 @@ impl Dispatch {
         if hr == DISP_E_UNKNOWNNAME {
             // "Object doesn't support this property or method", or a named argument the member
             // does not have.
-            return Err(Fault::number(if names.len() > 1 && ids[0] != -1 {
-                448
-            } else {
-                438
-            }));
+            return Err(Fault {
+                hresult: Some(hr),
+                ..Fault::number(if names.len() > 1 && ids[0] != -1 {
+                    448
+                } else {
+                    438
+                })
+            });
         }
         if hr < 0 {
             return Err(fault_from_hresult(hr, None));
@@ -216,6 +219,7 @@ impl Dispatch {
         kind: CallKind,
         args: &[Arg<'_>],
     ) -> Result<Variant, Fault> {
+        crate::route::note_route(crate::route::Route::Dispatch);
         let put = matches!(kind, CallKind::Let | CallKind::Set);
         if put && args.is_empty() {
             return Err(Fault::number(450));

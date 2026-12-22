@@ -52,6 +52,7 @@ use calcvba_ir::{
     BlockId, CalcFunc, CalcInst, CalcProgram, CalcTerminator, CalcTy, FuncId, ImportId, LocalId,
 };
 use calcvba_rt_abi::native_callback::{self, CallbackOutcome, ScopedCallbacks};
+use calcvba_rt_abi::outside;
 use calcvba_rt_abi::{
     ClassOperandPick, ErrorMode, EventBinding, ExecState, Fault, FaultAction, LoadedProgram,
     MarshalArgRef, ObjectMemberRoute, ProcInvoker, ResumePoint, ResumeTarget, SavedErrState,
@@ -5398,17 +5399,7 @@ impl<'h> Vm3<'h> {
                             state.enumerator = Some(enumerator);
                         }
                         self.take_event_abort()?;
-                        next.map_err(|fault| {
-                            Vm3Error::Fault(Fault {
-                                code: fault.number,
-                                message: fault
-                                    .description
-                                    .unwrap_or_else(|| default_error_message(fault.number).into()),
-                                source: fault.source,
-                                help_file: fault.help_file,
-                                help_context: fault.help_context.map(|v| v as i32),
-                            })
-                        })?
+                        next.map_err(|fault| Vm3Error::Fault(Fault::from_com(fault)))?
                     } else if let Some(state) = self.for_each.get(&key) {
                         if state.position >= state.elements.len() {
                             None
@@ -7271,9 +7262,8 @@ impl<'h> Vm3<'h> {
             return Ok(());
         };
         let host = self.exec.host;
-        let connection = host
-            .com()
-            .advise_events(source, &interface, key as u64)
+        let site = self.code_site();
+        let connection = outside::subscribe(host, site, source, &interface, key as u64)
             .map_err(|error| Vm3Error::Fault(Fault::from_hal(error)))?;
         self.exec.insert_com_connection(
             key,
@@ -8033,9 +8023,10 @@ impl<'h> Vm3<'h> {
             return self.project_class_enumerator_elements(obj, depth + 1);
         }
         let host = self.exec.host;
+        let site = self.code_site();
         let enumerator = {
             let _events = self.event_scope();
-            host.com().object_enumerator(&obj)
+            outside::enumerate(host, site, &obj)
         };
         self.take_event_abort()?;
         enumerator
@@ -8177,9 +8168,12 @@ impl<'h> Vm3<'h> {
     ) -> Result<Variant, Vm3Error> {
         let call_args: Vec<_> = args.iter().map(calcvba_com::call::ComArg::value).collect();
         let host = self.exec.host;
+        let site = self.code_site();
         let result = {
             let _events = self.event_scope();
-            host.com().invoke_object(
+            outside::call_late(
+                host,
+                site,
                 &object,
                 com_member(&member),
                 com_call_kind(invoke_kind),
@@ -8245,13 +8239,30 @@ impl<'h> Vm3<'h> {
         }
         let call_args = com_call_args(args, &cells);
         let host = self.exec.host;
+        let site = self.code_site();
         let result = {
             let _events = self.event_scope();
-            host.com()
-                .invoke_object(&object, member, com_call_kind(invoke_kind), &call_args)
+            outside::call_late(
+                host,
+                site,
+                &object,
+                member,
+                com_call_kind(invoke_kind),
+                &call_args,
+            )
         };
         self.take_event_abort()?;
         result.map_err(|e| Vm3Error::Fault(Fault::from_hal(e)))
+    }
+
+    /// The code the top frame is running.
+    fn code_site(&self) -> Option<outside::CodeSite<'h>> {
+        let frame = self.frames.last()?;
+        Some(outside::CodeSite {
+            program: self.exec.programs.get(frame.prog)?.program,
+            func: frame.func,
+            block: frame.block,
+        })
     }
 
     /// Registers this VM as the thread's event executor for one host call (design doc, step
@@ -8339,10 +8350,10 @@ impl<'h> Vm3<'h> {
         }
         let call_args = com_call_args(args, &cells);
         let host = self.exec.host;
+        let site = self.code_site();
         let result = {
             let _events = self.event_scope();
-            host.com()
-                .invoke_early_bound_object(&object, member, &call_args)
+            outside::call_early(host, site, &object, member, &call_args)
         };
         self.take_event_abort()?;
         result.map_err(|error| Vm3Error::Fault(Fault::from_hal(error)))
@@ -8433,9 +8444,15 @@ impl<'h> Vm3<'h> {
         }
 
         let host = self.exec.host;
+        let site = self.code_site();
         let result = {
             let _events = self.event_scope();
-            calcvba_lib::invoke_context_free(id, argv, host)
+            outside::library_call(
+                host,
+                Some(id),
+                || site,
+                || calcvba_lib::invoke_context_free(id, argv, host),
+            )
         };
         self.take_event_abort()?;
         match result {
@@ -9288,7 +9305,7 @@ impl<'h> Vm3<'h> {
             CalcAsNew::ProjectClass { class } => self.new_project_instance(class.0),
             CalcAsNew::ExternClass { import } => self.new_extern_instance(import),
             CalcAsNew::ComClass { prog_id } => {
-                self.invoke_native_lib(NativeImplId::CreateObject, &[Variant::from_string(prog_id)])
+                self.invoke_native_lib(NativeImplId::NewComObject, &[Variant::from_string(prog_id)])
             }
         };
         self.cur = saved;
@@ -10169,6 +10186,7 @@ mod tests {
         CoreProgram {
             long_ptr_width: Default::default(),
             procs: vec![CoreProc {
+                module: String::new(),
                 name: "Main".into(),
                 kind: ProcedureKind::Sub,
                 params: Vec::new(),
@@ -10203,6 +10221,7 @@ mod tests {
         body: Vec<CoreStmt>,
     ) -> CoreProc {
         CoreProc {
+            module: String::new(),
             name: name.into(),
             kind,
             params,
@@ -10263,6 +10282,7 @@ mod tests {
 
     fn ox_func_with_params(name: &str, locals: Vec<CalcLocal>, param_count: usize) -> CalcFunc {
         CalcFunc {
+            lines: Default::default(),
             name: name.into(),
             kind: ProcedureKind::Sub,
             locals,
@@ -10528,6 +10548,7 @@ mod tests {
         let prog = CoreProgram {
             long_ptr_width: Default::default(),
             procs: vec![CoreProc {
+                module: String::new(),
                 name: "Helper".into(), // deliberately not "Main"
                 kind: ProcedureKind::Sub,
                 params: Vec::new(),
@@ -12181,6 +12202,7 @@ mod tests {
             }
         }
         let main = CalcFunc {
+            lines: Default::default(),
             name: "Main".into(),
             kind: ProcedureKind::Sub,
             locals: vec![
@@ -12214,6 +12236,7 @@ mod tests {
             entry: BlockId(0),
         };
         let double = CalcFunc {
+            lines: Default::default(),
             name: "Double".into(),
             kind: ProcedureKind::Function,
             locals: vec![

@@ -310,6 +310,7 @@ mod tests {
         block.fault_target = Some(crate::ids::BlockId(0));
         block.instrs.extend(inst);
         crate::program::CalcFunc {
+            lines: Default::default(),
             name: "f".into(),
             kind: calcvba_bundle::ProcedureKind::Sub,
             locals: Vec::new(),

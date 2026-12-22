@@ -335,6 +335,7 @@ impl<'p> CompiledImage<'p> {
                 gosub_stack: Vec::new(),
                 saved_err: RtSavedErrState::default(),
                 current_line: 0,
+                site: None,
             };
             // SAFETY: the run is live; this push borrow ends before the member is entered.
             unsafe { &mut *run }.push_frame(frame);
@@ -959,6 +960,9 @@ pub(crate) struct JitFrame {
     pub(crate) gosub_stack: Vec<u32>,
     pub(crate) saved_err: RtSavedErrState,
     pub(crate) current_line: i32,
+    /// The function and the block of the statement the frame is running; `None` before the
+    /// first one, and in a frame that only holds values for a call.
+    pub(crate) site: Option<(u32, u32)>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -1034,6 +1038,7 @@ pub(crate) fn new_jit_frame(
         gosub_stack: Vec::new(),
         saved_err: RtSavedErrState::default(),
         current_line: 0,
+        site: None,
     })
 }
 
@@ -1231,6 +1236,65 @@ pub(crate) fn program_image(run: &JitRun, program_index: usize) -> Option<JitPro
 pub(crate) fn current_program_image(run: &JitRun) -> Option<(usize, JitProgramImage)> {
     let program_index = run.frames.last()?.program_index;
     Some((program_index, program_image(run, program_index)?))
+}
+
+/// [`rt_lib_invoke_with_policy`] for the statement `run` is in.
+///
+/// # Safety
+/// As [`rt_lib_invoke_with_policy`]; `run` is the live run and no borrow of it is held.
+pub(crate) unsafe fn lib_invoke(
+    run: *mut JitRun,
+    state: *mut RawExecState,
+    native_id: u32,
+    args: &[Variant],
+    string_typed_alias: i32,
+    out: &mut Variant,
+) -> i32 {
+    // SAFETY: copying the host reference ends this state borrow before the call.
+    let Some(host) = (unsafe { jit_exec_state_mut(state) }).map(|exec| exec.host) else {
+        return ST_FAULT;
+    };
+    calcvba_rt_abi::outside::library_call(
+        host,
+        NativeImplId::ALL.get(native_id as usize).copied(),
+        // SAFETY: the call returned; the run is live and not borrowed.
+        || unsafe { code_site(run) },
+        // SAFETY: forwarded from the caller.
+        || unsafe {
+            rt_lib_invoke_with_policy(
+                state,
+                native_id,
+                args.as_ptr(),
+                args.len(),
+                string_typed_alias,
+                out,
+            )
+        },
+    )
+}
+
+/// The code the run is in, for the record of a request made outside it.
+///
+/// # Safety
+/// `run` is null or a live run that is not mutably borrowed, and its program images outlive
+/// `'p`.
+pub(crate) unsafe fn code_site<'p>(
+    run: *const JitRun,
+) -> Option<calcvba_rt_abi::outside::CodeSite<'p>> {
+    // SAFETY: forwarded from the caller; the borrow ends with this function.
+    let run = unsafe { run.as_ref() }?;
+    let (frame, (func, block)) = run
+        .frames
+        .iter()
+        .rev()
+        .find_map(|frame| Some((frame, frame.site?)))?;
+    let program = program_image(run, frame.program_index)?.program;
+    Some(calcvba_rt_abi::outside::CodeSite {
+        // SAFETY: a non-null image program is the compiled image's own, which outlives the run.
+        program: unsafe { program.as_ref() }?,
+        func: calcvba_ir::FuncId(func as usize),
+        block: BlockId(block as usize),
+    })
 }
 
 pub(crate) fn frame_local_alias(run: &JitRun, frame: usize, index: usize) -> Option<SlotAlias> {
@@ -1659,10 +1723,17 @@ pub(crate) unsafe fn instantiate_as_new_for_jit(
                 let argument = Variant::from_string(prog_id.as_str());
                 let mut result = Variant::empty();
                 let native_id =
-                    native_impl_index(NativeImplId::CreateObject).map_err(|_| ST_FAULT)?;
+                    native_impl_index(NativeImplId::NewComObject).map_err(|_| ST_FAULT)?;
                 // SAFETY: state remains uniquely owned; no run borrow spans host activation.
                 let status = unsafe {
-                    rt_lib_invoke_with_policy(state, native_id, &argument, 1, 0, &mut result)
+                    lib_invoke(
+                        run,
+                        state,
+                        native_id,
+                        std::slice::from_ref(&argument),
+                        0,
+                        &mut result,
+                    )
                 };
                 return if status == ST_OK {
                     Ok(result)

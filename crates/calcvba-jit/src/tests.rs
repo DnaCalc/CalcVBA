@@ -15,6 +15,7 @@ use calcvba_ir::{
 fn stale_typed_address_cannot_execute_after_its_image_is_freed() {
     let program = CalcProgram {
         funcs: vec![CalcFunc {
+            lines: Default::default(),
             name: "Answer".into(),
             kind: ProcedureKind::Function,
             locals: vec![CalcLocal {
@@ -101,6 +102,7 @@ fn straight_line_program() -> CalcProgram {
         terminator: CalcTerminator::Return,
     };
     let main = CalcFunc {
+        lines: Default::default(),
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
         locals: vec![CalcLocal {
@@ -158,6 +160,7 @@ fn byte_arithmetic_program() -> CalcProgram {
         terminator: CalcTerminator::Return,
     };
     let main = CalcFunc {
+        lines: Default::default(),
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
         locals: vec![local("n", CalcTy::Byte, None)],
@@ -207,6 +210,7 @@ fn byte_constant_arithmetic_program() -> CalcProgram {
         terminator: CalcTerminator::Return,
     };
     let main = CalcFunc {
+        lines: Default::default(),
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
         locals: vec![local("n", CalcTy::Byte, None)],
@@ -276,6 +280,7 @@ fn double_arithmetic_program() -> CalcProgram {
         terminator: CalcTerminator::Return,
     };
     let main = CalcFunc {
+        lines: Default::default(),
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
         locals: vec![local("d", CalcTy::Double, None)],
@@ -337,6 +342,7 @@ fn double_div_pow_program() -> CalcProgram {
         terminator: CalcTerminator::Return,
     };
     let main = CalcFunc {
+        lines: Default::default(),
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
         locals: vec![local("d", CalcTy::Double, None)],
@@ -437,6 +443,7 @@ fn scalar_negation_program() -> CalcProgram {
         terminator: CalcTerminator::Return,
     };
     let main = CalcFunc {
+        lines: Default::default(),
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
         locals: vec![
@@ -549,6 +556,7 @@ fn integer_div_rem_program() -> CalcProgram {
         terminator: CalcTerminator::Return,
     };
     let main = CalcFunc {
+        lines: Default::default(),
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
         locals: vec![
@@ -657,6 +665,7 @@ fn variant_widening_double_arithmetic_program() -> CalcProgram {
         terminator: CalcTerminator::Return,
     };
     let main = CalcFunc {
+        lines: Default::default(),
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
         locals: vec![local("d", CalcTy::Double, None)],
@@ -708,6 +717,7 @@ fn variant_assignment_program() -> CalcProgram {
         terminator: CalcTerminator::Return,
     };
     let main = CalcFunc {
+        lines: Default::default(),
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
         locals: vec![local("v", CalcTy::Variant, None)],
@@ -759,6 +769,7 @@ fn variant_box_program() -> CalcProgram {
         terminator: CalcTerminator::Return,
     };
     let main = CalcFunc {
+        lines: Default::default(),
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
         locals: Vec::new(),
@@ -818,6 +829,7 @@ fn variant_unbox_long_program() -> CalcProgram {
         terminator: CalcTerminator::Return,
     };
     let main = CalcFunc {
+        lines: Default::default(),
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
         locals: Vec::new(),
@@ -889,6 +901,7 @@ fn variant_logical_program() -> CalcProgram {
         terminator: CalcTerminator::Return,
     };
     let main = CalcFunc {
+        lines: Default::default(),
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
         locals: vec![local("v", CalcTy::Variant, None)],
@@ -982,6 +995,7 @@ fn variant_truthy_program() -> CalcProgram {
         terminator: CalcTerminator::Return,
     };
     let main = CalcFunc {
+        lines: Default::default(),
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
         locals: vec![local("v", CalcTy::Variant, None)],
@@ -1025,6 +1039,7 @@ fn variant_compare_program() -> CalcProgram {
         terminator: CalcTerminator::Return,
     };
     let main = CalcFunc {
+        lines: Default::default(),
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
         locals: vec![local("v", CalcTy::Variant, None)],
@@ -1093,6 +1108,7 @@ fn variant_changed_program() -> CalcProgram {
         terminator: CalcTerminator::Return,
     };
     let main = CalcFunc {
+        lines: Default::default(),
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
         locals: Vec::new(),
@@ -1142,6 +1158,7 @@ fn variant_changed_program() -> CalcProgram {
 fn paramarray_no_alias_call_program() -> CalcProgram {
     let packed_array_ty = CalcTy::Array(Box::new(CalcTy::Variant), ArrayShape::Dynamic);
     let main = CalcFunc {
+        lines: Default::default(),
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
         locals: Vec::new(),
@@ -1184,6 +1201,7 @@ fn paramarray_no_alias_call_program() -> CalcProgram {
         entry: BlockId(0),
     };
     let store_items = CalcFunc {
+        lines: Default::default(),
         name: "StoreItems".to_string(),
         kind: ProcedureKind::Sub,
         locals: vec![local(
@@ -1249,6 +1267,7 @@ fn paramarray_bounds_call_program(values: Vec<CalcOperand>) -> CalcProgram {
     let packed_array_ty = CalcTy::Array(Box::new(CalcTy::Variant), ArrayShape::Dynamic);
     let aliases = vec![None; values.len()];
     let main = CalcFunc {
+        lines: Default::default(),
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
         locals: Vec::new(),
@@ -1287,6 +1306,7 @@ fn paramarray_bounds_call_program(values: Vec<CalcOperand>) -> CalcProgram {
         entry: BlockId(0),
     };
     let inspect_items = CalcFunc {
+        lines: Default::default(),
         name: "InspectItems".to_string(),
         kind: ProcedureKind::Sub,
         locals: vec![local(
@@ -1356,6 +1376,7 @@ fn paramarray_bounds_call_program(values: Vec<CalcOperand>) -> CalcProgram {
 
 fn variant_array_bounds_program() -> CalcProgram {
     let main = CalcFunc {
+        lines: Default::default(),
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
         locals: vec![local("items", CalcTy::Variant, None)],
@@ -1427,6 +1448,7 @@ fn variant_array_bounds_program() -> CalcProgram {
 fn fixed_variant_array_store_load_program() -> CalcProgram {
     let array_ty = CalcTy::Array(Box::new(CalcTy::Variant), ArrayShape::Fixed { rank: 1 });
     let main = CalcFunc {
+        lines: Default::default(),
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
         locals: vec![local("items", array_ty, None)],
@@ -1492,6 +1514,7 @@ fn fixed_variant_array_store_load_program() -> CalcProgram {
 
 fn variant_bound_non_array_program() -> CalcProgram {
     let main = CalcFunc {
+        lines: Default::default(),
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
         locals: vec![local("items", CalcTy::Variant, None)],
@@ -1538,6 +1561,7 @@ fn variant_bound_non_array_program() -> CalcProgram {
 fn dynamic_variant_array_bound_unallocated_program() -> CalcProgram {
     let array_ty = CalcTy::Array(Box::new(CalcTy::Variant), ArrayShape::Dynamic);
     let main = CalcFunc {
+        lines: Default::default(),
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
         locals: vec![local("items", array_ty, None)],
@@ -1625,6 +1649,7 @@ fn jit_erl_seats_numeric_line_and_err_number_write() {
         terminator: CalcTerminator::Return,
     };
     let main = CalcFunc {
+        lines: Default::default(),
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
         locals: vec![
@@ -2306,6 +2331,7 @@ fn jit_direct_ignored_two_i32_function_call_preserves_side_effect() {
 
 fn static_call_frame_guard_program() -> CalcProgram {
     let main = CalcFunc {
+        lines: Default::default(),
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
         locals: Vec::new(),
@@ -2336,6 +2362,7 @@ fn static_call_frame_guard_program() -> CalcProgram {
         entry: BlockId(0),
     };
     let callee = CalcFunc {
+        lines: Default::default(),
         name: "ShouldNotRun".to_string(),
         kind: ProcedureKind::Sub,
         locals: Vec::new(),
@@ -2380,6 +2407,7 @@ fn static_call_frame_guard_program() -> CalcProgram {
 fn direct_one_i32_function_program() -> CalcProgram {
     let long = NumericMode::Checked(NumericCoerceTarget::Long);
     let main = CalcFunc {
+        lines: Default::default(),
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
         locals: Vec::new(),
@@ -2416,6 +2444,7 @@ fn direct_one_i32_function_program() -> CalcProgram {
         entry: BlockId(0),
     };
     let callee = CalcFunc {
+        lines: Default::default(),
         name: "AddOne".to_string(),
         kind: ProcedureKind::Function,
         locals: vec![
@@ -2480,6 +2509,7 @@ fn direct_one_i32_function_program() -> CalcProgram {
 
 fn direct_ignored_noarg_function_program() -> CalcProgram {
     let main = CalcFunc {
+        lines: Default::default(),
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
         locals: Vec::new(),
@@ -2516,6 +2546,7 @@ fn direct_ignored_noarg_function_program() -> CalcProgram {
         entry: BlockId(0),
     };
     let callee = CalcFunc {
+        lines: Default::default(),
         name: "Touch".to_string(),
         kind: ProcedureKind::Function,
         locals: vec![local("Touch", CalcTy::Long, None)],
@@ -2572,6 +2603,7 @@ fn direct_ignored_noarg_function_program() -> CalcProgram {
 fn direct_ignored_one_i32_function_program() -> CalcProgram {
     let long = NumericMode::Checked(NumericCoerceTarget::Long);
     let main = CalcFunc {
+        lines: Default::default(),
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
         locals: Vec::new(),
@@ -2608,6 +2640,7 @@ fn direct_ignored_one_i32_function_program() -> CalcProgram {
         entry: BlockId(0),
     };
     let callee = CalcFunc {
+        lines: Default::default(),
         name: "TouchArg".to_string(),
         kind: ProcedureKind::Function,
         locals: vec![
@@ -2680,6 +2713,7 @@ fn direct_one_i32_byref_sub_program() -> CalcProgram {
     let long = NumericMode::Checked(NumericCoerceTarget::Long);
     let main = direct_one_i32_byref_main(None);
     let callee = CalcFunc {
+        lines: Default::default(),
         name: "Mutate".to_string(),
         kind: ProcedureKind::Sub,
         locals: vec![direct_one_i32_byref_param()],
@@ -2702,6 +2736,7 @@ fn direct_one_i32_byref_function_program() -> CalcProgram {
     let long = NumericMode::Checked(NumericCoerceTarget::Long);
     let main = direct_one_i32_byref_main(Some(CalcPlace::Global(GlobalId(1))));
     let callee = CalcFunc {
+        lines: Default::default(),
         name: "MutateAndReturn".to_string(),
         kind: ProcedureKind::Function,
         locals: vec![
@@ -2740,6 +2775,7 @@ fn direct_ignored_one_i32_byref_function_program() -> CalcProgram {
     let long = NumericMode::Checked(NumericCoerceTarget::Long);
     let main = direct_one_i32_byref_main(None);
     let callee = CalcFunc {
+        lines: Default::default(),
         name: "MutateIgnored".to_string(),
         kind: ProcedureKind::Function,
         locals: vec![
@@ -2769,6 +2805,7 @@ fn direct_ignored_one_i32_byref_function_program() -> CalcProgram {
 
 fn direct_one_i32_byref_main(dst: Option<CalcPlace>) -> CalcFunc {
     CalcFunc {
+        lines: Default::default(),
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
         locals: Vec::new(),
@@ -2867,6 +2904,7 @@ fn direct_one_i32_byref_program(
 
 fn direct_descriptor_string_byval_sub_program() -> CalcProgram {
     let main = CalcFunc {
+        lines: Default::default(),
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
         locals: Vec::new(),
@@ -2905,6 +2943,7 @@ fn direct_descriptor_string_byval_sub_program() -> CalcProgram {
         entry: BlockId(0),
     };
     let callee = CalcFunc {
+        lines: Default::default(),
         name: "Capture".to_string(),
         kind: ProcedureKind::Sub,
         locals: vec![local(
@@ -2955,6 +2994,7 @@ fn direct_two_i32_sub_program() -> CalcProgram {
     let long = NumericMode::Checked(NumericCoerceTarget::Long);
     let main = direct_two_i32_main(None);
     let callee = CalcFunc {
+        lines: Default::default(),
         name: "Add".to_string(),
         kind: ProcedureKind::Sub,
         locals: direct_two_i32_params(),
@@ -2971,6 +3011,7 @@ fn direct_two_i32_function_program() -> CalcProgram {
     let long = NumericMode::Checked(NumericCoerceTarget::Long);
     let main = direct_two_i32_main(Some(CalcPlace::Global(GlobalId(0))));
     let callee = CalcFunc {
+        lines: Default::default(),
         name: "Add".to_string(),
         kind: ProcedureKind::Function,
         locals: {
@@ -2991,6 +3032,7 @@ fn direct_ignored_two_i32_function_program() -> CalcProgram {
     let long = NumericMode::Checked(NumericCoerceTarget::Long);
     let main = direct_two_i32_main(None);
     let callee = CalcFunc {
+        lines: Default::default(),
         name: "TouchAdd".to_string(),
         kind: ProcedureKind::Function,
         locals: {
@@ -3009,6 +3051,7 @@ fn direct_ignored_two_i32_function_program() -> CalcProgram {
 
 fn direct_two_i32_main(dst: Option<CalcPlace>) -> CalcFunc {
     CalcFunc {
+        lines: Default::default(),
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
         locals: Vec::new(),
@@ -3192,6 +3235,7 @@ fn branch_program() -> CalcProgram {
         terminator: CalcTerminator::Return,
     };
     let main = CalcFunc {
+        lines: Default::default(),
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
         locals: vec![
@@ -3283,6 +3327,7 @@ fn bool_logical_program() -> CalcProgram {
         terminator: CalcTerminator::Return,
     };
     let main = CalcFunc {
+        lines: Default::default(),
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
         locals: vec![local("n", CalcTy::Long, None)],
@@ -3338,6 +3383,7 @@ fn numeric_logical_program() -> CalcProgram {
         terminator: CalcTerminator::Return,
     };
     let main = CalcFunc {
+        lines: Default::default(),
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
         locals: vec![local("n", CalcTy::Long, None)],
@@ -3424,6 +3470,7 @@ fn unsupported_project_object_instruction_program(inst: CalcInst) -> CalcProgram
     };
     let object_local = local("obj", CalcTy::Object(ObjClass::Class(ClassId(0))), None);
     let main = CalcFunc {
+        lines: Default::default(),
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
         locals: vec![
@@ -3546,6 +3593,7 @@ fn jit_addref_release_refcount_effects_compile_without_unsupported_diagnostic() 
 fn jit_defaults_supported_carrier_slots() {
     let record = CalcTy::Record(RecordLayoutId(0));
     let main = CalcFunc {
+        lines: Default::default(),
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
         locals: vec![
@@ -3637,6 +3685,7 @@ fn jit_declines_project_object_instructions_with_specific_diagnostics() {
 #[test]
 fn jit_typeof_nothing_raises_91_without_object_descriptors() {
     let main = CalcFunc {
+        lines: Default::default(),
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
         locals: vec![local("is_widget", CalcTy::Bool, None)],
@@ -3680,6 +3729,7 @@ fn jit_copies_boxes_and_unboxes_supported_carriers() {
     let record = CalcTy::Record(RecordLayoutId(0));
     let array = CalcTy::Array(Box::new(CalcTy::Decimal), ArrayShape::Dynamic);
     let main = CalcFunc {
+        lines: Default::default(),
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
         locals: vec![
@@ -3803,6 +3853,7 @@ fn jit_static_calls_move_supported_carriers_byval_byref_and_return() {
     let record = CalcTy::Record(RecordLayoutId(0));
     let object = CalcTy::Object(ObjClass::Untyped);
     let main = CalcFunc {
+        lines: Default::default(),
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
         locals: vec![
@@ -3854,6 +3905,7 @@ fn jit_static_calls_move_supported_carriers_byval_byref_and_return() {
         entry: BlockId(0),
     };
     let echo_record = CalcFunc {
+        lines: Default::default(),
         name: "EchoRecord".to_string(),
         kind: ProcedureKind::Function,
         locals: vec![
@@ -3888,6 +3940,7 @@ fn jit_static_calls_move_supported_carriers_byval_byref_and_return() {
         entry: BlockId(0),
     };
     let echo_object = CalcFunc {
+        lines: Default::default(),
         name: "EchoObject".to_string(),
         kind: ProcedureKind::Function,
         locals: vec![
@@ -3922,6 +3975,7 @@ fn jit_static_calls_move_supported_carriers_byval_byref_and_return() {
         entry: BlockId(0),
     };
     let set_proc = CalcFunc {
+        lines: Default::default(),
         name: "SetProc".to_string(),
         kind: ProcedureKind::Sub,
         locals: vec![local(
@@ -3972,6 +4026,7 @@ fn jit_static_calls_move_supported_carriers_byval_byref_and_return() {
 fn jit_static_calls_move_array_carriers_byval_byref_and_return() {
     let array = CalcTy::Array(Box::new(CalcTy::Long), ArrayShape::Dynamic);
     let main = CalcFunc {
+        lines: Default::default(),
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
         locals: vec![
@@ -4027,6 +4082,7 @@ fn jit_static_calls_move_array_carriers_byval_byref_and_return() {
         entry: BlockId(0),
     };
     let echo_array = CalcFunc {
+        lines: Default::default(),
         name: "EchoArray".to_string(),
         kind: ProcedureKind::Function,
         locals: vec![
@@ -4061,6 +4117,7 @@ fn jit_static_calls_move_array_carriers_byval_byref_and_return() {
         entry: BlockId(0),
     };
     let fill_array = CalcFunc {
+        lines: Default::default(),
         name: "FillArray".to_string(),
         kind: ProcedureKind::Sub,
         locals: vec![local(
@@ -4132,6 +4189,7 @@ fn jit_static_calls_move_array_carriers_byval_byref_and_return() {
 fn proc_ref_program() -> CalcProgram {
     let long = NumericMode::Checked(NumericCoerceTarget::Long);
     let main = CalcFunc {
+        lines: Default::default(),
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
         locals: vec![
@@ -4182,6 +4240,7 @@ fn proc_ref_program() -> CalcProgram {
         entry: BlockId(0),
     };
     let double = CalcFunc {
+        lines: Default::default(),
         name: "Double".to_string(),
         kind: ProcedureKind::Function,
         locals: vec![
@@ -4242,6 +4301,7 @@ fn proc_ref_program() -> CalcProgram {
 fn proc_ref_two_arg_program() -> CalcProgram {
     let long = NumericMode::Checked(NumericCoerceTarget::Long);
     let main = CalcFunc {
+        lines: Default::default(),
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
         locals: vec![
@@ -4290,6 +4350,7 @@ fn proc_ref_two_arg_program() -> CalcProgram {
         entry: BlockId(0),
     };
     let sum2 = CalcFunc {
+        lines: Default::default(),
         name: "Sum2".to_string(),
         kind: ProcedureKind::Function,
         locals: vec![
@@ -4360,6 +4421,7 @@ fn proc_ref_two_arg_program() -> CalcProgram {
 fn proc_ref_four_arg_program() -> CalcProgram {
     let long = NumericMode::Checked(NumericCoerceTarget::Long);
     let main = CalcFunc {
+        lines: Default::default(),
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
         locals: vec![
@@ -4410,6 +4472,7 @@ fn proc_ref_four_arg_program() -> CalcProgram {
         entry: BlockId(0),
     };
     let sum4 = CalcFunc {
+        lines: Default::default(),
         name: "Sum4".to_string(),
         kind: ProcedureKind::Function,
         locals: vec![
@@ -4516,6 +4579,7 @@ fn proc_ref_four_arg_program() -> CalcProgram {
 fn proc_ref_five_arg_program() -> CalcProgram {
     let long = NumericMode::Checked(NumericCoerceTarget::Long);
     let main = CalcFunc {
+        lines: Default::default(),
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
         locals: vec![
@@ -4581,6 +4645,7 @@ fn proc_ref_five_arg_program() -> CalcProgram {
     }
     locals.push(local("Sum5", CalcTy::Long, None));
     let sum5 = CalcFunc {
+        lines: Default::default(),
         name: "Sum5".to_string(),
         kind: ProcedureKind::Function,
         locals,
@@ -4651,6 +4716,7 @@ fn proc_ref_five_arg_program() -> CalcProgram {
 
 fn proc_ref_double_return_program() -> CalcProgram {
     let main = CalcFunc {
+        lines: Default::default(),
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
         locals: vec![
@@ -4698,6 +4764,7 @@ fn proc_ref_double_return_program() -> CalcProgram {
         entry: BlockId(0),
     };
     let id_double = CalcFunc {
+        lines: Default::default(),
         name: "IdDouble".to_string(),
         kind: ProcedureKind::Function,
         locals: vec![
@@ -4754,6 +4821,7 @@ fn proc_ref_double_return_program() -> CalcProgram {
 
 fn proc_ref_long_return_to_variant_program() -> CalcProgram {
     let main = CalcFunc {
+        lines: Default::default(),
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
         locals: vec![
@@ -4799,6 +4867,7 @@ fn proc_ref_long_return_to_variant_program() -> CalcProgram {
         entry: BlockId(0),
     };
     let forty_two = CalcFunc {
+        lines: Default::default(),
         name: "FortyTwo".to_string(),
         kind: ProcedureKind::Function,
         locals: vec![local("FortyTwo", CalcTy::Long, None)],
@@ -4844,6 +4913,7 @@ fn proc_ref_long_return_to_variant_program() -> CalcProgram {
 fn proc_ref_ambiguous_same_signature_double_program() -> CalcProgram {
     let double = NumericMode::Checked(NumericCoerceTarget::Double);
     let main = CalcFunc {
+        lines: Default::default(),
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
         locals: vec![
@@ -4903,6 +4973,7 @@ fn proc_ref_ambiguous_same_signature_double_program() -> CalcProgram {
         entry: BlockId(0),
     };
     let id_double = CalcFunc {
+        lines: Default::default(),
         name: "IdDouble".to_string(),
         kind: ProcedureKind::Function,
         locals: vec![
@@ -4950,6 +5021,7 @@ fn proc_ref_ambiguous_same_signature_double_program() -> CalcProgram {
         entry: BlockId(0),
     };
     let double_double = CalcFunc {
+        lines: Default::default(),
         name: "DoubleDouble".to_string(),
         kind: ProcedureKind::Function,
         locals: vec![
@@ -5009,6 +5081,7 @@ fn proc_ref_ambiguous_same_signature_double_program() -> CalcProgram {
 
 fn proc_ref_currency_byref_program() -> CalcProgram {
     let main = CalcFunc {
+        lines: Default::default(),
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
         locals: vec![
@@ -5058,6 +5131,7 @@ fn proc_ref_currency_byref_program() -> CalcProgram {
         entry: BlockId(0),
     };
     let set_currency = CalcFunc {
+        lines: Default::default(),
         name: "SetCurrency".to_string(),
         kind: ProcedureKind::Sub,
         locals: vec![local(
@@ -5111,6 +5185,7 @@ fn proc_ref_currency_byref_program() -> CalcProgram {
 
 fn proc_ref_string_return_program() -> CalcProgram {
     let main = CalcFunc {
+        lines: Default::default(),
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
         locals: vec![
@@ -5158,6 +5233,7 @@ fn proc_ref_string_return_program() -> CalcProgram {
         entry: BlockId(0),
     };
     let echo_string = CalcFunc {
+        lines: Default::default(),
         name: "EchoString".to_string(),
         kind: ProcedureKind::Function,
         locals: vec![
@@ -5214,6 +5290,7 @@ fn proc_ref_string_return_program() -> CalcProgram {
 
 fn proc_ref_ambiguous_same_signature_string_return_program() -> CalcProgram {
     let main = CalcFunc {
+        lines: Default::default(),
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
         locals: vec![
@@ -5269,6 +5346,7 @@ fn proc_ref_ambiguous_same_signature_string_return_program() -> CalcProgram {
         entry: BlockId(0),
     };
     let alpha_string = CalcFunc {
+        lines: Default::default(),
         name: "AlphaString".to_string(),
         kind: ProcedureKind::Function,
         locals: vec![local("AlphaString", CalcTy::Str, None)],
@@ -5304,6 +5382,7 @@ fn proc_ref_ambiguous_same_signature_string_return_program() -> CalcProgram {
         entry: BlockId(0),
     };
     let beta_string = CalcFunc {
+        lines: Default::default(),
         name: "BetaString".to_string(),
         kind: ProcedureKind::Function,
         locals: vec![local("BetaString", CalcTy::Str, None)],
@@ -5348,6 +5427,7 @@ fn proc_ref_ambiguous_same_signature_string_return_program() -> CalcProgram {
 
 fn proc_ref_ambiguous_same_signature_string_byval_return_program() -> CalcProgram {
     let main = CalcFunc {
+        lines: Default::default(),
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
         locals: vec![
@@ -5399,6 +5479,7 @@ fn proc_ref_ambiguous_same_signature_string_byval_return_program() -> CalcProgra
         entry: BlockId(0),
     };
     let fixed_string = CalcFunc {
+        lines: Default::default(),
         name: "FixedString".to_string(),
         kind: ProcedureKind::Function,
         locals: vec![
@@ -5446,6 +5527,7 @@ fn proc_ref_ambiguous_same_signature_string_byval_return_program() -> CalcProgra
         entry: BlockId(0),
     };
     let echo_string = CalcFunc {
+        lines: Default::default(),
         name: "EchoString".to_string(),
         kind: ProcedureKind::Function,
         locals: vec![
@@ -5502,6 +5584,7 @@ fn proc_ref_ambiguous_same_signature_string_byval_return_program() -> CalcProgra
 
 fn proc_ref_unknown_signature_string_return_program() -> CalcProgram {
     let init = CalcFunc {
+        lines: Default::default(),
         name: "__GlobalInit".to_string(),
         kind: ProcedureKind::Sub,
         locals: Vec::new(),
@@ -5537,6 +5620,7 @@ fn proc_ref_unknown_signature_string_return_program() -> CalcProgram {
         entry: BlockId(0),
     };
     let main = CalcFunc {
+        lines: Default::default(),
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
         locals: vec![
@@ -5583,6 +5667,7 @@ fn proc_ref_unknown_signature_string_return_program() -> CalcProgram {
         entry: BlockId(0),
     };
     let alpha_string = CalcFunc {
+        lines: Default::default(),
         name: "AlphaString".to_string(),
         kind: ProcedureKind::Function,
         locals: vec![local("AlphaString", CalcTy::Str, None)],
@@ -5633,6 +5718,7 @@ fn proc_ref_unknown_signature_string_return_program() -> CalcProgram {
 
 fn proc_ref_unknown_signature_string_byval_return_program(dst_ty: CalcTy) -> CalcProgram {
     let init = CalcFunc {
+        lines: Default::default(),
         name: "__GlobalInit".to_string(),
         kind: ProcedureKind::Sub,
         locals: Vec::new(),
@@ -5668,6 +5754,7 @@ fn proc_ref_unknown_signature_string_byval_return_program(dst_ty: CalcTy) -> Cal
         entry: BlockId(0),
     };
     let main = CalcFunc {
+        lines: Default::default(),
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
         locals: vec![
@@ -5713,6 +5800,7 @@ fn proc_ref_unknown_signature_string_byval_return_program(dst_ty: CalcTy) -> Cal
         entry: BlockId(0),
     };
     let echo_string = CalcFunc {
+        lines: Default::default(),
         name: "EchoString".to_string(),
         kind: ProcedureKind::Function,
         locals: vec![
@@ -5775,6 +5863,7 @@ fn proc_ref_unknown_signature_string_byval_return_program(dst_ty: CalcTy) -> Cal
 
 fn proc_ref_unknown_signature_string_byval_variant_return_program() -> CalcProgram {
     let init = CalcFunc {
+        lines: Default::default(),
         name: "__GlobalInit".to_string(),
         kind: ProcedureKind::Sub,
         locals: Vec::new(),
@@ -5810,6 +5899,7 @@ fn proc_ref_unknown_signature_string_byval_variant_return_program() -> CalcProgr
         entry: BlockId(0),
     };
     let main = CalcFunc {
+        lines: Default::default(),
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
         locals: vec![
@@ -5855,6 +5945,7 @@ fn proc_ref_unknown_signature_string_byval_variant_return_program() -> CalcProgr
         entry: BlockId(0),
     };
     let echo_text_variant = CalcFunc {
+        lines: Default::default(),
         name: "EchoTextVariant".to_string(),
         kind: ProcedureKind::Function,
         locals: vec![
@@ -5918,6 +6009,7 @@ fn proc_ref_unknown_signature_string_byval_variant_return_program() -> CalcProgr
 
 fn proc_ref_unknown_signature_two_string_byval_return_program(dst_ty: CalcTy) -> CalcProgram {
     let init = CalcFunc {
+        lines: Default::default(),
         name: "__GlobalInit".to_string(),
         kind: ProcedureKind::Sub,
         locals: Vec::new(),
@@ -5953,6 +6045,7 @@ fn proc_ref_unknown_signature_two_string_byval_return_program(dst_ty: CalcTy) ->
         entry: BlockId(0),
     };
     let main = CalcFunc {
+        lines: Default::default(),
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
         locals: vec![
@@ -6001,6 +6094,7 @@ fn proc_ref_unknown_signature_two_string_byval_return_program(dst_ty: CalcTy) ->
         entry: BlockId(0),
     };
     let pick_second = CalcFunc {
+        lines: Default::default(),
         name: "PickSecond".to_string(),
         kind: ProcedureKind::Function,
         locals: vec![
@@ -6240,6 +6334,7 @@ fn proc_ref_unknown_signature_mixed_string_variant_byval_variant_return_program(
 
 fn proc_ref_unknown_signature_string_byval_sub_program() -> CalcProgram {
     let init = CalcFunc {
+        lines: Default::default(),
         name: "__GlobalInit".to_string(),
         kind: ProcedureKind::Sub,
         locals: Vec::new(),
@@ -6275,6 +6370,7 @@ fn proc_ref_unknown_signature_string_byval_sub_program() -> CalcProgram {
         entry: BlockId(0),
     };
     let main = CalcFunc {
+        lines: Default::default(),
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
         locals: vec![local("text", CalcTy::Str, None)],
@@ -6317,6 +6413,7 @@ fn proc_ref_unknown_signature_string_byval_sub_program() -> CalcProgram {
         entry: BlockId(0),
     };
     let store_text = CalcFunc {
+        lines: Default::default(),
         name: "StoreText".to_string(),
         kind: ProcedureKind::Sub,
         locals: vec![local(
@@ -7545,6 +7642,7 @@ fn proc_ref_unknown_signature_string_byval_variant_function_statement_program() 
 
 fn proc_ref_unknown_signature_two_string_byval_sub_program() -> CalcProgram {
     let init = CalcFunc {
+        lines: Default::default(),
         name: "__GlobalInit".to_string(),
         kind: ProcedureKind::Sub,
         locals: Vec::new(),
@@ -7580,6 +7678,7 @@ fn proc_ref_unknown_signature_two_string_byval_sub_program() -> CalcProgram {
         entry: BlockId(0),
     };
     let main = CalcFunc {
+        lines: Default::default(),
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
         locals: vec![local("first", CalcTy::Str, None)],
@@ -7625,6 +7724,7 @@ fn proc_ref_unknown_signature_two_string_byval_sub_program() -> CalcProgram {
         entry: BlockId(0),
     };
     let store_second = CalcFunc {
+        lines: Default::default(),
         name: "StoreSecond".to_string(),
         kind: ProcedureKind::Sub,
         locals: vec![
@@ -7884,6 +7984,7 @@ fn proc_ref_unknown_signature_two_string_variant_byval_variant_function_statemen
 
 fn proc_ref_unknown_signature_long_return_to_variant_program() -> CalcProgram {
     let init = CalcFunc {
+        lines: Default::default(),
         name: "__GlobalInit".to_string(),
         kind: ProcedureKind::Sub,
         locals: Vec::new(),
@@ -7919,6 +8020,7 @@ fn proc_ref_unknown_signature_long_return_to_variant_program() -> CalcProgram {
         entry: BlockId(0),
     };
     let main = CalcFunc {
+        lines: Default::default(),
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
         locals: vec![local("value", CalcTy::Variant, None)],
@@ -7955,6 +8057,7 @@ fn proc_ref_unknown_signature_long_return_to_variant_program() -> CalcProgram {
         entry: BlockId(0),
     };
     let forty_two = CalcFunc {
+        lines: Default::default(),
         name: "FortyTwo".to_string(),
         kind: ProcedureKind::Function,
         locals: vec![local("FortyTwo", CalcTy::Long, None)],
@@ -8005,6 +8108,7 @@ fn proc_ref_unknown_signature_long_return_to_variant_program() -> CalcProgram {
 
 fn proc_ref_unknown_signature_variant_return_program() -> CalcProgram {
     let init = CalcFunc {
+        lines: Default::default(),
         name: "__GlobalInit".to_string(),
         kind: ProcedureKind::Sub,
         locals: Vec::new(),
@@ -8040,6 +8144,7 @@ fn proc_ref_unknown_signature_variant_return_program() -> CalcProgram {
         entry: BlockId(0),
     };
     let main = CalcFunc {
+        lines: Default::default(),
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
         locals: vec![local("value", CalcTy::Variant, None)],
@@ -8076,6 +8181,7 @@ fn proc_ref_unknown_signature_variant_return_program() -> CalcProgram {
         entry: BlockId(0),
     };
     let give_variant = CalcFunc {
+        lines: Default::default(),
         name: "GiveVariant".to_string(),
         kind: ProcedureKind::Function,
         locals: vec![local("GiveVariant", CalcTy::Variant, None)],
@@ -8127,6 +8233,7 @@ fn proc_ref_unknown_signature_variant_return_program() -> CalcProgram {
 
 fn proc_ref_unknown_signature_double_return_to_variant_program() -> CalcProgram {
     let init = CalcFunc {
+        lines: Default::default(),
         name: "__GlobalInit".to_string(),
         kind: ProcedureKind::Sub,
         locals: Vec::new(),
@@ -8162,6 +8269,7 @@ fn proc_ref_unknown_signature_double_return_to_variant_program() -> CalcProgram 
         entry: BlockId(0),
     };
     let main = CalcFunc {
+        lines: Default::default(),
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
         locals: vec![local("value", CalcTy::Variant, None)],
@@ -8198,6 +8306,7 @@ fn proc_ref_unknown_signature_double_return_to_variant_program() -> CalcProgram 
         entry: BlockId(0),
     };
     let half = CalcFunc {
+        lines: Default::default(),
         name: "Half".to_string(),
         kind: ProcedureKind::Function,
         locals: vec![local("Half", CalcTy::Double, None)],
@@ -8248,6 +8357,7 @@ fn proc_ref_unknown_signature_double_return_to_variant_program() -> CalcProgram 
 
 fn proc_ref_unknown_signature_double_return_program() -> CalcProgram {
     let init = CalcFunc {
+        lines: Default::default(),
         name: "__GlobalInit".to_string(),
         kind: ProcedureKind::Sub,
         locals: Vec::new(),
@@ -8283,6 +8393,7 @@ fn proc_ref_unknown_signature_double_return_program() -> CalcProgram {
         entry: BlockId(0),
     };
     let main = CalcFunc {
+        lines: Default::default(),
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
         locals: vec![local("value", CalcTy::Double, None)],
@@ -8319,6 +8430,7 @@ fn proc_ref_unknown_signature_double_return_program() -> CalcProgram {
         entry: BlockId(0),
     };
     let half = CalcFunc {
+        lines: Default::default(),
         name: "Half".to_string(),
         kind: ProcedureKind::Function,
         locals: vec![local("Half", CalcTy::Double, None)],
@@ -8373,6 +8485,7 @@ fn proc_ref_unknown_signature_no_arg_return_program(
     value: CalcConst,
 ) -> CalcProgram {
     let init = CalcFunc {
+        lines: Default::default(),
         name: "__GlobalInit".to_string(),
         kind: ProcedureKind::Sub,
         locals: Vec::new(),
@@ -8408,6 +8521,7 @@ fn proc_ref_unknown_signature_no_arg_return_program(
         entry: BlockId(0),
     };
     let main = CalcFunc {
+        lines: Default::default(),
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
         locals: vec![local("value", dst_ty, None)],
@@ -8456,6 +8570,7 @@ fn proc_ref_unknown_signature_no_arg_return_program(
         }
     };
     let ret = CalcFunc {
+        lines: Default::default(),
         name: "ReturnValue".to_string(),
         kind: ProcedureKind::Function,
         locals: vec![local("ReturnValue", return_ty, None)],
@@ -8508,6 +8623,7 @@ fn proc_ref_unknown_signature_no_arg_function_statement_program(
     callee_instrs: Vec<CalcInst>,
 ) -> CalcProgram {
     let init = CalcFunc {
+        lines: Default::default(),
         name: "__GlobalInit".to_string(),
         kind: ProcedureKind::Sub,
         locals: Vec::new(),
@@ -8543,6 +8659,7 @@ fn proc_ref_unknown_signature_no_arg_function_statement_program(
         entry: BlockId(0),
     };
     let main = CalcFunc {
+        lines: Default::default(),
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
         locals: Vec::new(),
@@ -8579,6 +8696,7 @@ fn proc_ref_unknown_signature_no_arg_function_statement_program(
         entry: BlockId(0),
     };
     let callee = CalcFunc {
+        lines: Default::default(),
         name: name.to_string(),
         kind: ProcedureKind::Function,
         locals: vec![local(name, return_ty, None)],
@@ -8707,6 +8825,7 @@ fn proc_ref_unknown_signature_no_arg_scalar_function_statement_program(
 
 fn proc_ref_unknown_signature_long_sub_program() -> CalcProgram {
     let init = CalcFunc {
+        lines: Default::default(),
         name: "__GlobalInit".to_string(),
         kind: ProcedureKind::Sub,
         locals: Vec::new(),
@@ -8742,6 +8861,7 @@ fn proc_ref_unknown_signature_long_sub_program() -> CalcProgram {
         entry: BlockId(0),
     };
     let main = CalcFunc {
+        lines: Default::default(),
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
         locals: Vec::new(),
@@ -8778,6 +8898,7 @@ fn proc_ref_unknown_signature_long_sub_program() -> CalcProgram {
         entry: BlockId(0),
     };
     let store_value = CalcFunc {
+        lines: Default::default(),
         name: "StoreValue".to_string(),
         kind: ProcedureKind::Sub,
         locals: vec![local(
@@ -9049,6 +9170,7 @@ fn proc_ref_unknown_signature_long_variant_function_statement_program() -> CalcP
 
 fn proc_ref_unknown_signature_long_byref_sub_program() -> CalcProgram {
     let init = CalcFunc {
+        lines: Default::default(),
         name: "__GlobalInit".to_string(),
         kind: ProcedureKind::Sub,
         locals: Vec::new(),
@@ -9084,6 +9206,7 @@ fn proc_ref_unknown_signature_long_byref_sub_program() -> CalcProgram {
         entry: BlockId(0),
     };
     let main = CalcFunc {
+        lines: Default::default(),
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
         locals: vec![escaped_local("value", CalcTy::Long, None)],
@@ -9126,6 +9249,7 @@ fn proc_ref_unknown_signature_long_byref_sub_program() -> CalcProgram {
         entry: BlockId(0),
     };
     let set_value = CalcFunc {
+        lines: Default::default(),
         name: "SetValue".to_string(),
         kind: ProcedureKind::Sub,
         locals: vec![local(
@@ -9242,6 +9366,7 @@ fn proc_ref_unknown_signature_long_byref_byval_sub_program() -> CalcProgram {
 
 fn proc_ref_unknown_signature_long_return_program(dst_ty: CalcTy) -> CalcProgram {
     let init = CalcFunc {
+        lines: Default::default(),
         name: "__GlobalInit".to_string(),
         kind: ProcedureKind::Sub,
         locals: Vec::new(),
@@ -9277,6 +9402,7 @@ fn proc_ref_unknown_signature_long_return_program(dst_ty: CalcTy) -> CalcProgram
         entry: BlockId(0),
     };
     let main = CalcFunc {
+        lines: Default::default(),
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
         locals: vec![local("result", dst_ty, None)],
@@ -9313,6 +9439,7 @@ fn proc_ref_unknown_signature_long_return_program(dst_ty: CalcTy) -> CalcProgram
         entry: BlockId(0),
     };
     let echo_long = CalcFunc {
+        lines: Default::default(),
         name: "EchoLong".to_string(),
         kind: ProcedureKind::Function,
         locals: vec![
@@ -9417,6 +9544,7 @@ fn proc_ref_unknown_signature_variant_arg_variant_return_program() -> CalcProgra
 
 fn proc_ref_unknown_signature_long_arg_variant_return_program() -> CalcProgram {
     let init = CalcFunc {
+        lines: Default::default(),
         name: "__GlobalInit".to_string(),
         kind: ProcedureKind::Sub,
         locals: Vec::new(),
@@ -9452,6 +9580,7 @@ fn proc_ref_unknown_signature_long_arg_variant_return_program() -> CalcProgram {
         entry: BlockId(0),
     };
     let main = CalcFunc {
+        lines: Default::default(),
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
         locals: vec![local("result", CalcTy::Variant, None)],
@@ -9488,6 +9617,7 @@ fn proc_ref_unknown_signature_long_arg_variant_return_program() -> CalcProgram {
         entry: BlockId(0),
     };
     let echo_variant = CalcFunc {
+        lines: Default::default(),
         name: "EchoVariant".to_string(),
         kind: ProcedureKind::Function,
         locals: vec![
@@ -9551,6 +9681,7 @@ fn proc_ref_unknown_signature_long_arg_variant_return_program() -> CalcProgram {
 
 fn proc_ref_unknown_signature_two_long_return_program() -> CalcProgram {
     let init = CalcFunc {
+        lines: Default::default(),
         name: "__GlobalInit".to_string(),
         kind: ProcedureKind::Sub,
         locals: Vec::new(),
@@ -9586,6 +9717,7 @@ fn proc_ref_unknown_signature_two_long_return_program() -> CalcProgram {
         entry: BlockId(0),
     };
     let main = CalcFunc {
+        lines: Default::default(),
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
         locals: vec![local("result", CalcTy::Long, None)],
@@ -9625,6 +9757,7 @@ fn proc_ref_unknown_signature_two_long_return_program() -> CalcProgram {
         entry: BlockId(0),
     };
     let add_longs = CalcFunc {
+        lines: Default::default(),
         name: "AddLongs".to_string(),
         kind: ProcedureKind::Function,
         locals: vec![
@@ -9724,6 +9857,7 @@ fn proc_ref_unknown_signature_two_long_variant_return_program() -> CalcProgram {
 
 fn proc_ref_unknown_signature_long_byref_return_program() -> CalcProgram {
     let init = CalcFunc {
+        lines: Default::default(),
         name: "__GlobalInit".to_string(),
         kind: ProcedureKind::Sub,
         locals: Vec::new(),
@@ -9759,6 +9893,7 @@ fn proc_ref_unknown_signature_long_byref_return_program() -> CalcProgram {
         entry: BlockId(0),
     };
     let main = CalcFunc {
+        lines: Default::default(),
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
         locals: vec![
@@ -9807,6 +9942,7 @@ fn proc_ref_unknown_signature_long_byref_return_program() -> CalcProgram {
         entry: BlockId(0),
     };
     let add_and_store = CalcFunc {
+        lines: Default::default(),
         name: "AddAndStore".to_string(),
         kind: ProcedureKind::Function,
         locals: vec![
@@ -9888,6 +10024,7 @@ fn proc_ref_unknown_signature_long_byref_return_program() -> CalcProgram {
 
 fn proc_ref_unknown_signature_long_byref_variant_return_program() -> CalcProgram {
     let init = CalcFunc {
+        lines: Default::default(),
         name: "__GlobalInit".to_string(),
         kind: ProcedureKind::Sub,
         locals: Vec::new(),
@@ -9923,6 +10060,7 @@ fn proc_ref_unknown_signature_long_byref_variant_return_program() -> CalcProgram
         entry: BlockId(0),
     };
     let main = CalcFunc {
+        lines: Default::default(),
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
         locals: vec![
@@ -9971,6 +10109,7 @@ fn proc_ref_unknown_signature_long_byref_variant_return_program() -> CalcProgram
         entry: BlockId(0),
     };
     let add_and_store_variant = CalcFunc {
+        lines: Default::default(),
         name: "AddAndStoreVariant".to_string(),
         kind: ProcedureKind::Function,
         locals: vec![
@@ -10053,6 +10192,7 @@ fn proc_ref_unknown_signature_long_byref_variant_return_program() -> CalcProgram
 
 fn proc_ref_string_return_to_variant_program() -> CalcProgram {
     let main = CalcFunc {
+        lines: Default::default(),
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
         locals: vec![
@@ -10100,6 +10240,7 @@ fn proc_ref_string_return_to_variant_program() -> CalcProgram {
         entry: BlockId(0),
     };
     let echo_string = CalcFunc {
+        lines: Default::default(),
         name: "EchoString".to_string(),
         kind: ProcedureKind::Function,
         locals: vec![
@@ -10156,6 +10297,7 @@ fn proc_ref_string_return_to_variant_program() -> CalcProgram {
 
 fn proc_ref_string_byref_program() -> CalcProgram {
     let main = CalcFunc {
+        lines: Default::default(),
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
         locals: vec![
@@ -10205,6 +10347,7 @@ fn proc_ref_string_byref_program() -> CalcProgram {
         entry: BlockId(0),
     };
     let set_string = CalcFunc {
+        lines: Default::default(),
         name: "SetString".to_string(),
         kind: ProcedureKind::Sub,
         locals: vec![local(
@@ -10258,6 +10401,7 @@ fn proc_ref_string_byref_program() -> CalcProgram {
 
 fn proc_ref_ambiguous_same_signature_string_byref_program() -> CalcProgram {
     let main = CalcFunc {
+        lines: Default::default(),
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
         locals: vec![
@@ -10311,6 +10455,7 @@ fn proc_ref_ambiguous_same_signature_string_byref_program() -> CalcProgram {
         entry: BlockId(0),
     };
     let set_alpha = CalcFunc {
+        lines: Default::default(),
         name: "SetAlpha".to_string(),
         kind: ProcedureKind::Sub,
         locals: vec![local(
@@ -10355,6 +10500,7 @@ fn proc_ref_ambiguous_same_signature_string_byref_program() -> CalcProgram {
         entry: BlockId(0),
     };
     let set_beta = CalcFunc {
+        lines: Default::default(),
         name: "SetBeta".to_string(),
         kind: ProcedureKind::Sub,
         locals: vec![local(
@@ -15008,6 +15154,7 @@ fn jit_call_helper_installs_missing_for_omitted_variant_arg() {
         terminator: CalcTerminator::Return,
     };
     let callee = CalcFunc {
+        lines: Default::default(),
         name: "Touch".to_string(),
         kind: ProcedureKind::Sub,
         locals: vec![CalcLocal {
@@ -15098,6 +15245,7 @@ fn jit_call_helper_copies_variant_return() {
         terminator: CalcTerminator::Return,
     };
     let callee = CalcFunc {
+        lines: Default::default(),
         name: "GetValue".to_string(),
         kind: ProcedureKind::Function,
         locals: vec![CalcLocal {
@@ -15199,6 +15347,7 @@ unsafe extern "C" fn nested_as_new_initializer_entry(
 #[test]
 fn jit_fake_entry_reenters_as_new_and_registration_clears_before_context_drop() {
     let initializer = CalcFunc {
+        lines: Default::default(),
         name: "Class_Initialize".to_string(),
         kind: ProcedureKind::Sub,
         locals: vec![CalcLocal {
@@ -15415,6 +15564,7 @@ fn failing_local_and_extern_calls_restore_err_frames_and_real_paramarray_aliases
 #[test]
 fn jit_lowers_explicit_termination_drain_with_current_run_handle() {
     let main = CalcFunc {
+        lines: Default::default(),
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
         locals: Vec::new(),

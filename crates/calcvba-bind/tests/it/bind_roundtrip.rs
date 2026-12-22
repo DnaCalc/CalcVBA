@@ -3530,8 +3530,8 @@ fn new_com_coclass_lowers_to_create_object() {
         codepage: None,
     };
     let program = bind_program(&manifest, &WidgetTypeLibs).expect("bind_program");
-    // `New Widget` resolves the coclass to its ProgID and lowers to CreateObject.
-    assert!(format!("{program:?}").contains("CreateObject"));
+    // `New Widget` resolves the coclass to its ProgID and activates it as CreateObject does.
+    assert!(format!("{program:?}").contains("NewComObject"));
 }
 
 #[test]

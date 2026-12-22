@@ -257,6 +257,8 @@ impl<'p> Compiler<'p> {
                 state,
                 current_fault_target: None,
                 runtime_dispatch: None,
+                func_index: index,
+                statement_block: BlockId(0),
             };
             let slot = builder.create_sized_stack_slot(StackSlotData::new(
                 StackSlotKind::ExplicitSlot,
@@ -382,6 +384,8 @@ impl<'p> Compiler<'p> {
                 state,
                 current_fault_target: None,
                 runtime_dispatch: None,
+                func_index: index,
+                statement_block: BlockId(0),
             };
             lower.define_blocks(&mut builder, &mut *self.module)?;
             builder.seal_all_blocks();
@@ -408,6 +412,10 @@ pub(crate) struct LowerFunc<'a> {
     pub(crate) state: Value,
     pub(crate) current_fault_target: Option<ir::Block>,
     runtime_dispatch: Option<ir::Block>,
+    /// This function's index in its program.
+    func_index: usize,
+    /// The block being lowered.
+    statement_block: BlockId,
 }
 
 #[derive(Clone, Copy)]
@@ -528,6 +536,7 @@ impl<'a> LowerFunc<'a> {
         module: &mut impl Module,
     ) -> Result<(), JitError> {
         for block in &self.func.blocks {
+            self.statement_block = block.id;
             self.current_fault_target = block
                 .fault_target
                 .map(|target| self.clif_block(target))
@@ -9575,10 +9584,14 @@ impl<'a> LowerFunc<'a> {
     ) -> Result<(), JitError> {
         let state = self.state;
         let clear_temps_from = builder.ins().iconst(types::I32, clear_temps_from as i64);
+        let func = builder.ins().iconst(types::I32, self.func_index as i64);
+        let block = builder
+            .ins()
+            .iconst(types::I32, self.statement_block.0 as i64);
         let callee = self.import(builder, module, self.imports.stmt_boundary);
         let call = builder
             .ins()
-            .call(callee, &[self.run, state, clear_temps_from]);
+            .call(callee, &[self.run, state, clear_temps_from, func, block]);
         let status = builder.inst_results(call)[0];
         self.return_if_not_ok(builder, status);
         Ok(())

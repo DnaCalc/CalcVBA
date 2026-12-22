@@ -39,6 +39,7 @@ fn assign(place: CorePlace, value: CoreValue, name: &str) -> CoreStmt {
 /// Library program: `Public Function Add(a, b) As Long` → `a + b`, exported.
 fn lib_program() -> CoreProgram {
     let add = CoreProc {
+        module: String::new(),
         name: "Add".into(),
         kind: ProcedureKind::Function,
         params: vec![
@@ -94,6 +95,7 @@ fn lib_program() -> CoreProgram {
 /// Referrer program: `Sub Main()` calls `Lib.Add(2, 3)` and stores it into global 0.
 fn app_program() -> CoreProgram {
     let main = CoreProc {
+        module: String::new(),
         name: "Main".into(),
         kind: ProcedureKind::Sub,
         params: Vec::new(),
@@ -146,6 +148,7 @@ fn cross_program_call_runs_in_the_referenced_program() {
 /// Library program whose `Boom` raises VBA error 5.
 fn boom_lib_program() -> CoreProgram {
     let boom = CoreProc {
+        module: String::new(),
         name: "Boom".into(),
         kind: ProcedureKind::Sub,
         params: Vec::new(),
@@ -182,6 +185,7 @@ fn boom_lib_program() -> CoreProgram {
 /// resume + the store run in App.
 fn error_app_program() -> CoreProgram {
     let main = CoreProc {
+        module: String::new(),
         name: "Main".into(),
         kind: ProcedureKind::Sub,
         params: Vec::new(),
@@ -255,6 +259,7 @@ fn cross_program_fault_unwinds_to_the_callers_handler() {
 /// in the object's own program, not Lib's.
 fn lib_apply_program() -> CoreProgram {
     let apply = CoreProc {
+        module: String::new(),
         name: "Apply".into(),
         kind: ProcedureKind::Function,
         params: vec![CoreParam {
@@ -308,6 +313,7 @@ fn lib_apply_program() -> CoreProgram {
 /// Thing and passes it to `Lib.Apply` — so the object is minted in App but dispatched in Lib.
 fn app_with_thing_program() -> CoreProgram {
     let getval = CoreProc {
+        module: String::new(),
         name: "GetVal".into(),
         kind: ProcedureKind::Function,
         params: vec![CoreParam {
@@ -332,6 +338,7 @@ fn app_with_thing_program() -> CoreProgram {
         )],
     };
     let main = CoreProc {
+        module: String::new(),
         name: "Main".into(),
         kind: ProcedureKind::Sub,
         params: Vec::new(),
@@ -410,6 +417,7 @@ fn cross_program_dispatch_uses_the_objects_program_not_the_executing_one() {
 /// Lib (the dispatching program), not the object's program.
 fn lib_apply_global_arg_program() -> CoreProgram {
     let apply = CoreProc {
+        module: String::new(),
         name: "Apply".into(),
         kind: ProcedureKind::Function,
         params: vec![CoreParam {
@@ -476,6 +484,7 @@ fn lib_apply_global_arg_program() -> CoreProgram {
 /// `result = Lib.Apply(New Thing)`.
 fn app_echo_program() -> CoreProgram {
     let echo = CoreProc {
+        module: String::new(),
         name: "Echo".into(),
         kind: ProcedureKind::Function,
         params: vec![
@@ -510,6 +519,7 @@ fn app_echo_program() -> CoreProgram {
         )],
     };
     let main = CoreProc {
+        module: String::new(),
         name: "Main".into(),
         kind: ProcedureKind::Sub,
         params: Vec::new(),
@@ -586,6 +596,7 @@ fn cross_program_method_arg_resolves_in_the_callers_program() {
 /// Library program owning `Class Widget` (`Function Val() = 42`), exported as a public class.
 fn lib_widget_program() -> CoreProgram {
     let val = CoreProc {
+        module: String::new(),
         name: "Val".into(),
         kind: ProcedureKind::Function,
         params: vec![CoreParam {
@@ -647,6 +658,7 @@ fn lib_widget_program() -> CoreProgram {
 /// Referrer: `Sub Main()` does `Set w = New Lib.Widget` then `result = w.Val()`.
 fn app_new_extern_program() -> CoreProgram {
     let main = CoreProc {
+        module: String::new(),
         name: "Main".into(),
         kind: ProcedureKind::Sub,
         params: Vec::new(),
@@ -709,6 +721,7 @@ fn app_new_extern_program() -> CoreProgram {
 /// descriptors must remain distinguishable even though their display names match.
 fn app_same_named_widget_identity_program() -> CoreProgram {
     let main = CoreProc {
+        module: String::new(),
         name: "Main".into(),
         kind: ProcedureKind::Sub,
         params: Vec::new(),
@@ -777,6 +790,7 @@ fn app_same_named_widget_identity_program() -> CoreProgram {
 /// singleton of the referenced project (a `PredeclaredExtern`, no `New`).
 fn app_predeclared_extern_program() -> CoreProgram {
     let main = CoreProc {
+        module: String::new(),
         name: "Main".into(),
         kind: ProcedureKind::Sub,
         params: Vec::new(),

@@ -145,6 +145,11 @@ pub trait HostServices {
     fn permits_com_activation(&self) -> bool {
         self.policy().allow_com_activation
     }
+    /// The log that keeps this host's requests about objects outside the project
+    /// ([`crate::outside`]).
+    fn audit_log(&self) -> Option<&crate::AuditHandle> {
+        None
+    }
     fn project_catalog(&self) -> Option<&dyn ProjectCatalogHal> {
         None
     }

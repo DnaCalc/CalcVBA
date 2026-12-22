@@ -333,7 +333,7 @@ impl OwnTexts {
         }
     }
 
-    fn text(&self, module: usize) -> Option<&str> {
+    pub(crate) fn text(&self, module: usize) -> Option<&str> {
         self.0.get(module)?.as_ref().map(|(text, _)| text.as_str())
     }
 }

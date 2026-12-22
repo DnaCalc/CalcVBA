@@ -82,6 +82,7 @@ impl EventExecutor for JitEventExecutor {
             gosub_stack: Vec::new(),
             saved_err: RtSavedErrState::default(),
             current_line: 0,
+            site: None,
         };
         // SAFETY: as above; this push borrow ends before the handler is entered.
         unsafe { &mut *run }.push_frame(frame);
@@ -263,6 +264,7 @@ impl EventExecutor for JitEventExecutor {
             gosub_stack: Vec::new(),
             saved_err: RtSavedErrState::default(),
             current_line: 0,
+            site: None,
         };
         // SAFETY: as in `deliver_event`; this push borrow ends before the handler is entered.
         unsafe { &mut *run }.push_frame(frame);
@@ -430,6 +432,7 @@ impl EventExecutor for JitEventExecutor {
                     gosub_stack: Vec::new(),
                     saved_err: RtSavedErrState::default(),
                     current_line: 0,
+                    site: None,
                 };
                 // SAFETY: bounded push borrow ends before compiled entry.
                 unsafe { &mut *run }.push_frame(frame);

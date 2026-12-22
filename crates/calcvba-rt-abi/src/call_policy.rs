@@ -4,10 +4,13 @@ use calcvba_ir::{CalcFunc, CalcLocal, CalcTy};
 use calcvba_runtime::{VarType, Variant};
 
 /// Bind late-bound actuals by name or position while preserving the engine's argument modes.
-/// Empty slots become omitted arguments at the engine's call boundary.
+/// Empty slots become omitted arguments at the engine's call boundary. `omitted` tells an
+/// actual that the call itself left empty. More arguments than parameters is error 450; a
+/// required parameter without its argument is error 449.
 pub fn order_project_arguments<'a, A>(
     callee: &CalcFunc,
     actuals: impl IntoIterator<Item = (A, Option<&'a str>)>,
+    omitted: impl Fn(&A) -> bool,
 ) -> Result<Vec<Option<A>>, Fault> {
     let mut ordered = Vec::new();
     let mut next_positional = 0;
@@ -34,6 +37,26 @@ pub fn order_project_arguments<'a, A>(
             return Err(Fault::standard(448));
         }
         ordered[index] = Some(arg);
+    }
+    let parameters = &callee.locals[hidden_me_receiver_param_count(callee)..callee.param_count];
+    let info = |local: &CalcLocal| {
+        local
+            .param
+            .as_ref()
+            .map_or((false, false), |param| (param.optional, param.variadic))
+    };
+    if ordered.len() > parameters.len() && !parameters.iter().any(|local| info(local).1) {
+        return Err(Fault::standard(450));
+    }
+    for (index, parameter) in parameters.iter().enumerate() {
+        let (optional, variadic) = info(parameter);
+        let given = ordered
+            .get(index)
+            .and_then(Option::as_ref)
+            .is_some_and(|arg| !omitted(arg));
+        if !given && !optional && !variadic {
+            return Err(Fault::standard(449));
+        }
     }
     Ok(ordered)
 }

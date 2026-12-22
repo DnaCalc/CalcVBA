@@ -635,14 +635,10 @@ impl<'a> Parser<'a> {
                     if min_bp > 30 {
                         break;
                     }
-                    // A statement callee followed by white space and a leading dot
-                    // (`Zero .pass` inside `With`) is a call whose first argument is
-                    // the With member, not a member access on the callee.
-                    if !allow_index_postfix
-                        && had_whitespace
-                        && !had_continuation
-                        && kind == SyntaxKind::Dot
-                    {
+                    // A statement callee followed by white space and a leading `.` or `!`
+                    // (`Zero .pass`, `Zero !pass` inside `With`) is a call whose first
+                    // argument is the With member, not a member access on the callee.
+                    if !allow_index_postfix && had_whitespace && !had_continuation {
                         break;
                     }
                     self.start_node_at(cp, SyntaxKind::MemberExpr);
@@ -2187,9 +2183,12 @@ impl<'a> Parser<'a> {
                 self.parse_label_stmt()
             }
             SyntaxKind::IntLiteral => self.parse_line_number_label_stmt(),
-            SyntaxKind::Ident | SyntaxKind::BracketedIdent | SyntaxKind::KwMe | SyntaxKind::Dot => {
-                self.parse_assign_or_call()
-            }
+            // `.name` and `!name` start at the `With` receiver.
+            SyntaxKind::Ident
+            | SyntaxKind::BracketedIdent
+            | SyntaxKind::KwMe
+            | SyntaxKind::Dot
+            | SyntaxKind::Bang => self.parse_assign_or_call(),
             k if k.is_contextual_name_keyword() => self.parse_assign_or_call(),
             _ => {
                 // Unrecognized — wrap in error node
@@ -3321,13 +3320,16 @@ impl<'a> Parser<'a> {
     /// True if the current statement-leading contextual keyword is being used as
     /// an identifier (assignment / member / call), not a statement keyword.
     fn peek_keyword_used_as_name(&self) -> bool {
-        // `Open .Path For Binary ...` inside `With`: a keyword, white space, then a leading
-        // dot starts the statement's operand. Only an attached dot (`Open.Path`) is a member access.
-        if self.peek_next_non_trivia() == SyntaxKind::Dot
-            && self
-                .tokens
-                .get(self.pos + 1)
-                .is_some_and(|(k, _)| k.is_trivia())
+        // `Open .Path For Binary ...` inside `With`: a keyword, white space, then a leading `.`
+        // or `!` starts the statement's operand. Only an attached one (`Open.Path`) is a member
+        // access.
+        if matches!(
+            self.peek_next_non_trivia(),
+            SyntaxKind::Dot | SyntaxKind::Bang
+        ) && self
+            .tokens
+            .get(self.pos + 1)
+            .is_some_and(|(k, _)| k.is_trivia())
         {
             return false;
         }
@@ -3502,7 +3504,8 @@ impl<'a> Parser<'a> {
                         | SyntaxKind::KwByVal
                         | SyntaxKind::KwByRef
                         | SyntaxKind::DateLiteral
-                ) || (k == SyntaxKind::Dot && !continued)
+                ) || (matches!(k, SyntaxKind::Dot | SyntaxKind::Bang)
+                    && !continued)
                     || (matches!(k, SyntaxKind::Minus | SyntaxKind::Plus)
                         && !matches!(
                             self.tokens.get(j + 1).map(|t| t.0),

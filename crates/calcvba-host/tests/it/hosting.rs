@@ -623,6 +623,13 @@ fn failed_jit_reload_preserves_the_old_generation() {
         "Public Function JitDeclineMarker()\nJitDeclineMarker = 1\nEnd Function\n",
     )
     .unwrap();
+    let declines = unsupported.jit_declines().unwrap();
+    assert_eq!(declines.len(), 1, "{declines:?}");
+    assert!(declines[0].reason.contains("JitDeclineMarker"));
+    assert_eq!(
+        Module::load("Math", ADD).unwrap().jit_declines().unwrap(),
+        []
+    );
     assert!(matches!(
         session.reload(unsupported),
         Err(Error::UnsupportedBackend(_))

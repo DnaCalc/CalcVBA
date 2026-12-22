@@ -2168,6 +2168,15 @@ impl<'a> ProcLower<'a> {
         let Some(member) = base.member_name_token().map(|t| t.text) else {
             return Ok(None);
         };
+        // `recv!key(index…) = rhs`: the default member of what `recv!key` returns.
+        if base.member_is_bang() {
+            let recv = self.bind_member(base)?;
+            let mut args = self.bind_late_dispatch_args(target.index_arg_list())?;
+            args.push(CoreArg::ByVal(rhs.clone()));
+            return Ok(Some(vec![CoreStmt::Eval(
+                self.late_default_member_call(member, kind, recv.value, args),
+            )]));
+        }
         // `Module.Arr(i) = v` assigns the element place.
         if self.is_qualified_module_variable(base) {
             return Ok(None);
@@ -3273,6 +3282,83 @@ impl<'a> ProcLower<'a> {
         ))
     }
 
+    /// `recv!key = rhs` and `Set recv!key = rhs`: an assignment to the receiver's default
+    /// member with the name as its argument, as `recv("key") = rhs`. Where the default member
+    /// only reads (DAO's `rs!Name = 1`), a Let goes to the default member of what it returns.
+    pub(crate) fn bind_bang_assignment(
+        &mut self,
+        target: SyntaxNode<'_>,
+        kind: ProjectMemberKind,
+        rhs: &CoreValue,
+    ) -> Result<Vec<CoreStmt>, BindError> {
+        let key = crate::unbracket_identifier(
+            target
+                .member_name_token()
+                .ok_or_else(|| BindError::Malformed("member without name".into()))?
+                .text,
+        );
+        let recv = self.member_receiver_bound(target)?;
+        let args = vec![
+            CoreArg::ByVal(CoreValue::Const(CoreConst::Str(key.to_string()))),
+            CoreArg::ByVal(rhs.clone()),
+        ];
+        let Some(default) = self.resolve_default_member(&recv.ty) else {
+            return Ok(vec![CoreStmt::Eval(
+                self.late_default_member_call(key, kind, recv.value, args),
+            )]);
+        };
+        let writer = self.resolve_default_member_kind(&recv.ty, Some(kind));
+        match writer.as_ref().map(|writer| &writer.route) {
+            Some(DispatchRoute::ProjectMember { .. }) => {
+                let writer = writer.as_ref().expect("matched above");
+                if let Some(sym) = writer.symbol
+                    && self.proc_signature_for(sym, kind).is_some()
+                {
+                    let name = self
+                        .symbol_display_name(sym)
+                        .unwrap_or_else(|| key.to_string());
+                    let dispatch = self.interface_dispatch_name(&recv.ty, &name);
+                    self.note_default_dispatch(key, kind, writer);
+                    return Ok(vec![CoreStmt::Eval(
+                        self.late_member_call(&dispatch, kind, recv.value, args),
+                    )]);
+                }
+            }
+            Some(DispatchRoute::ComMember {
+                member_name,
+                interface_name,
+                member,
+                invoke_kind,
+                ..
+            }) if !matches!(
+                invoke_kind,
+                TypeLibMemberInvokeKind::PropertyGet | TypeLibMemberInvokeKind::Method
+            ) && visible_com_param_indices(member).len() == 2 =>
+            {
+                return Ok(vec![CoreStmt::Eval(self.early_com_call(
+                    ComCallSelector::Default {
+                        receiver: key,
+                        name: member_name,
+                    },
+                    kind,
+                    interface_name,
+                    member,
+                    recv.value,
+                    args,
+                ))]);
+            }
+            Some(DispatchRoute::ExternMember { member, .. }) => {
+                self.note_default_dispatch(key, kind, &default);
+                return Ok(vec![CoreStmt::Eval(
+                    self.late_member_call(member, kind, recv.value, args),
+                )]);
+            }
+            _ => {}
+        }
+        self.bind_call_result_default_let(target, kind, rhs)?
+            .ok_or(BindError::InvalidUseOfProperty)
+    }
+
     /// `recv!key` on a typed COM object, bound early as VBA does: the default member
     /// called with the key, or, when the default member takes no argument (DAO's
     /// `Recordset.Fields`), the key applied to its result (`rs!Name` is
@@ -3868,6 +3954,34 @@ impl<'a> ProcLower<'a> {
             .member_name_token()
             .ok_or_else(|| BindError::Malformed("member call without name".into()))?
             .text;
+        // `recv!key(args)`: the default member of what `recv!key` returns, or an element of
+        // the array it returns.
+        if member_node.member_is_bang() {
+            let recv = self.bind_member(member_node)?;
+            let Some(arglist) = arglist else {
+                return Ok(recv);
+            };
+            if matches!(recv.ty, VarTypeRef::Object(_)) {
+                let args = self.bind_late_dispatch_args(Some(arglist))?;
+                return Ok(value_bound(
+                    self.late_default_member_call(
+                        member,
+                        ProjectMemberKind::PropertyGet,
+                        recv.value,
+                        args,
+                    ),
+                    VarTypeRef::Variant,
+                ));
+            }
+            let indices = self.bind_positional_values(arglist)?;
+            return Ok(value_bound(
+                CoreValue::Index {
+                    array: Box::new(recv.value),
+                    indices,
+                },
+                VarTypeRef::Variant,
+            ));
+        }
         // `Module.Member(args)` — a qualified standard-module call (e.g. the startup
         // shim's `Call Module.Proc()`), not member access on a value.
         let qualified = if allow_statement_only_sub {

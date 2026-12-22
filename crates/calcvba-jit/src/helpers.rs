@@ -32,7 +32,6 @@ pub(crate) struct Imports {
     pub(crate) add_ref: ClifFuncId,
     pub(crate) release: ClifFuncId,
     pub(crate) as_new_project_class_slot: ClifFuncId,
-    pub(crate) as_new_collection_slot: ClifFuncId,
     pub(crate) as_new_extern_class_slot: ClifFuncId,
     pub(crate) as_new_com_class_slot: ClifFuncId,
     pub(crate) new_collection_slot: ClifFuncId,
@@ -174,10 +173,6 @@ pub(crate) fn register_symbols(builder: &mut JITBuilder) {
     builder.symbol(
         "rt_jit_as_new_com_class_slot",
         rt_jit_as_new_com_class_slot as *const u8,
-    );
-    builder.symbol(
-        "rt_jit_as_new_collection_slot",
-        rt_jit_as_new_collection_slot as *const u8,
     );
     builder.symbol(
         "rt_jit_as_new_extern_class_slot",
@@ -602,13 +597,6 @@ pub(crate) fn declare_imports(module: &mut impl Module) -> Result<Imports, JitEr
     let as_new_project_class_slot = module
         .declare_function(
             "rt_jit_as_new_project_class_slot",
-            Linkage::Import,
-            &as_new_project_class_slot_sig,
-        )
-        .map_err(module_err)?;
-    let as_new_collection_slot = module
-        .declare_function(
-            "rt_jit_as_new_collection_slot",
             Linkage::Import,
             &as_new_project_class_slot_sig,
         )
@@ -1687,7 +1675,6 @@ pub(crate) fn declare_imports(module: &mut impl Module) -> Result<Imports, JitEr
         add_ref,
         release,
         as_new_project_class_slot,
-        as_new_collection_slot,
         as_new_extern_class_slot,
         as_new_com_class_slot,
         new_collection_slot,
@@ -2436,18 +2423,10 @@ pub(crate) unsafe extern "C" fn rt_jit_as_new_project_class_slot(
         }
         // SAFETY: null was rejected and compiled code gives unique run ownership.
         let run = unsafe { &mut *run };
-        let Some(alias) =
-            current_frame_slot(run, area, index).and_then(|alias| resolve_slot_alias(run, alias))
-        else {
-            return ST_FAULT;
+        let binding = CalcAsNew::ProjectClass {
+            class: ClassId(class_index as usize),
         };
-        run.as_new_slots.insert(
-            alias,
-            CalcAsNew::ProjectClass {
-                class: ClassId(class_index as usize),
-            },
-        );
-        ST_OK
+        register_as_new_slot(run, area, index, binding)
     })
 }
 
@@ -2463,18 +2442,10 @@ pub(crate) unsafe extern "C" fn rt_jit_as_new_extern_class_slot(
         }
         // SAFETY: null was rejected and compiled code gives unique run ownership.
         let run = unsafe { &mut *run };
-        let Some(alias) =
-            current_frame_slot(run, area, index).and_then(|alias| resolve_slot_alias(run, alias))
-        else {
-            return ST_FAULT;
+        let binding = CalcAsNew::ExternClass {
+            import: calcvba_ir::ImportId(import as usize),
         };
-        run.as_new_slots.insert(
-            alias,
-            CalcAsNew::ExternClass {
-                import: calcvba_ir::ImportId(import as usize),
-            },
-        );
-        ST_OK
+        register_as_new_slot(run, area, index, binding)
     })
 }
 
@@ -2497,46 +2468,27 @@ pub(crate) unsafe extern "C" fn rt_jit_as_new_com_class_slot(
         };
         // SAFETY: compiled entry uniquely owns the live run outside callbacks.
         let run = unsafe { &mut *run };
-        let Some(alias) =
-            current_frame_slot(run, area, index).and_then(|alias| resolve_slot_alias(run, alias))
-        else {
-            return ST_FAULT;
+        let binding = CalcAsNew::ComClass {
+            prog_id: prog_id.to_owned(),
         };
-        run.as_new_slots.insert(
-            alias,
-            CalcAsNew::ComClass {
-                prog_id: prog_id.to_owned(),
-            },
-        );
-        ST_OK
+        register_as_new_slot(run, area, index, binding)
     })
 }
 
-pub(crate) unsafe extern "C" fn rt_jit_as_new_collection_slot(
-    run: *mut JitRun,
-    area: u32,
-    index: u32,
-    program_index: i32,
-) -> i32 {
-    status_guard(|| {
-        if run.is_null() {
-            return ST_FAULT;
-        }
-        // SAFETY: null was rejected and compiled code gives unique run ownership.
-        let run = unsafe { &mut *run };
-        let Some(alias) =
-            current_frame_slot(run, area, index).and_then(|alias| resolve_slot_alias(run, alias))
-        else {
-            return ST_FAULT;
-        };
-        run.as_new_slots.insert(
-            alias,
-            CalcAsNew::ComClass {
-                prog_id: format!("__jit_vba_collection:{program_index}"),
-            },
-        );
-        ST_OK
-    })
+/// Note that a slot of the running procedure is `As New`: read while it holds Nothing, it
+/// gets its object from the project that declared it.
+fn register_as_new_slot(run: &mut JitRun, area: u32, index: u32, binding: CalcAsNew) -> i32 {
+    let Some(program) = run.frames.last().map(|frame| frame.program_index as i32) else {
+        return ST_FAULT;
+    };
+    let Some(alias) =
+        current_frame_slot(run, area, index).and_then(|alias| resolve_slot_alias(run, alias))
+    else {
+        return ST_FAULT;
+    };
+    run.as_new_slots
+        .insert(alias, AsNewSlot { program, binding });
+    ST_OK
 }
 
 pub(crate) unsafe extern "C" fn rt_jit_new_collection_to_slot(
@@ -2738,7 +2690,7 @@ pub(crate) unsafe extern "C" fn rt_jit_extern_global_get_to_slot(
         let Some(alias) = extern_global_alias(program_index, global_index) else {
             return ST_FAULT;
         };
-        let (value, binding) = {
+        let (value, as_new) = {
             // SAFETY: null was rejected; this read-only borrow ends before any activation.
             let run = unsafe { &*run };
             let Some(value) = slot_alias_ref(run, alias).cloned() else {
@@ -2747,16 +2699,16 @@ pub(crate) unsafe extern "C" fn rt_jit_extern_global_get_to_slot(
             (value, run.as_new_slots.get(&alias).cloned())
         };
         // An `As New` variable that holds Nothing gets its instance from its own program.
-        let value = match binding {
-            Some(binding) if jit_is_nothing(&value) => {
+        let value = match as_new {
+            Some(slot) if jit_is_nothing(&value) => {
                 // SAFETY: the compiled-run boundary owns the live unique state; no typed run
                 // borrow spans the activation.
-                let object =
-                    match unsafe { instantiate_as_new_for_jit(run, state, program_index, binding) }
-                    {
-                        Ok(object) => object,
-                        Err(status) => return status,
-                    };
+                let object = match unsafe {
+                    instantiate_as_new_for_jit(run, state, slot.program, slot.binding)
+                } {
+                    Ok(object) => object,
+                    Err(status) => return status,
+                };
                 // SAFETY: activation returned and no typed run borrow is live.
                 let run = unsafe { &mut *run };
                 let Some(cell) = slot_alias_mut(run, alias) else {

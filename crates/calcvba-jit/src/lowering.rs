@@ -49,11 +49,16 @@ impl<'p> Compiler<'p> {
     pub(crate) fn compile_image(
         programs: &[&'p CalcProgram],
     ) -> Result<CompiledImage<'p>, JitError> {
-        Self::compile_image_with_configuration(programs, &JitConfiguration::native()?)
+        Self::compile_image_with_configuration(
+            programs,
+            &JitConfiguration::native()?,
+            &mut Vec::new(),
+        )
     }
     pub(crate) fn compile_image_with_configuration(
         programs: &[&'p CalcProgram],
         configuration: &JitConfiguration,
+        declines: &mut Vec<JitDecline>,
     ) -> Result<CompiledImage<'p>, JitError> {
         let mut builder = configuration.builder();
         if programs.is_empty() {
@@ -110,7 +115,7 @@ impl<'p> Compiler<'p> {
             snapshots: programs.iter().map(|_| None).collect(),
             literals: Vec::new(),
         };
-        compiler.define_program_functions(configuration)?;
+        compiler.define_program_functions(configuration, declines)?;
         compiler.module.finalize_definitions().map_err(module_err)?;
         let typed_functions = compiler
             .scalar_entries
@@ -148,6 +153,7 @@ impl<'p> Compiler<'p> {
     fn define_program_functions(
         &mut self,
         configuration: &JitConfiguration,
+        declines: &mut Vec<JitDecline>,
     ) -> Result<(), JitError> {
         let mut bodies = Vec::new();
         for program_index in 0..self.programs.len() {
@@ -194,12 +200,13 @@ impl<'p> Compiler<'p> {
             .iter()
             .map(|table| table.as_ptr() as usize)
             .collect();
-        for (body, lowered) in lower_bodies(&self.programs, configuration, &tables, &bodies)?
-            .into_iter()
-            .flat_map(|batch| {
-                self.literals.push(batch.literals);
-                batch.lowered
-            })
+        for (body, lowered) in
+            lower_bodies(&self.programs, configuration, &tables, &bodies, declines)?
+                .into_iter()
+                .flat_map(|batch| {
+                    self.literals.push(batch.literals);
+                    batch.lowered
+                })
         {
             if body.snapshot {
                 self.snapshots[body.program_index] = Some(lowered);
@@ -342,22 +349,60 @@ struct Body {
     snapshot: bool,
 }
 
-/// What one thread lowered.
+/// What one thread lowered, and the procedures it could not.
 struct Batch {
     lowered: Vec<(Body, Lowered)>,
     literals: Literals,
+    refused: Vec<(Body, Refused)>,
+}
+
+/// Why a procedure was not lowered.
+struct Refused {
+    error: JitError,
+    at: Option<RefusedAt>,
+}
+
+impl From<JitError> for Refused {
+    fn from(error: JitError) -> Self {
+        Self { error, at: None }
+    }
+}
+
+/// The statement and instruction of a refusal, without the names [`JitError`]'s text adds.
+struct RefusedAt {
+    block: BlockId,
+    construct: String,
+    reason: String,
+}
+
+fn refused_at(block: BlockId, what: &impl std::fmt::Debug, error: &JitError) -> Option<RefusedAt> {
+    Some(RefusedAt {
+        block,
+        construct: construct_name(what),
+        reason: error.unsupported_message()?.to_owned(),
+    })
+}
+
+/// The variant name of an instruction or terminator.
+fn construct_name(what: &impl std::fmt::Debug) -> String {
+    let text = format!("{what:?}");
+    let end = text
+        .find(|c: char| !c.is_alphanumeric())
+        .unwrap_or(text.len());
+    text[..end].to_owned()
 }
 
 /// Fewer bodies than this for each thread are not worth starting one.
 const BODIES_PER_THREAD: usize = 12;
 
 /// Lower `bodies` on as many threads as pay off. The first refused procedure, in program order,
-/// decides the error whichever thread found it.
+/// decides the error whichever thread found it; `declines` gets each refused procedure.
 fn lower_bodies(
     programs: &[&CalcProgram],
     configuration: &JitConfiguration,
     tables: &[usize],
     bodies: &[Body],
+    declines: &mut Vec<JitDecline>,
 ) -> Result<Vec<Batch>, JitError> {
     let threads = std::thread::available_parallelism()
         .map_or(1, std::num::NonZero::get)
@@ -374,7 +419,7 @@ fn lower_bodies(
             .collect();
         lower_batch(programs, configuration, tables, &mine)
     };
-    let batches: Vec<Result<Batch, (Body, JitError)>> = if threads == 1 {
+    let mut batches: Vec<Batch> = if threads == 1 {
         vec![share(0)]
     } else {
         std::thread::scope(|scope| {
@@ -391,26 +436,40 @@ fn lower_bodies(
                 .collect()
         })
     };
-    let mut done = Vec::with_capacity(batches.len());
-    let mut refused: Option<(Body, JitError)> = None;
-    for batch in batches {
-        match batch {
-            Ok(batch) => done.push(batch),
-            Err((body, error)) => {
-                let at = (body.program_index, body.index);
-                if refused
-                    .as_ref()
-                    .is_none_or(|(first, _)| at < (first.program_index, first.index))
-                {
-                    refused = Some((body, error));
-                }
-            }
+    let mut refused: Vec<_> = batches
+        .iter_mut()
+        .flat_map(|batch| batch.refused.drain(..))
+        .collect();
+    if refused.is_empty() {
+        return Ok(batches);
+    }
+    refused.sort_by_key(|(body, _)| (body.program_index, body.index, body.snapshot));
+    for (body, Refused { error, at }) in &refused {
+        // The entry procedure's second form repeats the first one's refusal.
+        if body.snapshot {
+            continue;
         }
+        let JitError::Unsupported(message) = error else {
+            continue;
+        };
+        let func = &programs[body.program_index].funcs[body.index];
+        let location = at
+            .as_ref()
+            .and_then(|at| func.lines.at(at.block))
+            .map(|(module, line)| calcvba_hal::outside::SourceLocation {
+                module: module.to_owned(),
+                line,
+            });
+        declines.push(JitDecline {
+            procedure: Some(func.name.clone()),
+            location,
+            construct: at.as_ref().map(|at| at.construct.clone()),
+            reason: at
+                .as_ref()
+                .map_or_else(|| message.clone(), |at| at.reason.clone()),
+        });
     }
-    match refused {
-        Some((_, error)) => Err(error),
-        None => Ok(done),
-    }
+    Err(refused.swap_remove(0).1.error)
 }
 
 /// Lower procedures with a module of this thread's own. It only names the runtime imports,
@@ -420,19 +479,26 @@ fn lower_batch(
     configuration: &JitConfiguration,
     tables: &[usize],
     bodies: &[Body],
-) -> Result<Batch, (Body, JitError)> {
+) -> Batch {
     let mut batch = Batch {
         lowered: Vec::with_capacity(bodies.len()),
         literals: Literals::default(),
+        refused: Vec::new(),
     };
     let Some(first) = bodies.first() else {
-        return Ok(batch);
+        return batch;
     };
     let mut module = UnpublishedModule(Some(JITModule::new(configuration.builder())));
-    let imports = declare_imports(&mut *module).map_err(|error| (*first, error))?;
+    let imports = match declare_imports(&mut *module) {
+        Ok(imports) => imports,
+        Err(error) => {
+            batch.refused.push((*first, error.into()));
+            return batch;
+        }
+    };
     let mut func_ctx = FunctionBuilderContext::new();
     for body in bodies {
-        let function = lower_body(
+        let function = match lower_body(
             &mut module,
             imports,
             programs,
@@ -440,8 +506,15 @@ fn lower_batch(
             &batch.literals,
             *body,
             &mut func_ctx,
-        )
-        .map_err(|error| (*body, error))?;
+        ) {
+            Ok(function) => function,
+            Err(error) => {
+                batch.refused.push((*body, error));
+                // The builder left its unfinished function there.
+                func_ctx = FunctionBuilderContext::new();
+                continue;
+            }
+        };
         let name = programs[body.program_index].funcs[body.index].name.clone();
         let lowered = Lowered {
             id: body.id,
@@ -450,7 +523,7 @@ fn lower_batch(
         };
         batch.lowered.push((*body, lowered));
     }
-    Ok(batch)
+    batch
 }
 
 fn lower_body(
@@ -461,7 +534,7 @@ fn lower_body(
     literals: &Literals,
     body: Body,
     func_ctx: &mut FunctionBuilderContext,
-) -> Result<ir::Function, JitError> {
+) -> Result<ir::Function, Refused> {
     let program_index = body.program_index;
     let program = programs[program_index];
     let func = &program.funcs[body.index];
@@ -487,7 +560,8 @@ fn lower_body(
             return Err(JitError::Compile(format!(
                 "entry block {} missing in {}",
                 func.entry.0, func.name
-            )));
+            ))
+            .into());
         };
 
         let mut lower = LowerFunc {
@@ -678,7 +752,7 @@ impl<'a> LowerFunc<'a> {
         &mut self,
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
-    ) -> Result<(), JitError> {
+    ) -> Result<(), Refused> {
         for (position, block) in self.func.blocks.iter().enumerate() {
             let handles_errors = self
                 .inline
@@ -716,21 +790,33 @@ impl<'a> LowerFunc<'a> {
                     continue;
                 }
                 let at = (position, index);
-                let used = self.emit_record_element(builder, module, at, &block.instrs[index..])?;
+                let used = self
+                    .emit_record_element(builder, module, at, &block.instrs[index..])
+                    .map_err(|error| Refused {
+                        at: refused_at(block.id, inst, &error),
+                        error,
+                    })?;
                 if used > 0 {
                     skip = used - 1;
                     continue;
                 }
                 self.lower_block_inst(builder, module, (position, index), inst)
-                    .map_err(|error| match error {
-                        JitError::Unsupported(message) => JitError::unsupported(format!(
-                            "{}: {inst:?}: {message}",
-                            self.func.name
-                        )),
-                        other => other,
+                    .map_err(|error| Refused {
+                        at: refused_at(block.id, inst, &error),
+                        error: match error {
+                            JitError::Unsupported(message) => JitError::unsupported(format!(
+                                "{}: {inst:?}: {message}",
+                                self.func.name
+                            )),
+                            other => other,
+                        },
                     })?;
             }
-            self.lower_terminator(builder, module, &block.terminator)?;
+            self.lower_terminator(builder, module, &block.terminator)
+                .map_err(|error| Refused {
+                    at: refused_at(block.id, &block.terminator, &error),
+                    error,
+                })?;
             self.end_block(builder, module)?;
         }
         self.current_fault_target = None;
@@ -748,7 +834,7 @@ impl<'a> LowerFunc<'a> {
             let fault = builder.ins().iconst(types::I32, i64::from(ST_FAULT));
             builder.ins().return_(&[fault]);
         }
-        self.end_inline(builder, module)
+        self.end_inline(builder, module).map_err(Refused::from)
     }
 
     pub(crate) fn lower_block_inst(
@@ -3005,9 +3091,11 @@ impl<'a> LowerFunc<'a> {
             let false_value = builder.ins().iconst(types::I32, 0);
             return self.emit_store_bool(builder, module, dst, false_value);
         }
-        // The runtime matches the object against the type by identity or name, as VM3 does.
-        let iid = self.program.named_interface_iid(type_name);
-        let iid = iid.unwrap_or([0; 16]);
+        // Zero tells the helper there is no interface to ask for; the name decides, as in VM3.
+        let iid = self
+            .program
+            .named_interface_iid(type_name)
+            .unwrap_or([0; 16]);
         let iid_low = builder
             .ins()
             .iconst(types::I64, i64::from_le_bytes(iid[..8].try_into().unwrap()));
@@ -3115,18 +3203,18 @@ impl<'a> LowerFunc<'a> {
                 self.return_if_not_ok(builder, status);
                 Ok(())
             }
-            CalcAsNew::ExternClass { import } if self.is_vba_collection_import(*import)? => {
+            CalcAsNew::ExternClass { import } => {
+                if !self.is_vba_collection_import(*import)? {
+                    self.resolve_cross_project_class(*import)?;
+                }
                 let (area, index) = place_addr(place);
                 let area = builder.ins().iconst(types::I32, i64::from(area));
                 let index = builder.ins().iconst(types::I32, index as i64);
-                let program = i32::try_from(self.program_index).map_err(|_| {
-                    JitError::unsupported("JIT AsNew Collection program index is too large")
-                })?;
-                let program = builder.ins().iconst(types::I32, i64::from(program));
-                let callee = self.import(builder, module, self.imports.as_new_collection_slot);
-                let call = builder
-                    .ins()
-                    .call(callee, &[self.run, area, index, program]);
+                let import = i32::try_from(import.0)
+                    .map_err(|_| JitError::unsupported("JIT AsNew import index is too large"))?;
+                let import = builder.ins().iconst(types::I32, i64::from(import));
+                let callee = self.import(builder, module, self.imports.as_new_extern_class_slot);
+                let call = builder.ins().call(callee, &[self.run, area, index, import]);
                 let status = builder.inst_results(call)[0];
                 self.return_if_not_ok(builder, status);
                 Ok(())
@@ -3144,21 +3232,6 @@ impl<'a> LowerFunc<'a> {
                 let call = builder
                     .ins()
                     .call(callee, &[self.run, area, index, name, len]);
-                let status = builder.inst_results(call)[0];
-                self.return_if_not_ok(builder, status);
-                Ok(())
-            }
-            CalcAsNew::ExternClass { import } => {
-                // The class must be linked; its instance is made at the first use.
-                self.resolve_cross_project_class(*import)?;
-                let import = i32::try_from(import.0)
-                    .map_err(|_| JitError::unsupported("JIT AsNew import index is too large"))?;
-                let (area, index) = place_addr(place);
-                let area = builder.ins().iconst(types::I32, i64::from(area));
-                let index = builder.ins().iconst(types::I32, index as i64);
-                let import = builder.ins().iconst(types::I32, i64::from(import));
-                let callee = self.import(builder, module, self.imports.as_new_extern_class_slot);
-                let call = builder.ins().call(callee, &[self.run, area, index, import]);
                 let status = builder.inst_results(call)[0];
                 self.return_if_not_ok(builder, status);
                 Ok(())
@@ -3445,74 +3518,14 @@ impl<'a> LowerFunc<'a> {
     }
 
     fn is_vba_collection_import(&self, import: calcvba_ir::ImportId) -> Result<bool, JitError> {
-        let imp = self.program.imports.get(import.0).ok_or_else(|| {
-            JitError::Compile(format!("NewExtern import {} out of range", import.0))
-        })?;
-        if !imp.unit.eq_ignore_ascii_case("VBA") {
-            return Ok(false);
-        }
-        let lib = vba_library_bundle();
-        let Some(export) = lib
-            .exports
-            .iter()
-            .find(|export| export.token.matches(&imp.token))
-        else {
-            return Ok(false);
-        };
-        let ExportTarget::Class(class_index) = export.target else {
-            return Ok(false);
-        };
-        Ok(lib
-            .classes
-            .get(class_index)
-            .is_some_and(|class| class.name.eq_ignore_ascii_case("Collection")))
+        is_vba_collection_import(self.program, import)
     }
 
     fn resolve_cross_project_class(
         &self,
         import: calcvba_ir::ImportId,
     ) -> Result<(usize, usize), JitError> {
-        let imp = self.program.imports.get(import.0).ok_or_else(|| {
-            JitError::Compile(format!("NewExtern import {} out of range", import.0))
-        })?;
-        if imp.unit.eq_ignore_ascii_case("VBA") {
-            return Err(JitError::unsupported(
-                "JIT NewExtern for imported VBA/COM library classes remains unsupported; referenced-project classes are supported",
-            ));
-        }
-        let program_index = self
-            .programs
-            .iter()
-            .position(|program| program.unit_name.eq_ignore_ascii_case(&imp.unit))
-            .ok_or_else(|| {
-                JitError::unsupported(format!(
-                    "JIT cross-project class import names unresolved unit '{}'",
-                    imp.unit
-                ))
-            })?;
-        let program = self.programs[program_index];
-        let export = program
-            .exports
-            .iter()
-            .find(|export| export.token.matches(&imp.token))
-            .ok_or_else(|| {
-                JitError::unsupported(format!(
-                    "JIT cross-project class import {} has no matching export in '{}'",
-                    import.0, imp.unit
-                ))
-            })?;
-        let ExportTarget::Class(class_index) = export.target else {
-            return Err(JitError::unsupported(
-                "JIT cross-project class import resolved to a non-class export",
-            ));
-        };
-        if class_index >= program.classes.len() {
-            return Err(JitError::unsupported(format!(
-                "JIT cross-project class import {} resolved to out-of-range class {}",
-                import.0, class_index
-            )));
-        }
-        Ok((program_index, class_index))
+        resolve_cross_project_class(self.programs, self.program, import)
     }
 
     fn emit_withevents_get_to_slot(
@@ -9175,4 +9188,82 @@ mod ownership_tests {
             );
         }
     }
+}
+
+/// Whether `import` is the VBA library's `Collection`.
+pub(crate) fn is_vba_collection_import(
+    program: &CalcProgram,
+    import: calcvba_ir::ImportId,
+) -> Result<bool, JitError> {
+    let imp = program
+        .imports
+        .get(import.0)
+        .ok_or_else(|| JitError::Compile(format!("NewExtern import {} out of range", import.0)))?;
+    if !imp.unit.eq_ignore_ascii_case("VBA") {
+        return Ok(false);
+    }
+    let lib = vba_library_bundle();
+    let Some(export) = lib
+        .exports
+        .iter()
+        .find(|export| export.token.matches(&imp.token))
+    else {
+        return Ok(false);
+    };
+    let ExportTarget::Class(class_index) = export.target else {
+        return Ok(false);
+    };
+    Ok(lib
+        .classes
+        .get(class_index)
+        .is_some_and(|class| class.name.eq_ignore_ascii_case("Collection")))
+}
+
+/// The program and class of a referenced project's class that `importer` names as `import`.
+pub(crate) fn resolve_cross_project_class(
+    programs: &[&CalcProgram],
+    importer: &CalcProgram,
+    import: calcvba_ir::ImportId,
+) -> Result<(usize, usize), JitError> {
+    let imp = importer
+        .imports
+        .get(import.0)
+        .ok_or_else(|| JitError::Compile(format!("NewExtern import {} out of range", import.0)))?;
+    if imp.unit.eq_ignore_ascii_case("VBA") {
+        return Err(JitError::unsupported(
+            "JIT NewExtern for imported VBA/COM library classes remains unsupported; referenced-project classes are supported",
+        ));
+    }
+    let program_index = programs
+        .iter()
+        .position(|program| program.unit_name.eq_ignore_ascii_case(&imp.unit))
+        .ok_or_else(|| {
+            JitError::unsupported(format!(
+                "JIT cross-project class import names unresolved unit '{}'",
+                imp.unit
+            ))
+        })?;
+    let program = programs[program_index];
+    let export = program
+        .exports
+        .iter()
+        .find(|export| export.token.matches(&imp.token))
+        .ok_or_else(|| {
+            JitError::unsupported(format!(
+                "JIT cross-project class import {} has no matching export in '{}'",
+                import.0, imp.unit
+            ))
+        })?;
+    let ExportTarget::Class(class_index) = export.target else {
+        return Err(JitError::unsupported(
+            "JIT cross-project class import resolved to a non-class export",
+        ));
+    };
+    if class_index >= program.classes.len() {
+        return Err(JitError::unsupported(format!(
+            "JIT cross-project class import {} resolved to out-of-range class {}",
+            import.0, class_index
+        )));
+    }
+    Ok((program_index, class_index))
 }

@@ -1978,6 +1978,42 @@ fn jit_declines_paramarray_without_packed_array_carrier() {
 }
 
 #[test]
+fn declines_name_every_refused_procedure_and_its_statement() {
+    let mut program = paramarray_scalar_arg_decline_program();
+    program.funcs[0].lines.module = "Module1".into();
+    program.funcs[0].lines.blocks = vec![7];
+    // A second procedure with the same body: the first refusal does not hide it.
+    let mut again = program.funcs[0].clone();
+    again.name = "Again".into();
+    program.funcs.push(again);
+
+    let declines = JitEngine.declines(&[&program]).unwrap();
+    let names: Vec<_> = declines
+        .iter()
+        .map(|decline| decline.procedure.clone().unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        [program.funcs[0].name.clone(), "Again".into()],
+        "{declines:?}"
+    );
+    for decline in &declines {
+        assert_eq!(decline.construct.as_deref(), Some("CallProc"));
+        let at = decline.location.as_ref().expect("a statement");
+        assert_eq!((at.module.as_str(), at.line), ("Module1", 7));
+        assert!(
+            decline
+                .reason
+                .contains("packed dynamic Variant-array carrier"),
+            "{decline:?}"
+        );
+    }
+
+    let accepted = straight_line_program();
+    assert_eq!(JitEngine.declines(&[&accepted]).unwrap(), []);
+}
+
+#[test]
 fn jit_lowers_paramarray_bounds_after_static_call_copy_in() {
     let program = paramarray_bounds_call_program(vec![
         CalcOperand::Const(CalcConst::I32(10)),

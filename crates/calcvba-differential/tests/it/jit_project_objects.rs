@@ -884,6 +884,21 @@ fn typeof_a_variant_holding_no_object_is_false_on_both_backends() {
     assert_completed_with_i32("JIT", run_modules(Executor::Jit, &modules, "VBAProject"), 6);
 }
 
+/// A type whose library was not found when the project compiled: the object's own class answers,
+/// on both engines. The JIT used to refuse the whole project.
+#[test]
+fn typeof_a_type_of_an_absent_library_asks_the_object_on_both_backends() {
+    let modules = [(
+        "Main",
+        Procedural,
+        "Public r As Long\nSub Main()\n  Dim o As Object, n As Object\n  Set o = CreateObject(\"Scripting.Dictionary\")\n  If TypeOf o Is Absent.Thing Then r = r + 100\n  If TypeOf o Is Absent.Dictionary Then r = r + 10\n  On Error Resume Next\n  If TypeOf n Is Absent.Thing Then r = r + 1000\n  If Err.Number = 91 Then r = r + 1\nEnd Sub\n",
+    )];
+    let vm3 = run_modules(Executor::Vm3, &modules, "VBAProject");
+    let jit = run_modules(Executor::Jit, &modules, "VBAProject");
+    println!("{vm3:?}\n{jit:?}");
+    assert_eq!(format!("{vm3:?}"), format!("{jit:?}"));
+}
+
 #[test]
 fn jit_project_typename_unset_object_matches_vm3_without_fallback() {
     let modules = [

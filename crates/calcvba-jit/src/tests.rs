@@ -1978,6 +1978,190 @@ fn jit_declines_paramarray_without_packed_array_carrier() {
 }
 
 #[test]
+fn a_procedure_is_lowered_by_its_first_call() {
+    let mut program = paramarray_no_alias_call_program();
+    let mut unused = program.funcs[1].clone();
+    unused.name = "Unused".into();
+    program.funcs.push(unused);
+    assert_eq!(verify_program(&program), Ok(()));
+    let compiled = JitEngine.compile_image(&[&program]).expect("compile");
+    assert_eq!(compiled.code.unlowered(0), [0, 1, 2]);
+    let host = NullHostServices::new(HostPolicy::default());
+    let outcome = compiled.run(&host).expect("run");
+    assert!(!outcome.raised, "{:?}", outcome.err);
+    assert_eq!(compiled.code.unlowered(0), [2]);
+}
+
+/// A floating expression never refuses, so a procedure with one waits too.
+#[test]
+fn a_procedure_with_a_floating_expression_waits() {
+    let mut program = straight_line_program();
+    let mut uncalled = program.funcs[0].clone();
+    uncalled.name = "Uncalled".into();
+    // A procedure whose variables are all numbers may need no frame, and never waits.
+    uncalled.locals = vec![
+        local("d", CalcTy::Double, None),
+        local("v", CalcTy::Variant, None),
+    ];
+    uncalled.temps = Vec::new();
+    let d = CalcPlace::Local(LocalId(0));
+    uncalled.blocks[0].instrs = vec![CalcInst::Real {
+        dst: d,
+        to: NumericCoerceTarget::Double,
+        quiet: false,
+        steps: vec![RealStep::LoadDouble, RealStep::LoadDouble, RealStep::Add],
+        operands: vec![CalcOperand::Use(d), CalcOperand::Use(d)],
+    }];
+    program.funcs.push(uncalled);
+    assert_eq!(verify_program(&program), Ok(()));
+    let compiled = JitEngine.compile_image(&[&program]).expect("compile");
+    assert_eq!(compiled.code.unlowered(0), [1]);
+}
+
+#[test]
+fn a_procedure_whose_code_cannot_be_made_says_why_at_every_call() {
+    let program = paramarray_no_alias_call_program();
+    let compiled = JitEngine.compile_image(&[&program]).expect("compile");
+    compiled.code.share_number(0, 1, 0);
+    compiled.code.entry(0, 0).expect("the first of the two");
+    let said = || match compiled.code.entry(0, 1) {
+        Ok(_) => panic!("two procedures with one number"),
+        Err(error) => error.to_string(),
+    };
+    let first = said();
+    assert!(first.contains("Duplicate"), "{first}");
+    assert_eq!(said(), first);
+}
+
+/// Hand-made shapes the lowering refuses for a limit or for another instruction's sake: nobody
+/// calls the procedure, and preparation reports it all the same.
+#[test]
+fn an_uncalled_procedure_is_admitted_only_when_it_lowers() {
+    let long = NumericMode::Checked(NumericCoerceTarget::Long);
+    let record = CalcPlace::Temp(TempId(0));
+    let one = || CalcOperand::Const(CalcConst::I32(1));
+    let half = || CalcOperand::Const(CalcConst::F64(0.5f64.to_bits()));
+    let shapes = [
+        (
+            "record field number",
+            "index",
+            vec![CalcTy::Variant],
+            vec![CalcInst::RecordSet {
+                record,
+                index: i32::MAX as usize + 1,
+                value: one(),
+            }],
+        ),
+        (
+            "record array field number",
+            "index",
+            vec![CalcTy::Variant],
+            vec![CalcInst::RecordArraySet {
+                record,
+                index: i32::MAX as usize + 1,
+                indices: vec![one()],
+                value: one(),
+            }],
+        ),
+        (
+            "arithmetic into a reference",
+            "is not Long",
+            vec![CalcTy::Long],
+            vec![
+                CalcInst::MakeRef {
+                    dst: record,
+                    base: calcvba_ir::CalcAddrBase::Place(CalcPlace::Local(LocalId(0))),
+                    path: Vec::new(),
+                },
+                CalcInst::ReleaseRef { src: record },
+                CalcInst::Arith {
+                    dst: record,
+                    op: ArithOp::Add,
+                    lhs: one(),
+                    rhs: one(),
+                    mode: long,
+                },
+            ],
+        ),
+        (
+            "a whole-number operator on two Doubles into a Double",
+            "checked Double add/sub/mul",
+            vec![CalcTy::Double],
+            vec![CalcInst::Arith {
+                dst: record,
+                op: ArithOp::Mod,
+                lhs: half(),
+                rhs: half(),
+                mode: NumericMode::Widening,
+            }],
+        ),
+        (
+            "bound of a temporary that only holds a Double",
+            "Variant array carrier",
+            vec![CalcTy::Variant, CalcTy::Long],
+            vec![
+                CalcInst::Arith {
+                    dst: record,
+                    op: ArithOp::Add,
+                    lhs: half(),
+                    rhs: half(),
+                    mode: NumericMode::Widening,
+                },
+                CalcInst::Bound {
+                    dst: CalcPlace::Temp(TempId(1)),
+                    which: BoundWhich::Upper,
+                    array: CalcOperand::Use(record),
+                    dimension: None,
+                },
+            ],
+        ),
+    ];
+    for (name, says, temps, instrs) in shapes {
+        let mut program = straight_line_program();
+        let mut uncalled = program.funcs[0].clone();
+        uncalled.name = "Uncalled".into();
+        // A procedure whose variables are all numbers may need no frame, and never waits.
+        uncalled.locals.push(local("v", CalcTy::Variant, None));
+        uncalled.temps = temps;
+        uncalled.blocks[0].instrs = instrs;
+        uncalled.locals[0].escaped = calcvba_ir::analysis::escape_facts(&uncalled).locals[0];
+        program.funcs.push(uncalled);
+        assert_eq!(verify_program(&program), Ok(()), "{name}");
+        match JitEngine.compile_image(&[&program]) {
+            Ok(_) => panic!("{name}: admitted"),
+            Err(error) => assert!(error.to_string().contains(says), "{name}: {error}"),
+        }
+    }
+}
+
+#[test]
+fn a_refused_procedure_nobody_calls_still_refuses_the_image() {
+    let mut program = straight_line_program();
+    let refused = paramarray_scalar_arg_decline_program();
+    let first = program.funcs.len();
+    for mut func in refused.funcs {
+        func.name = format!("Uncalled{}", func.name);
+        for inst in func.blocks.iter_mut().flat_map(|block| &mut block.instrs) {
+            if let CalcInst::CallProc { proc, .. } = inst {
+                proc.0 += first;
+            }
+        }
+        program.funcs.push(func);
+    }
+    program.globals.extend(refused.globals);
+    let error = match JitEngine.compile_image(&[&program]) {
+        Ok(_) => panic!("compile should decline"),
+        Err(error) => error,
+    };
+    assert!(
+        error
+            .unsupported_message()
+            .is_some_and(|message| message.contains("packed dynamic Variant-array carrier")),
+        "{error:?}"
+    );
+}
+
+#[test]
 fn declines_name_every_refused_procedure_and_its_statement() {
     let mut program = paramarray_scalar_arg_decline_program();
     program.funcs[0].lines.module = "Module1".into();
@@ -2211,7 +2395,7 @@ fn jit_compiled_static_call_raises_error_28_at_stack_budget() {
     let mut globals_table = vec![&mut exec.programs[0].globals as *mut Vec<Variant>];
     let program_images = [JitProgramImage {
         index: 0,
-        code: &compiled.code,
+        code: (&raw const compiled.code).cast(),
         program: &program,
         functions: compiled.code.table(0),
         function_count: program.funcs.len(),

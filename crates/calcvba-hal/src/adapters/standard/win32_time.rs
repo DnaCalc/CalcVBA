@@ -57,8 +57,8 @@ impl SystemTime {
             self.milliseconds,
         ];
         let mut bytes = [0; 16];
-        for (chunk, word) in bytes.chunks_exact_mut(2).zip(words) {
-            chunk.copy_from_slice(&word.to_le_bytes());
+        for (chunk, word) in bytes.as_chunks_mut::<2>().0.iter_mut().zip(words) {
+            *chunk = word.to_le_bytes();
         }
         bytes
     }

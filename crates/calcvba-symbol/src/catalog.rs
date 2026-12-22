@@ -842,17 +842,31 @@ mod tests {
         }
     }
 
+    /// Compared with going through the names, so that a busy machine slows both.
     #[test]
     fn frequent_intrinsic_name_lookups_use_the_catalog_index() {
         use std::{hint::black_box, time::Duration, time::Instant};
 
-        assert_eq!(name_to_intrinsic("lEfT$"), Some(NativeImplId::Left));
-        let start = Instant::now();
-        for _ in 0..4_000_000 {
-            assert_eq!(name_to_intrinsic(black_box("not_a_library_member")), None);
+        fn scan(name: &str) -> Option<NativeImplId> {
+            let named = |id: &NativeImplId| {
+                let names = intrinsic_entry(*id).names;
+                names.iter().any(|known| known.eq_ignore_ascii_case(name))
+            };
+            ALL_INTRINSICS.iter().copied().find(named)
         }
-        let elapsed = start.elapsed();
-        assert!(elapsed < Duration::from_millis(2500), "{elapsed:?}");
+        let fastest = |find: fn(&str) -> Option<NativeImplId>| -> Duration {
+            let time = || {
+                let start = Instant::now();
+                for _ in 0..2_000 {
+                    assert_eq!(find(black_box("not_a_library_member")), None);
+                }
+                start.elapsed()
+            };
+            (0..5).map(|_| time()).min().expect("five times")
+        };
+        assert_eq!(name_to_intrinsic("lEfT$"), Some(NativeImplId::Left));
+        let (indexed, scanned) = (fastest(name_to_intrinsic), fastest(scan));
+        assert!(indexed * 4 < scanned, "{indexed:?}, scanning {scanned:?}");
     }
 
     #[test]

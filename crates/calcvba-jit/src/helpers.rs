@@ -8841,15 +8841,16 @@ pub(crate) unsafe extern "C" fn rt_jit_enter(
         let Some((program_index, image)) = current_program_image(run) else {
             return ST_FAULT;
         };
-        if let Err(error) = image.entry(proc as usize) {
-            // SAFETY: compiled code supplies its live execution state.
-            return unsafe { frame_error_status(state, Some(error)) };
-        }
         let mut frame = match run.new_frame(program_index, proc as usize) {
             Ok(frame) => frame,
             // SAFETY: compiled code supplies its live execution state.
             Err(error) => return unsafe { frame_error_status(state, error) },
         };
+        // After the frame, whose stack check leaves room to make the code.
+        if let Err(error) = image.entry(proc as usize) {
+            // SAFETY: compiled code supplies its live execution state.
+            return unsafe { frame_error_status(state, Some(error)) };
+        }
         if count != 0 {
             // SAFETY: the linked image retains its metadata for the live run.
             let func = unsafe { &(&(*image.program).funcs)[proc as usize] };
@@ -9036,15 +9037,16 @@ pub(crate) unsafe extern "C" fn rt_jit_direct_enter_proc_i32(
         let Some(caller_frame) = run.frames.len().checked_sub(1) else {
             return ST_FAULT;
         };
-        if let Err(error) = image.entry(proc) {
-            // SAFETY: compiled code supplies its live execution state.
-            return unsafe { frame_error_status(state, Some(error)) };
-        }
         let mut frame = match run.new_frame(program_index, proc) {
             Ok(frame) => frame,
             // SAFETY: the enclosing JIT boundary validated `state` as the live, uniquely owned execution state.
             Err(error) => return unsafe { frame_error_status(state, error) },
         };
+        // After the frame, whose stack check leaves room to make the code.
+        if let Err(error) = image.entry(proc) {
+            // SAFETY: compiled code supplies its live execution state.
+            return unsafe { frame_error_status(state, Some(error)) };
+        }
         let mut pending_param_array_aliases = Vec::new();
         for (index, arg) in args.iter().copied().enumerate() {
             let Some(param) = func.locals.get(index) else {

@@ -1062,8 +1062,9 @@ pub(crate) unsafe extern "C" fn rt_jit_enter_member(
         {
             return None;
         }
-        let entry = image.entry(proc).ok()?;
+        // The frame's stack check leaves room to make the code.
         let mut frame = run.new_frame(program_index, proc).ok()?;
+        let entry = image.entry(proc).ok()?;
         let seeded = args.iter().enumerate().try_for_each(|(index, arg)| {
             let param = &func.locals[index + 1];
             let info = param.param.as_ref()?;

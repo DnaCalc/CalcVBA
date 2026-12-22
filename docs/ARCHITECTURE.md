@@ -119,10 +119,14 @@ registration and value conversion remain VBA source outside the compiler.
 
 ### JIT code
 
-Preparing an image lowers every procedure to Cranelift IR, on several threads
-for a large project, and generates machine code for a procedure when it is
-first called (`code.rs`). The resumable forms the host drives are compiled when
-an activation is validated.
+A procedure is lowered to Cranelift IR and its machine code generated when it is
+first called (`code.rs`). Preparing an image must still report what the JIT
+refuses, so `lowering/defer.rs` first checks from a procedure's instructions
+alone that it certainly lowers. A procedure the check does not admit is lowered
+at preparation, on several threads for a large project. The check is narrower
+than the lowering, never wider: a debug build lowers the admitted procedures, but
+for the longest, at preparation too and stops if one is refused. The
+resumable forms the host drives are compiled when an activation is validated.
 
 - `plan.rs` decides, before a procedure is lowered, which numeric, Date
   and Boolean variables no alias can reach. They live in registers and are
@@ -163,8 +167,9 @@ own binary64 short cuts.
 
 ### JIT refusals
 
-The JIT lowers every procedure in the linked image when it is prepared. It reports the first
-refused shape with its procedure when available. Typed host entries and native
+Preparing the linked image settles whether each of its procedures lowers, called or not. It
+reports the first refused shape with its procedure when available. A new refusal in the lowering
+also needs its instruction checked in `lowering/defer.rs`. Typed host entries and native
 exports have additional admission rules for their own physical calling
 conventions.
 

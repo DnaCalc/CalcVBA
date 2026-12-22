@@ -16,7 +16,7 @@ use calcvba_rt_abi::{EXEC_STEPS_OFFSET, ST_ABORT, StepBudget};
 use cranelift_frontend::Variable;
 use std::cell::{Cell, RefCell};
 
-mod variants;
+pub(crate) mod variants;
 
 const SLOT_SIZE: usize = std::mem::size_of::<Variant>();
 const PAYLOAD: i32 = calcvba_automation::abi::PAYLOAD_OFFSET as i32;
@@ -468,6 +468,48 @@ impl<'a> LowerFunc<'a> {
         Ok(())
     }
 
+    /// Go to `good` with a Double that is finite, or run the general helper. `good` stores its
+    /// parameter, `result`.
+    pub(crate) fn emit_known_or_general(
+        &self,
+        builder: &mut FunctionBuilder<'_>,
+        module: &mut impl Module,
+        dst: CalcPlace,
+        value: Value,
+        good: ir::Block,
+        result: Value,
+    ) -> Result<(), JitError> {
+        let magnitude = builder.ins().fabs(value);
+        let largest = builder.ins().f64const(f64::MAX);
+        let finite =
+            builder
+                .ins()
+                .fcmp(ir::condcodes::FloatCC::LessThanOrEqual, magnitude, largest);
+        if self.frameless().is_some() {
+            let given_up = self.given_up(builder);
+            builder
+                .ins()
+                .brif(finite, good, &[value.into()], given_up, &[]);
+            self.enter(builder, good);
+            self.store_scalar(builder, module, dst, Lane::Double, result)?;
+            return Ok(());
+        }
+        let in_memory = self.inline_state().steps_in_memory.get();
+        let [other, next] = self.branches(builder);
+        builder
+            .ins()
+            .brif(finite, good, &[value.into()], other, &[]);
+        self.enter(builder, good);
+        self.store_scalar(builder, module, dst, Lane::Double, result)?;
+        builder.ins().jump(next, &[]);
+        self.enter_cold(builder, other);
+        self.emit_general(builder, module, plain::OPERATE)?;
+        self.settle_slot(builder, module, dst, Lane::Double)?;
+        self.reload(builder, dst)?;
+        self.rejoin(builder, in_memory, next);
+        Ok(())
+    }
+
     /// Whether [`Self::emit_round`] can convert `src` for `dst`: a Double or Single in a register
     /// or a literal, to an Integer or Long place.
     pub(crate) fn rounds_inline(
@@ -505,17 +547,54 @@ impl<'a> LowerFunc<'a> {
             self.lower_operand_f64(builder, module, src)?
         };
         let (whole, fits) = variants::round_to_whole(builder, value, lane);
+        self.emit_checked_or(builder, module, dst, lane, whole, fits, general)
+    }
+
+    /// Store `value` if `holds`, else run the general helper.
+    pub(crate) fn emit_checked_or_general(
+        &self,
+        builder: &mut FunctionBuilder<'_>,
+        module: &mut impl Module,
+        dst: CalcPlace,
+        lane: Lane,
+        value: Value,
+        holds: Value,
+    ) -> Result<(), JitError> {
+        self.emit_checked_or(
+            builder,
+            module,
+            dst,
+            lane,
+            value,
+            holds,
+            |builder, module| self.emit_general(builder, module, plain::OPERATE),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn emit_checked_or<M: Module>(
+        &self,
+        builder: &mut FunctionBuilder<'_>,
+        module: &mut M,
+        dst: CalcPlace,
+        lane: Lane,
+        value: Value,
+        holds: Value,
+        general: impl FnOnce(&mut FunctionBuilder<'_>, &mut M) -> Result<(), JitError>,
+    ) -> Result<(), JitError> {
         if self.frameless().is_some() {
-            self.store_scalar(builder, module, dst, lane, whole)?;
-            let not = builder.ins().icmp_imm(ir::condcodes::IntCC::Equal, fits, 0);
+            self.store_scalar(builder, module, dst, lane, value)?;
+            let not = builder
+                .ins()
+                .icmp_imm(ir::condcodes::IntCC::Equal, holds, 0);
             self.give_up_if(builder, not);
             return Ok(());
         }
         let in_memory = self.inline_state().steps_in_memory.get();
         let [direct, other, next] = self.branches(builder);
-        builder.ins().brif(fits, direct, &[], other, &[]);
+        builder.ins().brif(holds, direct, &[], other, &[]);
         self.enter(builder, direct);
-        self.store_scalar(builder, module, dst, lane, whole)?;
+        self.store_scalar(builder, module, dst, lane, value)?;
         builder.ins().jump(next, &[]);
         self.enter_cold(builder, other);
         general(builder, module)?;

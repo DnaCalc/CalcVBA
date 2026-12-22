@@ -2713,9 +2713,12 @@ impl<'a> LowerFunc<'a> {
             },
             NumericCoerceTarget::Single => match operand {
                 CalcOperand::Const(CalcConst::F32(_))
-                | CalcOperand::Const(CalcConst::F64(_))
                 | CalcOperand::Const(CalcConst::I32(_))
                 | CalcOperand::Const(CalcConst::I16(_)) => true,
+                // One past the range is left to the helper, which raises Overflow.
+                CalcOperand::Const(CalcConst::F64(bits)) => {
+                    (f64::from_bits(*bits) as f32).is_finite()
+                }
                 CalcOperand::Use(place) => {
                     matches!(self.place_ty(*place)?, CalcTy::Single)
                 }
@@ -8738,72 +8741,6 @@ impl<'a> LowerFunc<'a> {
         let status = builder.inst_results(call)[0];
         self.return_if_not_ok(builder, status);
         Ok(())
-    }
-
-    /// A typed floating expression: a plain call where everything is a Double or a whole number
-    /// in a register or slot of its own, else the general helper.
-    fn emit_real(
-        &self,
-        builder: &mut FunctionBuilder<'_>,
-        module: &mut impl Module,
-        inst: &CalcInst,
-    ) -> Result<(), JitError> {
-        let CalcInst::Real {
-            dst,
-            to,
-            steps,
-            operands,
-            quiet,
-        } = inst
-        else {
-            unreachable!("emit_real is given a Real");
-        };
-        let mut plain = *to == NumericCoerceTarget::Double
-            && calcvba_eval::real::loads(steps)
-                .all(|step| matches!(step, RealStep::LoadDouble | RealStep::LoadLong));
-        for operand in operands {
-            plain = plain
-                && !self
-                    .numeric_coerce_requires_variant_helper(operand, NumericCoerceTarget::Double)?
-                && self.is_plain_double_result(*dst, [operand, operand])?;
-        }
-        if !plain || operands.is_empty() {
-            return self.emit_general(builder, module, plain::OPERATE);
-        }
-        let mut values = Vec::with_capacity(operands.len());
-        for operand in operands {
-            values.push(self.lower_operand_f64(builder, module, operand)?);
-        }
-        let result = if let ([_, _, op], [a, b], false) = (&steps[..], &values[..], *quiet) {
-            let op = builder.ins().iconst(types::I32, i64::from(*op as u8));
-            let address = plain::rt_jit_real_pair as *const u8;
-            crate::inline::call_address(builder, module, address, &[op, *a, *b], Some(types::F64))
-        } else {
-            let pointer = module.target_config().pointer_type();
-            let cells = builder.create_sized_stack_slot(StackSlotData::new(
-                StackSlotKind::ExplicitSlot,
-                (values.len() * 8) as u32,
-                3,
-            ));
-            let loads = calcvba_eval::real::loads(steps);
-            for (i, (value, step)) in values.into_iter().zip(loads).enumerate() {
-                let value = if step == RealStep::LoadDouble {
-                    value
-                } else {
-                    builder.ins().fcvt_to_sint_sat(types::I64, value)
-                };
-                builder.ins().stack_store(value, cells, (i * 8) as i32);
-            }
-            let cells = builder.ins().stack_addr(pointer, cells, 0);
-            let inst = builder
-                .ins()
-                .iconst(pointer, std::ptr::from_ref(inst) as i64);
-            let address = plain::rt_jit_real as *const u8;
-            crate::inline::call_address(builder, module, address, &[inst, cells], Some(types::F64))
-        };
-        let result = result.expect("a floating result");
-        self.allow_call(builder, result);
-        self.emit_finite_or_general(builder, module, *dst, result)
     }
 
     /// Whether an operator on these operands can only give `dst` a Double: a temporary of that

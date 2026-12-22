@@ -608,7 +608,7 @@ impl LowerFunc<'_> {
 }
 
 /// Round halves to the even neighbour, and whether the result fits an Integer or Long.
-pub(super) fn round_to_whole(
+pub(crate) fn round_to_whole(
     builder: &mut FunctionBuilder<'_>,
     value: Value,
     lane: Lane,

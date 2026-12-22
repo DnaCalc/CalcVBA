@@ -71,6 +71,10 @@ arithmetic gives a wrong last bit now and then. Measured here on 22 December:
   50 million random additions the check let no wrong answer through and sent 1.8% to the x87
   routine. Without it 9,439 were wrong, one in 5,300. This form stays inline and also works on ARM.
 
+The JIT uses the second form for whole expressions (step 2). Over 42 million random expressions of
+two to six operands it let no wrong answer through; it left 8% of them to the helper, mostly sums
+that lie exactly in the middle between two Doubles, and under 1% of single operations.
+
 The routines must set the x87 control word: Windows does not promise 64-bit precision to a thread.
 
 An interpreter of the steps on the x87 stack takes 9 to 17 ns for one to three operations, where the
@@ -93,9 +97,15 @@ the benchmark checksums. Each records its figures in [VBA_PERFORMANCE.md](VBA_PE
    Excel.
    Done on 22 December: the cases match. A typed expression is one instruction, `CalcInst::Real`,
    whose steps `calcvba_eval::real` runs for both engines, on x64 on the x87 stack
-   (`real/x87.rs`). The JIT calls it from one place, `emit_real`. Still to do: the inline code
-   there. Until then the workloads with Double arithmetic are slower than with plain SSE
-   ([figures](VBA_PERFORMANCE.md#linux-december-22-double-expressions-with-excels-precision)).
+   (`real/x87.rs`). The JIT emits them inline with ordinary arithmetic (`calcvba-jit/src/real.rs`):
+   each value has a second Double with what the first left out, and a bound on the distance to
+   the 64-bit value. If everything within the bound rounds to one Double, that is the result;
+   otherwise the helper runs the steps in 64 bits. The processor needs FMA; without it the helper
+   always runs. Results in Double, Single, Date, Integer and Long are inline, with Int, Fix, Abs
+   and `Next` with a floating counter. Still to do: Currency operands and Boolean, Byte, LongLong
+   and Currency results, and the typed entries for hosts (`typed.rs`), which call the helper. The
+   speed against Excel waits for a run on Windows.
+   ([figures](VBA_PERFORMANCE.md#linux-december-22-double-expressions-with-excels-precision))
 3. **Cheap calls.** Frames on one preallocated stack, only the parts a procedure uses, numbers
    passed and returned in registers, then small procedures inlined. Recursion depth, `Err`, `Erl`
    and `Class_Terminate` keep their order. *Done when* Recursion, SampleLoads, SampleInvoices and

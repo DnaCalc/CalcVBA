@@ -28,6 +28,7 @@ conformance/divergences/if_statement.bas	ok[Raw { tag: 2, bytes: [1, 0, 0, 0, 0,
 conformance/excel-measurements/extended-precision/VOrderCalls.bas	err(bind: Variable not defined: gOut) raised=false err=FinalErr { number: 0, source: "", description: "", last_dll_error: 0 }
 conformance/excel-measurements/extended-precision/VOrderCore.bas	ok[Str(""), Float { tag: 5, bits: 0 }] raised=false err=FinalErr { number: 0, source: "", description: "", last_dll_error: 0 }
 conformance/excel-measurements/extended-precision/VOrderDepths.bas	err(bind: Variable not defined: gOut) raised=false err=FinalErr { number: 0, source: "", description: "", last_dll_error: 0 }
+conformance/excel-measurements/extended-precision/VOrderLast.bas	err(bind: Variable not defined: gOut) raised=false err=FinalErr { number: 0, source: "", description: "", last_dll_error: 0 }
 conformance/excel-measurements/extended-precision/VOrderMore.bas	err(bind: Variable not defined: gOut) raised=false err=FinalErr { number: 0, source: "", description: "", last_dll_error: 0 }
 conformance/excel-measurements/extended-precision/VOrderRest.bas	err(bind: Variable not defined: gOut) raised=false err=FinalErr { number: 0, source: "", description: "", last_dll_error: 0 }
 conformance/excel-measurements/extended-precision/VOrderValues.bas	err(bind: Variable not defined: gOut) raised=false err=FinalErr { number: 0, source: "", description: "", last_dll_error: 0 }

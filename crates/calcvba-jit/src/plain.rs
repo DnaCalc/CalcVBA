@@ -8,20 +8,16 @@
 //! the error.
 
 use super::*;
-use calcvba_automation::abi::{VT_ARRAY, VT_BYREF};
 
 /// The operation was not done; run the general helper.
 pub(crate) const DECLINED: i32 = -1;
 
 /// Numbers, strings, Null, Empty, Boolean, Decimal and Error values: no object, record, array
 /// or reference.
+#[inline]
 fn is_plain(cell: &Variant) -> bool {
-    let vartype = cell.raw_vt();
-    vartype & (VT_ARRAY | VT_BYREF) == 0
-        && !matches!(
-            VarType::from_u16(vartype),
-            None | Some(VarType::Object | VarType::Record | VarType::ProcRef)
-        )
+    // Empty to String, Error, Boolean, Decimal and the integer types.
+    matches!(cell.raw_vt(), 0..=8 | 10 | 11 | 14 | 16..=23)
 }
 
 fn answered(work: impl FnOnce() -> Option<()>) -> i32 {
@@ -44,12 +40,20 @@ pub(crate) unsafe extern "C" fn rt_jit_plain_arith(
     answered(|| {
         let value = {
             // SAFETY: as the contract above; the shared borrows end before the write.
-            let (lhs, rhs, out) = unsafe { (&*lhs, &*rhs, &*out) };
-            if !(is_plain(lhs) && is_plain(rhs) && is_plain(out)) {
+            let (lhs, rhs, held) = unsafe { (&*lhs, &*rhs, &*out) };
+            if !(is_plain(lhs) && is_plain(rhs) && is_plain(held)) {
                 return None;
             }
             let mode = calcvba_rt_abi::numeric_mode_from_raw(mode).ok()?;
+            let pair = match op {
+                RT_ARITH_ADD => arith::number_pair(arith::NumberOp::Add, lhs, rhs, mode),
+                RT_ARITH_SUB => arith::number_pair(arith::NumberOp::Sub, lhs, rhs, mode),
+                RT_ARITH_MUL => arith::number_pair(arith::NumberOp::Mul, lhs, rhs, mode),
+                RT_ARITH_DIV => arith::number_pair(arith::NumberOp::Div, lhs, rhs, mode),
+                _ => None,
+            };
             match op {
+                _ if pair.is_some() => Ok(pair.expect("a number")),
                 RT_ARITH_ADD => arith::add(lhs, rhs, mode),
                 RT_ARITH_SUB => arith::sub(lhs, rhs, mode),
                 RT_ARITH_MUL => arith::mul(lhs, rhs, mode),
@@ -152,6 +156,343 @@ pub(crate) unsafe extern "C" fn rt_jit_plain_numeric(
     })
 }
 
+/// Release temporaries of the running procedure.
+pub(crate) unsafe extern "C" fn rt_jit_release_temps(
+    temps: *mut Variant,
+    list: *const u32,
+    count: u32,
+) {
+    // SAFETY: the image keeps the list, and every index is a temporary of this frame.
+    let list = unsafe { std::slice::from_raw_parts(list, count as usize) };
+    for index in list {
+        // SAFETY: as above.
+        let cell = unsafe { &mut *temps.add(*index as usize) };
+        if Variant::raw_vt_needs_drop(cell.raw_vt()) || cell.raw_vt() != 0 {
+            *cell = Variant::empty();
+        }
+    }
+}
+
+/// Run an operator of plain operands to its answer or its own error.
+fn operate(
+    out: *mut Variant,
+    operands: &[*const Variant],
+    run: impl FnOnce(&mut Variant) -> i32,
+) -> i32 {
+    status_guard(|| {
+        let plain = operands
+            .iter()
+            .copied()
+            .chain([out.cast_const()])
+            // SAFETY: as the contract above.
+            .all(|cell| is_plain(unsafe { &*cell }));
+        if !plain {
+            return DECLINED;
+        }
+        let mut answer = Variant::empty();
+        let status = run(&mut answer);
+        if status == ST_OK {
+            // SAFETY: as the contract above; no operand is borrowed.
+            unsafe { *out = answer };
+        }
+        status
+    })
+}
+
+/// `op`, the String compare mode and the coercion rule, a byte each.
+pub(crate) unsafe extern "C" fn rt_jit_plain_compare(
+    state: *mut RawExecState,
+    lhs: *const Variant,
+    rhs: *const Variant,
+    out: *mut Variant,
+    how: u32,
+) -> i32 {
+    use calcvba_bundle::ComparisonCoercion;
+    operate(out, &[lhs, rhs], |answer| {
+        let coercion = match how >> 16 & 0xFF {
+            0 => ComparisonCoercion::Strict,
+            1 => ComparisonCoercion::String,
+            2 => ComparisonCoercion::Numeric,
+            _ => ComparisonCoercion::Variant,
+        };
+        // SAFETY: the live state, initialized operands and separate output storage.
+        unsafe {
+            calcvba_rt_abi::compare_declared_values(
+                state,
+                how & 0xFF,
+                how >> 8 & 0xFF,
+                coercion,
+                lhs,
+                rhs,
+                answer,
+            )
+        }
+    })
+}
+
+pub(crate) unsafe extern "C" fn rt_jit_plain_logical(
+    state: *mut RawExecState,
+    lhs: *const Variant,
+    rhs: *const Variant,
+    out: *mut Variant,
+    op: u32,
+) -> i32 {
+    operate(out, &[lhs, rhs], |answer| {
+        // SAFETY: the live state, initialized operands and separate output storage.
+        unsafe { rt_logical_v(state, op, lhs, rhs, answer) }
+    })
+}
+
+pub(crate) unsafe extern "C" fn rt_jit_plain_neg(
+    state: *mut RawExecState,
+    src: *const Variant,
+    out: *mut Variant,
+    mode: u32,
+) -> i32 {
+    operate(out, &[src], |answer| {
+        // SAFETY: the live state, an initialized operand and separate output storage.
+        unsafe { rt_neg_v(state, mode, src, answer) }
+    })
+}
+
+pub(crate) unsafe extern "C" fn rt_jit_plain_not(
+    state: *mut RawExecState,
+    src: *const Variant,
+    out: *mut Variant,
+) -> i32 {
+    operate(out, &[src], |answer| {
+        // SAFETY: the live state, an initialized operand and separate output storage.
+        unsafe { rt_not_v(state, src, answer) }
+    })
+}
+
+pub(crate) unsafe extern "C" fn rt_jit_plain_truthy(
+    state: *mut RawExecState,
+    src: *const Variant,
+    out: *mut Variant,
+) -> i32 {
+    operate(out, &[src], |answer| {
+        let mut truthy = 0;
+        // SAFETY: the live state, an initialized operand and separate output storage.
+        let status = unsafe { rt_truthy_v(state, src, &mut truthy) };
+        *answer = Variant::from_bool(truthy != 0);
+        status
+    })
+}
+
+/// The current instruction as it stands.
+pub(crate) const OPERATE: u32 = 0;
+/// Only its assignment, of the one operand to the result.
+pub(crate) const STORE: u32 = 1;
+
+fn operand_descriptor(operand: &CalcOperand) -> JitVariantOperandDesc {
+    let (kind, value) = match operand {
+        CalcOperand::Use(place) => {
+            let (area, index) = place_addr(*place);
+            return JitVariantOperandDesc {
+                kind: JIT_VARIANT_OPERAND_PLACE,
+                _pad: 0,
+                value: 0,
+                area: area as i32,
+                index: index as i32,
+            };
+        }
+        CalcOperand::Const(CalcConst::Str(text)) => {
+            return JitVariantOperandDesc {
+                kind: JIT_VARIANT_OPERAND_STR_UTF8,
+                _pad: 0,
+                value: text.as_ptr() as i64,
+                area: 0,
+                index: text.len() as i32,
+            };
+        }
+        CalcOperand::Const(value) => match value {
+            CalcConst::Empty | CalcConst::Str(_) => (JIT_VARIANT_OPERAND_EMPTY, 0),
+            CalcConst::Null => (JIT_VARIANT_OPERAND_NULL, 0),
+            CalcConst::Nothing => (JIT_VARIANT_OPERAND_NOTHING, 0),
+            CalcConst::NullStr => (JIT_VARIANT_OPERAND_NULL_STR, 0),
+            CalcConst::Missing => (JIT_VARIANT_OPERAND_MISSING, 0),
+            CalcConst::Bool(value) => (JIT_VARIANT_OPERAND_BOOL, i64::from(*value)),
+            CalcConst::I16(value) => (JIT_VARIANT_OPERAND_I16, i64::from(*value)),
+            CalcConst::I32(value) => (JIT_VARIANT_OPERAND_I32, i64::from(*value)),
+            CalcConst::I64(value) => (JIT_VARIANT_OPERAND_I64, *value),
+            CalcConst::F32(bits) => (JIT_VARIANT_OPERAND_F32, i64::from(*bits)),
+            CalcConst::F64(bits) => (JIT_VARIANT_OPERAND_F64, *bits as i64),
+            CalcConst::Currency(value) => (JIT_VARIANT_OPERAND_CURRENCY, *value),
+            CalcConst::Date(bits) => (JIT_VARIANT_OPERAND_DATE, *bits as i64),
+        },
+    };
+    JitVariantOperandDesc {
+        kind,
+        _pad: 0,
+        value,
+        area: 0,
+        index: 0,
+    }
+}
+
+/// Run one instruction in its general helper, on operands in their slots.
+pub(crate) unsafe extern "C" fn rt_jit_general(
+    state: *mut RawExecState,
+    run: *mut JitRun,
+    inst: *const CalcInst,
+    how: u32,
+) -> i32 {
+    // SAFETY: an instruction of a program the image retains.
+    let inst = unsafe { &*inst };
+    let desc = operand_descriptor;
+    // SAFETY: each helper gets the live roots, and descriptors that outlive the call.
+    unsafe {
+        match inst {
+            CalcInst::Assign { dst, value: src }
+            | CalcInst::Box { dst, src, .. }
+            | CalcInst::Coerce { dst, src, .. }
+                if how == STORE || !matches!(inst, CalcInst::Coerce { .. }) =>
+            {
+                let (area, index) = place_addr(*dst);
+                rt_jit_store_variant(state, run, &desc(src), area, index)
+            }
+            CalcInst::Arith {
+                dst,
+                op,
+                lhs,
+                rhs,
+                mode,
+            } => {
+                let (Some(op), Ok(mode)) = (raw_arith_op(*op), raw_numeric_mode(*mode)) else {
+                    return ST_FAULT;
+                };
+                let (area, index) = place_addr(*dst);
+                let operands = [desc(lhs), desc(rhs)];
+                rt_jit_arith_v_to_slot(state, run, op, mode, operands.as_ptr(), area, index)
+            }
+            CalcInst::Div { dst, lhs, rhs } | CalcInst::Pow { dst, lhs, rhs } => {
+                let op = if matches!(inst, CalcInst::Div { .. }) {
+                    RT_ARITH_DIV
+                } else {
+                    RT_ARITH_POW
+                };
+                let mode = RT_NUMERIC_WIDENING;
+                let (area, index) = place_addr(*dst);
+                let operands = [desc(lhs), desc(rhs)];
+                rt_jit_arith_v_to_slot(state, run, op, mode, operands.as_ptr(), area, index)
+            }
+            CalcInst::Concat { dst, lhs, rhs } => {
+                let (area, index) = place_addr(*dst);
+                let operands = [desc(lhs), desc(rhs)];
+                rt_jit_concat_v_to_slot(state, run, operands.as_ptr(), area, index)
+            }
+            CalcInst::Coerce { dst, src, target } => {
+                let (area, index) = place_addr(*dst);
+                match target {
+                    CalcCoerceTarget::Numeric(target) => match raw_numeric_target(*target) {
+                        Ok(target) => rt_jit_coerce_numeric_v_to_slot(
+                            state,
+                            run,
+                            target,
+                            &desc(src),
+                            area,
+                            index,
+                        ),
+                        Err(_) => ST_FAULT,
+                    },
+                    CalcCoerceTarget::Str => {
+                        rt_jit_coerce_string_v_to_slot(state, run, &desc(src), area, index)
+                    }
+                    _ => ST_FAULT,
+                }
+            }
+            CalcInst::Compare {
+                dst,
+                op,
+                lhs,
+                rhs,
+                mode,
+                coercion,
+            } => {
+                let (area, index) = place_addr(*dst);
+                let operands = [desc(lhs), desc(rhs)];
+                rt_jit_compare_v_to_slot(
+                    state,
+                    run,
+                    raw_compare_op(*op),
+                    raw_string_compare_mode(*mode),
+                    raw_comparison_coercion(*coercion),
+                    operands.as_ptr(),
+                    area,
+                    index,
+                )
+            }
+            CalcInst::Logical { dst, op, lhs, rhs } => {
+                let (area, index) = place_addr(*dst);
+                let operands = [desc(lhs), desc(rhs)];
+                let op = raw_logical_op(*op);
+                rt_jit_logical_v_to_slot(state, run, op, operands.as_ptr(), area, index)
+            }
+            CalcInst::Neg { dst, src, mode } => {
+                let Ok(mode) = raw_numeric_mode(*mode) else {
+                    return ST_FAULT;
+                };
+                let (area, index) = place_addr(*dst);
+                rt_jit_neg_v_to_slot(state, run, mode, &desc(src), area, index)
+            }
+            CalcInst::Not { dst, src } => {
+                let (area, index) = place_addr(*dst);
+                rt_jit_not_v_to_slot(state, run, &desc(src), area, index)
+            }
+            CalcInst::Truthy { dst, src } => {
+                let (area, index) = place_addr(*dst);
+                rt_jit_truthy_v_to_bool_slot(state, run, &desc(src), area, index)
+            }
+            CalcInst::FieldGet { dst, object, field } => {
+                let (area, index) = place_addr(*dst);
+                rt_jit_project_field_get_to_slot(
+                    state,
+                    run,
+                    &desc(object),
+                    *field,
+                    area as i32,
+                    index as i32,
+                )
+            }
+            CalcInst::FieldSet {
+                object,
+                field,
+                value,
+            } => {
+                let operands = [desc(object), desc(value)];
+                rt_jit_project_field_set(state, run, operands.as_ptr(), *field)
+            }
+            CalcInst::RecordGet {
+                dst,
+                record,
+                index: field,
+            } => {
+                let (area, index) = place_addr(*dst);
+                rt_jit_record_get_to_slot(
+                    state,
+                    run,
+                    &desc(record),
+                    *field as i32,
+                    area as i32,
+                    index as i32,
+                )
+            }
+            _ => ST_FAULT,
+        }
+    }
+}
+
+pub(crate) fn raw_comparison_coercion(coercion: calcvba_bundle::ComparisonCoercion) -> u32 {
+    use calcvba_bundle::ComparisonCoercion;
+    match coercion {
+        ComparisonCoercion::Strict => 0,
+        ComparisonCoercion::String => 1,
+        ComparisonCoercion::Numeric => 2,
+        ComparisonCoercion::Variant => 3,
+    }
+}
+
 /// Library functions that read their arguments and answer: they never call the host, so no VBA
 /// code can run while they hold a variable's string.
 pub(crate) fn is_pure_library_function(id: NativeImplId) -> bool {
@@ -227,6 +568,7 @@ pub(crate) fn is_pure_library_function(id: NativeImplId) -> bool {
             | Fv
             | NPer
             | IsNull
+            | IsObject
             | IsEmpty
             | IsNumeric
     )
@@ -275,4 +617,307 @@ pub(crate) unsafe extern "C" fn rt_jit_plain_library(
         }
         status
     })
+}
+
+/// Read a field of a project object into a variable (VM3's fast path uses the same function).
+pub(crate) unsafe extern "C" fn rt_jit_plain_field_get(
+    object: *const Variant,
+    field: i32,
+    out: *mut Variant,
+) -> i32 {
+    answered(|| {
+        // SAFETY: as the contract above; an object cell is never the plain `out`.
+        let (object, out) = unsafe { (&*object, &mut *out) };
+        (object.raw_vt() == VarType::Object as u16
+            && is_plain(out)
+            && calcvba_runtime::object_ref::borrow_project_field_get_into(object, field, out))
+        .then_some(())
+    })
+}
+
+pub(crate) unsafe extern "C" fn rt_jit_plain_field_set(
+    object: *const Variant,
+    field: i32,
+    value: *const Variant,
+) -> i32 {
+    use calcvba_runtime::object_ref::{borrow_project_field_set, borrow_project_field_set_trivial};
+    answered(|| {
+        // SAFETY: as the contract above.
+        let (object, value) = unsafe { (&*object, &*value) };
+        if object.raw_vt() != VarType::Object as u16 || !is_plain(value) {
+            return None;
+        }
+        (borrow_project_field_set_trivial(object, field, value)
+            || borrow_project_field_set(object, field, value.clone()))
+        .then_some(())
+    })
+}
+
+/// Read a field of a UDT variable.
+pub(crate) unsafe extern "C" fn rt_jit_plain_record_get(
+    record: *const Variant,
+    field: u32,
+    out: *mut Variant,
+) -> i32 {
+    answered(|| {
+        // SAFETY: as the contract above.
+        if record == out || !is_plain(unsafe { &*out }) {
+            return None;
+        }
+        // SAFETY: as the contract above.
+        let value = unsafe { &*record }
+            .read_record_field_variant(field as usize)
+            .ok()?;
+        // SAFETY: as the contract above.
+        unsafe { *out = value };
+        Some(())
+    })
+}
+
+/// Read a field of an element of a one-dimensional UDT array.
+pub(crate) unsafe extern "C" fn rt_jit_plain_element_get(
+    array: *const Variant,
+    index: i32,
+    field: u32,
+    out: *mut Variant,
+) -> i32 {
+    answered(|| {
+        // SAFETY: as the contract above; an array cell is never the plain `out`.
+        let (array, out) = unsafe { (&*array, &mut *out) };
+        if !is_plain(out) {
+            return None;
+        }
+        array
+            .safearray_1d_record_field_read_into(index, field as usize, out)?
+            .ok()
+    })
+}
+
+pub(crate) unsafe extern "C" fn rt_jit_plain_element_set(
+    array: *mut Variant,
+    index: i32,
+    field: u32,
+    value: *const Variant,
+) -> i32 {
+    answered(|| {
+        // SAFETY: as the contract above; a plain `value` is never the array cell.
+        let (array, value) = unsafe { (&mut *array, &*value) };
+        if !is_plain(value) {
+            return None;
+        }
+        array
+            .safearray_1d_record_field_write(index, field as usize, value)?
+            .ok()
+    })
+}
+
+/// A call of a member by name in the source, with the procedure it last resolved to.
+pub(crate) struct MemberSite {
+    pub(crate) name: String,
+    /// Retained by the image's program.
+    pub(crate) early: *const calcvba_com::TypeLibMemberMetadata,
+    pub(crate) kind: ProjectMemberKind,
+    pub(crate) public_only: bool,
+    pub(crate) wants_result: bool,
+    /// The method `name` is on a VBA Collection.
+    pub(crate) collection: Option<CollectionMethod>,
+    /// The class, program and procedure of the last receiver.
+    pub(crate) found: std::cell::Cell<Option<(&'static RuntimeClassDescriptor, usize, usize)>>,
+}
+
+/// An argument of a member call: its value's cell and, for a variable, its slot (else the area
+/// is `NO_SLOT`).
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(crate) struct MemberArg {
+    pub(crate) cell: *const Variant,
+    pub(crate) area: u32,
+    pub(crate) index: u32,
+}
+
+pub(crate) const NO_SLOT: u32 = u32::MAX;
+
+/// The member already ran: a method of a VBA Collection, with its result stored.
+pub(crate) const DONE: i32 = 2;
+
+/// Run a Collection's own method on borrowed arguments, as VM3 does. `None`, with nothing
+/// changed, for an argument that needs the general path and for an error.
+fn run_collection(
+    receiver: &Variant,
+    method: CollectionMethod,
+    args: &[MemberArg],
+    result: *mut Variant,
+) -> Option<()> {
+    let mut cells = [None; 4];
+    for (cell, arg) in cells.iter_mut().zip(args) {
+        if !arg.cell.is_null() {
+            // SAFETY: as the contract above.
+            let value = unsafe { &*arg.cell };
+            if !is_plain(value) && value.raw_vt() != VarType::Object as u16 {
+                return None;
+            }
+            *cell = Some(value);
+        }
+    }
+    let answer =
+        calcvba_runtime::object_ref::borrow_with_native_collection(receiver, |data| {
+            match (method, cells) {
+                (CollectionMethod::Add, [item, key, before, after]) => {
+                    calcvba_eval::collection::add_collection_item(data, item, key, before, after)
+                        .ok()
+                        .map(|()| Variant::empty())
+                }
+                (CollectionMethod::Count, _) if args.is_empty() => {
+                    dispatch_collection(method, data, &[]).ok()
+                }
+                (
+                    CollectionMethod::Item | CollectionMethod::Remove,
+                    [Some(key), None, None, None],
+                ) => dispatch_collection(method, data, std::slice::from_ref(key)).ok(),
+                _ => None,
+            }
+        })??;
+    if !result.is_null() {
+        // SAFETY: as the contract above; the cell was checked to be plain.
+        unsafe { *result = answer };
+    }
+    Some(())
+}
+
+/// What compiled code needs to run a member whose frame is ready.
+#[repr(C)]
+pub(crate) struct MemberEntry {
+    pub(crate) entry: JitEntryFn,
+    pub(crate) proc: u64,
+}
+
+/// Prepare a call of a compiled member of a project object, as `invoke_project_member_with_me`
+/// does, up to pushing its frame. [`DECLINED`] with nothing changed for any other receiver, a
+/// member that is not a procedure, an omitted argument, or a call that would raise an error.
+pub(crate) unsafe extern "C" fn rt_jit_enter_member(
+    run: *mut JitRun,
+    state: *mut RawExecState,
+    receiver: *const Variant,
+    site: *const MemberSite,
+    args: *const MemberArg,
+    count: u32,
+    out: *mut MemberEntry,
+    result: *mut Variant,
+) -> i32 {
+    let mut done = false;
+    let status = answered(|| {
+        // SAFETY: compiled code passes its live run, a cell of its frame and its image's site.
+        let (run, receiver, site) = unsafe { (&mut *run, &*receiver, &*site) };
+        if receiver.raw_vt() != VarType::Object as u16 {
+            return None;
+        }
+        let (program_index, route, class) =
+            calcvba_runtime::object_ref::borrow_project_instance_info(receiver)?;
+        // SAFETY: compiled code writes `count` arguments to its stack.
+        let args = unsafe { std::slice::from_raw_parts(args, count as usize) };
+        if route == VBA_COLLECTION_ROUTE_KEY {
+            // SAFETY: as the contract above.
+            if args.len() > 4 || !result.is_null() && !is_plain(unsafe { &*result }) {
+                return None;
+            }
+            run_collection(receiver, site.collection?, args, result)?;
+            done = true;
+            return Some(());
+        }
+        if args.iter().any(|arg| arg.cell.is_null()) {
+            return None;
+        }
+        let proc = match site.found.get() {
+            Some((known, program, proc))
+                if std::ptr::eq(known, class) && program == program_index =>
+            {
+                proc
+            }
+            _ => {
+                let object = receiver.as_object_ref()?;
+                if calcvba_rt_abi::object_member_route(&object)
+                    != calcvba_rt_abi::ObjectMemberRoute::Project
+                {
+                    return None;
+                }
+                let same_project = run.frames.last()?.program_index == program_index;
+                // SAFETY: null, or metadata of a program the image retains.
+                let early = unsafe { site.early.as_ref() };
+                // SAFETY: the live state; the borrow ends with this statement.
+                let exec = unsafe { helpers::jit_exec_state_mut(state) }?;
+                let member = calcvba_rt_abi::resolve_project_member_for_call(
+                    &mut exec.dispatch_plan_cache,
+                    class,
+                    early,
+                    &site.name,
+                    calcvba_rt_abi::runtime_invoke_kind(site.kind),
+                    count == 0,
+                    (site.public_only && early.is_none()) || !same_project,
+                )
+                .ok()?;
+                let calcvba_runtime::RuntimeMemberBacking::Proc(proc) = member.backing else {
+                    return None;
+                };
+                site.found.set(Some((class, program_index, proc)));
+                proc
+            }
+        };
+        let image = program_image(run, program_index)?;
+        // SAFETY: the linked image retains its metadata for the live run.
+        let func = unsafe { image.program.as_ref() }?.funcs.get(proc)?;
+        if hidden_me_receiver_param_count(func) != 1
+            || func.param_count != count as usize + 1
+            || (site.wants_result && func.return_local.is_none())
+        {
+            return None;
+        }
+        let entry = image.entry(proc).ok()?;
+        let mut frame = run.new_frame(program_index, proc).ok()?;
+        let seeded = args.iter().enumerate().try_for_each(|(index, arg)| {
+            let param = &func.locals[index + 1];
+            let info = param.param.as_ref()?;
+            if info.variadic {
+                return None;
+            }
+            if info.by_ref {
+                let alias = current_frame_slot(run, arg.area, arg.index)?;
+                let caller = run.frames.last()?;
+                let declared = match arg.area {
+                    AREA_LOCAL => caller.local_types.get(arg.index as usize)?,
+                    AREA_TEMP => caller.temp_types.get(arg.index as usize)?,
+                    _ => return None,
+                };
+                if *declared != param.ty {
+                    return None;
+                }
+                frame.aliases[index + 1] = Some(alias);
+                return Some(());
+            }
+            // SAFETY: as the contract above.
+            let value = unsafe { &*arg.cell };
+            if !is_plain(value) {
+                return None;
+            }
+            frame.locals[index + 1] = calcvba_rt_abi::coerce_project_argument(value, param).ok()?;
+            Some(())
+        });
+        // SAFETY: the live state, and storage in the frame for the caller's error state.
+        let entered = seeded.is_some()
+            && unsafe { rt_err_enter_activation(state, &mut frame.saved_err) } == ST_OK;
+        if !entered {
+            run.recycle(frame);
+            return None;
+        }
+        frame.locals[0] = receiver.clone();
+        run.push_frame(frame);
+        // SAFETY: compiled code passes writable storage on its stack.
+        unsafe {
+            *out = MemberEntry {
+                entry,
+                proc: proc as u64,
+            };
+        }
+        Some(())
+    });
+    if done { DONE } else { status }
 }

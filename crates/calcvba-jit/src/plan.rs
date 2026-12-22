@@ -82,8 +82,8 @@ impl Lane {
 pub(crate) enum Release {
     /// None hold anything.
     Nothing,
-    /// These Variant temporaries may own a value; a plain number needs no release.
-    IfOwning(Vec<usize>),
+    /// These may own a value.
+    Temps(Vec<usize>),
     /// Run the full helper.
     All,
 }
@@ -101,6 +101,11 @@ pub(crate) struct Plan {
     /// Temporaries written once and read once, later in the same block: the read may take the
     /// value instead of copying it.
     pub(crate) movable: HashSet<usize>,
+    /// How often each temporary is written and read in the whole procedure.
+    pub(crate) uses: Vec<(usize, usize)>,
+    /// Temporaries for a UDT array element that compiled code reads or writes in place. Where
+    /// it cannot, it releases them itself.
+    in_place: HashSet<usize>,
     /// By block position and instruction index.
     pub(crate) boundaries: HashMap<(usize, usize), Release>,
     /// The procedure has an `On Error GoTo label` or `Resume Next`, so a fault can stay in it.
@@ -187,7 +192,7 @@ impl Facts {
         let special = self.special.combine(&other.special, |a, b| a | b);
         defined | owning | special
     }
-    fn step(&mut self, inst: &CalcInst, func: &CalcFunc) {
+    fn step(&mut self, inst: &CalcInst, func: &CalcFunc, in_place: &HashSet<usize>) {
         let temps = func.temps.len();
         if let CalcInst::StmtBoundary {
             clear_temps_from, ..
@@ -209,7 +214,7 @@ impl Facts {
         for place in written_places(inst) {
             if let CalcPlace::Temp(temp) = place {
                 self.defined.set(temp.0, true);
-                if Lane::of(&func.temps[temp.0]).is_none() {
+                if Lane::of(&func.temps[temp.0]).is_none() && !in_place.contains(&temp.0) {
                     self.owning.set(temp.0, true);
                 }
                 if special {
@@ -224,7 +229,7 @@ impl Facts {
 }
 
 impl Plan {
-    pub(crate) fn new(func: &CalcFunc) -> Self {
+    pub(crate) fn new(program: &CalcProgram, func: &CalcFunc) -> Self {
         let mut plan = Self::default();
         let escaped = escape_facts(func);
         for (index, local) in func.locals.iter().enumerate() {
@@ -264,8 +269,35 @@ impl Plan {
             }
         }
         plan.runtime_targets = runtime_targets(func, plan.handles_errors);
+        plan.count_uses(func);
+        for block in &func.blocks {
+            for index in 0..block.instrs.len() {
+                if let Some(element) =
+                    record_element(program, func, &plan.uses, &block.instrs[index..])
+                {
+                    plan.in_place.extend(element.temps);
+                }
+            }
+        }
         plan.follow_paths(func);
         plan
+    }
+
+    fn count_uses(&mut self, func: &CalcFunc) {
+        self.uses = vec![(0, 0); func.temps.len()];
+        for block in &func.blocks {
+            let reads = block.instrs.iter().flat_map(operands);
+            for operand in reads.chain(terminator_operands(&block.terminator)) {
+                if let CalcOperand::Use(CalcPlace::Temp(temp)) = operand {
+                    self.uses[temp.0].1 += 1;
+                }
+            }
+            for place in block.instrs.iter().flat_map(written_places) {
+                if let CalcPlace::Temp(temp) = place {
+                    self.uses[temp.0].0 += 1;
+                }
+            }
+        }
     }
 
     /// Solve [`Facts`] over every path control can take, errors included.
@@ -292,7 +324,7 @@ impl Plan {
             // An instruction can fail before or after any other of the block.
             let mut faulting = facts.clone();
             for inst in &block.instrs {
-                facts.step(inst, func);
+                facts.step(inst, func, &self.in_place);
                 faulting.meet(&facts);
             }
             let mut flow = |to: BlockId, facts: &Facts| {
@@ -373,18 +405,15 @@ impl Plan {
                         Release::All
                     } else {
                         let owning: Vec<usize> = facts.owning.iter_from(first).collect();
-                        let variants = owning
-                            .iter()
-                            .all(|temp| matches!(func.temps[*temp], CalcTy::Variant));
-                        match owning.len() {
-                            0 => Release::Nothing,
-                            1..=4 if variants => Release::IfOwning(owning),
-                            _ => Release::All,
+                        if owning.is_empty() {
+                            Release::Nothing
+                        } else {
+                            Release::Temps(owning)
                         }
                     };
                     self.boundaries.insert((index, at), release);
                 }
-                facts.step(inst, func);
+                facts.step(inst, func, &self.in_place);
             }
             for operand in terminator_operands(&block.terminator) {
                 read(operand, &facts);
@@ -399,6 +428,9 @@ impl Plan {
                     && !undefined.contains(temp)
                     && !escaped[*temp]
             })
+            .collect();
+        self.uses = (0..temps)
+            .map(|temp| (writes[temp], reads[temp].0))
             .collect();
         self.resets = undefined
             .iter()
@@ -486,6 +518,120 @@ impl Plan {
             _ => None,
         }
     }
+}
+
+/// One field of an element of a one-dimensional UDT array, read or written through temporary
+/// copies of the element.
+pub(crate) struct RecordElement<'a> {
+    pub(crate) array: CalcPlace,
+    pub(crate) index: &'a CalcOperand,
+    pub(crate) record: calcvba_ir::RecordLayoutId,
+    pub(crate) field: usize,
+    pub(crate) access: FieldAccess<'a>,
+    /// How many instructions this covers.
+    pub(crate) length: usize,
+    /// The copies, which nothing else reads.
+    pub(crate) temps: Vec<usize>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum FieldAccess<'a> {
+    Read(CalcPlace),
+    Write(&'a CalcOperand),
+}
+
+/// Recognize the field access `insts` starts with.
+pub(crate) fn record_element<'a>(
+    program: &CalcProgram,
+    func: &CalcFunc,
+    uses: &[(usize, usize)],
+    insts: &'a [CalcInst],
+) -> Option<RecordElement<'a>> {
+    let CalcInst::ArrayGet {
+        dst: CalcPlace::Temp(element),
+        array: CalcOperand::Use(array),
+        indices,
+    } = insts.first()?
+    else {
+        return None;
+    };
+    let CalcTy::Array(ty, _) = place_ty(program, func, *array).ok()? else {
+        return None;
+    };
+    let (CalcTy::Record(record), [index]) = (ty.as_ref(), &indices[..]) else {
+        return None;
+    };
+    let direct_index = match index {
+        CalcOperand::Const(CalcConst::I32(_) | CalcConst::I16(_)) => true,
+        CalcOperand::Use(place) => matches!(
+            place_ty(program, func, *place).ok()?,
+            CalcTy::Long | CalcTy::Integer | CalcTy::Byte
+        ),
+        CalcOperand::Const(_) => false,
+    };
+    if matches!(array, CalcPlace::Temp(_)) || !direct_index {
+        return None;
+    }
+    let writes_back = |inst: &CalcInst, temp: &calcvba_ir::TempId| {
+        matches!(inst, CalcInst::ArraySet { array: to, indices: at, value }
+            if to == array && at == indices && *value == CalcOperand::temp(*temp))
+    };
+    let (field, access, length, copy) = match insts {
+        [
+            _,
+            CalcInst::RecordGet {
+                dst,
+                record: CalcOperand::Use(CalcPlace::Temp(from)),
+                index: field,
+            },
+            ..,
+        ] if from == element && uses[element.0] == (1, 1) => {
+            (*field, FieldAccess::Read(*dst), 2, None)
+        }
+        [
+            _,
+            CalcInst::RecordSet {
+                record: CalcPlace::Temp(into),
+                index: field,
+                value,
+            },
+            back,
+            ..,
+        ] if into == element && uses[element.0] == (2, 1) && writes_back(back, element) => {
+            (*field, FieldAccess::Write(value), 3, None)
+        }
+        [
+            _,
+            CalcInst::Assign {
+                dst: CalcPlace::Temp(copy),
+                value: CalcOperand::Use(CalcPlace::Temp(from)),
+            },
+            CalcInst::RecordSet {
+                record: CalcPlace::Temp(into),
+                index: field,
+                value,
+            },
+            back,
+            ..,
+        ] if from == element
+            && into == copy
+            && uses[element.0] == (1, 1)
+            && uses[copy.0] == (2, 1)
+            && writes_back(back, copy) =>
+        {
+            (*field, FieldAccess::Write(value), 4, Some(copy.0))
+        }
+        _ => return None,
+    };
+    Some(RecordElement {
+        array: *array,
+        index,
+        record: *record,
+        field,
+        access,
+        length,
+        temps: std::iter::once(element.0).chain(copy).collect(),
+    })
 }
 
 fn const_integer(value: &CalcConst) -> Option<i64> {

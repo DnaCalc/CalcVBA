@@ -4,15 +4,21 @@
 use super::*;
 use std::cell::{Cell, OnceCell, RefCell};
 
-/// The string literals of an image as cells compiled code passes by address. Nothing writes to
-/// or takes from them.
+/// Data machine code names by address.
 #[derive(Default)]
-pub(crate) struct Literals(RefCell<HashMap<Option<String>, Box<Variant>>>);
+pub(crate) struct Literals {
+    /// String literals as cells. Nothing writes to or takes from them.
+    cells: RefCell<HashMap<Option<String>, Box<Variant>>>,
+    /// Boxed: machine code holds their addresses while the list grows.
+    #[allow(clippy::vec_box)]
+    sites: RefCell<Vec<Box<crate::plain::MemberSite>>>,
+    lists: RefCell<std::collections::HashSet<Box<[u32]>>>,
+}
 
 impl Literals {
     /// The cell for a literal, or for `vbNullString` (`None`).
     pub(crate) fn cell(&self, text: Option<&str>) -> *const Variant {
-        let mut cells = self.0.borrow_mut();
+        let mut cells = self.cells.borrow_mut();
         let cell = cells.entry(text.map(str::to_owned)).or_insert_with(|| {
             Box::new(match text {
                 Some(text) => Variant::from_string(text),
@@ -20,6 +26,23 @@ impl Literals {
             })
         });
         &raw const **cell
+    }
+
+    /// A list of temporary indices; equal lists share one copy.
+    pub(crate) fn list(&self, list: &[usize]) -> *const u32 {
+        let list: Box<[u32]> = list.iter().map(|index| *index as u32).collect();
+        let mut lists = self.lists.borrow_mut();
+        if !lists.contains(&list) {
+            lists.insert(list.clone());
+        }
+        // The box, not the set's entry, holds the numbers: they stay where they are.
+        lists.get(&list).expect("the list just added").as_ptr()
+    }
+
+    pub(crate) fn site(&self, site: crate::plain::MemberSite) -> *const crate::plain::MemberSite {
+        let mut sites = self.sites.borrow_mut();
+        sites.push(Box::new(site));
+        &raw const **sites.last().expect("the site just added")
     }
 }
 

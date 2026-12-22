@@ -438,6 +438,7 @@ pub(crate) struct ProjectClassTarget {
     pub(crate) class_index: usize,
 }
 
+#[derive(Clone, Copy)]
 pub(crate) struct ProjectMemberCallInputs<'a> {
     pub(crate) recv: &'a CalcOperand,
     pub(crate) name: &'a str,
@@ -571,7 +572,18 @@ impl<'a> LowerFunc<'a> {
                     .ins()
                     .store(crate::inline::trusted(), site, self.run, offset);
             }
+            let mut skip = 0;
             for (index, inst) in block.instrs.iter().enumerate() {
+                if skip > 0 {
+                    skip -= 1;
+                    continue;
+                }
+                let at = (position, index);
+                let used = self.emit_record_element(builder, module, at, &block.instrs[index..])?;
+                if used > 0 {
+                    skip = used - 1;
+                    continue;
+                }
                 self.lower_block_inst(builder, module, (position, index), inst)
                     .map_err(|error| match error {
                         JitError::Unsupported(message) => JitError::unsupported(format!(
@@ -602,7 +614,7 @@ impl<'a> LowerFunc<'a> {
         self.end_inline(builder, module)
     }
 
-    fn lower_block_inst(
+    pub(crate) fn lower_block_inst(
         &self,
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
@@ -2805,35 +2817,6 @@ impl<'a> LowerFunc<'a> {
         self.emit_variant_arith_raw_slot_call(builder, module, dst, op, mode, operands)
     }
 
-    pub(crate) fn emit_general_arith(
-        &self,
-        builder: &mut FunctionBuilder<'_>,
-        module: &mut impl Module,
-        dst: CalcPlace,
-        op: u32,
-        mode: u32,
-        operands: BinaryVariantOperands<'_>,
-    ) -> Result<(), JitError> {
-        let operands = [
-            self.lower_variant_operand(builder, operands.lhs)?,
-            self.lower_variant_operand(builder, operands.rhs)?,
-        ];
-        let operands_ptr = self.emit_variant_operand_descriptors(builder, module, &operands)?;
-        let (area, index) = place_addr(dst);
-        let op = builder.ins().iconst(types::I32, i64::from(op));
-        let mode = builder.ins().iconst(types::I32, i64::from(mode));
-        let area = builder.ins().iconst(types::I32, i64::from(area));
-        let index = builder.ins().iconst(types::I32, index as i64);
-        let callee = self.import(builder, module, self.imports.arith_v_slot);
-        let call = builder.ins().call(
-            callee,
-            &[self.state, self.run, op, mode, operands_ptr, area, index],
-        );
-        let status = builder.inst_results(call)[0];
-        self.return_if_not_ok(builder, status);
-        Ok(())
-    }
-
     fn ensure_concat_destination_place(&self, place: CalcPlace) -> Result<(), JitError> {
         let ty = place_ty(self.program, self.func, place)?;
         if !matches!(ty, CalcTy::Str | CalcTy::FixedStr(_) | CalcTy::Variant) {
@@ -2841,107 +2824,6 @@ impl<'a> LowerFunc<'a> {
                 "M4-4 Concat lowering supports only String/FixedString/Variant destinations, got {ty:?} at {place:?}"
             )));
         }
-        Ok(())
-    }
-
-    pub(crate) fn emit_general_concat(
-        &self,
-        builder: &mut FunctionBuilder<'_>,
-        module: &mut impl Module,
-        dst: CalcPlace,
-        lhs: &CalcOperand,
-        rhs: &CalcOperand,
-    ) -> Result<(), JitError> {
-        let operands = [
-            self.lower_variant_operand(builder, lhs)?,
-            self.lower_variant_operand(builder, rhs)?,
-        ];
-        let operands_ptr = self.emit_variant_operand_descriptors(builder, module, &operands)?;
-        let (area, index) = place_addr(dst);
-        let area = builder.ins().iconst(types::I32, i64::from(area));
-        let index = builder.ins().iconst(types::I32, index as i64);
-        let callee = self.import(builder, module, self.imports.concat_v_slot);
-        let call = builder
-            .ins()
-            .call(callee, &[self.state, self.run, operands_ptr, area, index]);
-        let status = builder.inst_results(call)[0];
-        self.return_if_not_ok(builder, status);
-        Ok(())
-    }
-
-    fn emit_variant_neg_slot_call(
-        &self,
-        builder: &mut FunctionBuilder<'_>,
-        module: &mut impl Module,
-        dst: CalcPlace,
-        mode: NumericMode,
-        src: &CalcOperand,
-    ) -> Result<(), JitError> {
-        let mode = raw_numeric_mode(mode)?;
-        let operands = [self.lower_variant_operand(builder, src)?];
-        let operands_ptr = self.emit_variant_operand_descriptors(builder, module, &operands)?;
-        let (area, index) = place_addr(dst);
-        let mode = builder.ins().iconst(types::I32, i64::from(mode));
-        let area = builder.ins().iconst(types::I32, i64::from(area));
-        let index = builder.ins().iconst(types::I32, index as i64);
-        let callee = self.import(builder, module, self.imports.neg_v_slot);
-        let call = builder.ins().call(
-            callee,
-            &[self.state, self.run, mode, operands_ptr, area, index],
-        );
-        let status = builder.inst_results(call)[0];
-        self.return_if_not_ok(builder, status);
-        Ok(())
-    }
-
-    fn emit_variant_compare_slot_call(
-        &self,
-        builder: &mut FunctionBuilder<'_>,
-        module: &mut impl Module,
-        dst: CalcPlace,
-        comparison: (CmpOp, StringCompareMode, calcvba_bundle::ComparisonCoercion),
-        operands: BinaryVariantOperands<'_>,
-    ) -> Result<(), JitError> {
-        let (op, mode, coercion) = comparison;
-        let operands = [
-            self.lower_variant_operand(builder, operands.lhs)?,
-            self.lower_variant_operand(builder, operands.rhs)?,
-        ];
-        let operands_ptr = self.emit_variant_operand_descriptors(builder, module, &operands)?;
-        let (area, index) = place_addr(dst);
-        let op = builder
-            .ins()
-            .iconst(types::I32, i64::from(raw_compare_op(op)));
-        let mode = builder
-            .ins()
-            .iconst(types::I32, i64::from(raw_string_compare_mode(mode)));
-        let coercion = builder.ins().iconst(
-            types::I32,
-            match coercion {
-                calcvba_bundle::ComparisonCoercion::Strict => 0,
-                calcvba_bundle::ComparisonCoercion::String => 1,
-                calcvba_bundle::ComparisonCoercion::Numeric => 2,
-                calcvba_bundle::ComparisonCoercion::Variant => 3,
-            },
-        );
-        let area = builder.ins().iconst(types::I32, i64::from(area));
-        let index = builder.ins().iconst(types::I32, index as i64);
-        let callee = self.import(builder, module, self.imports.compare_v_slot);
-        let call = builder.ins().call(
-            callee,
-            &[
-                self.state,
-                self.run,
-                op,
-                mode,
-                coercion,
-                operands_ptr,
-                area,
-                index,
-            ],
-        );
-        let status = builder.inst_results(call)[0];
-        self.return_if_not_ok(builder, status);
         Ok(())
     }
 
@@ -3045,77 +2927,6 @@ impl<'a> LowerFunc<'a> {
         Ok(())
     }
 
-    fn emit_variant_logical_slot_call(
-        &self,
-        builder: &mut FunctionBuilder<'_>,
-        module: &mut impl Module,
-        dst: CalcPlace,
-        op: LogicalOp,
-        lhs: &CalcOperand,
-        rhs: &CalcOperand,
-    ) -> Result<(), JitError> {
-        let op = raw_logical_op(op);
-        let operands = [
-            self.lower_variant_operand(builder, lhs)?,
-            self.lower_variant_operand(builder, rhs)?,
-        ];
-        let operands_ptr = self.emit_variant_operand_descriptors(builder, module, &operands)?;
-        let (area, index) = place_addr(dst);
-        let op = builder.ins().iconst(types::I32, i64::from(op));
-        let area = builder.ins().iconst(types::I32, i64::from(area));
-        let index = builder.ins().iconst(types::I32, index as i64);
-        let callee = self.import(builder, module, self.imports.logical_v_slot);
-        let call = builder.ins().call(
-            callee,
-            &[self.state, self.run, op, operands_ptr, area, index],
-        );
-        let status = builder.inst_results(call)[0];
-        self.return_if_not_ok(builder, status);
-        Ok(())
-    }
-
-    fn emit_variant_not_slot_call(
-        &self,
-        builder: &mut FunctionBuilder<'_>,
-        module: &mut impl Module,
-        dst: CalcPlace,
-        src: &CalcOperand,
-    ) -> Result<(), JitError> {
-        let operands = [self.lower_variant_operand(builder, src)?];
-        let operand_ptr = self.emit_variant_operand_descriptors(builder, module, &operands)?;
-        let (area, index) = place_addr(dst);
-        let area = builder.ins().iconst(types::I32, i64::from(area));
-        let index = builder.ins().iconst(types::I32, index as i64);
-        let callee = self.import(builder, module, self.imports.not_v_slot);
-        let call = builder
-            .ins()
-            .call(callee, &[self.state, self.run, operand_ptr, area, index]);
-        let status = builder.inst_results(call)[0];
-        self.return_if_not_ok(builder, status);
-        Ok(())
-    }
-
-    fn emit_variant_truthy_slot_call(
-        &self,
-        builder: &mut FunctionBuilder<'_>,
-        module: &mut impl Module,
-        dst: CalcPlace,
-        src: &CalcOperand,
-    ) -> Result<(), JitError> {
-        let operands = [self.lower_variant_operand(builder, src)?];
-        let operand_ptr = self.emit_variant_operand_descriptors(builder, module, &operands)?;
-        let (area, index) = place_addr(dst);
-        let area = builder.ins().iconst(types::I32, i64::from(area));
-        let index = builder.ins().iconst(types::I32, index as i64);
-        let callee = self.import(builder, module, self.imports.truthy_v_slot);
-        let call = builder
-            .ins()
-            .call(callee, &[self.state, self.run, operand_ptr, area, index]);
-        let status = builder.inst_results(call)[0];
-        self.return_if_not_ok(builder, status);
-        Ok(())
-    }
-
     fn emit_variant_changed_slot_call(
         &self,
         builder: &mut FunctionBuilder<'_>,
@@ -3141,52 +2952,6 @@ impl<'a> LowerFunc<'a> {
         Ok(())
     }
 
-    pub(crate) fn emit_general_numeric_coerce(
-        &self,
-        builder: &mut FunctionBuilder<'_>,
-        module: &mut impl Module,
-        dst: CalcPlace,
-        target: NumericCoerceTarget,
-        src: &CalcOperand,
-    ) -> Result<(), JitError> {
-        let target = raw_numeric_target(target)?;
-        let operands = [self.lower_variant_operand(builder, src)?];
-        let operands_ptr = self.emit_variant_operand_descriptors(builder, module, &operands)?;
-        let (area, index) = place_addr(dst);
-        let target = builder.ins().iconst(types::I32, i64::from(target));
-        let area = builder.ins().iconst(types::I32, i64::from(area));
-        let index = builder.ins().iconst(types::I32, index as i64);
-        let callee = self.import(builder, module, self.imports.coerce_numeric_v_slot);
-        let call = builder.ins().call(
-            callee,
-            &[self.state, self.run, target, operands_ptr, area, index],
-        );
-        let status = builder.inst_results(call)[0];
-        self.return_if_not_ok(builder, status);
-        Ok(())
-    }
-
-    pub(crate) fn emit_general_string_coerce(
-        &self,
-        builder: &mut FunctionBuilder<'_>,
-        module: &mut impl Module,
-        dst: CalcPlace,
-        src: &CalcOperand,
-    ) -> Result<(), JitError> {
-        let operands = [self.lower_variant_operand(builder, src)?];
-        let operand_ptr = self.emit_variant_operand_descriptors(builder, module, &operands)?;
-        let (area, index) = place_addr(dst);
-        let area = builder.ins().iconst(types::I32, i64::from(area));
-        let index = builder.ins().iconst(types::I32, index as i64);
-        let callee = self.import(builder, module, self.imports.coerce_string_v_slot);
-        let call = builder
-            .ins()
-            .call(callee, &[self.state, self.run, operand_ptr, area, index]);
-        let status = builder.inst_results(call)[0];
-        self.return_if_not_ok(builder, status);
-        Ok(())
-    }
-
     fn emit_variant_fixed_string_coerce_slot_call(
         &self,
         builder: &mut FunctionBuilder<'_>,
@@ -3206,27 +2971,6 @@ impl<'a> LowerFunc<'a> {
             callee,
             &[self.state, self.run, len, operand_ptr, area, index],
         );
-        let status = builder.inst_results(call)[0];
-        self.return_if_not_ok(builder, status);
-        Ok(())
-    }
-
-    pub(crate) fn emit_general_store(
-        &self,
-        builder: &mut FunctionBuilder<'_>,
-        module: &mut impl Module,
-        dst: CalcPlace,
-        value: &CalcOperand,
-    ) -> Result<(), JitError> {
-        let operands = [self.lower_variant_operand(builder, value)?];
-        let operand_ptr = self.emit_variant_operand_descriptors(builder, module, &operands)?;
-        let (area, index) = place_addr(dst);
-        let area = builder.ins().iconst(types::I32, i64::from(area));
-        let index = builder.ins().iconst(types::I32, index as i64);
-        let callee = self.import(builder, module, self.imports.store_variant);
-        let call = builder
-            .ins()
-            .call(callee, &[self.state, self.run, operand_ptr, area, index]);
         let status = builder.inst_results(call)[0];
         self.return_if_not_ok(builder, status);
         Ok(())
@@ -3642,53 +3386,6 @@ impl<'a> LowerFunc<'a> {
         Ok((program_index, class_index))
     }
 
-    fn emit_field_get_to_slot(
-        &self,
-        builder: &mut FunctionBuilder<'_>,
-        module: &mut impl Module,
-        dst: CalcPlace,
-        object: &CalcOperand,
-        field: i32,
-    ) -> Result<(), JitError> {
-        self.ensure_variant_carrier_place(dst)?;
-        let object = self.lower_variant_operand(builder, object)?;
-        let object_ptr = self.emit_variant_operand_descriptors(builder, module, &[object])?;
-        let (area, index) = place_addr(dst);
-        let field = builder.ins().iconst(types::I32, i64::from(field));
-        let area = builder.ins().iconst(types::I32, i64::from(area));
-        let index = builder.ins().iconst(types::I32, index as i64);
-        let callee = self.import(builder, module, self.imports.field_get_slot);
-        let call = builder.ins().call(
-            callee,
-            &[self.state, self.run, object_ptr, field, area, index],
-        );
-        let status = builder.inst_results(call)[0];
-        self.return_if_not_ok(builder, status);
-        Ok(())
-    }
-
-    fn emit_field_set(
-        &self,
-        builder: &mut FunctionBuilder<'_>,
-        module: &mut impl Module,
-        object: &CalcOperand,
-        field: i32,
-        value: &CalcOperand,
-    ) -> Result<(), JitError> {
-        let object = self.lower_variant_operand(builder, object)?;
-        let value = self.lower_variant_operand(builder, value)?;
-        let operands = [object, value];
-        let operands_ptr = self.emit_variant_operand_descriptors(builder, module, &operands)?;
-        let field = builder.ins().iconst(types::I32, i64::from(field));
-        let callee = self.import(builder, module, self.imports.field_set_slot);
-        let call = builder
-            .ins()
-            .call(callee, &[self.state, self.run, operands_ptr, field]);
-        let status = builder.inst_results(call)[0];
-        self.return_if_not_ok(builder, status);
-        Ok(())
-    }
-
     fn emit_withevents_get_to_slot(
         &self,
         builder: &mut FunctionBuilder<'_>,
@@ -3884,7 +3581,7 @@ impl<'a> LowerFunc<'a> {
         Ok(())
     }
 
-    fn emit_project_member_call_to_slot(
+    pub(crate) fn emit_general_member_call(
         &self,
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
@@ -4139,33 +3836,6 @@ impl<'a> LowerFunc<'a> {
         let call = builder.ins().call(
             callee,
             &[self.state, self.run, fields_ptr, fields_len, area, index],
-        );
-        let status = builder.inst_results(call)[0];
-        self.return_if_not_ok(builder, status);
-        Ok(())
-    }
-
-    fn emit_record_get_to_slot(
-        &self,
-        builder: &mut FunctionBuilder<'_>,
-        module: &mut impl Module,
-        dst: CalcPlace,
-        record: &CalcOperand,
-        index: usize,
-    ) -> Result<(), JitError> {
-        self.ensure_variant_carrier_place(dst)?;
-        let index = i32::try_from(index)
-            .map_err(|_| JitError::unsupported("M4-4 RecordGet field index exceeds i32"))?;
-        let record = self.lower_variant_operand(builder, record)?;
-        let record_ptr = self.emit_variant_operand_descriptors(builder, module, &[record])?;
-        let (area, slot) = place_addr(dst);
-        let index = builder.ins().iconst(types::I32, i64::from(index));
-        let area = builder.ins().iconst(types::I32, i64::from(area));
-        let slot = builder.ins().iconst(types::I32, i64::from(slot));
-        let callee = self.import(builder, module, self.imports.record_get_slot);
-        let call = builder.ins().call(
-            callee,
-            &[self.state, self.run, record_ptr, index, area, slot],
         );
         let status = builder.inst_results(call)[0];
         self.return_if_not_ok(builder, status);
@@ -5967,7 +5637,7 @@ impl<'a> LowerFunc<'a> {
         Ok(())
     }
 
-    fn can_lower_direct_i32_operand(&self, operand: &CalcOperand) -> bool {
+    pub(crate) fn can_lower_direct_i32_operand(&self, operand: &CalcOperand) -> bool {
         match operand {
             CalcOperand::Const(CalcConst::I32(_) | CalcConst::I16(_) | CalcConst::Bool(_)) => true,
             CalcOperand::Use(place) => self.ensure_i32_numeric_place(*place).is_ok(),
@@ -6411,6 +6081,32 @@ impl<'a> LowerFunc<'a> {
                 )));
             }
         }
+        let plain: Option<Vec<_>> = args
+            .iter()
+            .map(|arg| match arg {
+                CalcCallArg::Operand(operand) => Some(operand),
+                _ => None,
+            })
+            .collect();
+        if let (Some(dst), Some(plain)) = (dst, plain) {
+            let general = |builder: &mut FunctionBuilder<'_>, module: &mut _| {
+                self.emit_general_builtin(builder, module, Some(dst), native_impl, args)
+            };
+            if self.emit_library_call(builder, module, dst, native_impl, 0, &plain, general)? {
+                return Ok(());
+            }
+        }
+        self.emit_general_builtin(builder, module, dst, native_impl, args)
+    }
+
+    fn emit_general_builtin(
+        &self,
+        builder: &mut FunctionBuilder<'_>,
+        module: &mut impl Module,
+        dst: Option<CalcPlace>,
+        native_impl: NativeImplId,
+        args: &[CalcCallArg],
+    ) -> Result<(), JitError> {
         let lowered_args = self.lower_call_native_args(builder, args)?;
         let args_ptr = self.emit_variant_operand_descriptors(builder, module, &lowered_args)?;
         let argc = i32::try_from(args.len())
@@ -8988,7 +8684,7 @@ impl<'a> LowerFunc<'a> {
         }
     }
 
-    fn ensure_variant_carrier_place(&self, place: CalcPlace) -> Result<(), JitError> {
+    pub(crate) fn ensure_variant_carrier_place(&self, place: CalcPlace) -> Result<(), JitError> {
         let ty = place_ty(self.program, self.func, place)?;
         if is_jit_variant_carrier_ty(ty) {
             Ok(())

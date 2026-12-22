@@ -690,6 +690,9 @@ impl<'h> Vm3<'h> {
                 "Vm3::link requires at least one program".into(),
             ));
         }
+        // A finished run's objects must not terminate in this one: forget what the thread's queue
+        // still holds before the initializers, which drain it (the JIT's `start_session` too).
+        calcvba_runtime::reset_pending_terminations();
         let entry = programs.len() - 1;
         let allow_typed = programs
             .iter()
@@ -761,9 +764,6 @@ impl<'h> Vm3<'h> {
             }
         }
         vm.cur = entry;
-        // Isolate this activation from any prior run on the shared thread-local termination
-        // queue, before any entry/invoke runs — matching vm2's per-run reset.
-        calcvba_runtime::reset_pending_terminations();
         Ok(vm)
     }
 
@@ -3830,7 +3830,12 @@ impl<'h> Vm3<'h> {
         for (i, arg) in call.args.iter().enumerate() {
             let step: Result<(), Vm3Error> = match *arg {
                 FastArg::ByVal(op) => {
-                    if self.param_array_aliases.is_empty()
+                    let object = callee
+                        .locals
+                        .get(i)
+                        .filter(|formal| matches!(formal.ty, CalcTy::Object(_)));
+                    if object.is_none()
+                        && self.param_array_aliases.is_empty()
                         && let Some(src_ref) = self.borrow_packed_op(top, cur_prog, code, op)
                         && Variant::raw_vt_is_trivial_copy(src_ref.raw_vt())
                     {
@@ -3849,7 +3854,14 @@ impl<'h> Vm3<'h> {
                         } else {
                             None
                         };
-                        match self.eval_packed_op(top, cur_prog, code, op) {
+                        let value = self.eval_packed_op(top, cur_prog, code, op).and_then(|v| {
+                            if let Some(formal) = object {
+                                calcvba_rt_abi::require_object(&v, &formal.ty)
+                                    .map_err(arith_fault)?;
+                            }
+                            Ok(v)
+                        });
+                        match value {
                             Ok(v) => {
                                 if let Some(slot) = frame.local_mut(i) {
                                     *slot = v;
@@ -6184,6 +6196,9 @@ impl<'h> Vm3<'h> {
                 CalcArg::ByVal(op) => {
                     let param_array_aliases = self.param_array_aliases_for_operand(op);
                     let v = self.operand(op)?;
+                    if let Some(formal) = callee.locals.get(i) {
+                        calcvba_rt_abi::require_object(&v, &formal.ty).map_err(arith_fault)?;
+                    }
                     if let Some(slot) = frame.local_mut(i) {
                         *slot = v;
                     }
@@ -8288,7 +8303,17 @@ impl<'h> Vm3<'h> {
             ));
         }
         let Some(obj) = src.as_object_ref() else {
-            return Err(Vm3Error::Fault(Fault::new(13, "Type mismatch")));
+            // Excel 16.0.20625: 424 over `Nothing`, however it is declared, and 13 over a value
+            // that is no object.
+            let number = if src.vtype() == VarType::Object {
+                424
+            } else {
+                13
+            };
+            return Err(Vm3Error::Fault(Fault::new(
+                number,
+                default_error_message(number),
+            )));
         };
         if depth == 0
             && obj.is_compat_object()

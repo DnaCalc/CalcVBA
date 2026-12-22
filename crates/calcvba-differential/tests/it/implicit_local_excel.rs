@@ -63,14 +63,7 @@ fn check(executor: Executor) {
     for (name, source) in MODULES {
         let got = run(executor, name, source);
         eprintln!("{executor:?} {name}: {got:?}");
-        let ok = if name == "P_ImplLocal4" {
-            // Open difference (dc-tsz91): Excel refuses this module ("Expected array", `a` is an Integer under
-            // DefInt A). CalcVBA binds it: VM3 runs it (ERR13 twice) and the JIT declines at lowering.
-            match executor {
-                Executor::Vm3 => got.as_deref() == Ok("ImplLocal4.1=ERR13\nImplLocal4.2=ERR13\n"),
-                Executor::Jit => got.as_ref().is_err_and(|e| e.starts_with("declined")),
-            }
-        } else if name == "P_ImplLocal2" {
+        let ok = if name == "P_ImplLocal2" {
             got.as_deref().map(|s| s.replace("\r\n", "\n"))
                 == Ok("ImplLocal2.1=ERR13\nImplLocal2.2=Integer:20\n".to_string())
         } else {

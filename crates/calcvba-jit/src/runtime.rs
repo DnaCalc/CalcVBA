@@ -2055,7 +2055,8 @@ pub(crate) unsafe fn coerce_call_arg_for_param(
     param_ty: &CalcTy,
     value: &Variant,
 ) -> Result<Variant, i32> {
-    calcvba_rt_abi::coerce_declared_value(value, param_ty)
+    calcvba_rt_abi::require_object(value, param_ty)
+        .and_then(|()| calcvba_rt_abi::coerce_declared_value(value, param_ty))
         // SAFETY: the enclosing call owns the live same-thread error state.
         .map_err(|error| unsafe { calcvba_rt_abi::seat_fault(state, Fault::from_arith(error)) })
 }

@@ -6,6 +6,7 @@
 pub mod excel_stub;
 pub mod oracle;
 pub mod parity;
+pub mod recorder;
 
 use calcvba_engine::{
     Engine, FinalErr, HostConfig, RuntimeProfileId, SnapshotOutcome, Vm3Snapshot,
@@ -102,6 +103,14 @@ pub enum Canon {
         identity: Option<String>,
         fields: Vec<Canon>,
     },
+    /// An object by class and state. `id` numbers the objects of one snapshot in the order they
+    /// are first met, so a second reference to one is `ObjectRef` with its number.
+    Object {
+        id: usize,
+        class: String,
+        fields: Vec<(String, Canon)>,
+    },
+    ObjectRef(usize),
     /// A reference/aggregate type whose payload is a heap pointer (structural
     /// comparison deferred); compared by tag only.
     Opaque {

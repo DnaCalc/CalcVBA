@@ -22,6 +22,7 @@ serde_json.workspace = true
 criterion = "0.5"
 calcvba-bind.workspace = true
 calcvba-bundle.workspace = true
+calcvba-diagnostics.workspace = true
 calcvba-com = { workspace = true, features = ["fixture-typelibs"] }
 calcvba-host.workspace = true
 calcvba-office.workspace = true
@@ -34,6 +35,11 @@ windows-sys = { version = "0.59", features = [
     "Win32_System_Variant",
     "Win32_UI_WindowsAndMessaging",
 ] }
+
+[[example]]
+name = "source_parity"
+path = "examples/source_parity/main.rs"
+test = true
 
 [[bench]]
 name = "jit_m4_baseline"

@@ -11,7 +11,7 @@ mod library_object;
 mod termination;
 pub use call_policy::{
     byref_variant_payload, coerce_project_argument, order_project_arguments,
-    param_array_write_values, validate_project_argument, write_param_array_aliases,
+    param_array_write_values, require_object, validate_project_argument, write_param_array_aliases,
 };
 pub use class_descriptor::{
     coerce_value_for_runtime_type, decode_native_class_metadata, encode_native_class_metadata,

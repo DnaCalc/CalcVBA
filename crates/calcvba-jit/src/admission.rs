@@ -247,13 +247,6 @@ pub(crate) fn is_jit_variant_carrier_ty(ty: &CalcTy) -> bool {
     )
 }
 
-pub(crate) fn is_project_object_static_ty(ty: &CalcTy) -> bool {
-    matches!(
-        ty,
-        CalcTy::Object(ObjClass::Class(_)) | CalcTy::Object(ObjClass::Iface(_))
-    )
-}
-
 pub(crate) fn is_jit_static_call_ty(ty: &CalcTy) -> bool {
     is_jit_supported_slot_ty(ty)
 }

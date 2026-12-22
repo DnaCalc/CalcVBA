@@ -127,11 +127,17 @@ pub fn load(path: &Path) -> Result<Input, String> {
             let list: Value = serde_json::from_str(&text(path)?).map_err(|err| err.to_string())?;
             let folder = path.parent().unwrap_or(Path::new("."));
             let items = |key: &str| list[key].as_array().cloned().unwrap_or_default();
-            let modules = items("modules")
-                .iter()
-                .filter_map(Value::as_str)
-                .map(|name| module(&folder.join(name)))
-                .collect::<Result<Vec<_>, _>>()?;
+            let mut modules: Vec<ModuleUnit> = Vec::new();
+            for name in items("modules").iter().filter_map(Value::as_str) {
+                let module = module(&folder.join(name))?;
+                // Loose files of one folder can be versions of one module: the first counts.
+                if !modules
+                    .iter()
+                    .any(|known| known.module_name.eq_ignore_ascii_case(&module.module_name))
+                {
+                    modules.push(module);
+                }
+            }
             formulas = items("formulas")
                 .iter()
                 .filter_map(|formula| formula.as_str().map(str::to_owned))
@@ -402,6 +408,7 @@ fn detail(run: &Observation) -> Value {
         "err": short(format!("{:?}", run.outcome.err)),
         "output": short(format!("{:?}", run.output)),
         "denied": format!("{:?}", run.denied_host_calls),
+        "requests": run.calls.iter().take(40).collect::<Vec<_>>(),
     })
 }
 

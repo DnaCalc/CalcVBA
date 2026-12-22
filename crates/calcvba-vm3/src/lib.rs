@@ -639,6 +639,9 @@ impl<'h> Vm3<'h> {
                 "Vm3::link requires at least one program".into(),
             ));
         }
+        // A finished run's objects must not terminate in this one: forget what the thread's queue
+        // still holds before the initializers, which drain it (the JIT's `start_session` too).
+        calcvba_runtime::reset_pending_terminations();
         let entry = programs.len() - 1;
         let allow_typed = programs
             .iter()
@@ -706,9 +709,6 @@ impl<'h> Vm3<'h> {
             }
         }
         vm.cur = entry;
-        // Isolate this activation from any prior run on the shared thread-local termination
-        // queue, before any entry/invoke runs — matching vm2's per-run reset.
-        calcvba_runtime::reset_pending_terminations();
         Ok(vm)
     }
 
@@ -5980,6 +5980,9 @@ impl<'h> Vm3<'h> {
                 CalcArg::ByVal(op) => {
                     let param_array_aliases = self.param_array_aliases_for_operand(op);
                     let v = self.operand(op)?;
+                    if let Some(formal) = callee.locals.get(i) {
+                        calcvba_rt_abi::require_object(&v, &formal.ty).map_err(arith_fault)?;
+                    }
                     if let Some(slot) = frame.local_mut(i) {
                         *slot = v;
                     }
@@ -8037,9 +8040,10 @@ impl<'h> Vm3<'h> {
             ));
         }
         let Some(obj) = src.as_object_ref() else {
-            // `Nothing` is an object variable not set; any other value cannot be enumerated.
+            // Excel 16.0.20625: 424 over `Nothing`, however it is declared, and 13 over a value
+            // that is no object.
             let number = if src.vtype() == VarType::Object {
-                91
+                424
             } else {
                 13
             };

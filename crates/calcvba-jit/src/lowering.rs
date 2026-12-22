@@ -2965,28 +2965,8 @@ impl<'a> LowerFunc<'a> {
             let false_value = builder.ins().iconst(types::I32, 0);
             return self.emit_store_bool(builder, module, dst, false_value);
         }
+        // The runtime matches the object against the type by identity or name, as VM3 does.
         let iid = self.program.named_interface_iid(type_name);
-        let bare = type_name.rsplit('.').next().unwrap_or(type_name);
-        let known = iid.is_some()
-            || matches!(object, CalcOperand::Const(CalcConst::Nothing))
-            || bare.eq_ignore_ascii_case("Collection")
-            || calcvba_lib::objects::class_name(type_name).is_some()
-            || bare.eq_ignore_ascii_case("Object")
-            || cfg!(not(windows)) && calcvba_com::platform::portable::is_class_type(bare)
-            || self.programs.iter().any(|program| {
-                program
-                    .classes
-                    .iter()
-                    .any(|class| class.name.eq_ignore_ascii_case(bare))
-            });
-        if !known
-            && !is_project_object_static_ty(&operand_static_ty(self.program, self.func, object)?)
-            && self.programs.len() == 1
-        {
-            return Err(JitError::unsupported(format!(
-                "JIT project object/class instruction TypeOfIs is unsupported for {type_name}: no retained class or COM interface identity"
-            )));
-        }
         let iid = iid.unwrap_or([0; 16]);
         let iid_low = builder
             .ins()
@@ -4325,12 +4305,8 @@ impl<'a> LowerFunc<'a> {
         }
         let object = self.lower_variant_operand(builder, object)?;
         let object_ptr = self.emit_variant_operand_descriptors(builder, module, &[object])?;
-        let indices_ptr =
-            self.emit_lowered_i32_indices(builder, module, indices, "FieldArrayGet subscript")?;
-        let dimensions = i32::try_from(indices.len()).map_err(|_| {
-            JitError::unsupported("M4-8 FieldArrayGet subscript count is too large")
-        })?;
-        let dimensions = builder.ins().iconst(types::I32, i64::from(dimensions));
+        let (indices_ptr, dimensions) =
+            self.emit_subscripts(builder, module, indices, "FieldArrayGet subscript")?;
         let field = builder.ins().iconst(types::I32, i64::from(field));
         let (dst_area, dst_slot) = place_addr(dst);
         let dst_area = builder.ins().iconst(types::I32, i64::from(dst_area));
@@ -4370,12 +4346,8 @@ impl<'a> LowerFunc<'a> {
         }
         let object = self.lower_variant_operand(builder, object)?;
         let object_ptr = self.emit_variant_operand_descriptors(builder, module, &[object])?;
-        let indices_ptr =
-            self.emit_lowered_i32_indices(builder, module, indices, "FieldArraySet subscript")?;
-        let dimensions = i32::try_from(indices.len()).map_err(|_| {
-            JitError::unsupported("M4-8 FieldArraySet subscript count is too large")
-        })?;
-        let dimensions = builder.ins().iconst(types::I32, i64::from(dimensions));
+        let (indices_ptr, dimensions) =
+            self.emit_subscripts(builder, module, indices, "FieldArraySet subscript")?;
         let value = self.lower_variant_operand(builder, value)?;
         let value_ptr = self.emit_variant_operand_descriptors(builder, module, &[value])?;
         let field = builder.ins().iconst(types::I32, i64::from(field));
@@ -4395,6 +4367,34 @@ impl<'a> LowerFunc<'a> {
         let status = builder.inst_results(call)[0];
         self.return_if_not_ok(builder, status);
         Ok(())
+    }
+
+    /// Subscripts for a runtime helper, and their count: Longs, or with a negative count Variant
+    /// operands the helper converts (or passes to an object's default member as they are).
+    fn emit_subscripts(
+        &self,
+        builder: &mut FunctionBuilder<'_>,
+        module: &mut impl Module,
+        indices: &[CalcOperand],
+        label: &'static str,
+    ) -> Result<(Value, Value), JitError> {
+        let count = i64::try_from(indices.len())
+            .ok()
+            .filter(|count| *count < i64::from(i32::MAX))
+            .ok_or_else(|| JitError::unsupported(format!("{label} count is too large")))?;
+        if indices
+            .iter()
+            .all(|index| self.can_lower_direct_i32_operand(index))
+        {
+            let pointer = self.emit_lowered_i32_indices(builder, module, indices, label)?;
+            return Ok((pointer, builder.ins().iconst(types::I32, count)));
+        }
+        let operands = indices
+            .iter()
+            .map(|index| self.lower_variant_operand(builder, index))
+            .collect::<Result<Vec<_>, _>>()?;
+        let pointer = self.emit_variant_operand_descriptors(builder, module, &operands)?;
+        Ok((pointer, builder.ins().iconst(types::I32, -count)))
     }
 
     fn emit_lowered_i32_indices(
@@ -9320,12 +9320,15 @@ impl<'a> LowerFunc<'a> {
             CalcOperand::Const(CalcConst::I32(value)) => {
                 Ok(builder.ins().iconst(types::I32, i64::from(*value)))
             }
+            CalcOperand::Const(CalcConst::Bool(value)) => {
+                Ok(builder.ins().iconst(types::I32, -i64::from(*value)))
+            }
             CalcOperand::Use(place) => {
                 match place_ty(self.program, self.func, *place)? {
-                    CalcTy::Byte | CalcTy::Integer => {}
+                    CalcTy::Byte | CalcTy::Integer | CalcTy::Bool => {}
                     ty => {
                         return Err(JitError::unsupported(format!(
-                            "M4-4 Integer operand lowering accepts only Byte/Integer places, got {ty:?} at {place:?}"
+                            "M4-4 Integer operand lowering accepts only Byte/Integer/Boolean places, got {ty:?} at {place:?}"
                         )));
                     }
                 }

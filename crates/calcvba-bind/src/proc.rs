@@ -306,11 +306,11 @@ impl<'a> ProcLower<'a> {
         binding.symbol.map(|symbol| self.symbol_type(symbol))
     }
 
-    /// The per-instance default record-init statements for this proc, when it is a
-    /// class's `Class_Initialize`: one `NewRecord` (recursing into nested scalar-UDT
-    /// subfields) per module-level UDT-typed instance field. Empty for any other
-    /// proc — including a class proc that is not `Class_Initialize`, and a class with
-    /// no UDT fields.
+    /// The per-instance field allocations for this proc, when it is a class's
+    /// `Class_Initialize`: one `NewRecord` (recursing into nested scalar-UDT
+    /// subfields) per module-level UDT-typed instance field, and one `ReDim` per
+    /// fixed-size array field. Empty for any other proc — including a class proc that
+    /// is not `Class_Initialize`, and a class with neither kind of field.
     ///
     /// These are emitted here (not as bundle globals) because a class field is
     /// reached through `Me` (`CorePlace::Field`), which only exists inside a class
@@ -344,9 +344,8 @@ impl<'a> ProcLower<'a> {
                 let SymbolImpl::DeclaredType(ty) = &sym.imp else {
                     return None;
                 };
-                // Only scalar UDT fields need a default record; array fields stay
-                // unallocated until `ReDim` (their element materialization is a
-                // separate runtime feature).
+                // Scalar UDT fields need a default record; fixed-size array fields are
+                // allocated below, and dynamic ones by `ReDim`.
                 if !matches!(self.g.resolve_udt_type(ty.clone()), VarTypeRef::Udt(_)) {
                     return None;
                 }
@@ -356,6 +355,17 @@ impl<'a> ProcLower<'a> {
         let mut out = Vec::new();
         for name in fields {
             out.extend(self.udt_record_init(&name)?);
+        }
+        let syntax = self
+            .g
+            .env
+            .modules()
+            .find(|module| module.module_scope == module_scope)
+            .map(|module| module.syntax);
+        for declaration in syntax.into_iter().flat_map(|syntax| syntax.child_nodes()) {
+            if declaration.kind() == SyntaxKind::DimStmt {
+                out.extend(self.fixed_array_inits(declaration)?);
+            }
         }
         Ok(out)
     }

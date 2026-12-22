@@ -36,6 +36,11 @@ windows-sys = { version = "0.59", features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 
+[[example]]
+name = "source_parity"
+path = "examples/source_parity/main.rs"
+test = true
+
 [[bench]]
 name = "jit_m4_baseline"
 harness = false

@@ -435,7 +435,15 @@ struct Text {
     body: String,
 }
 
-fn driver_text(id: usize, procedure: &Procedure, types: &Types, inputs: Inputs) -> Text {
+/// `access` is the driver's: a Public one in a class would be a member that classes
+/// implementing it lack.
+fn driver_text(
+    id: usize,
+    procedure: &Procedure,
+    types: &Types,
+    inputs: Inputs,
+    access: &str,
+) -> Text {
     let mut declarations = String::new();
     let mut locals = String::new();
     let mut setup = String::new();
@@ -495,12 +503,12 @@ fn driver_text(id: usize, procedure: &Procedure, types: &Types, inputs: Inputs) 
             "Private CvD{id}N As Long, CvD{id}T As String, CvD{id}S As String\n"
         ));
         format!(
-            "Public Sub CvD{id}()\n{locals}{setup}On Error GoTo CvFailed\n{call}CvKeep:\n\
+            "{access} Sub CvD{id}()\n{locals}{setup}On Error GoTo CvFailed\n{call}CvKeep:\n\
              On Error Resume Next\n{keep}Exit Sub\nCvFailed:\nCvD{id}N = Err.Number\n\
              CvD{id}T = Err.Description\nCvD{id}S = Err.Source\nResume CvKeep\nEnd Sub\n"
         )
     } else {
-        format!("Public Sub CvD{id}()\n{setup}{call}End Sub\n")
+        format!("{access} Sub CvD{id}()\n{setup}{call}End Sub\n")
     };
     Text { declarations, body }
 }
@@ -564,8 +572,9 @@ fn extend(module: &mut ModuleUnit, declarations: &str, body: &str) {
     module.source = source;
 }
 
-/// A recorded call of a sample project: a worksheet formula with literal arguments.
-fn recorded_call(formula: &str) -> Option<String> {
+/// A recorded call of a sample project: a worksheet formula with literal arguments. Gives the
+/// function's name and the call.
+fn recorded_call(formula: &str) -> Option<(&str, String)> {
     let text = formula.strip_prefix('=')?;
     let open = text.find('(')?;
     let name = &text[..open];
@@ -582,7 +591,7 @@ fn recorded_call(formula: &str) -> Option<String> {
             literal.then_some(argument)
         })
         .collect::<Option<Vec<_>>>()?;
-    Some(format!("{name}({})", arguments.join(", ")))
+    Some((name, format!("{name}({})", arguments.join(", "))))
 }
 
 /// Add drivers for every procedure of `manifest`, without those in `skipped`.
@@ -620,7 +629,12 @@ pub fn add_drivers(
                 if skipped.contains(&id) {
                     continue;
                 }
-                let text = driver_text(id, &procedure, &types, *inputs);
+                let access = if module.module_kind == ModuleKind::Class {
+                    "Friend"
+                } else {
+                    "Public"
+                };
+                let text = driver_text(id, &procedure, &types, *inputs, access);
                 declarations.push_str(&text.declarations);
                 body.push_str(&text.body);
                 let name = &module.module_name;
@@ -650,17 +664,28 @@ pub fn add_drivers(
     }
     for (number, formula) in formulas.iter().enumerate() {
         id += 1;
-        let Some(call) = recorded_call(formula).filter(|_| !skipped.contains(&id)) else {
+        let Some((name, call)) = recorded_call(formula).filter(|_| !skipped.contains(&id)) else {
             continue;
         };
-        launch.push_str(&format!(
-            "Public Sub CvR{id}()\nCvValue = Array({call})\nEnd Sub\n"
-        ));
+        // In the module of the function, which can be private.
+        let Some(module) = manifest.modules.iter_mut().find(|module| {
+            module.module_kind == ModuleKind::Procedural
+                && procedures(&module.source)
+                    .iter()
+                    .any(|procedure| procedure.name.eq_ignore_ascii_case(name))
+        }) else {
+            continue;
+        };
+        extend(
+            module,
+            &format!("Private CvD{id}R As Variant\n"),
+            &format!("Public Sub CvD{id}()\nCvD{id}R = Array({call})\nEnd Sub\n"),
+        );
         drivers.push(Driver {
             id,
-            procedure: format!("recorded {}", call.split('(').next().unwrap_or_default()),
+            procedure: format!("recorded {name}"),
             inputs: number,
-            entry: format!("{LAUNCHER}.CvR{id}"),
+            entry: format!("{}.CvD{id}", module.module_name),
         });
     }
     if !launch.is_empty() {
@@ -668,7 +693,7 @@ pub fn add_drivers(
             module_name: LAUNCHER.into(),
             module_kind: ModuleKind::Procedural,
             attributes: calcvba_symbol::manifest::ModuleAttributes::named(LAUNCHER),
-            source: format!("Public CvObject As Object\nPublic CvValue As Variant\n{launch}"),
+            source: format!("Public CvObject As Object\n{launch}"),
         });
     }
     drivers
@@ -763,4 +788,110 @@ pub fn remove_at(source: &mut String, offset: usize) -> Option<String> {
     }
     *source = kept;
     Some(label)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use calcvba_symbol::manifest::ModuleAttributes;
+
+    #[test]
+    fn declarations_are_read_with_continuations_and_defaults() {
+        let found = procedures(
+            "Option Explicit\nPrivate Declare Sub Skip Lib \"x\" ()\n\
+             Public Function F(ByVal a As Long, _\n    Optional b$ = \"x,)\", ParamArray c()) As String\n\
+             F = 1\nEnd Function\nProperty Set P(i%, v As Object): End Property\n",
+        );
+        assert_eq!(found.len(), 2);
+        let types: Vec<_> = found[0].params.iter().map(|p| p.ty.as_str()).collect();
+        assert_eq!(types, ["long", "string", ""]);
+        assert!(found[0].params[1].optional && found[0].params[2].param_array);
+        assert_eq!(
+            (found[0].first, found[0].declared, found[0].last),
+            (2, 3, 5)
+        );
+        assert_eq!((found[1].kind, found[1].params.len()), (Kind::Set, 2));
+        assert_eq!((found[1].first, found[1].last), (6, 6));
+    }
+
+    #[test]
+    fn a_refused_place_is_taken_out_once() {
+        let source = "Dim x As Missing.Type\nSub A()\nnonsense\nEnd Sub\nSub B()\nEnd Sub\n";
+        let mut kept = source.to_owned();
+        assert_eq!(remove_at(&mut kept, 5).as_deref(), Some("(declarations)"));
+        assert_eq!(remove_at(&mut kept, 10).as_deref(), Some("A"));
+        assert_eq!(kept, "\nSub A()\n\nEnd Sub\nSub B()\nEnd Sub\n");
+        assert_eq!(remove_at(&mut String::from("\n\n"), 0), None);
+    }
+
+    #[test]
+    fn every_procedure_gets_calls_with_arguments() {
+        let module = |name: &str, module_kind, source: &str| ModuleUnit {
+            module_name: name.into(),
+            module_kind,
+            attributes: ModuleAttributes::named(name),
+            source: source.into(),
+        };
+        let mut manifest = SymbolProjectManifest {
+            project_name: "VBAProject".into(),
+            project_kind: calcvba_symbol::manifest::ProjectKind::Source,
+            modules: vec![
+                module(
+                    "M",
+                    ModuleKind::Procedural,
+                    "Option Explicit\nPrivate Function Twice(ByRef n As Long) As Long\n\
+                     n = n * 2\nTwice = n\nEnd Function\n",
+                ),
+                module(
+                    "K",
+                    ModuleKind::Class,
+                    "Private Sub Hidden(c As Collection)\nEnd Sub\n",
+                ),
+            ],
+            references: Vec::new(),
+            reference_projects: Vec::new(),
+            conditional_constants: BTreeMap::new(),
+            conditional_compilation_target: Default::default(),
+            codepage: None,
+        };
+        let drivers = add_drivers(
+            &mut manifest,
+            &["=Twice(4)".into(), "=Twice(A1)".into()],
+            &BTreeSet::new(),
+        );
+        let entries: Vec<_> = drivers.iter().map(|driver| driver.entry.as_str()).collect();
+        assert_eq!(
+            entries,
+            [
+                "M.CvD1",
+                "M.CvD2",
+                "M.CvD3",
+                "CvParity.CvR4",
+                "CvParity.CvR5",
+                "CvParity.CvR6",
+                "M.CvD7"
+            ]
+        );
+        let programs =
+            calcvba_bind::bind_projects(&[manifest], &calcvba_symbol::CatalogTypeLibResolver)
+                .unwrap();
+        let programs: Vec<_> = programs
+            .iter()
+            .map(|program| calcvba_ir::elaborate::elaborate(program).unwrap())
+            .collect();
+        let linked = calcvba_differential::parity::LinkedProject::compile(&programs).unwrap();
+        for entry in entries {
+            let entry = programs[0]
+                .funcs
+                .iter()
+                .position(|function| {
+                    entry.ends_with(&format!(".{}", function.name.rsplit('.').next().unwrap()))
+                })
+                .unwrap();
+            let comparison = linked.compare(calcvba_ir::FuncId(entry), &[], 100_000);
+            assert_eq!(comparison.differences(), Vec::<&str>::new());
+            assert!(comparison.vm3.outcome.result.is_ok(), "{comparison:?}");
+            assert!(!comparison.vm3.state.is_empty());
+        }
+    }
 }

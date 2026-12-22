@@ -131,14 +131,31 @@ conventions.
 | Numeric, logical, comparison and string instructions | The scalar paths admit specific operand and result lanes. Variant paths require operands that can be represented by the runtime helper descriptors. The lowering reports refused coercion, boxing, unboxing and operator shapes at the instruction. |
 | Direct and linked procedure calls | Static calls need argument metadata, the formal argument count and exact ByRef aliases. A raw omitted operand uses the declared Optional default, Missing for an Optional Variant without a default, or the initialized value for an Optional numeric, Boolean, Date or String parameter. Other parameter types require a declared default for a raw omission. A ParamArray must be last and use a ByVal Variant or dynamic Variant-array pack. Linked calls need the referenced unit and matching procedure export. |
 | Indirect procedure calls | The target must be a procedure-reference place. A statically known signature uses the supported direct-call carriers. The unknown-signature lowering has narrower Long and String call paths and limited result carriers. It needs an admitted signature candidate for other shapes. |
-| Classes, object tests and dispatch | Project class imports need a linked class export. The VBA-library `NewExtern` path has a Collection case. Other classes need a supported constructor instruction. A single-project `TypeOf` on an untyped receiver can be refused if the class or interface identity is unavailable. Project and COM calls need argument descriptors for their by-value operands and ByRef aliases. |
+| Classes, object tests and dispatch | Project class imports need a linked class export. The VBA-library `NewExtern` path has a Collection case. Other classes need a supported constructor instruction. Project and COM calls need argument descriptors for their by-value operands and ByRef aliases. |
 | VBA library imports | Legacy VBA `CallExtern` accepts the explicit library argument and result shapes in the lowering. `CallNative` built-ins use the shared runtime library. |
 | Native host calls and target support | Native COM and Declare calls depend on the available host, platform and call descriptor. Linux x64 supports the tested native Declare and export signatures. Host failures can surface as VBA runtime errors after compilation. WebAssembly hosts use VM3. |
 | Internal representation | Unsupported instructions and terminators, metadata that exceeds the helper ABI and malformed internal places are diagnosed during compilation. A compiler defect and a VBA runtime error have distinct outcomes. |
 
 The source parity runner's `inspect` mode checks admission after shared binding
-and elaboration. Its results describe the compiler boundary. Runtime comparisons
-with VM3 require a runnable project entry and the host services the case uses.
+and elaboration. Its results describe the compiler boundary. `survey` runs the
+code: `cargo run --release -p calcvba-differential --example source_parity -- survey`
+runs every module, project and workbook this repository and a DNA Calc checkout
+beside it track, and the workbooks on the macro corpus's triage-clean list, and
+exits with 1 when the engines differ. It needs Linux and Bubblewrap.
+
+- Each distinct project runs in its own sandbox, in Guarded mode, with an Excel
+  host that records requests and gives made-up answers. The answers are equal on
+  both engines and say nothing about Excel.
+- Every procedure is called, private ones and class members too, with up to four
+  sets of generated arguments, and a sample's recorded calls with theirs. The
+  value, the ByRef arguments, Err, module and object state, output and the order of
+  host requests are compared.
+- What the shared compiler refuses is taken out and reported as `not-compiled`, so
+  the rest of the project runs. A UserForm's code runs as a class without controls.
+- `rows.jsonl` in the output folder has every result and `unequal.jsonl` the
+  differences. `source_parity source <input>` prints the generated calls.
+
+Vendored projects under `.external` have no triage verdict and never run.
 See [procedure admission](../crates/calcvba-jit/src/admission.rs) and
 [general JIT lowering](../crates/calcvba-jit/src/lowering.rs).
 

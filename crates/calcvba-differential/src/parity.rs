@@ -668,8 +668,13 @@ impl<'p> LinkedProject<'p> {
                 unsupported: None,
                 handle_balance: None,
             },
+            // After `End` the values are the project's storage, which `state` has.
             Ok(outcome) => finished(
-                outcome.values.first().map_or(Canon::Empty, exact_value),
+                outcome
+                    .values
+                    .first()
+                    .filter(|_| !session.take_ended())
+                    .map_or(Canon::Empty, exact_value),
                 final_err_from_jit(outcome.err),
             ),
             Err(error) => stopped(error.to_string()),

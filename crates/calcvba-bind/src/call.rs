@@ -2081,6 +2081,12 @@ impl<'a> ProcLower<'a> {
         }
         if let DispatchRoute::Value = binding.route
             && let Some(sym) = binding.symbol
+            && self.has_get_only_object_default(&self.symbol_type(sym), kind)
+        {
+            return self.bind_call_result_default_let(target, kind, rhs);
+        }
+        if let DispatchRoute::Value = binding.route
+            && let Some(sym) = binding.symbol
             && matches!(self.symbol_type(sym), VarTypeRef::Variant)
             && let Ok(place) = self.place_by_name(name)
             && let Some(stmts) =
@@ -2331,6 +2337,13 @@ impl<'a> ProcLower<'a> {
                 route: DispatchRoute::Value,
                 symbol: Some(sym),
                 ..
+            }) if self.has_get_only_object_default(&self.symbol_type(sym), kind) => {
+                self.bind_call_result_default_let(target, kind, rhs)
+            }
+            Some(Binding {
+                route: DispatchRoute::Value,
+                symbol: Some(sym),
+                ..
             }) if matches!(self.symbol_type(sym), VarTypeRef::Variant) => {
                 let (field_place, _) = self.member_place(recv.value, sym)?;
                 self.bind_variant_index_store(field_place, member, arglist, kind, rhs)
@@ -2359,6 +2372,20 @@ impl<'a> ProcLower<'a> {
                     })
                 )
             } =>
+            {
+                self.bind_call_result_default_let(target, kind, rhs)
+            }
+            // A read-only indexed property of a project class that returns an object
+            // (`rs.Fields("Code") = 5`): a Let of that object's default member.
+            None if kind == ProjectMemberKind::PropertyLet
+                && self
+                    .resolve_member(&recv.ty, member, Some(ProjectMemberKind::PropertyGet))
+                    .is_some_and(|binding| {
+                        matches!(binding.route, DispatchRoute::ProjectMember { .. })
+                            && binding
+                                .symbol
+                                .is_some_and(|sym| self.is_get_only_object_property(sym, member))
+                    }) =>
             {
                 self.bind_call_result_default_let(target, kind, rhs)
             }

@@ -6,7 +6,8 @@ use calcvba_symbol::manifest::ModuleKind::{Class, Procedural};
 
 /// As DAO's `Recordset`: the default member only reads, and gives an object with a `Value`.
 /// `Set rs!Name = x` puts an object in the place of the field.
-const RS: &str = "Private names As New Collection, slots(3) As Long\n\
+const RS: &str = "Public Kin As Rs\n\
+Private names As New Collection, slots(3) As Long\n\
 Public Property Get Item(ByVal key As String) As Object\n\
 Attribute Item.VB_UserMemId = 0\n\
     Dim one As Object, f As Field\n\
@@ -439,21 +440,87 @@ receivers! {
     jit_early_recordset: Jit "Rs" "Rs";
 }
 
-/// Late bound, the field's own `Value` is written: whether Excel lets `!Code = 5` through a VBA
-/// class whose default member only reads is asked (dc-z07hc); an outside object decides itself.
+/// Answers of Excel 16.0.20625 (2026-12-22, dc-z07hc) for objects where a value is wanted. `rs` gives
+/// read-only `Field` objects; the inspections are IsNull, IsEmpty, IsNumeric and IsDate.
+const MEASURED: &[Case] = &[
+    ("late bang", "!Code = 5\nr = rs!Code.Value", "5"),
+    ("late index", "rs(\"Code\") = 5\nr = rs!Code.Value", "5"),
+    ("late named", ".Item(\"Code\") = 5\nr = rs!Code.Value", "5"),
+    (
+        "held in a field",
+        "Set .Kin = New Rs\n.Kin(\"Code\") = 5: .Kin.Item(\"Other\") = 6: .Kin!Third = 7\n\
+r = .Kin!Code.Value & .Kin!Other.Value & .Kin!Third.Value",
+        "567",
+    ),
+    (
+        "late, twice",
+        "!Code = 5: ![Two Words] = !Code.Value + 1: !Code = \"a\"\nr = !Code.Value & ![Two Words].Value",
+        "a6",
+    ),
+    (
+        "null",
+        "!X = Null\nr = IsNull(!X) & IsEmpty(!X) & IsNumeric(!X) & IsDate(!X)",
+        "TrueFalseFalseFalse",
+    ),
+    (
+        "empty",
+        "!X = Empty\nr = IsNull(!X) & IsEmpty(!X) & IsNumeric(!X) & IsDate(!X)",
+        "FalseTrueTrueFalse",
+    ),
+    (
+        "number",
+        "!X = 5\nr = IsNull(!X) & IsEmpty(!X) & IsNumeric(!X) & IsDate(!X)",
+        "FalseFalseTrueFalse",
+    ),
+    (
+        "date",
+        "!X = #1/2/2026#\nr = IsNull(!X) & IsEmpty(!X) & IsNumeric(!X) & IsDate(!X)",
+        "FalseFalseFalseTrue",
+    ),
+    ("iif", "!X = True\nr = IIf(!X, \"yes\", \"no\")", "yes"),
+    ("choose", "!X = 2\nr = Choose(!X, \"one\", \"two\")", "two"),
+    (
+        "switch",
+        "!X = True\nr = Switch(!X, \"yes\", True, \"no\")",
+        "yes",
+    ),
+    (
+        "for step",
+        "!S = 1\nFor i = 1 To 3 Step !S\nr = r & i & \";\": n = n + 1: If n > 5 Then Exit For\nNext",
+        "1;2;3;",
+    ),
+];
+
 #[test]
-fn a_late_bound_recordset_gives_its_fields() {
+fn an_object_gives_its_value_as_in_excel() {
+    let cases: Vec<&Case> = MEASURED.iter().collect();
+    for executor in [Executor::Vm3, Executor::Jit] {
+        for dim in ["Rs", "Object", "Variant"] {
+            assert_eq!(
+                differences(executor, "Rs", dim, &cases),
+                Vec::<String>::new(),
+                "{executor:?} As {dim}"
+            );
+        }
+    }
+}
+
+/// `TypeName` and `IsObject` still see the object, and the results of `IIf` are handed on.
+#[test]
+fn an_object_that_is_asked_about_or_handed_on_stays_an_object() {
     const CASE: Case = (
-        "late",
-        "!Code.Value = 5\n![Two Words].Value = !Code.Value + 1\nIf True Then !Name.Value = 7: !Date.Value = 8\n\
-Note !Code\nr = noted & ![Two Words] & !Name & rs!Date",
-        "5678",
+        "object",
+        "!X = 5\nSet i = IIf(True, rs!X, Nothing)\n\
+r = TypeName(rs!X) & IsObject(rs!X) & TypeName(i) & IsNull(rs) & IsEmpty(rs) & IsNull(New Collection)",
+        "FieldTrueFieldFalseFalseFalse",
     );
     for executor in [Executor::Vm3, Executor::Jit] {
-        assert_eq!(
-            differences(executor, "Rs", "Object", &[&CASE]),
-            Vec::<String>::new(),
-            "{executor:?}"
-        );
+        for dim in ["Rs", "Object"] {
+            assert_eq!(
+                differences(executor, "Rs", dim, &[&CASE]),
+                Vec::<String>::new(),
+                "{executor:?} As {dim}"
+            );
+        }
     }
 }

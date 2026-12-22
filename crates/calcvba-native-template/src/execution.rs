@@ -67,20 +67,27 @@ pub unsafe extern "C" fn cvb_library(
             }
             // A library function reads an object argument's default member, except those
             // that take the object itself.
-            if calcvba_bundle::NativeImplId::ALL
-                .get(native as usize)
-                .is_some_and(|id| !id.keeps_object_args())
-            {
-                for value in &mut values {
-                    if !holds_object(value) {
+            if let Some(id) = calcvba_bundle::NativeImplId::ALL.get(native as usize) {
+                use calcvba_bundle::native::ObjectArgument;
+                for (index, value) in values.iter_mut().enumerate() {
+                    let takes = id.object_argument(index);
+                    if takes == ObjectArgument::Object || !holds_object(value) {
                         continue;
                     }
-                    // A value-reading function of Nothing is error 91.
                     if is_nothing(value) {
+                        if takes == ObjectArgument::ValueIfAny {
+                            continue;
+                        }
+                        // A value-reading function of Nothing is error 91.
                         return Err(91);
                     }
-                    let object = std::mem::replace(value, Variant::empty());
-                    *value = super::members::own_value(context, object)?;
+                    match super::members::own_value(context, value.clone()) {
+                        Ok(read) => *value = read,
+                        Err(error)
+                            if takes == ObjectArgument::ValueIfAny
+                                && calcvba_rt_abi::has_no_default_value(error) => {}
+                        Err(error) => return Err(error),
+                    }
                 }
             }
             let mut result = Variant::empty();

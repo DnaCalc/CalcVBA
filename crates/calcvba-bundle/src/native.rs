@@ -298,12 +298,23 @@ pub enum LibraryModule {
     Diagnostics,
 }
 
+/// What a library function reads of an object argument ([`NativeImplId::object_argument`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ObjectArgument {
+    /// The object itself.
+    Object,
+    /// Its default member's value; `Nothing` is error 91.
+    Value,
+    /// Its default member's value where it has one to read without arguments, else the object.
+    ValueIfAny,
+}
+
 impl NativeImplId {
     /// Whether this function takes an object argument as the object itself. Every other
     /// library function reads an object argument's default member first, as VBA does
     /// (`CStr(w)`, `Abs(w)`, `Format(w)` of an object whose default is 42 are "42", 42, "42";
     /// probe temp/variant-layout-probe/ops13). These inspect the object (`TypeName`,
-    /// `IsObject`), hand it on (`CVar`, `IIf`, `Array`-like `Choose`/`Switch`), or use it as an
+    /// `IsObject`), hand it on (`CVar`, the results of `IIf`, `Choose` and `Switch`: [`Self::object_argument`]), or use it as an
     /// object (COM events, `AppObject`, `EvaluateForeign`, record I/O). `VarType` reads the
     /// default when there is one (`VarType(w)` is its type) and is handled by the callers.
     pub fn keeps_object_args(self) -> bool {
@@ -339,6 +350,21 @@ impl NativeImplId {
                 | Load
                 | Unload
         )
+    }
+
+    /// How this function takes an object given as its argument `index` (from 0). `IIf`, `Choose`
+    /// and `Switch` test the object's value and hand on the others; `IsNull`, `IsEmpty`,
+    /// `IsNumeric` and `IsDate` test the value of an object that has one, a recordset's field or a
+    /// cell (Excel 16.0.20625, dc-z07hc).
+    pub fn object_argument(self, index: usize) -> ObjectArgument {
+        use NativeImplId::*;
+        match self {
+            IIf | Choose if index == 0 => ObjectArgument::Value,
+            Switch if index.is_multiple_of(2) => ObjectArgument::Value,
+            IsNull | IsEmpty | IsNumeric | IsDate => ObjectArgument::ValueIfAny,
+            _ if self.keeps_object_args() => ObjectArgument::Object,
+            _ => ObjectArgument::Value,
+        }
     }
 
     /// The owning library module (provenance + host-sensitivity grouping).

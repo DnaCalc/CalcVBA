@@ -56,6 +56,7 @@ mod implicit_bool_coercion_vm3;
 mod implicit_local_excel;
 mod integer_literal_carrier_vm3;
 mod isarray_unallocated_vm3;
+mod jit_array_elements;
 mod jit_bundle_only_references;
 mod jit_characters;
 mod jit_conformance_sweep;

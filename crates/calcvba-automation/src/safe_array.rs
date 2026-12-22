@@ -104,7 +104,8 @@ struct RawSafeArray {
 }
 
 /// Byte offsets in a `SAFEARRAY` descriptor for compiled element access. The bounds are those
-/// of the first `rgsabound` entry, the only one of a one-dimensional array.
+/// of the first `rgsabound` entry, which is the last dimension's; the others follow, each
+/// `BOUND_SIZE` further.
 pub mod layout {
     use super::{RawSafeArray, SafeArrayBound};
     use core::mem::offset_of;
@@ -115,6 +116,7 @@ pub mod layout {
         offset_of!(RawSafeArray, rgsabound) + offset_of!(SafeArrayBound, count);
     pub const LOWER_BOUND: usize =
         offset_of!(RawSafeArray, rgsabound) + offset_of!(SafeArrayBound, lower);
+    pub const BOUND_SIZE: usize = size_of::<SafeArrayBound>();
 }
 
 #[repr(C)]

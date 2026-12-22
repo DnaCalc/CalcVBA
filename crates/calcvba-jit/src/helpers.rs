@@ -7505,7 +7505,18 @@ pub(crate) unsafe extern "C" fn rt_jit_bound_to_slot(
         let operand = unsafe { *operand };
         // SAFETY: null was rejected and the operand is read before destination write.
         let run_ref = unsafe { &*run };
-        let Some(src) = variant_operand_value_from_compiled_desc!(run_ref, operand) else {
+        // Borrow the array: a copy has every element.
+        let constant;
+        let src = if operand.kind == JIT_VARIANT_OPERAND_PLACE {
+            if operand.area < 0 || operand.index < 0 {
+                return ST_FAULT;
+            }
+            slot_ref(run_ref, operand.area as u32, operand.index as u32)
+        } else {
+            constant = variant_operand_value_from_compiled_desc!(run_ref, operand);
+            constant.as_ref()
+        };
+        let Some(src) = src else {
             return ST_FAULT;
         };
         let Some((bounds, _len)) = src.safearray_bounds_len() else {

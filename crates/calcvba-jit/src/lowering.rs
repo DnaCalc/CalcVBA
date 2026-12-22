@@ -1151,13 +1151,9 @@ impl<'a> LowerFunc<'a> {
                         builder, module, *dst, object, *field, indices,
                     )
                 };
-                if let [index] = &indices[..]
-                    && self.can_lower_direct_i32_operand(index)
-                {
-                    let array = ArrayAt::OwnField(object, *field);
-                    if self.emit_element_get(builder, module, *dst, array, index, helper)? {
-                        return Ok(());
-                    }
+                let array = ArrayAt::OwnField(object, *field);
+                if self.emit_element_get(builder, module, *dst, array, indices, helper)? {
+                    return Ok(());
                 }
                 helper(builder, module)
             }
@@ -1170,13 +1166,9 @@ impl<'a> LowerFunc<'a> {
                 let helper = |builder: &mut FunctionBuilder<'_>, module: &mut _| {
                     self.emit_field_array_set(builder, module, object, *field, indices, value)
                 };
-                if let [index] = &indices[..]
-                    && self.can_lower_direct_i32_operand(index)
-                {
-                    let array = ArrayAt::OwnField(object, *field);
-                    if self.emit_element_set(builder, module, array, index, value, helper)? {
-                        return Ok(());
-                    }
+                let array = ArrayAt::OwnField(object, *field);
+                if self.emit_element_set(builder, module, array, indices, value, helper)? {
+                    return Ok(());
                 }
                 helper(builder, module)
             }
@@ -1324,14 +1316,13 @@ impl<'a> LowerFunc<'a> {
                 array,
                 indices,
             } => {
-                if let (CalcOperand::Use(place), [index]) = (array, &indices[..])
-                    && self.can_lower_direct_i32_operand(index)
+                if let CalcOperand::Use(place) = array
                     && self.emit_element_get(
                         builder,
                         module,
                         *dst,
                         ArrayAt::Variable(*place),
-                        index,
+                        indices,
                         |builder, module| {
                             self.lower_array_get(builder, module, *dst, array, indices)
                         },
@@ -1346,19 +1337,14 @@ impl<'a> LowerFunc<'a> {
                 indices,
                 value,
             } => {
-                if let [index] = &indices[..]
-                    && self.can_lower_direct_i32_operand(index)
-                    && self.emit_element_set(
-                        builder,
-                        module,
-                        ArrayAt::Variable(*array),
-                        index,
-                        value,
-                        |builder, module| {
-                            self.lower_array_set(builder, module, *array, indices, value)
-                        },
-                    )?
-                {
+                if self.emit_element_set(
+                    builder,
+                    module,
+                    ArrayAt::Variable(*array),
+                    indices,
+                    value,
+                    |builder, module| self.lower_array_set(builder, module, *array, indices, value),
+                )? {
                     return Ok(());
                 }
                 self.lower_array_set(builder, module, *array, indices, value)

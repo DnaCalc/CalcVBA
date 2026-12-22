@@ -1279,15 +1279,16 @@ impl<'a> LowerFunc<'a> {
         })
     }
 
-    /// The address of a one-dimensional array's element. Control goes to `other` for anything
-    /// else: an array not allocated or of another shape, or a subscript outside its bounds.
+    /// The address of an array's element, by one subscript for each dimension. Control goes to
+    /// `other` for anything else: an array not allocated or of another shape, or a subscript
+    /// outside its bounds.
     fn emit_element_address(
         &self,
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
         array: ArrayAt<'_>,
         (vartype, size): (u16, u32),
-        index: Value,
+        subscripts: &[Value],
         other: ir::Block,
     ) -> Result<Value, JitError> {
         use calcvba_automation::abi::VT_ARRAY;
@@ -1335,36 +1336,62 @@ impl<'a> LowerFunc<'a> {
         let rank = builder
             .ins()
             .load(types::I16, trusted(), descriptor, field(layout::DIMENSIONS));
-        let one = builder.ins().icmp_imm(ir::condcodes::IntCC::Equal, rank, 1);
-        require(builder, one);
-        let lower = builder.ins().load(
-            types::I32,
-            trusted(),
-            descriptor,
-            field(layout::LOWER_BOUND),
-        );
-        let count = builder
-            .ins()
-            .load(types::I32, trusted(), descriptor, field(layout::COUNT));
-        // The last subscript is itself a Long, so one below the lower bound wraps past `count`.
-        let position = builder.ins().isub(index, lower);
-        let inside = builder
-            .ins()
-            .icmp(ir::condcodes::IntCC::UnsignedLessThan, position, count);
-        require(builder, inside);
+        let same =
+            builder
+                .ins()
+                .icmp_imm(ir::condcodes::IntCC::Equal, rank, subscripts.len() as i64);
+        require(builder, same);
+        let widen = |builder: &mut FunctionBuilder<'_>, value: Value| {
+            if pointer == types::I32 {
+                value
+            } else {
+                builder.ins().uextend(pointer, value)
+            }
+        };
+        // The descriptor names the last dimension first, and the elements of the first one lie
+        // next to each other: from the last to the first, step over the smaller dimensions.
+        let mut position = None;
+        for (entry, &subscript) in subscripts.iter().rev().enumerate() {
+            let entry = entry * layout::BOUND_SIZE;
+            let lower = builder.ins().load(
+                types::I32,
+                trusted(),
+                descriptor,
+                field(layout::LOWER_BOUND + entry),
+            );
+            let count = builder.ins().load(
+                types::I32,
+                trusted(),
+                descriptor,
+                field(layout::COUNT + entry),
+            );
+            // The last subscript is itself a Long, so one below the lower bound wraps past
+            // `count`.
+            let offset = builder.ins().isub(subscript, lower);
+            let inside = builder
+                .ins()
+                .icmp(ir::condcodes::IntCC::UnsignedLessThan, offset, count);
+            require(builder, inside);
+            let offset = widen(builder, offset);
+            position = Some(match position {
+                None => offset,
+                Some(outer) => {
+                    let count = widen(builder, count);
+                    let outer = builder.ins().imul(outer, count);
+                    builder.ins().iadd(outer, offset)
+                }
+            });
+        }
+        let missing = || JitError::Compile("an element has a subscript".into());
+        let position = position.ok_or_else(missing)?;
         let data = builder
             .ins()
             .load(pointer, trusted(), descriptor, field(layout::DATA));
-        let position = if pointer == types::I32 {
-            position
-        } else {
-            builder.ins().uextend(pointer, position)
-        };
         let distance = builder.ins().imul_imm(position, i64::from(size));
         Ok(builder.ins().iadd(data, distance))
     }
 
-    /// Read `array(index)` of a scalar element type into a variable of that type. False when
+    /// Read `array(indices)` of a scalar element type into a variable of that type. False when
     /// the helper has to do it all.
     pub(crate) fn emit_element_get<M: Module>(
         &self,
@@ -1372,16 +1399,32 @@ impl<'a> LowerFunc<'a> {
         module: &mut M,
         dst: CalcPlace,
         array: ArrayAt<'_>,
-        index: &CalcOperand,
+        indices: &[CalcOperand],
         through_helper: impl Fn(&mut FunctionBuilder<'_>, &mut M) -> Result<(), JitError>,
     ) -> Result<bool, JitError> {
+        if !indices
+            .iter()
+            .all(|index| self.can_lower_direct_i32_operand(index))
+        {
+            return Ok(false);
+        }
+        if self.holds_variants(array)? {
+            return self.emit_variant_element_get(
+                builder,
+                module,
+                dst,
+                array,
+                indices,
+                through_helper,
+            );
+        }
         let Some(lane) = self.element_lane(array)? else {
             return Ok(false);
         };
         if self.place_lane(dst)? != Some(lane) || self.is_reference(dst) {
             return Ok(false);
         }
-        let index = self.lower_operand_i32(builder, module, index)?;
+        let subscripts = self.lower_subscripts(builder, module, indices)?;
         let in_memory = self.inline_state().steps_in_memory.get();
         let [other, next] = self.branches(builder);
         let size = element_size(lane);
@@ -1390,7 +1433,7 @@ impl<'a> LowerFunc<'a> {
             module,
             array,
             (lane.vartype(), size),
-            index,
+            &subscripts,
             other,
         )?;
         let value = self.load_payload(builder, lane, address, 0);
@@ -1406,16 +1449,32 @@ impl<'a> LowerFunc<'a> {
         Ok(true)
     }
 
-    /// Write `array(index)` of a scalar element type. False when the helper has to do it all.
+    /// Write `array(indices)` of a scalar element type. False when the helper has to do it all.
     pub(crate) fn emit_element_set<M: Module>(
         &self,
         builder: &mut FunctionBuilder<'_>,
         module: &mut M,
         array: ArrayAt<'_>,
-        index: &CalcOperand,
+        indices: &[CalcOperand],
         value: &CalcOperand,
         through_helper: impl Fn(&mut FunctionBuilder<'_>, &mut M) -> Result<(), JitError>,
     ) -> Result<bool, JitError> {
+        if !indices
+            .iter()
+            .all(|index| self.can_lower_direct_i32_operand(index))
+        {
+            return Ok(false);
+        }
+        if self.holds_variants(array)? {
+            return self.emit_variant_element_set(
+                builder,
+                module,
+                array,
+                indices,
+                value,
+                through_helper,
+            );
+        }
         let Some(lane) = self.element_lane(array)? else {
             return Ok(false);
         };
@@ -1425,7 +1484,7 @@ impl<'a> LowerFunc<'a> {
         if self.place_lane(*source)? != Some(lane) {
             return Ok(false);
         }
-        let index = self.lower_operand_i32(builder, module, index)?;
+        let subscripts = self.lower_subscripts(builder, module, indices)?;
         let (value, _) = self
             .load_scalar(builder, module, *source)?
             .expect("scalar source");
@@ -1437,10 +1496,117 @@ impl<'a> LowerFunc<'a> {
             module,
             array,
             (lane.vartype(), size),
-            index,
+            &subscripts,
             other,
         )?;
         self.store_payload(builder, lane, value, address);
+        builder.ins().jump(next, &[]);
+        self.enter_cold(builder, other);
+        through_helper(builder, module)?;
+        self.rejoin(builder, in_memory, next);
+        Ok(true)
+    }
+
+    fn lower_subscripts(
+        &self,
+        builder: &mut FunctionBuilder<'_>,
+        module: &mut impl Module,
+        indices: &[CalcOperand],
+    ) -> Result<Vec<Value>, JitError> {
+        indices
+            .iter()
+            .map(|index| self.lower_operand_i32(builder, module, index))
+            .collect()
+    }
+
+    /// Whether the elements of `array` may be Variants: it is declared so, or a Variant holds it.
+    fn holds_variants(&self, array: ArrayAt<'_>) -> Result<bool, JitError> {
+        let ArrayAt::Variable(place) = array else {
+            return Ok(false);
+        };
+        if self.inline.is_none()
+            || matches!(place, CalcPlace::Temp(_))
+            || (self.is_reference(place) && self.reference(place).is_none())
+        {
+            return Ok(false);
+        }
+        Ok(match self.place_ty(place)? {
+            CalcTy::Variant => !self.is_reference(place),
+            CalcTy::Array(element, _) => **element == CalcTy::Variant,
+            _ => false,
+        })
+    }
+
+    /// Copy an element that is a Variant into a Variant.
+    fn emit_variant_element_get<M: Module>(
+        &self,
+        builder: &mut FunctionBuilder<'_>,
+        module: &mut M,
+        dst: CalcPlace,
+        array: ArrayAt<'_>,
+        indices: &[CalcOperand],
+        through_helper: impl Fn(&mut FunctionBuilder<'_>, &mut M) -> Result<(), JitError>,
+    ) -> Result<bool, JitError> {
+        if *self.place_ty(dst)? != CalcTy::Variant {
+            return Ok(false);
+        }
+        let Some(out) = self.slot_cell(builder, dst)? else {
+            return Ok(false);
+        };
+        let subscripts = self.lower_subscripts(builder, module, indices)?;
+        let in_memory = self.inline_state().steps_in_memory.get();
+        let [other, next] = self.branches(builder);
+        let shape = (
+            calcvba_automation::safe_array::VT_VARIANT_VALUE,
+            SLOT_SIZE as u32,
+        );
+        let element =
+            self.emit_element_address(builder, module, array, shape, &subscripts, other)?;
+        self.emit_copy_cell(
+            builder,
+            module,
+            (element, out),
+            plain::COPY,
+            &through_helper,
+        )?;
+        builder.ins().jump(next, &[]);
+        self.enter_cold(builder, other);
+        through_helper(builder, module)?;
+        self.rejoin(builder, in_memory, next);
+        Ok(true)
+    }
+
+    /// Store a value in an element that is a Variant.
+    fn emit_variant_element_set<M: Module>(
+        &self,
+        builder: &mut FunctionBuilder<'_>,
+        module: &mut M,
+        array: ArrayAt<'_>,
+        indices: &[CalcOperand],
+        value: &CalcOperand,
+        through_helper: impl Fn(&mut FunctionBuilder<'_>, &mut M) -> Result<(), JitError>,
+    ) -> Result<bool, JitError> {
+        // The helper also writes an element of a ParamArray to the caller's variable.
+        if let ArrayAt::Variable(CalcPlace::Local(id)) = array
+            && let Some(param) = &self.func.locals[id.0].param
+            && (param.by_ref || param.variadic)
+        {
+            return Ok(false);
+        }
+        let Some(source) = self.operand_cell(builder, module, value, 0)? else {
+            return Ok(false);
+        };
+        let subscripts = self.lower_subscripts(builder, module, indices)?;
+        let in_memory = self.inline_state().steps_in_memory.get();
+        let [other, next] = self.branches(builder);
+        let shape = (
+            calcvba_automation::safe_array::VT_VARIANT_VALUE,
+            SLOT_SIZE as u32,
+        );
+        let element =
+            self.emit_element_address(builder, module, array, shape, &subscripts, other)?;
+        let how = self.takes(value);
+        self.emit_copy_cell(builder, module, (source, element), how, &through_helper)?;
         builder.ins().jump(next, &[]);
         self.enter_cold(builder, other);
         through_helper(builder, module)?;
@@ -1953,12 +2119,23 @@ impl<'a> LowerFunc<'a> {
         } else {
             self.takes(value)
         };
-        let take = builder.ins().iconst(types::I32, i64::from(how));
-        let args = [source, out, take];
-        let address = plain::rt_jit_plain_copy as *const u8;
         if *dst_ty == CalcTy::Str {
-            return self.emit_plain(builder, module, address, &args, general);
+            let take = builder.ins().iconst(types::I32, i64::from(how));
+            let address = plain::rt_jit_plain_copy as *const u8;
+            return self.emit_plain(builder, module, address, &[source, out, take], general);
         }
+        self.emit_copy_cell(builder, module, (source, out), how, general)
+    }
+
+    /// Copy a Variant from one cell to another.
+    fn emit_copy_cell<M: Module>(
+        &self,
+        builder: &mut FunctionBuilder<'_>,
+        module: &mut M,
+        (source, out): (Value, Value),
+        how: u32,
+        general: impl FnOnce(&mut FunctionBuilder<'_>, &mut M) -> Result<(), JitError>,
+    ) -> Result<(), JitError> {
         // Neither cell owns anything (every `VARTYPE` below String): copy it here.
         let in_memory = self.inline_state().steps_in_memory.get();
         let header = builder.ins().load(types::I64, trusted(), source, 0);
@@ -1973,7 +2150,9 @@ impl<'a> LowerFunc<'a> {
         let [direct, other, next] = self.branches(builder);
         builder.ins().brif(owns, other, &[], direct, &[]);
         self.enter(builder, other);
-        self.emit_plain(builder, module, address, &args, general)?;
+        let take = builder.ins().iconst(types::I32, i64::from(how));
+        let address = plain::rt_jit_plain_copy as *const u8;
+        self.emit_plain(builder, module, address, &[source, out, take], general)?;
         builder.ins().jump(next, &[]);
         self.enter(builder, direct);
         let payload = builder.ins().load(types::I64, trusted(), source, PAYLOAD);
@@ -2554,7 +2733,7 @@ impl<'a> LowerFunc<'a> {
                 module,
                 ArrayAt::Variable(array),
                 shape,
-                index,
+                &[index],
                 other,
             )?;
             let address = builder

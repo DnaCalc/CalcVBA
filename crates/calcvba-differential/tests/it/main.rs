@@ -60,6 +60,7 @@ mod jit_bundle_only_references;
 mod jit_conformance_sweep;
 mod jit_double_expressions;
 mod jit_float_overflow_parity;
+mod jit_frameless_calls;
 mod jit_linux_safe_generated;
 mod jit_linux_safe_scope;
 mod jit_local_type_carriers;

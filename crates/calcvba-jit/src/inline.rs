@@ -68,6 +68,8 @@ pub(crate) struct Inline {
     scratch: [Cell<Option<ir::StackSlot>>; plain::MAX_LIBRARY_ARGUMENTS],
     /// The cell addresses of a library call's arguments.
     addresses: Cell<Option<ir::StackSlot>>,
+    /// Set while lowering a procedure's frameless form.
+    pub(crate) frameless: Option<crate::frameless::Frameless>,
 }
 
 /// Accesses to live engine storage never trap and are aligned.
@@ -104,7 +106,76 @@ pub(crate) fn call_address(
     builder.inst_results(call).first().copied()
 }
 
+/// Declare the variables that live in registers, at zero.
+#[allow(clippy::type_complexity)]
+fn declare_registers(
+    builder: &mut FunctionBuilder<'_>,
+    plan: &Plan,
+) -> (
+    HashMap<CalcPlace, (Variable, Lane)>,
+    HashMap<CalcPlace, Variable>,
+) {
+    let mut places: Vec<_> = plan
+        .registers
+        .iter()
+        .map(|(place, lane)| (*place, *lane))
+        .collect();
+    places.sort_unstable_by_key(|(place, _)| place_addr(*place));
+    let mut variables = HashMap::with_capacity(places.len());
+    let mut headers = HashMap::with_capacity(plan.observed.len());
+    for (place, lane) in places {
+        if matches!(place, CalcPlace::Temp(temp) if plan.constants.contains_key(&temp.0)) {
+            continue;
+        }
+        let variable = builder.declare_var(lane.register());
+        let zero = zero_of(builder, lane);
+        builder.def_var(variable, zero);
+        variables.insert(place, (variable, lane));
+        if plan.observed.contains(&place) {
+            let header = builder.declare_var(types::I64);
+            let double = header_of(builder, lane);
+            builder.def_var(header, double);
+            headers.insert(place, header);
+        }
+    }
+    (variables, headers)
+}
+
 impl Inline {
+    /// The state of a frameless body: `addresses` stand for the frame it does not have.
+    pub(crate) fn frameless(
+        builder: &mut FunctionBuilder<'_>,
+        plan: Plan,
+        [locals, temps, globals, pending]: [Value; 4],
+        steps_left: Value,
+        frameless: crate::frameless::Frameless,
+    ) -> Self {
+        let steps = builder.declare_var(types::I64);
+        builder.def_var(steps, steps_left);
+        let (variables, headers) = declare_registers(builder, &plan);
+        Self {
+            plan,
+            locals,
+            temps,
+            globals,
+            pending,
+            references: HashMap::new(),
+            variables,
+            headers,
+            steps,
+            steps_in_memory: Cell::new(false),
+            current: Cell::new(std::ptr::null()),
+            stored: RefCell::default(),
+            snapshot: false,
+            exits: Default::default(),
+            failure: Default::default(),
+            faults: Default::default(),
+            exhausted: Cell::new(None),
+            scratch: Default::default(),
+            addresses: Cell::new(None),
+            frameless: Some(frameless),
+        }
+    }
     pub(crate) fn steps_in_memory(&self) -> bool {
         self.steps_in_memory.get()
     }
@@ -121,7 +192,7 @@ impl<'a> LowerFunc<'a> {
         module: &mut impl Module,
     ) -> Result<(), JitError> {
         let pointer = module.target_config().pointer_type();
-        let plan = Plan::new(self.program, self.func);
+        let plan = Plan::new(self.program, self.func, false);
         let field = |builder: &mut FunctionBuilder<'_>, offset: usize| {
             builder
                 .ins()
@@ -142,29 +213,7 @@ impl<'a> LowerFunc<'a> {
             .entry
             .and_then(|entry| self.program.funcs.get(entry.0))
             .is_some_and(|entry| std::ptr::eq(entry, self.func));
-        let mut places: Vec<_> = plan
-            .registers
-            .iter()
-            .map(|(place, lane)| (*place, *lane))
-            .collect();
-        places.sort_unstable_by_key(|(place, _)| place_addr(*place));
-        let mut variables = HashMap::with_capacity(places.len());
-        let mut headers = HashMap::with_capacity(plan.observed.len());
-        for (place, lane) in places {
-            if matches!(place, CalcPlace::Temp(temp) if plan.constants.contains_key(&temp.0)) {
-                continue;
-            }
-            let variable = builder.declare_var(lane.register());
-            let zero = zero_of(builder, lane);
-            builder.def_var(variable, zero);
-            variables.insert(place, (variable, lane));
-            if plan.observed.contains(&place) {
-                let header = builder.declare_var(types::I64);
-                let double = header_of(builder, lane);
-                builder.def_var(header, double);
-                headers.insert(place, header);
-            }
-        }
+        let (variables, headers) = declare_registers(builder, &plan);
         self.inline = Some(Inline {
             plan,
             locals,
@@ -185,6 +234,7 @@ impl<'a> LowerFunc<'a> {
             exhausted: Cell::new(None),
             scratch: Default::default(),
             addresses: Cell::new(None),
+            frameless: None,
         });
 
         for (index, local) in self
@@ -316,6 +366,14 @@ impl<'a> LowerFunc<'a> {
             builder
                 .ins()
                 .fcmp(ir::condcodes::FloatCC::LessThanOrEqual, magnitude, largest);
+        if self.frameless().is_some() {
+            self.store_scalar(builder, module, dst, Lane::Double, value)?;
+            let not = builder
+                .ins()
+                .icmp_imm(ir::condcodes::IntCC::Equal, finite, 0);
+            self.give_up_if(builder, not);
+            return Ok(());
+        }
         let in_memory = self.inline_state().steps_in_memory.get();
         let [direct, other, next] = self.branches(builder);
         builder.ins().brif(finite, direct, &[], other, &[]);
@@ -350,6 +408,9 @@ impl<'a> LowerFunc<'a> {
     }
 
     fn slot_address(&self, place: CalcPlace) -> Result<(Value, i32), JitError> {
+        if self.frameless().is_some() {
+            return Err(JitError::unsupported("a frameless procedure has no slots"));
+        }
         let inline = self.inline_state();
         Ok(match place {
             CalcPlace::Local(id) => (inline.locals, slot_offset(id.0)?),
@@ -368,6 +429,9 @@ impl<'a> LowerFunc<'a> {
 
     /// Whether `place` is a ByRef parameter, whose slot may only name another one.
     pub(crate) fn is_reference(&self, place: CalcPlace) -> bool {
+        if self.frameless().is_some() {
+            return false;
+        }
         matches!(place, CalcPlace::Local(id)
             if self.func.locals[id.0].param.as_ref().is_some_and(|info| info.by_ref))
     }
@@ -760,6 +824,9 @@ impl<'a> LowerFunc<'a> {
         };
         inline.stored.borrow_mut().clear();
         inline.current.set(inst);
+        if inline.frameless.is_some() {
+            return Ok(());
+        }
         if matches!(
             inst,
             CalcInst::CallProc { .. }
@@ -820,6 +887,32 @@ impl<'a> LowerFunc<'a> {
             self.reload(builder, place)?;
         }
         Ok(())
+    }
+
+    /// Bring a call's result into its place, unless the call's own code did.
+    pub(crate) fn settle_call_result(
+        &self,
+        builder: &mut FunctionBuilder<'_>,
+        module: &mut impl Module,
+        dst: CalcPlace,
+    ) -> Result<(), JitError> {
+        if self.inline_state().stored.borrow().contains(&dst) || self.is_reference(dst) {
+            return Ok(());
+        }
+        if let Some(lane) = self.place_lane(dst)?
+            && self.is_settled(dst, lane)
+        {
+            self.settle_slot(builder, module, dst, lane)?;
+        }
+        self.reload(builder, dst)
+    }
+
+    pub(crate) fn mark_stored(&self, place: CalcPlace) {
+        self.inline_state().stored.borrow_mut().push(place);
+    }
+
+    pub(crate) fn forget_stored(&self) {
+        self.inline_state().stored.borrow_mut().clear();
     }
 
     /// Convert a slot that does not hold its declared `VARTYPE`.
@@ -2322,7 +2415,7 @@ impl<'a> LowerFunc<'a> {
     }
 
     /// An operand in the register form of `lane`, converted as an argument of that type is.
-    fn lower_lane_operand(
+    pub(crate) fn lower_lane_operand(
         &self,
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
@@ -2460,6 +2553,10 @@ impl<'a> LowerFunc<'a> {
                 builder.def_var(variable, zero);
             }
         }
+        if self.frameless().is_some() {
+            // Numbers own nothing, and no object can have started waiting since the call.
+            return Ok(());
+        }
         match inline.plan.boundaries.get(&at).unwrap_or(&Release::All) {
             Release::All => return self.emit_boundary_helper(builder, module, clear_temps_from),
             Release::Nothing => {}
@@ -2535,12 +2632,56 @@ impl<'a> LowerFunc<'a> {
         condition: Value,
         fault: InlineFault,
     ) {
+        if self.frameless().is_some() {
+            return self.give_up_if(builder, condition);
+        }
         let inline = self.inline_state();
         let in_memory = usize::from(inline.steps_in_memory.get());
         let raise = cold_block(builder, &inline.faults[fault as usize][in_memory], false);
         let next = builder.create_block();
         builder.ins().brif(condition, raise, &[], next, &[]);
         self.enter(builder, next);
+    }
+
+    /// The block that ends a frameless procedure without a result.
+    pub(crate) fn given_up(&self, builder: &mut FunctionBuilder<'_>) -> ir::Block {
+        cold_block(builder, &self.inline_state().exhausted, false)
+    }
+
+    pub(crate) fn give_up_if(&self, builder: &mut FunctionBuilder<'_>, condition: Value) {
+        let given_up = self.given_up(builder);
+        let next = builder.create_block();
+        builder.ins().brif(condition, given_up, &[], next, &[]);
+        self.enter(builder, next);
+    }
+
+    /// Give a parameter of a frameless procedure its argument.
+    pub(crate) fn take_argument(
+        &self,
+        builder: &mut FunctionBuilder<'_>,
+        index: usize,
+        value: Value,
+    ) -> Result<(), JitError> {
+        let place = CalcPlace::Local(calcvba_ir::LocalId(index));
+        let (variable, _) = self.register(place).ok_or_else(|| {
+            JitError::unsupported("a frameless procedure's parameters are in registers")
+        })?;
+        builder.def_var(variable, value);
+        Ok(())
+    }
+
+    /// Whether an object waits for its `Class_Terminate`.
+    pub(crate) fn waiting_objects(&self, builder: &mut FunctionBuilder<'_>) -> Value {
+        let pending = self.inline_state().pending;
+        builder.ins().load(types::I8, trusted(), pending, 0)
+    }
+
+    pub(crate) fn steps_left(&self, builder: &mut FunctionBuilder<'_>) -> Value {
+        builder.use_var(self.inline_state().steps)
+    }
+
+    pub(crate) fn set_steps_left(&self, builder: &mut FunctionBuilder<'_>, steps: Value) {
+        builder.def_var(self.inline_state().steps, steps);
     }
 
     /// The block a failed status goes to (its one parameter).
@@ -2570,6 +2711,17 @@ impl<'a> LowerFunc<'a> {
         builder: &mut FunctionBuilder<'_>,
         status: i32,
     ) -> Result<(), JitError> {
+        if self.frameless().is_some() {
+            let result = self.func.return_local.map(CalcPlace::Local);
+            let (result, _) = result
+                .and_then(|place| self.register(place))
+                .ok_or_else(|| {
+                    JitError::unsupported("a frameless procedure's result is in a register")
+                })?;
+            let returned = [self.steps_left(builder), builder.use_var(result)];
+            builder.ins().return_(&returned);
+            return Ok(());
+        }
         self.steps_to_memory(builder);
         self.store_visible(builder)?;
         let status = builder.ins().iconst(types::I32, i64::from(status));
@@ -2664,6 +2816,22 @@ impl<'a> LowerFunc<'a> {
         module: &mut impl Module,
     ) -> Result<(), JitError> {
         let inline = self.inline_state();
+        if self.frameless().is_some() {
+            let Some(block) = inline.exhausted.take() else {
+                return Ok(());
+            };
+            builder.switch_to_block(block);
+            let result = self.func.return_local.map(CalcPlace::Local);
+            let lane = result
+                .and_then(|place| self.register(place))
+                .map(|(_, lane)| lane);
+            let lane = lane.ok_or_else(|| {
+                JitError::unsupported("a frameless procedure's result is in a register")
+            })?;
+            let returned = [builder.ins().iconst(types::I64, -1), zero_of(builder, lane)];
+            builder.ins().return_(&returned);
+            return Ok(());
+        }
         self.emit_faults(builder, module);
         if let Some(block) = inline.exhausted.take() {
             builder.switch_to_block(block);
@@ -2682,6 +2850,8 @@ impl<'a> LowerFunc<'a> {
             if inline.snapshot {
                 self.store_visible(builder)?;
             }
+            let nowhere = builder.ins().iconst(types::I64, -1);
+            self.set_gave_up_at(builder, nowhere);
             let lands = i64::from(!inline.plan.handles_errors);
             let lands = builder.ins().iconst(types::I32, lands);
             let status = call_address(

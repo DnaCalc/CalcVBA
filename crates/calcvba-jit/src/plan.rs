@@ -239,14 +239,14 @@ impl Facts {
 }
 
 impl Plan {
-    pub(crate) fn new(program: &CalcProgram, func: &CalcFunc) -> Self {
+    /// `frameless` puts every variable of a number in a register: in that form none is shared.
+    pub(crate) fn new(program: &CalcProgram, func: &CalcFunc, frameless: bool) -> Self {
         let mut plan = Self::default();
         let escaped = escape_facts(func);
         for (index, local) in func.locals.iter().enumerate() {
             let by_ref = local.param.as_ref().is_some_and(|info| info.by_ref);
             if let Some(lane) = Lane::of(&local.ty)
-                && !escaped.locals[index]
-                && !by_ref
+                && (frameless || !escaped.locals[index] && !by_ref)
             {
                 plan.registers
                     .insert(CalcPlace::Local(calcvba_ir::LocalId(index)), lane);
@@ -264,7 +264,7 @@ impl Plan {
         for (index, ty) in func.temps.iter().enumerate() {
             let ty = plan.refined.ty(index).unwrap_or(ty);
             if let Some(lane) = Lane::of(ty)
-                && !escaped.temps[index]
+                && (frameless || !escaped.temps[index])
             {
                 plan.registers
                     .insert(CalcPlace::Temp(calcvba_ir::TempId(index)), lane);
@@ -281,7 +281,9 @@ impl Plan {
             }
         }
         plan.keep_typed_temps(program, func);
-        plan.find_observed(func);
+        if !frameless {
+            plan.find_observed(func);
+        }
         plan.count_uses(func);
         for block in &func.blocks {
             for index in 0..block.instrs.len() {
@@ -828,4 +830,19 @@ fn runtime_targets(func: &CalcFunc, handles_errors: bool) -> Vec<BlockId> {
     found.sort_unstable_by_key(|block| block.0);
     found.dedup();
     found
+}
+
+/// The lane of a number or Boolean constant.
+pub(crate) fn const_lane(value: &CalcConst) -> Option<Lane> {
+    Some(match value {
+        CalcConst::Bool(_) => Lane::Bool,
+        CalcConst::I16(_) => Lane::Integer,
+        CalcConst::I32(_) => Lane::Long,
+        CalcConst::I64(_) => Lane::LongLong,
+        CalcConst::F32(_) => Lane::Single,
+        CalcConst::F64(_) => Lane::Double,
+        CalcConst::Currency(_) => Lane::Currency,
+        CalcConst::Date(_) => Lane::Date,
+        _ => return None,
+    })
 }

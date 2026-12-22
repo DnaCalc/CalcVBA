@@ -66,6 +66,8 @@ pub(crate) struct Lowered {
     pub(crate) id: ClifFuncId,
     pub(crate) name: String,
     pub(crate) function: ir::Function,
+    /// The form without a frame, for a procedure that has one ([`crate::frameless`]).
+    pub(crate) frameless: Option<(ClifFuncId, ir::Function)>,
 }
 
 #[derive(Default)]
@@ -81,6 +83,8 @@ pub(crate) struct NativeCode {
     waiting: RefCell<HashMap<(usize, usize), Lowered>>,
     /// By program, one address for each procedure, null until it has machine code.
     entries: Vec<Box<[Cell<Option<JitEntryFn>>]>>,
+    /// The same for the frameless forms, 0 for a procedure without one.
+    frameless_entries: Vec<Box<[Cell<usize>]>>,
     /// The entry procedure of a program compiled a second time to leave its variables in the
     /// frame, where the first is a thunk to a typed body.
     snapshots: Vec<Snapshot>,
@@ -101,6 +105,7 @@ impl NativeCode {
         module: JITModule,
         waiting: HashMap<(usize, usize), Lowered>,
         entries: Vec<Box<[Cell<Option<JitEntryFn>>]>>,
+        frameless_entries: Vec<Box<[Cell<usize>]>>,
         snapshots: Vec<Option<Lowered>>,
         mut literals: Vec<Literals>,
     ) -> Self {
@@ -113,6 +118,7 @@ impl NativeCode {
             module: RefCell::new(Some(module)),
             waiting: RefCell::new(waiting),
             entries,
+            frameless_entries,
             snapshots: snapshots
                 .into_iter()
                 .map(|lowered| Snapshot {
@@ -149,7 +155,13 @@ impl NativeCode {
             .ok_or_else(|| {
                 JitError::Runtime(format!("procedure {proc} of program {program} has no code"))
             })?;
+        let mut lowered = lowered;
+        let frameless = lowered.frameless.take();
         let entry = self.generate(lowered)?;
+        if let Some((id, function)) = frameless {
+            let pointer = self.define(id, function, "frameless form")?;
+            self.frameless_entries[program][proc].set(pointer as usize);
+        }
         slot.set(Some(entry));
         Ok(entry)
     }
@@ -164,20 +176,27 @@ impl NativeCode {
 
     /// Generate machine code for a lowered body with the universal entry signature.
     pub(crate) fn generate(&self, lowered: Lowered) -> Result<JitEntryFn, JitError> {
+        let pointer = self.define(lowered.id, lowered.function, &lowered.name)?;
+        // SAFETY: every lowered body uses `entry_signature`, which is exactly
+        // `unsafe extern "C" fn(*mut JitRun, *mut RawExecState) -> i32`.
+        Ok(unsafe { std::mem::transmute::<*const u8, JitEntryFn>(pointer) })
+    }
+
+    fn define(
+        &self,
+        id: ClifFuncId,
+        function: ir::Function,
+        name: &str,
+    ) -> Result<*const u8, JitError> {
         let mut module = self.module.borrow_mut();
         let module = module
             .as_mut()
             .ok_or_else(|| JitError::Runtime("the image was released".into()))?;
-        let mut context = cranelift_codegen::Context::for_function(lowered.function);
-        let failed = |error| JitError::Compile(format!("{}: {error:?}", lowered.name));
-        module
-            .define_function(lowered.id, &mut context)
-            .map_err(failed)?;
+        let mut context = cranelift_codegen::Context::for_function(function);
+        let failed = |error| JitError::Compile(format!("{name}: {error:?}"));
+        module.define_function(id, &mut context).map_err(failed)?;
         module.finalize_definitions().map_err(failed)?;
-        let pointer = module.get_finalized_function(lowered.id);
-        // SAFETY: every lowered body uses `entry_signature`, which is exactly
-        // `unsafe extern "C" fn(*mut JitRun, *mut RawExecState) -> i32`.
-        Ok(unsafe { std::mem::transmute::<*const u8, JitEntryFn>(pointer) })
+        Ok(module.get_finalized_function(id))
     }
 
     fn template(

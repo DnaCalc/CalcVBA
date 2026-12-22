@@ -91,6 +91,8 @@ the benchmark checksums. Each records its figures in [VBA_PERFORMANCE.md](VBA_PE
    passed and returned in registers, then small procedures inlined. Recursion depth, `Err`, `Erl`
    and `Class_Terminate` keep their order. *Done when* Recursion, SampleLoads, SampleInvoices and
    ClassCalls are at least twice as fast as Excel.
+   Done for procedures that only compute with numbers on 22 December (`frameless.rs`); members of
+   classes, procedures with other variables and inlining are still to do.
 4. **Real Variants.** Test the two type tags inline for the common pairs of numbers. Where a loop
    keeps a Variant at one type, compile the loop for that type behind one test. *Done when*
    VariantMix is at least three times as fast as Excel.

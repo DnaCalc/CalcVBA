@@ -431,8 +431,16 @@ pub(crate) fn operand_descriptor(operand: &CalcOperand) -> JitVariantOperandDesc
 /// One operation on two Doubles. An infinity or NaN sends the caller to the general helper,
 /// which stores what is to be stored and raises the error.
 pub(crate) extern "C" fn rt_jit_real_pair(op: u32, a: f64, b: f64) -> f64 {
-    calcvba_eval::real::pair(RealStep::ALL[op as usize], a, b)
-        .map_or(f64::NAN, |stored| f64::from_bits(stored.raw))
+    settled(calcvba_eval::real::pair(RealStep::ALL[op as usize], a, b))
+}
+
+/// The result, or a NaN where an error is to be raised: `1 / CDbl(1E300 * 1E300)` is 0 and
+/// overflows all the same.
+fn settled(result: Result<calcvba_eval::real::Stored, calcvba_eval::arith::ArithError>) -> f64 {
+    match result {
+        Ok(stored) if !stored.overflow => f64::from_bits(stored.raw),
+        _ => f64::NAN,
+    }
 }
 
 /// A [`CalcInst::Real`] on Doubles and whole numbers, given as a Double's bits or a sign-extended
@@ -451,8 +459,7 @@ pub(crate) unsafe extern "C" fn rt_jit_real(inst: *const CalcInst, operands: *co
     };
     // SAFETY: the caller stores the bits of each operand.
     let operands = unsafe { std::slice::from_raw_parts(operands, list.len()) };
-    calcvba_eval::real::evaluate(steps, operands, *to, *quiet)
-        .map_or(f64::NAN, |stored| f64::from_bits(stored.raw))
+    settled(calcvba_eval::real::evaluate(steps, operands, *to, *quiet))
 }
 
 /// Run one instruction in its general helper, on operands in their slots.

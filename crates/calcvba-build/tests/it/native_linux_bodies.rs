@@ -94,6 +94,18 @@ fn typed_doubles_keep_64_bits_until_they_are_stored() {
     );
 }
 
+/// `More.infinity.add` and `More.zero.pow`, and `CDbl` within an expression: the steps a template
+/// from before them does not know.
+#[test]
+fn typed_doubles_past_their_range() {
+    agrees(
+        "typed-doubles-range",
+        "",
+        "Dim a As Double, b As Double, z As Double\na = 1E+300\nOn Error Resume Next\nz = a * a: Err.Clear\nz = z + 1: observed = CStr(Err.Number)\nz = 1 / CDbl(a * a): observed = observed & \":\" & CStr(Err.Number) & \":\" & CStr(z): Err.Clear\nz = (a / b) ^ 2: observed = observed & \":\" & CStr(Err.Number): Err.Clear\nOn Error GoTo 0",
+        "0:6:0:6",
+    );
+}
+
 #[test]
 fn for_each_over_a_typed_array() {
     agrees(

@@ -97,11 +97,16 @@ pub enum RealStep {
     Sgn,
     /// Stands for an expression with more than [`REAL_DEPTH`] waiting values: error 16.
     TooComplex,
+    /// `CDbl` of the expression so far: rounded to a Double, which overflows as a store does.
+    ToDouble,
+    /// The end of a power's operand: a division by zero passes on as an infinity, of which the
+    /// power makes an Overflow.
+    Taken,
 }
 
 impl RealStep {
     /// Every step; a step's number is its place here.
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 17] = [
         Self::LoadDouble,
         Self::LoadSingle,
         Self::LoadLong,
@@ -117,6 +122,8 @@ impl RealStep {
         Self::Fix,
         Self::Sgn,
         Self::TooComplex,
+        Self::ToDouble,
+        Self::Taken,
     ];
 
     pub fn is_load(self) -> bool {

@@ -23,3 +23,6 @@ End Sub
 Public Function Two(ByVal x As Double, ByVal y As Double) As Double
     Two = x + y
 End Function
+Public Function TwoR(ByRef x As Double, ByRef y As Double) As Double
+    gLog = gLog & "X": TwoR = x + y
+End Function

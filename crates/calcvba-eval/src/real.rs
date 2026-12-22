@@ -8,7 +8,9 @@
 use crate::arith::ArithError;
 use calcvba_bundle::{NumericCoerceTarget, REAL_DEPTH, RealStep};
 use calcvba_runtime::coerce::is_date_serial;
-use calcvba_runtime::extended::{Extended, add_stored, div_stored, mul_stored};
+use calcvba_runtime::extended::{Extended, add_stored};
+#[cfg(not(all(target_arch = "x86_64", not(miri))))]
+use calcvba_runtime::extended::{div_stored, mul_stored};
 use calcvba_runtime::{VarType, Variant};
 
 #[cfg(all(target_arch = "x86_64", not(miri)))]
@@ -25,7 +27,10 @@ pub struct Stored {
 
 /// Evaluate `steps` over the operands' raw bits (an integer sign-extended) and convert the result
 /// to `to`. A division by zero raises 11, or 6 for 0 / 0, once the whole expression has been
-/// evaluated. `quiet` is a comparison's operand: past the range it is infinite, without an error.
+/// evaluated. An infinity held in a variable is a number like any other (Excel: `x + 1` is
+/// infinite without an error); what is made of finite values past the range raises 6, and so does
+/// an operation on infinities without a result. `quiet` is a comparison's operand: past the range
+/// it is infinite, without an error.
 pub fn evaluate(
     steps: &[RealStep],
     operands: &[u64],
@@ -38,30 +43,49 @@ pub fn evaluate(
     {
         return pair(*op, f64::from_bits(*a), f64::from_bits(*b));
     }
-    // An infinity or NaN goes the long way, which knows where it came from.
     #[cfg(all(target_arch = "x86_64", not(miri)))]
     if to == NumericCoerceTarget::Double {
-        if let Some(result) = x87::double(steps, operands).filter(|x| x.is_finite()) {
+        if let Some(result) = x87::double(steps, operands) {
             return Ok(Stored {
                 raw: result.to_bits(),
                 overflow: false,
             });
         }
-    } else if let Some(value) = x87::wide(steps, operands).filter(|x| x.is_finite()) {
-        return store(value, to, quiet);
+    } else if let Some(value) = x87::wide(steps, operands) {
+        return store(value, to, quiet || is_held_infinity(value, to));
     }
-    let value = value(steps, operands)?;
-    // Minus, Abs, Int and Fix hand on an infinity or NaN held in a variable (atlas typed-shape).
-    let handed_on = !value.is_finite()
-        && matches!(
-            to,
-            NumericCoerceTarget::Double | NumericCoerceTarget::Single
-        )
-        && matches!(
-            steps.last(),
-            Some(RealStep::Neg | RealStep::Abs | RealStep::Int | RealStep::Fix)
-        );
-    store(value, to, quiet || handed_on)
+    general(steps, operands, to, quiet)
+}
+
+/// [`evaluate`] in software, which tells the errors apart.
+#[cfg_attr(target_arch = "x86_64", cold)]
+fn general(
+    steps: &[RealStep],
+    operands: &[u64],
+    to: NumericCoerceTarget,
+    quiet: bool,
+) -> Result<Stored, ArithError> {
+    let (value, raised) = value(steps, operands)?;
+    let stored = to == NumericCoerceTarget::Double && !quiet;
+    if raised.zero_divide {
+        return Err(ArithError::div_by_zero());
+    }
+    if raised.zero_by_zero || (raised.invalid && !stored) {
+        return Err(ArithError::overflow());
+    }
+    if raised.invalid || (raised.overflow && stored) {
+        return Ok(Stored {
+            raw: value.to_f64().to_bits(),
+            overflow: true,
+        });
+    }
+    let held = !raised.overflow && is_held_infinity(value, to);
+    store(value, to, quiet || held)
+}
+
+/// An infinity or NaN that comes from a variable is stored as it is, but not as a Date.
+fn is_held_infinity(value: Extended, to: NumericCoerceTarget) -> bool {
+    !value.is_finite() && to != NumericCoerceTarget::Date
 }
 
 impl Stored {
@@ -145,37 +169,55 @@ pub fn pair(op: RealStep, a: f64, b: f64) -> Result<Stored, ArithError> {
     let result = match op {
         RealStep::Add => add_stored(a, b),
         RealStep::Sub => add_stored(a, -b),
-        RealStep::Mul => on_registers(op, a, b).unwrap_or_else(|| mul_stored(a, b)),
-        _ if b != 0.0 => on_registers(op, a, b).unwrap_or_else(|| div_stored(a, b)),
-        _ if a == 0.0 => return Err(ArithError::overflow()),
-        _ => return Err(ArithError::div_by_zero()),
+        _ => on_registers(op, a, b),
     };
-    Ok(Stored {
-        raw: result.to_bits(),
-        overflow: !result.is_finite(),
-    })
+    if result.is_finite() {
+        return Ok(Stored {
+            raw: result.to_bits(),
+            overflow: false,
+        });
+    }
+    general(
+        &[RealStep::LoadDouble, RealStep::LoadDouble, op],
+        &[a.to_bits(), b.to_bits()],
+        NumericCoerceTarget::Double,
+        false,
+    )
 }
 
-/// The operation on the processor's 64-bit registers, where it has them.
+/// A product or quotient; not finite where [`general`] has to tell what it is.
 #[inline]
-fn on_registers(op: RealStep, a: f64, b: f64) -> Option<f64> {
+fn on_registers(op: RealStep, a: f64, b: f64) -> f64 {
     #[cfg(all(target_arch = "x86_64", not(miri)))]
     {
         let steps = [RealStep::LoadDouble, RealStep::LoadDouble, op];
-        x87::double(&steps, &[a.to_bits(), b.to_bits()])
+        x87::double(&steps, &[a.to_bits(), b.to_bits()]).unwrap_or(f64::NAN)
     }
     #[cfg(not(all(target_arch = "x86_64", not(miri))))]
-    {
-        let _ = (op, a, b);
-        None
+    match op {
+        RealStep::Mul => mul_stored(a, b),
+        _ if b == 0.0 => f64::NAN,
+        _ => div_stored(a, b),
     }
 }
 
-fn value(steps: &[RealStep], operands: &[u64]) -> Result<Extended, ArithError> {
+/// What the steps of an expression raise, once it has been evaluated.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Raised {
+    zero_divide: bool,
+    zero_by_zero: bool,
+    /// An operation on infinities without a result, or a signalling NaN.
+    invalid: bool,
+    /// Finite values gave an infinity.
+    overflow: bool,
+}
+
+/// The result of `steps` in software, with what they raise.
+fn value(steps: &[RealStep], operands: &[u64]) -> Result<(Extended, Raised), ArithError> {
     let mut stack = [Extended::ZERO; REAL_DEPTH];
     let mut held = 0;
     let mut operands = operands.iter();
-    let (mut zero_divide, mut invalid) = (false, false);
+    let mut raised = Raised::default();
     for &step in steps {
         if step == RealStep::TooComplex {
             return Err(ArithError {
@@ -185,6 +227,11 @@ fn value(steps: &[RealStep], operands: &[u64]) -> Result<Extended, ArithError> {
         }
         if step.is_load() {
             let raw = *operands.next().expect("an operand per load");
+            raised.invalid |= match step {
+                RealStep::LoadDouble => raw << 12 != 0 && (raw >> 51) & 0xFFF == 0xFFE,
+                RealStep::LoadSingle => raw << 42 != 0 && (raw >> 22) & 0x1FF == 0x1FE,
+                _ => false,
+            };
             stack[held] = match step {
                 RealStep::LoadDouble => Extended::from_f64(f64::from_bits(raw)),
                 RealStep::LoadSingle => Extended::from_f32(f32::from_bits(raw as u32)),
@@ -201,36 +248,36 @@ fn value(steps: &[RealStep], operands: &[u64]) -> Result<Extended, ArithError> {
         } else {
             Extended::ZERO
         };
-        let left = &mut stack[held - 1];
-        *left = match step {
-            RealStep::Add => *left + right,
-            RealStep::Sub => *left - right,
-            RealStep::Mul => *left * right,
-            RealStep::Div => {
-                if right.is_zero() {
-                    if left.is_zero() {
-                        invalid = true;
-                    } else {
-                        zero_divide = true;
-                    }
-                }
-                *left / right
-            }
-            RealStep::Neg => -*left,
+        let left = stack[held - 1];
+        let result = match step {
+            RealStep::Add => left + right,
+            RealStep::Sub => left - right,
+            RealStep::Mul => left * right,
+            RealStep::Div => left / right,
+            RealStep::Neg => -left,
             RealStep::Abs => left.abs(),
             RealStep::Int => left.floor(),
             RealStep::Fix => left.trunc(),
-            _ if left.is_zero() || left.is_nan() => *left,
+            RealStep::ToDouble => Extended::from_f64(left.to_f64()),
+            RealStep::Taken => {
+                raised.zero_divide = false;
+                left
+            }
+            _ if left.is_zero() || left.is_nan() => left,
             _ => Extended::from_i64(if left.is_negative() { -1 } else { 1 }),
         };
+        if !result.is_finite() {
+            let zero = step == RealStep::Div && right.is_zero();
+            if left.is_finite() && right.is_finite() {
+                raised.zero_divide |= zero && !left.is_zero();
+                raised.zero_by_zero |= zero && left.is_zero();
+                raised.overflow |= !zero;
+            }
+            raised.invalid |= result.is_nan() && !left.is_nan() && !right.is_nan();
+        }
+        stack[held - 1] = result;
     }
-    if zero_divide {
-        Err(ArithError::div_by_zero())
-    } else if invalid {
-        Err(ArithError::overflow())
-    } else {
-        Ok(stack[0])
-    }
+    Ok((stack[0], raised))
 }
 
 fn store(value: Extended, to: NumericCoerceTarget, quiet: bool) -> Result<Stored, ArithError> {
@@ -346,6 +393,52 @@ mod tests {
         // A finite value past the range still overflows.
         let steps = [LoadDouble, LoadDouble, Mul, Abs];
         assert!(run(&steps, &[1e300, -1e300], To::Double).unwrap().overflow);
+    }
+
+    #[test]
+    fn a_held_infinity_is_a_number() {
+        let over = |steps: &[RealStep], operands: &[f64]| {
+            let stored = run(steps, operands, To::Double).expect("stored");
+            (f64::from_bits(stored.raw), stored.overflow)
+        };
+        let inf = f64::INFINITY;
+        // Excel's More.infinity.*.
+        for (op, a, b, want) in [
+            (Add, inf, 1.0, inf),
+            (Mul, inf, 2.0, inf),
+            (Div, inf, 2.0, inf),
+            (Div, 1.0, inf, 0.0),
+            (Add, -inf, 1.0, -inf),
+        ] {
+            assert_eq!(over(&[LoadDouble, LoadDouble, op], &[a, b]), (want, false));
+        }
+        for (op, a, b) in [(Sub, inf, inf), (Mul, inf, 0.0), (Div, inf, inf)] {
+            let steps = [LoadDouble, LoadDouble, op];
+            let stored = run(&steps, &[a, b], To::Double).expect("stored");
+            assert_eq!((stored.raw, stored.overflow), (0xFFF8 << 48, true));
+            // The same within a longer expression, and in software.
+            let longer = [LoadDouble, LoadDouble, op, Neg, Neg];
+            assert!(over(&longer, &[a, b]).1);
+            assert_eq!(run(&steps, &[a, b], To::Long), Err(6));
+        }
+    }
+
+    #[test]
+    fn cdbl_rounds_within_an_expression() {
+        // CDbl(x * x) - x * x is what the Double lost.
+        let x = f64::from_bits(0x3FFD_2231_571A_0B95);
+        let steps = [
+            LoadDouble, LoadDouble, Mul, ToDouble, LoadDouble, LoadDouble, Mul, Sub,
+        ];
+        assert_ne!(double(&steps, &[x; 4]), 0.0);
+        // It overflows as a store does, whatever becomes of the infinity.
+        let steps = [LoadDouble, LoadDouble, LoadDouble, Mul, ToDouble, Div];
+        let stored = run(&steps, &[1.0, 1e300, 1e300], To::Double).expect("stored");
+        assert_eq!((stored.raw, stored.overflow), (0, true));
+        // A power takes 1 / 0 as an infinity.
+        let steps = [LoadDouble, LoadDouble, Div, Taken];
+        let stored = run(&steps, &[1.0, 0.0], To::Double).expect("stored");
+        assert_eq!(f64::from_bits(stored.raw), f64::INFINITY);
     }
 
     #[test]

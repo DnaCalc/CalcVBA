@@ -2,3 +2,9 @@
 # `gS & BumpS()`, where BumpS assigns gS: Excel answers from a string it has already freed (dc-ocdkd).
 vm3 Values.read.string
 jit Values.read.string
+# An expression that fails, assigned to an array element out of range: Excel looks at the expression's
+# error when the value is stored, so the index error comes first. We raise the expression's error.
+vm3 More.wide.store.index
+jit More.wide.store.index
+vm3 More.zero.store.index
+jit More.zero.store.index

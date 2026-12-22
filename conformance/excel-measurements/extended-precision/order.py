@@ -3,7 +3,7 @@
 
 Each case is a VBA snippet whose answer is text. Most call logging functions: `DD("A", x)` appends A to
 the log and returns the Double x; `LL`, `SS`, `VV`, `FF` do so for a Long, String, Variant and Single.
-The module More is a second run, written after the first one's answers.
+The modules More and Last are a second and a third run, each written after the answers of the one before.
 Usage: python3 -I order.py                       rewrites VOrder*.bas, VOrderBox.cls and spec-order.json
        python3 -I order.py save <results.json>    writes order-excel.tsv from the Excel run
 """
@@ -380,6 +380,77 @@ error("deep.two", f'z = {right(8, "kOne", "Two(" + chr(34) + "X" + chr(34) + ", 
 error("deep.iif", f"z = {right(8, 'kOne', 'CDbl(IIf(True, kOne + kTwo, 1))')}")
 number("wide.under", f"z = kOne / ({WIDE})")
 
+
+# The third run: what the second one's answers leave open.
+def last(cid, *lines):
+    q("Last", cid, "\n".join(lines) + "\ns = gLog")
+
+
+def kept(cid, *lines):
+    """The error a statement raises and what z then holds; it is 7 before."""
+    q("Last", cid, "On Error Resume Next\nz = 7\n" + "\n".join(lines) + '\ns = Err.Number & " " & Bits(z)')
+
+
+def reads(cid, *lines):
+    q("Last", cid, "\n".join(lines) + "\ns = Dot(CStr(z))")
+
+
+INF = "Dim x As Double\nx = kBig * kBig\nErr.Clear"
+kept("kept.zero", f"z = {ZERO}")
+kept("kept.invalid", "z = kZero / kZero")
+kept("kept.element", f"gR(1) = {WIDE}", "z = gR(1)")
+kept("kept.element.zero", "gR(1) = 1", f"gR(1) = {ZERO}", "z = gR(1)")
+kept("kept.single", "Dim sg As Single", "sg = 7", f"sg = {WIDE}", "z = sg")
+kept("kept.single.infinite", INF, "Dim sg As Single", "sg = 7", "sg = x + kOne", "z = sg")
+kept("kept.date.infinite", INF, "Dim dt As Date", "dt = 7", "dt = x + kOne", "z = dt")
+kept("kept.long.infinite", INF, "Dim n1 As Long", "n1 = 7", "n1 = x + kOne", "z = n1")
+kept("kept.cdbl.under", f"z = kOne / CDbl({WIDE})")
+kept("kept.range.under", "z = kOne / (" + " * ".join(["kBig"] * 18) + ")")
+kept("kept.compare.invalid", INF, "z = CDbl(x - x > kOne)")
+kept("kept.compare.zero", f"z = CDbl({ZERO} > kOne)")
+for name, expr in (("minus", f"({ZERO}) ^ (-kOne)"), ("zero", f"({ZERO}) ^ kZero"), ("exponent", f"kTwo ^ ({ZERO})"),
+                   ("invalid", "(kZero / kZero) ^ kTwo"), ("half", f"kHalf ^ ({ZERO})"), ("wide", f"({WIDE}) ^ kTwo")):
+    kept(f"pow.{name}", f"z = {expr}")
+kept("pow.infinite", INF, "z = x ^ kTwo")
+error_last = lambda cid, *lines: q("Last", cid, "On Error Resume Next\n" + "\n".join(lines) + "\ns = CStr(Err.Number)")
+error_last("zero.csng", f"z = CSng({ZERO}) + {FAR}")
+error_last("zero.cdate", f"z = CDate({ZERO}) + {FAR}")
+error_last("zero.store.long", f"gLA(9) = {ZERO}")
+error_last("zero.store.single", f"gFA(9) = {ZERO}")
+last("choose", f"z = Choose(1, {a} + {b}, {c} + {d})")
+last("switch", f"z = Switch({a} + {b} > 0, {c} + {d})")
+last("iif.right", f"z = {e} + CDbl(IIf({a} + {b} > 0, {c} + {d}, 0))")
+last("iif.nested", f'z = IIf(True, DD("A", {b} + {c}) + {d}, 0)')
+reads("iif.read", "gX = 1", "z = IIf(True, gX * 100 + Bump(), 0)")
+reads("cstr.read", "gX = 1", "z = Len(CStr(gX * 10)) * 100 + Bump() / 10")
+last("receiver", f'z = Box("A").Say("B", {c})')
+last("receiver.sum", f'z = Box("A").Say("B", {c} + {d}) + {e}')
+last("receiver.right", f'z = {e} + Box("A").Say("B", {c})')
+last("receiver.sub", f'Box("A").Take {b}, {c} + {d}')
+last("receiver.with", f'With New VOrderBox\n    .Take {a} + {b}, {c} + {d}\nEnd With')
+last("receiver.byref", f"Dim o As VOrderBox\nSet o = New VOrderBox\nz = o.TwoR({a}, {b}) + {c}")
+last("receiver.late", f"Dim o As Object\nSet o = New VOrderBox\no.Take {a} + {b}, {c} + {d}")
+last("collection", f"Dim o As Collection\nSet o = New Collection\no.Add {a} + {b}, CStr({c} + {d})")
+last("byref.one", f'z = DR("A", {b}) + {c}')
+last("byref.one.sum", f'z = DR("A", {b} + {c}) + {d}')
+last("byref.mixed", f'z = TwoM("X", {a}, {b}) + {c}')
+last("byref.mixed.two", f'z = TwoN("X", {a}, {b}) + {c}')
+last("index.floating", f"gR({a} + CDbl({la})) = {b} + {c}")
+last("index.long.floating", f'gLA({a} + DD("B", 1)) = {lc}')
+last("index.long.pair", f"gLA2({la}, {lb}) = {lc}")
+last("index.load.pair", f"z = gR2({la}, {lb}) + {c}")
+last("index.single", f"gFA({la}) = {fb} + {fc}")
+last("index.currency", f"gCA({la}) = CCur({b})")
+last("index.date", f"gTA({la}) = CDate({b})")
+last("index.record", f"gU({la}).x = {b} + {c}")
+last("index.object", f'Dim o(5) As VOrderBox\nSet o({la}) = Box("B")')
+reads("index.value", "VarL = 1", "gLA(UpL() - 9) = VarL", "z = gLA(1)")
+reads("index.value.variant", "gV = 1#", "gVA(BumpV() - 9) = gV", "z = gVA(1)")
+reads("read.currency.compare", "VarC = 1", "z = CLng(VarC = UpC() - 9)")
+reads("read.string.compare", 'gS = "1"', 'z = CLng(gS = "1" & Mid$(BumpS(), 2))')
+reads("read.variant.field", "gU(1).v = 1#", "z = gU(1).v + UpU()")
+reads("read.double.array", "gR(1) = 1", "gV = 10#", "z = gR(1) + CVar(BumpR())")
+
 SETUP = """Private Sub Setup()
     Dim i As Long
     gOut = ""
@@ -478,6 +549,23 @@ MORE_GLOBALS = """Private gLA(5) As Long, gVA(5) As Variant, gSA(5) As String
 GLOBALS = """Private kZero As Double, kHalf As Double, kOne As Double, kTwo As Double, kThree As Double, kA As Double, kB As Double
 Private kT As Double, kU As Double, kBig As Double, kTiny As Double, kSng As Single, kLng As Long, kCur As Currency, vOne As Variant
 Private gL As Long, gV As Variant, gS As String, gR(5) As Double, gR2(5, 5) As Double"""
+LAST = """Private Function DR(ByVal c As String, ByRef x As Double) As Double
+    gLog = gLog & c: DR = x
+End Function
+Private Function TwoM(ByVal c As String, ByRef x As Double, ByVal y As Double) As Double
+    gLog = gLog & c: TwoM = x + y
+End Function
+Private Function TwoN(ByVal c As String, ByVal x As Double, ByRef y As Double) As Double
+    gLog = gLog & c: TwoN = x + y
+End Function
+Private Function UpU() As Variant
+    gU(1).v = gU(1).v + 1: UpU = 10#
+End Function"""
+LAST_GLOBALS = """Private Type Pair
+    x As Double
+    v As Variant
+End Type
+Private gU(5) As Pair, gFA(5) As Single, gCA(5) As Currency, gTA(5) As Date, gLA2(5, 5) As Long"""
 BOX = """Option Explicit
 Public Function Say(ByVal c As String, ByVal x As Double) As Double
     gLog = gLog & c: Say = x
@@ -503,6 +591,9 @@ End Sub
 Public Function Two(ByVal x As Double, ByVal y As Double) As Double
     Two = x + y
 End Function
+Public Function TwoR(ByRef x As Double, ByRef y As Double) As Double
+    gLog = gLog & "X": TwoR = x + y
+End Function
 """
 
 
@@ -522,7 +613,7 @@ def main():
         mine = [(cid, body) for m, cid, body in CASES if m == module]
         out = [f'Attribute VB_Name = "VOrder{module}"', "Option Explicit",
                "' In what order does VBA run the calls in an expression, and how deep may it nest? (dc-ocdkd)",
-               "' Written by order.py.", GLOBALS] + ([MORE_GLOBALS] if module == "More" else []) + ["", SETUP, "", f"Public Function VOrder{module}Answers() As String", "    Setup"]
+               "' Written by order.py.", GLOBALS] + ([LAST_GLOBALS] if module == "Last" else []) + ([MORE_GLOBALS] if module in ("More", "Last") else []) + ["", SETUP, "", f"Public Function VOrder{module}Answers() As String", "    Setup"]
         out += [f"    Ask{i}" for i in range(1, len(mine) + 1)]
         out += [f"    VOrder{module}Answers = gOut", "End Function", ""]
         for i, (cid, body) in enumerate(mine, 1):
@@ -532,7 +623,7 @@ def main():
             out += ["    On Error GoTo Failed", '    gLog = ""'] + ["    " + l for l in body.split("\n")]
             out += [f'    Reply "{module}.{cid}", s', "    Exit Sub", "Failed:", f'    Reply "{module}.{cid}", "err " & Err.Number', "End Sub", ""]
         assert all(len(l) < 900 for l in out)
-        write(f"VOrder{module}.bas", "\n".join(out + [HELPERS] + ([MORE] if module == "More" else []) + [""]))
+        write(f"VOrder{module}.bas", "\n".join(out + [HELPERS] + ([MORE] if module in ("More", "Last") else []) + ([LAST] if module == "Last" else []) + [""]))
     write("spec-order.json", json.dumps({"cases": [{
         "id": f"VOrder{m}", "entry": f"VOrder{m}.VOrder{m}Answers", "cell": f"=VOrder{m}Answers()", "modules": [
             {"name": "VPrecCore", "kind": 1, "path": "VPrecCore.bas"}, {"name": "VOrderCore", "kind": 1, "path": "VOrderCore.bas"},

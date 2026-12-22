@@ -247,4 +247,21 @@ macro_rules! order_modules {
 }
 
 order_modules!(order_calls "VOrderCalls", order_values "VOrderValues",
-    order_depths "VOrderDepths", order_rest "VOrderRest", order_more "VOrderMore");
+    order_depths "VOrderDepths", order_rest "VOrderRest", order_more "VOrderMore", order_last "VOrderLast");
+
+/// `Sgn` gives a whole number, which does not wait: like a Long variable (`More.read.long.compare`)
+/// it is worked out before a call on its right changes what it reads.
+#[test]
+fn a_whole_number_on_the_left_is_worked_out_before_a_call() {
+    let source = "Public result As Boolean\nPrivate gX As Double\n\
+        Private Function Up() As Double\n    gX = -5: Up = 0\nEnd Function\n\
+        Sub Main()\n    gX = 5\n    result = Sgn(gX) > Up()\nEnd Sub\n";
+    for executor in [Executor::Vm3, Executor::Jit] {
+        let outcome = run_modules(executor, &[("Main", Procedural, source)], "VBAProject");
+        let values = outcome.result.expect("runs");
+        assert!(
+            values.contains(&Canon::Bool(true)),
+            "{executor:?}: {values:?}"
+        );
+    }
+}

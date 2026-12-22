@@ -58,6 +58,11 @@ both engines. The other checksums are unchanged.
 | ClassCalls | 30.6 | 36.3 | 0.6 | 1.1 |
 | LateClassCalls | 33.8 | 38.7 | 0.8 | 1.1 |
 
+Taken again in turns on the same day, VM3 against 2e7821d03: LoopDouble 73.9 (71.7 before), Amort 57.2
+(59.2), SampleInvoices 32.7 (38.2), SampleLoads 33.4 (41.9), VariantMix 61.2 (59.3), UdtArray 18.4 (16.2),
+ClassCalls 37.3 (32.5), LateClassCalls 38.1 (33.6). The machine's own noise is about 10%, so of the
+slower ones only the two class workloads stand out.
+
 The JIT calls one helper for each expression. Inline code for it is step 2 of
 [JIT_SPEED.md](JIT_SPEED.md).
 

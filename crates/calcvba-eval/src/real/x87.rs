@@ -2,7 +2,8 @@
 //!
 //! The x87 stack holds as many values as an expression may keep waiting, so the steps run on it
 //! directly, several times faster than `Extended` computes them. A step list this does not take
-//! (`Sgn`, a division by zero, one that is not well formed) is left to [`super::value`].
+//! (`Sgn`, one that is not well formed) is left to [`super::value`], and so is one that raises
+//! the processor's flag for a division by zero, an overflow or an operation without a result.
 
 use calcvba_bundle::RealStep;
 use calcvba_runtime::extended::Extended;
@@ -19,13 +20,14 @@ struct Words {
     towards_zero: u16,
     /// 8: a Currency's scale.
     scale: i32,
-    /// 16: a LongLong as a Double.
+    /// 16: a value rounded to a Double.
     double: f64,
     /// 24: the result, as a Double or with its 64 bits.
     result: [u64; 2],
 }
 
-/// The result as a Double, unless [`super::value`] has to give it. It may be infinite or NaN.
+/// The result as a Double, unless [`super::value`] has to give it. It is infinite or NaN where an
+/// operand is.
 pub(super) fn double(steps: &[RealStep], operands: &[u64]) -> Option<f64> {
     run::<false>(steps, operands).map(|[bits, _]| f64::from_bits(bits))
 }
@@ -103,11 +105,6 @@ fn run<const WIDE: bool>(steps: &[RealStep], operands: &[u64]) -> Option<[u64; 2
             "je 46f",
             "cmp eax, 7",
             "je 47f",
-            "ftst",
-            "fnstsw ax",
-            "and eax, 0x4500",
-            "cmp eax, 0x4000",
-            "je 90f",
             "fdivp st(1), st",
             "jmp 2b",
             "45:",
@@ -128,7 +125,7 @@ fn run<const WIDE: bool>(steps: &[RealStep], operands: &[u64]) -> Option<[u64; 2
             "je 60f",
             "cmp eax, 12",
             "jb 61f",
-            "ja 90f",
+            "ja 63f",
             "fldcw word ptr [{w} + 6]",
             "jmp 62f",
             "59:",
@@ -143,6 +140,12 @@ fn run<const WIDE: bool>(steps: &[RealStep], operands: &[u64]) -> Option<[u64; 2
             "frndint",
             "fldcw word ptr [{w} + 2]",
             "jmp 2b",
+            "63:",
+            "cmp eax, 16",
+            "je 2b",
+            "cmp eax, 15",
+            "je 23b",
+            "jmp 90f",
             // The result. `held` is 0 after it.
             "80:",
             "cmp {held:e}, 1",
@@ -151,10 +154,14 @@ fn run<const WIDE: bool>(steps: &[RealStep], operands: &[u64]) -> Option<[u64; 2
             "test {wide:e}, {wide:e}",
             "jne 81f",
             "fstp qword ptr [{w} + 24]",
-            "jmp 95f",
+            "jmp 82f",
             "81:",
             "fstp tbyte ptr [{w} + 24]",
-            "jmp 95f",
+            // A flag left by other code of this thread costs one evaluation in software.
+            "82:",
+            "fnstsw ax",
+            "test al, 0x0D",
+            "je 95f",
             // Not here: `held` is not 0 after this.
             "90:",
             "fninit",
@@ -236,7 +243,7 @@ mod tests {
                     held -= 1;
                 }
                 if self.below(5) == 0 {
-                    steps.push([Neg, Abs, Int, Fix][self.below(4) as usize]);
+                    steps.push([Neg, Abs, Int, Fix, ToDouble][self.below(5) as usize]);
                 }
             }
             (steps, operands)
@@ -262,13 +269,15 @@ mod tests {
             let (steps, operands) = rng.expression();
             let expected = value(&steps, &operands);
             let (double, wide) = (double(&steps, &operands), wide(&steps, &operands));
-            assert_eq!(double.is_some(), wide.is_some());
+            let (expected, raised) = expected.map_err(|e| e.code).expect("not too complex");
+            let quiet = raised == super::super::Raised::default();
+            assert_eq!(wide.is_some(), quiet, "{steps:?} {operands:x?} {raised:?}");
+            let past = expected.is_finite() && !expected.to_f64().is_finite();
+            assert_eq!(double.is_some(), quiet && !past, "{steps:?} {operands:x?}");
             let (Some(double), Some(wide)) = (double, wide) else {
-                assert!(steps.contains(&Div), "{steps:?} {operands:x?}");
                 continue;
             };
             given += 1;
-            let expected = expected.map_err(|e| e.code).expect("no division by zero");
             if expected.is_nan() {
                 assert!(double.is_nan() && wide.is_nan(), "{steps:?} {operands:x?}");
             } else {

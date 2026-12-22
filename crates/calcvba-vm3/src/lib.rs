@@ -27,7 +27,7 @@ mod bytecode;
 pub mod debug;
 use crate::bytecode::{
     CompiledFunc, FastArg, FastCallArg, FastConst, InstRef, LocalSlotInit, PackedOp, PackedPlace,
-    TAG_CONST, TAG_GLOBAL, TAG_LOCAL, TAG_TEMP, VmOp,
+    RealData, TAG_CONST, TAG_GLOBAL, TAG_LOCAL, TAG_TEMP, VmOp,
 };
 
 use calcvba_bundle::{
@@ -2024,52 +2024,7 @@ impl<'h> Vm3<'h> {
                     }
                     VmOp::Real(index) => {
                         let data = &code.reals[index as usize];
-                        let mut operands = [0; calcvba_bundle::REAL_DEPTH];
-                        let mut more = Vec::new();
-                        let operands = if data.operands.len() <= operands.len() {
-                            &mut operands[..data.operands.len()]
-                        } else {
-                            more.resize(data.operands.len(), 0);
-                            &mut more[..]
-                        };
-                        for (raw, (step, op)) in operands.iter_mut().zip(&data.operands) {
-                            *raw = match self.borrow_packed_op(top, cur_prog, &code, *op) {
-                                Some(value) => {
-                                    try_vm!(
-                                        calcvba_eval::real::operand(*step, value)
-                                            .map_err(arith_fault)
-                                    )
-                                }
-                                None => {
-                                    let value = try_vm!(
-                                        self.eval_packed_arith_operand(top, cur_prog, &code, *op)
-                                    );
-                                    try_vm!(
-                                        calcvba_eval::real::operand(*step, &value)
-                                            .map_err(arith_fault)
-                                    )
-                                }
-                            };
-                        }
-                        let out = try_vm!(
-                            calcvba_eval::real::evaluate(
-                                &data.steps,
-                                operands,
-                                data.to,
-                                data.quiet
-                            )
-                            .map_err(arith_fault)
-                        );
-                        if data.to == NumericCoerceTarget::Double {
-                            let value = f64::from_bits(out.raw);
-                            try_vm!(self.write_packed_f64(top, cur_prog, data.dst, value));
-                        } else {
-                            let value = out.into_variant(data.to);
-                            try_vm!(self.write_packed_place(top, cur_prog, data.dst, value));
-                        }
-                        if out.overflow {
-                            try_vm!(Err(arith_fault(ArithError::overflow())));
-                        }
+                        try_vm!(self.run_real(top, cur_prog, &code, data));
                     }
                     VmOp::ArithWidening { dst, lhs, rhs, op } => {
                         enum FastWide {
@@ -8681,6 +8636,47 @@ impl<'h> Vm3<'h> {
             return Err(Vm3Error::Fault(Fault::new(13, default_error_message(13))));
         }
         self.arithmetic_value(value)
+    }
+
+    /// Evaluate a floating expression and store it. Outside the dispatch loop, whose frame its
+    /// operands would enlarge.
+    #[inline(never)]
+    fn run_real(
+        &mut self,
+        top: usize,
+        cur_prog: usize,
+        code: &CompiledFunc,
+        data: &RealData,
+    ) -> Result<(), Vm3Error> {
+        let mut few = [0; calcvba_bundle::REAL_DEPTH];
+        let mut many = Vec::new();
+        let operands = if data.operands.len() <= few.len() {
+            &mut few[..data.operands.len()]
+        } else {
+            many.resize(data.operands.len(), 0);
+            &mut many[..]
+        };
+        for (raw, (step, op)) in operands.iter_mut().zip(&data.operands) {
+            *raw = match self.borrow_packed_op(top, cur_prog, code, *op) {
+                Some(value) => calcvba_eval::real::operand(*step, value),
+                None => {
+                    let value = self.eval_packed_arith_operand(top, cur_prog, code, *op)?;
+                    calcvba_eval::real::operand(*step, &value)
+                }
+            }
+            .map_err(arith_fault)?;
+        }
+        let out = calcvba_eval::real::evaluate(&data.steps, operands, data.to, data.quiet)
+            .map_err(arith_fault)?;
+        if data.to == NumericCoerceTarget::Double {
+            self.write_packed_f64(top, cur_prog, data.dst, f64::from_bits(out.raw))?;
+        } else {
+            self.write_packed_place(top, cur_prog, data.dst, out.into_variant(data.to))?;
+        }
+        if out.overflow {
+            return Err(arith_fault(ArithError::overflow()));
+        }
+        Ok(())
     }
 
     #[cold]

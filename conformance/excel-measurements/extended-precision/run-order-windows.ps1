@@ -1,4 +1,4 @@
-# The Windows run of dc-ocdkd: order.py's five modules, as one job on DnaCalc's Excel session host,
+# The Windows run of dc-ocdkd: order.py's six modules, as one job on DnaCalc's Excel session host,
 # which owns Excel. Run it through on-private-desktop.ps1.
 param([Parameter(Mandatory)][string]$DnaCalc, [Parameter(Mandatory)][string]$Run)
 $ErrorActionPreference = 'Stop'

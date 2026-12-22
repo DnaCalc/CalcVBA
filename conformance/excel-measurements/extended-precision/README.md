@@ -59,14 +59,27 @@ or a comparison.
 **Order** (`order-excel.tsv`). While a floating value waits for the rest of its expression, a later
 procedure call may not run, so those calls run first, left to right, and only then is the expression
 evaluated: `A * B + C` calls B, C, A, and `x + f()` sees the x that f changed. The first call runs in
-its place, last. An argument's own calls run just before the call that takes it. A procedure's
-arguments are evaluated from the last to the first. An expression on whole numbers, Strings or
-Variants runs its calls in the order written; a typed whole number on the left is read before a call
-on its right, a Variant variable after it.
+its place, last. This reaches through `And`, `&`, whole numbers and Variants to every floating
+expression in the statement, but not into the arguments of IIf, whose calls run as written. An
+argument's own calls run just before the call that takes it.
 
-An infinity held in a variable passes minus, Abs, Int and Fix without an error (atlas `typed-shape`).
+- The arguments of a project's procedure or class member are evaluated from the last to the first,
+  and a member's object after them; the value of a Property Let is its last argument. A late bound
+  call evaluates from the first. Expressions given for ByRef parameters go into their variables
+  before anything waits.
+- An assignment to an array element evaluates the value and then the indexes. For a Double element
+  the indexes' calls run before the value, the last index first, but after the calls that may not wait.
+- An expression on whole numbers, Strings or Variants runs its calls in the order written. A
+  variable declared as a number and not kept waiting (beside a whole number, Currency, a Boolean or a
+  Variant, or as an index) is read before a call to its right, a Variant variable or element after it.
 
-A function called from a worksheet cell gives the same answers in all 202 cases of the second set, so
+**Errors** come from the processor's flags, which are looked at when a value is stored or handed to a
+call. So `1 / 0 + r(9)` raises 9, not 11; a division by zero wins over an overflow; `(1 / 0) ^ 2`
+raises 6. An infinity held in a variable raises nothing in `x + 1`, `x * 2`, `1 / x`, minus, Abs, Int
+or Fix (atlas `typed-shape`), but `x - x`, `x * 0` and `x / x` raise 6 and leave a NaN.
+`Sqr(1 / 0)` and an index or a whole-number conversion of `1 / 0` raise 11 at once.
+
+A function called from a worksheet cell gives the same answers in all 318 cases of the second set, so
 calculation has the same precision and order as a macro.
 
 ## What was known before the run
@@ -102,5 +115,6 @@ modules on VM3 and the JIT; `known-differences.txt` names the cases that differ.
 nested calls and what they change, which shapes of expression raise error 16, and a few precision
 cases (String, Boolean and Date operands, comparisons, `Const`). `run-order-windows.ps1` submits
 them, and `python3 -I order.py save <run>/order/results.json` writes `order-excel.tsv` (Excel
-16.0.20625, 64-bit). `VOrderMore.bas` was written after that run and has no answers yet. The run's
+16.0.20625, 64-bit). `VOrderMore.bas` was written after that run and answered in a second one, which
+repeated the first 202 answers. `VOrderLast.bas` holds 56 more questions without answers yet. The run's
 cells call `VOrderCallsAnswers` and the like; the first run's `Run` is a name Excel keeps for itself.

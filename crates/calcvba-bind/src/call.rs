@@ -658,6 +658,12 @@ impl<'a> ProcLower<'a> {
                 let length = self.g.coerce_store(bound.value.clone(), &long);
                 return Ok(Some(value_bound(length, long)));
             }
+            // The call to CStr answers a Variant, which always holds a String.
+            _ if !bytes && self.is_vba_library_call(&operand.value, "Conversion", "CStr") => {
+                let long = builtin(BuiltinType::Long);
+                let length = self.g.coerce_store(bound.value.clone(), &long);
+                return Ok(Some(value_bound(length, long)));
+            }
             _ => return Ok(None),
         };
         Ok(Some(value_bound(

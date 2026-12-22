@@ -134,6 +134,33 @@
      "path": "VOrderMore.bas"
     }
    ]
+  },
+  {
+   "id": "VOrderLast",
+   "entry": "VOrderLast.VOrderLastAnswers",
+   "cell": "=VOrderLastAnswers()",
+   "modules": [
+    {
+     "name": "VPrecCore",
+     "kind": 1,
+     "path": "VPrecCore.bas"
+    },
+    {
+     "name": "VOrderCore",
+     "kind": 1,
+     "path": "VOrderCore.bas"
+    },
+    {
+     "name": "VOrderBox",
+     "kind": 2,
+     "path": "VOrderBox.cls"
+    },
+    {
+     "name": "VOrderLast",
+     "kind": 1,
+     "path": "VOrderLast.bas"
+    }
+   ]
   }
  ]
 }

@@ -43,7 +43,7 @@
 //! boundaries, the fault-status-carrying return, and the `Class_Terminate` drain are
 //! deferred to the typed-execution (vm3) work.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use calcvba_bundle::coreir::{
     self, CoreArg, CoreAsNew, CoreBinOp, CoreClass, CoreConst, CoreLongPtrWidth, CoreProc,
@@ -187,22 +187,19 @@ pub fn elaborate_with_source_map_keeping_interfaces(
         .iter()
         .map(|proc| proc_return_ty(proc, &resolver, program.long_ptr_width))
         .collect();
-    // Per proc, which parameters are `ByRef ... As Variant` (a typed object variable passed to
-    // one goes through a temporary, as VBA passes it).
-    let proc_byref_variant_params: Vec<Vec<bool>> = program
+    let proc_params: Vec<Vec<ProcParam>> = program
         .procs
         .iter()
         .map(|proc| {
             proc.params
                 .iter()
-                .map(|p| {
-                    p.by_ref
-                        && !p.variadic
-                        && lower_declared_var_type_with_longptr_width(
-                            &p.ty,
-                            &resolver,
-                            program.long_ptr_width,
-                        ) == CalcTy::Variant
+                .map(|p| ProcParam {
+                    by_ref: p.by_ref && !p.variadic,
+                    variant: lower_declared_var_type_with_longptr_width(
+                        &p.ty,
+                        &resolver,
+                        program.long_ptr_width,
+                    ) == CalcTy::Variant,
                 })
                 .collect()
         })
@@ -217,7 +214,7 @@ pub fn elaborate_with_source_map_keeping_interfaces(
             &global_tys,
             program.long_ptr_width,
             &proc_return_types,
-            &proc_byref_variant_params,
+            &proc_params,
             &class_typed_globals,
             &mut com,
             &program.external_calls,
@@ -499,8 +496,8 @@ struct ProgramResolver {
     class_field_types: HashMap<(ClassId, i32), CalcTy>,
     /// See [`ElaborateOptions::byref_references`].
     byref_references: bool,
-    /// The imported library functions that are no call (`real::import_works_in_place`).
-    in_place_imports: HashSet<usize>,
+    /// How a call of each import stands in the order of its statement.
+    import_orders: Vec<real::CallOrder>,
 }
 
 impl ProgramResolver {
@@ -514,9 +511,7 @@ impl ProgramResolver {
             .collect();
         let mut this = Self {
             byref_references: true,
-            in_place_imports: (0..program.imports.len())
-                .filter(|&i| real::import_works_in_place(&program.imports[i]))
-                .collect(),
+            import_orders: program.imports.iter().map(real::import_order).collect(),
             class_field_types: HashMap::new(),
             classes,
             records: HashMap::new(),
@@ -829,7 +824,7 @@ fn elaborate_proc(
     global_tys: &[CalcTy],
     long_ptr_width: CoreLongPtrWidth,
     proc_return_types: &[Option<CalcTy>],
-    proc_byref_variant_params: &[Vec<bool>],
+    proc_params: &[Vec<ProcParam>],
     class_typed_globals: &[bool],
     com: &mut ComInterner,
     external_calls: &[calcvba_bundle::ExternalCallDescriptor],
@@ -878,7 +873,7 @@ fn elaborate_proc(
         label_lines: proc.label_lines.clone(),
         long_ptr_width,
         proc_return_types,
-        proc_byref_variant_params,
+        proc_params,
         class_typed_locals,
         class_typed_globals,
         com,
@@ -1005,7 +1000,7 @@ struct Lowerer<'a> {
     external_calls: &'a [calcvba_bundle::ExternalCallDescriptor],
     long_ptr_width: CoreLongPtrWidth,
     proc_return_types: &'a [Option<CalcTy>],
-    proc_byref_variant_params: &'a [Vec<bool>],
+    proc_params: &'a [Vec<ProcParam>],
     /// Per local (params first) and per global: declared as a class or interface (`As
     /// Collection`, `As Class1`), not `As Object`.
     class_typed_locals: Vec<bool>,
@@ -1021,6 +1016,14 @@ struct Lowerer<'a> {
     statement_lines: Vec<u32>,
 }
 
+/// What a call needs to know of a project procedure's parameter.
+struct ProcParam {
+    by_ref: bool,
+    /// A typed object variable passed to a `ByRef ... As Variant` parameter goes through a
+    /// temporary, as VBA passes it.
+    variant: bool,
+}
+
 struct LowererInputs<'a> {
     resolver: &'a ProgramResolver,
     record_layouts: &'a [Vec<ArrayElementType>],
@@ -1030,7 +1033,7 @@ struct LowererInputs<'a> {
     label_lines: Vec<Option<i32>>,
     long_ptr_width: CoreLongPtrWidth,
     proc_return_types: &'a [Option<CalcTy>],
-    proc_byref_variant_params: &'a [Vec<bool>],
+    proc_params: &'a [Vec<ProcParam>],
     class_typed_locals: Vec<bool>,
     class_typed_globals: &'a [bool],
     com: &'a mut ComInterner,
@@ -1073,7 +1076,7 @@ impl<'a> Lowerer<'a> {
             external_calls: inputs.external_calls,
             long_ptr_width: inputs.long_ptr_width,
             proc_return_types: inputs.proc_return_types,
-            proc_byref_variant_params: inputs.proc_byref_variant_params,
+            proc_params: inputs.proc_params,
             class_typed_locals: inputs.class_typed_locals,
             class_typed_globals: inputs.class_typed_globals,
             class_field_types: inputs.class_field_types,
@@ -1645,6 +1648,12 @@ impl<'a> Lowerer<'a> {
                         self.lower_new_record_value(fields, expected_ty.as_ref())
                     }
                     _ => self.lower_value(value)?,
+                };
+                let (src, src_ty) = match place {
+                    coreir::CorePlace::Index { indices, .. } => {
+                        self.read_before(value, (src, src_ty), indices)
+                    }
+                    _ => (src, src_ty),
                 };
                 // A `Set` or object-typed assignment carries a run-time legality check
                 // (e.g. error 424 "Object required"), matching the linearize lowering.
@@ -3188,21 +3197,19 @@ impl<'a> Lowerer<'a> {
         mode: calcvba_bundle::StringCompareMode,
         num: NumericMode,
     ) -> Result<(CalcOperand, CalcTy)> {
-        let waiting = self.waiting;
         let [(mut l, l_ty), (mut r, r_ty)] = if op == CoreBinOp::Pow || bin_cmp(op).is_some() {
-            let l = self.lower_compared(lhs, self.is_number_value(rhs))?;
-            // The base of a power and the left side of a comparison wait as well.
-            self.waiting += usize::from(is_floating_ty(&l.1));
-            let r = self.lower_compared(rhs, self.is_number_value(lhs))?;
-            [l, r]
+            let Some(pair) = self.lower_waiting_pair(op, lhs, rhs)? else {
+                return Ok(self.too_deep(false));
+            };
+            pair
         } else {
             self.lower_operand_pair(lhs, rhs)?
         };
-        self.waiting = waiting;
-        if op == CoreBinOp::Pow
-            && let Some(failure) = self.too_deep_power()
+        let floating = is_floating_ty(&l_ty) && is_floating_ty(&r_ty);
+        if self.waiting + 2 > calcvba_bundle::REAL_DEPTH
+            && (op == CoreBinOp::Pow || (bin_cmp(op).is_some() && floating))
         {
-            return Ok(failure);
+            return Ok(self.too_deep(true));
         }
         let ty = match op {
             CoreBinOp::Add
@@ -3556,7 +3563,13 @@ impl<'a> Lowerer<'a> {
                 default_member,
                 ..
             } => {
-                let (recv, args, writebacks) = self.lower_com_receiver_and_args(args, None)?;
+                let (recv, args, writebacks) = if self.is_project_method(callee, args) {
+                    // The arguments from the last to the first, then the object.
+                    let (method_args, writebacks) = self.lower_call_args_to(&args[1..], true)?;
+                    (self.lower_arg_value(&args[0])?, method_args, writebacks)
+                } else {
+                    self.lower_com_receiver_and_args(args, None)?
+                };
                 self.emit(CalcInst::ComCallLate {
                     dst,
                     recv,
@@ -3782,10 +3795,9 @@ impl<'a> Lowerer<'a> {
         }
         for (index, arg) in order {
             let variant_param = callee
-                .and_then(|proc| self.proc_byref_variant_params.get(proc))
+                .and_then(|proc| self.proc_params.get(proc))
                 .and_then(|params| params.get(index))
-                .copied()
-                .unwrap_or(false);
+                .is_some_and(|param| param.by_ref && param.variant);
             if variant_param
                 && self.resolver.byref_references
                 && let CoreArg::ByRef(place) = arg
@@ -3831,9 +3843,22 @@ impl<'a> Lowerer<'a> {
         &mut self,
         args: &[CoreArg],
     ) -> Result<(Vec<CalcCallArg>, Vec<ArgWriteback>)> {
+        self.lower_call_args_to(args, false)
+    }
+
+    /// [`Self::lower_call_args`]; `backwards`: worked out from the last to the first.
+    fn lower_call_args_to(
+        &mut self,
+        args: &[CoreArg],
+        backwards: bool,
+    ) -> Result<(Vec<CalcCallArg>, Vec<ArgWriteback>)> {
         let mut out = Vec::with_capacity(args.len());
         let mut writebacks = Vec::new();
-        for arg in args {
+        let mut order: Vec<_> = args.iter().collect();
+        if backwards {
+            order.reverse();
+        }
+        for arg in order {
             out.push(match arg {
                 CoreArg::ByVal(v) => {
                     let (value, wb) = self.lower_byval_arg(v)?;
@@ -3874,6 +3899,10 @@ impl<'a> Lowerer<'a> {
                     by_ref: None,
                 },
             });
+        }
+        if backwards {
+            out.reverse();
+            writebacks.reverse();
         }
         Ok((out, writebacks))
     }
@@ -4284,8 +4313,9 @@ impl<'a> Lowerer<'a> {
 
     fn lower_indices(&mut self, indices: &[CoreValue]) -> Result<Vec<CalcOperand>> {
         let mut out = Vec::with_capacity(indices.len());
-        for i in indices {
-            out.push(self.lower_value_to(i, NumericCoerceTarget::Long)?.0);
+        for (n, i) in indices.iter().enumerate() {
+            let index = self.lower_value_to(i, NumericCoerceTarget::Long)?;
+            out.push(self.read_before(i, index, &indices[n + 1..]).0);
         }
         Ok(out)
     }

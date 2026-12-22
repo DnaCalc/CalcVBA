@@ -364,16 +364,7 @@ pub fn bind_host_project(
     mode: Mode,
     source_map: bool,
 ) -> Result<(CoreProgram, Vec<ModuleProcedure>), LocatedBindError> {
-    let pass = if mode == Mode::WindowsFaithful
-        && manifest
-            .modules
-            .iter()
-            .any(|module| module.module_kind == ModuleKind::Document)
-    {
-        BindPass::WorkbookExecution
-    } else {
-        BindPass::Compile
-    };
+    let pass = BindPass::to_run(manifest, mode);
     bind_program_with_procedures_on_pass(manifest, typelibs, mode, source_map, pass, true)
 }
 
@@ -554,28 +545,98 @@ pub fn bind_projects_with_portability(
 pub struct BoundSourceProject {
     pub core: CoreProgram,
     pub procedures: Vec<ModuleProcedure>,
+    /// The procedures (by index) whose body the compiler set aside, and why: calling one raises
+    /// that error before any of its statements run.
+    pub refused: Vec<(usize, String)>,
 }
 
-/// Bind a closure and publish the identities of its original source procedures.
-/// Compiler-injected code remains in the bound project so its effects propagate.
+/// Why `proc` raises an error in place of its body.
+fn refusal(proc: &CoreProc) -> Option<&str> {
+    let [only] = &proc.body[..] else {
+        return None;
+    };
+    let text = match only {
+        CoreStmt::Error(ErrorOp::Raise {
+            number: CoreValue::Const(CoreConst::I32(429)),
+            source: None,
+            description: Some(description),
+            ..
+        }) => description,
+        CoreStmt::Eval(CoreValue::Call {
+            callee: CoreCallee::Native(calcvba_bundle::NativeImplId::DeferredCompileError),
+            args,
+        }) => match &args[..] {
+            [CoreArg::ByVal(description)] => description,
+            _ => return None,
+        },
+        _ => return None,
+    };
+    match text {
+        CoreValue::Const(CoreConst::Str(text)) => Some(text),
+        _ => None,
+    }
+}
+
+/// Bind a closure as a host compiles it to run ([`Mode::for_project`]) and publish the
+/// identities of its original source procedures. Compiler-injected code remains in the bound
+/// project so its effects propagate.
 pub fn bind_projects_with_source_procedures(
     closure_leaf_first: &[SymbolProjectManifest],
     typelibs: &dyn TypeLibResolver,
 ) -> Result<Vec<BoundSourceProject>, BindError> {
-    bind_project_units(
-        closure_leaf_first,
-        typelibs,
-        Mode::Native,
-        |core, env, effective, original| {
-            let procedures = module_procedures(env, effective, &core, |name, _| {
-                original
-                    .modules
-                    .iter()
-                    .any(|module| module.module_name.eq_ignore_ascii_case(name))
-            });
-            BoundSourceProject { core, procedures }
-        },
-    )
+    check_unit_names(closure_leaf_first)?;
+    closure_leaf_first
+        .iter()
+        .map(|manifest| {
+            let mode = Mode::for_project(manifest);
+            let pass = BindPass::to_run(manifest, mode);
+            bind_located_with(
+                manifest,
+                typelibs,
+                mode,
+                false,
+                pass,
+                |core, env, effective| {
+                    let procedures = module_procedures(env, effective, &core, |name, _| {
+                        manifest
+                            .modules
+                            .iter()
+                            .any(|module| module.module_name.eq_ignore_ascii_case(name))
+                    });
+                    let refused = core
+                        .procs
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(index, proc)| Some((index, refusal(proc)?.to_owned())))
+                        .collect();
+                    BoundSourceProject {
+                        core,
+                        procedures,
+                        refused,
+                    }
+                },
+            )
+            .map_err(|located| located.error)
+        })
+        .collect()
+}
+
+/// The closure is already deduped by project FILE (path); two entries sharing a unit NAME are
+/// therefore two *different* projects colliding on a name — bind none silently (it would drop a
+/// project's bundle entirely, and `Vm::link` rejects duplicate unit names anyway). Error loudly
+/// instead.
+fn check_unit_names(closure: &[SymbolProjectManifest]) -> Result<(), BindError> {
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    match closure
+        .iter()
+        .find(|manifest| !seen.insert(fold_identifier(&manifest.project_name)))
+    {
+        Some(twice) => Err(BindError::Malformed(format!(
+            "duplicate project unit name `{}` in the reference closure",
+            twice.project_name
+        ))),
+        None => Ok(()),
+    }
 }
 
 fn bind_project_units<T>(
@@ -604,19 +665,9 @@ fn bind_project_units_with<T>(
         &SymbolProjectManifest,
     ) -> T,
 ) -> Result<Vec<T>, BindError> {
-    // The closure is already deduped by project FILE (path); two entries sharing a
-    // unit NAME are therefore two *different* projects colliding on a name — bind
-    // none silently (it would drop a project's bundle entirely, and `Vm::link`
-    // rejects duplicate unit names anyway). Error loudly instead.
-    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    check_unit_names(closure_leaf_first)?;
     let mut programs = Vec::with_capacity(closure_leaf_first.len());
     for manifest in closure_leaf_first {
-        if !seen.insert(fold_identifier(&manifest.project_name)) {
-            return Err(BindError::Malformed(format!(
-                "duplicate project unit name `{}` in the reference closure",
-                manifest.project_name
-            )));
-        }
         let effective = &*calcvba_symbol::scripting::with_builtin_scripting(
             manifest,
             typelibs.dictionary_source(),
@@ -656,6 +707,22 @@ enum BindPass<'a> {
     Compile,
     Analyze(&'a semantic::Collector),
     WorkbookExecution,
+}
+
+impl BindPass<'_> {
+    /// The pass that compiles `manifest` to run it on a host.
+    fn to_run(manifest: &SymbolProjectManifest, mode: Mode) -> Self {
+        if mode == Mode::WindowsFaithful
+            && manifest
+                .modules
+                .iter()
+                .any(|module| module.module_kind == ModuleKind::Document)
+        {
+            Self::WorkbookExecution
+        } else {
+            Self::Compile
+        }
+    }
 }
 
 /// Bind one project. An analysis records an error and continues whenever

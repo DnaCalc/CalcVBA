@@ -1,6 +1,7 @@
 //! What the code that makes a COM request learns on the way: the route it took and what the
 //! server answered. The caller that records the request (`calcvba_hal::outside`) collects them
 //! with [`collect`]; without one they are dropped.
+use crate::typelib::{SourceTypeKind, TypeLibMemberMetadata, TypeLibParamType, TypeLibWireType};
 use std::cell::{Cell, RefCell};
 
 /// How a request reached its object.
@@ -16,6 +17,72 @@ pub enum Route {
     PortableClass,
     /// An object of the embedding host.
     HostObject,
+}
+
+/// How an early-bound call of a member goes, by its type library's description alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EarlyRoute {
+    /// Through the interface's vtable slot. Only a proxy whose vtable is not the type library's
+    /// (anything but `PSOAInterface`) is called through `IDispatch` instead.
+    Vtable,
+    /// Through `IDispatch::Invoke`, and why.
+    Dispatch(&'static str),
+    /// Refused with error 430: the description cannot be trusted, and calling the member
+    /// another way would hide that.
+    Refused(&'static str),
+}
+
+/// The route of an early-bound call of `member`:
+/// - A pure dispinterface member has no slot; VBA calls it by DISPID too.
+/// - A parameter or result shape the vtable marshaller does not build yet goes through `Invoke`,
+///   which every dual member also answers.
+/// - A dual member needs a usable slot, a bound, an interface IID and `stdcall`.
+pub fn early_route(member: &TypeLibMemberMetadata) -> EarlyRoute {
+    let slot = match member.vtable_slot {
+        Some(slot)
+            if member.is_dual && member.source_typekind == Some(SourceTypeKind::Interface) =>
+        {
+            slot
+        }
+        _ => return EarlyRoute::Dispatch("the member has no vtable slot"),
+    };
+    match member.vtable_slot_bound {
+        _ if slot < 7 => return EarlyRoute::Refused("ReservedComSlot"),
+        None => return EarlyRoute::Refused("MissingSlotBound"),
+        Some(bound) if slot >= bound => return EarlyRoute::Refused("SlotOutOfBounds"),
+        Some(_) => {}
+    }
+    if member.interface_iid.is_none_or(|iid| iid.is_null()) {
+        return EarlyRoute::Refused("MissingInterfaceIid");
+    }
+    if !member.callconv_is_stdcall {
+        return EarlyRoute::Refused("NonStdcall");
+    }
+    // A parameter without a wire shape has a plain Automation type.
+    let shapes_supported = member
+        .parameter_wire_types
+        .iter()
+        .take(member.parameter_types.len())
+        .all(|wire| !matches!(wire, TypeLibWireType::Record { .. }))
+        && member
+            .return_wire_type
+            .as_ref()
+            .is_none_or(|wire| return_is_supported(wire, member.return_type));
+    if shapes_supported {
+        EarlyRoute::Vtable
+    } else {
+        EarlyRoute::Dispatch("the vtable marshaller does not build a record passed by value")
+    }
+}
+
+fn return_is_supported(wire: &TypeLibWireType, return_type: Option<TypeLibParamType>) -> bool {
+    match wire {
+        TypeLibWireType::Automation(_)
+        | TypeLibWireType::InterfacePointer { .. }
+        | TypeLibWireType::SafeArray { .. }
+        | TypeLibWireType::SafeArrayVariant => true,
+        _ => return_type.is_none(),
+    }
 }
 
 /// Who decided the outcome of a request.

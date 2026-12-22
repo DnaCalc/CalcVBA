@@ -279,6 +279,15 @@ pub struct CalcProgram {
 }
 
 impl CalcProgram {
+    /// The source interface (IID) the `WithEvents` variable of `binding` listens to; `None` when
+    /// the source is a project class.
+    pub fn com_event_interface(&self, binding: i32) -> Option<&str> {
+        self.event_routes
+            .iter()
+            .filter(|route| route.binding == binding)
+            .find_map(|route| route.native.as_ref()?.connection_point_iid.as_deref())
+    }
+
     /// The exact imported interface identity for a retained nominal type name.
     pub fn named_interface_iid(&self, name: &str) -> Option<[u8; 16]> {
         let exact = self

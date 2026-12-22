@@ -413,10 +413,8 @@ impl ExecState<'_> {
         self.programs
             .get(program)?
             .program
-            .event_routes
-            .iter()
-            .filter(|route| route.binding == binding)
-            .find_map(|route| route.native.as_ref()?.connection_point_iid.clone())
+            .com_event_interface(binding)
+            .map(str::to_owned)
     }
 
     /// Records an advised WithEvents sink.

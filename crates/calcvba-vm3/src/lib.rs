@@ -136,6 +136,25 @@ pub enum CallProgress {
     Waiting,
 }
 
+impl Frame {
+    /// The error state of the caller, which its activation interrupted.
+    fn saved_err(&self) -> SavedErrState {
+        SavedErrState {
+            error_mode: self.saved_error_mode,
+            active_error: self.saved_active_error,
+        }
+    }
+}
+
+/// An event handler parked at a host call. The host call that raised its event returns meanwhile,
+/// so its frames leave the stack until it goes on.
+struct ParkedHandler {
+    base: usize,
+    frames: Vec<Frame>,
+    /// The program that was current where the event was raised.
+    cur: usize,
+}
+
 /// A resumable call: its first frame and the error state it interrupted.
 struct ResumableCall {
     base: usize,
@@ -438,10 +457,14 @@ pub struct Vm3<'h> {
     /// `Class_Terminate` (the End statement page).
     halting: bool,
     /// The resumable call that is running or parked. Its own procedures may wait for a host
-    /// answer; anything nested in it may not.
+    /// answer; of what is nested in it, only the handler at `waiting_handler` may.
     resumable: Option<ResumableCall>,
     /// The resumable call is parked at a host call, which it makes again first.
     repeat_host_call: bool,
+    /// The first frame of the innermost running handler that may park.
+    waiting_handler: Option<usize>,
+    /// The parked handlers, innermost first.
+    parked_handlers: Vec<ParkedHandler>,
 }
 
 impl<'h> Vm3<'h> {
@@ -468,6 +491,8 @@ impl<'h> Vm3<'h> {
             halting: false,
             resumable: None,
             repeat_host_call: false,
+            waiting_handler: None,
+            parked_handlers: Vec::new(),
         }
     }
 
@@ -717,6 +742,8 @@ impl<'h> Vm3<'h> {
             halting: false,
             resumable: None,
             repeat_host_call: false,
+            waiting_handler: None,
+            parked_handlers: Vec::new(),
         };
         // Every cross-project reference must resolve before any code runs.
         vm.validate_links()?;
@@ -1081,7 +1108,7 @@ impl<'h> Vm3<'h> {
         func: FuncId,
         args: Vec<Variant>,
     ) -> Result<CallProgress, Vm3Error> {
-        if self.resumable.is_some() || self.run_depth != 0 {
+        if self.resumable.is_some() || self.run_depth != 0 || !self.parked_handlers.is_empty() {
             return Err(Vm3Error::Malformed("a call is already running".into()));
         }
         let target = self
@@ -1116,16 +1143,25 @@ impl<'h> Vm3<'h> {
             .map(CallProgress::Finished)
     }
 
-    /// Give up the parked call, if any: no more of its code runs, not even an error handler or
-    /// `Class_Terminate`.
+    /// Give up the parked call or handler, if any, with the handlers parked inside it: no more of
+    /// its code runs, not even an error handler or `Class_Terminate`.
     pub fn cancel_function_values(&mut self) {
-        let Some(call) = self.resumable.take() else {
+        let handler = self.parked_handlers.last().map(|parked| parked.base);
+        while let Some(parked) = self.parked_handlers.pop() {
+            debug_assert_eq!(parked.base, self.frames.len());
+            self.frames.extend(parked.frames);
+        }
+        let call = self.resumable.take();
+        let Some((base, saved)) = call.map(|call| (call.base, call.saved)).or_else(|| {
+            let frame = self.frames.get(handler?)?;
+            Some((handler?, frame.saved_err()))
+        }) else {
             return;
         };
         self.halting = true;
         self.repeat_host_call = false;
-        self.cur = self.frames[call.base].prog;
-        let _ = self.finish_function(call.base, call.saved, Ok(()));
+        self.cur = self.frames[base].prog;
+        let _ = self.finish_function(base, saved, Ok(()));
     }
 
     fn enter_function(
@@ -1191,16 +1227,34 @@ impl<'h> Vm3<'h> {
             ));
         }
         let aliases = (0..args.len()).collect::<Vec<_>>();
-        let values = args.to_vec();
         let saved_cur = self.cur;
-        let result = self.run_proc_with_values_captured(
-            program,
-            proc,
-            me,
-            values,
-            false,
-            Some((args, &aliases)),
-        );
+        let delivery = calcvba_hal::wait::take_delivery();
+        let enclosing = self.waiting_handler;
+        let result = if delivery == Some(calcvba_hal::wait::Delivery::Resume) {
+            let Some(parked) = self
+                .parked_handlers
+                .pop_if(|parked| parked.base == self.frames.len())
+            else {
+                return Err(Vm3Error::Malformed("no handler is waiting".into()));
+            };
+            self.waiting_handler = Some(parked.base);
+            self.frames.extend(parked.frames);
+            self.repeat_host_call = true;
+            let outcome = self.run_loop(parked.base);
+            self.finish_captured(parked.base, parked.cur, outcome, Some((args, &aliases)))
+        } else {
+            self.waiting_handler = delivery.map(|_| self.frames.len());
+            let values = args.to_vec();
+            self.run_proc_with_values_captured(
+                program,
+                proc,
+                me,
+                values,
+                false,
+                Some((args, &aliases)),
+            )
+        };
+        self.waiting_handler = enclosing;
         self.cur = saved_cur;
         result.map(|_| ())
     }
@@ -1259,7 +1313,7 @@ impl<'h> Vm3<'h> {
     ) -> Option<Result<Variant, Vm3Error>> {
         use calcvba_rt_abi::host_entry::{MAX_TYPED_ARGS, ScalarBits, ScalarType, TypedContext};
         // A typed entry runs on the host's stack and cannot be parked.
-        if self.resumable.is_some() {
+        if self.resumable.is_some() || !self.parked_handlers.is_empty() {
             return None;
         }
         let entry = self
@@ -1528,11 +1582,12 @@ impl<'h> Vm3<'h> {
         if let Some(debugger) = self.debugger.as_mut() {
             debugger.loop_bases.push(base);
         }
-        let waits = self.run_depth == 1
-            && self
-                .resumable
-                .as_ref()
-                .is_some_and(|call| call.base == base);
+        let waits = self.waiting_handler == Some(base)
+            || self.run_depth == 1
+                && self
+                    .resumable
+                    .as_ref()
+                    .is_some_and(|call| call.base == base);
         let result = {
             let _wait = calcvba_hal::wait::scope(waits);
             if waits && std::mem::take(&mut self.repeat_host_call) {
@@ -7282,10 +7337,7 @@ impl<'h> Vm3<'h> {
             .get(base)
             .and_then(|fr| fr.return_local.and_then(|rl| fr.local(rl.0).cloned()))
             .unwrap_or_else(Variant::empty);
-        let saved_err = self.frames.get(base).map(|fr| SavedErrState {
-            error_mode: fr.saved_error_mode,
-            active_error: fr.saved_active_error,
-        });
+        let saved_err = self.frames.get(base).map(Frame::saved_err);
         if let Some(saved_err) = saved_err {
             self.exec.err_engine.restore(saved_err);
         }
@@ -7388,7 +7440,37 @@ impl<'h> Vm3<'h> {
         frame.saved_error_mode = saved_err.error_mode;
         frame.saved_active_error = saved_err.active_error;
         self.frames.push(frame);
-        let result = self.run_loop(base);
+        let outcome = self.run_loop(base);
+        let result = self.finish_captured(base, saved_cur, outcome, capture);
+        if let Some(saved) = suppressed_err_engine {
+            self.exec.err_engine = saved;
+        }
+        match result {
+            Err(Vm3Error::Fault(_)) if suppress => Ok(Variant::empty()),
+            result => result,
+        }
+    }
+
+    /// The end of a procedure run by value: its result, the final values of the ByRef arguments
+    /// `capture` names, and the caller's state. A handler that waits parks instead.
+    fn finish_captured(
+        &mut self,
+        base: usize,
+        saved_cur: usize,
+        outcome: Result<(), Vm3Error>,
+        capture: Option<(&mut [Variant], &[usize])>,
+    ) -> Result<Variant, Vm3Error> {
+        if let Err(Vm3Error::Waiting) = outcome {
+            let frames = self.frames.split_off(base);
+            self.parked_handlers.push(ParkedHandler {
+                base,
+                frames,
+                cur: saved_cur,
+            });
+            self.cur = saved_cur;
+            calcvba_hal::wait::pause();
+            return Err(Vm3Error::Waiting);
+        }
         // Capture the result from the pushed frame's return local before unwinding (the nested
         // `run_loop` broke at the frame's `Return` without copying it out) — same as
         // `run_proc_with_me`.
@@ -7402,7 +7484,7 @@ impl<'h> Vm3<'h> {
         {
             for (index, value) in values.iter_mut().enumerate() {
                 let formal =
-                    &self.exec.programs[target_prog].program.funcs[proc.0].locals[index + 1];
+                    &self.exec.programs[frame.prog].program.funcs[frame.func.0].locals[index + 1];
                 if !formal.param.as_ref().is_some_and(|param| param.by_ref) {
                     continue;
                 }
@@ -7415,10 +7497,7 @@ impl<'h> Vm3<'h> {
                 }
             }
         }
-        let saved_err = self.frames.get(base).map(|fr| SavedErrState {
-            error_mode: fr.saved_error_mode,
-            active_error: fr.saved_active_error,
-        });
+        let saved_err = self.frames.get(base).map(Frame::saved_err);
         if let Some(saved_err) = saved_err {
             self.exec.err_engine.restore(saved_err);
         }
@@ -7427,14 +7506,7 @@ impl<'h> Vm3<'h> {
         self.cur = saved_cur;
         self.maybe_drain();
         self.debug_end_after_drain()?;
-        if let Some(saved) = suppressed_err_engine {
-            self.exec.err_engine = saved;
-        }
-        match result {
-            Ok(()) => Ok(ret),
-            Err(Vm3Error::Fault(_)) if suppress => Ok(Variant::empty()),
-            Err(e) => Err(e),
-        }
+        outcome.map(|()| ret)
     }
 
     fn maybe_drain(&mut self) {
@@ -9015,10 +9087,7 @@ impl<'h> Vm3<'h> {
             .get(base)
             .and_then(|fr| fr.return_local.and_then(|rl| fr.local(rl.0).cloned()))
             .unwrap_or_else(Variant::empty);
-        let saved_err = self.frames.get(base).map(|fr| SavedErrState {
-            error_mode: fr.saved_error_mode,
-            active_error: fr.saved_active_error,
-        });
+        let saved_err = self.frames.get(base).map(Frame::saved_err);
         if let Some(saved_err) = saved_err {
             self.exec.err_engine.restore(saved_err);
         }
@@ -9699,6 +9768,11 @@ impl calcvba_runtime::events::EventExecutor for Vm3<'_> {
                     .get_or_insert(calcvba_rt_abi::RunAbort::End);
                 Ok(())
             }
+            // The host sees `wait::paused`; the run goes on later, so nothing ends it.
+            Err(Vm3Error::Waiting) => Err(calcvba_runtime::events::EventFault {
+                number: 5,
+                ..Default::default()
+            }),
             Err(error) => {
                 let fault = self.callback_fault(error);
                 let reported = calcvba_runtime::events::EventFault {

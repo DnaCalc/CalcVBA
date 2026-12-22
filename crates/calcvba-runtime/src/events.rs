@@ -16,7 +16,7 @@ use std::cell::RefCell;
 use std::ptr::NonNull;
 
 /// A handler failure, as VBA's `Err` sees it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct EventFault {
     pub number: i32,
     pub description: Utf16String,

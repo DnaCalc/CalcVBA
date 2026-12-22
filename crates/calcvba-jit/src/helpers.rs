@@ -3117,8 +3117,8 @@ pub(crate) unsafe extern "C" fn rt_jit_withevents_set_to_slot(
                         },
                     );
                 }
-                // SAFETY: the host call returned; the state may be borrowed again.
                 Err(error) => {
+                    // SAFETY: the host call returned; the state may be borrowed again.
                     return unsafe { raise_host_fault(state, run, Fault::from_hal(error)) };
                 }
             }

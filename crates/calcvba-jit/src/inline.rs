@@ -2322,7 +2322,22 @@ impl<'a> LowerFunc<'a> {
             self.emit_general(builder, module, plain::STORE)
         };
         let dst_ty = self.place_ty(dst)?;
-        if self.inline.is_none() || !matches!(dst_ty, CalcTy::Variant | CalcTy::Str) {
+        if self.inline.is_none() {
+            return general(builder, module);
+        }
+        // A temporary for a Variant that only ever holds one integer type.
+        if Lane::of(dst_ty).is_some_and(Lane::is_settled) {
+            let scalar = match value {
+                CalcOperand::Use(place) => self.load_scalar(builder, module, *place)?,
+                CalcOperand::Const(value) => constant_scalar(builder, value),
+            };
+            if let Some((value, lane)) = scalar
+                && self.store_scalar(builder, module, dst, lane, value)?
+            {
+                return Ok(());
+            }
+        }
+        if !matches!(dst_ty, CalcTy::Variant | CalcTy::Str) {
             return general(builder, module);
         }
         let Some(source) = self.operand_cell(builder, module, value, 0)? else {
@@ -2343,7 +2358,40 @@ impl<'a> LowerFunc<'a> {
             let address = plain::rt_jit_plain_copy as *const u8;
             return self.emit_plain(builder, module, address, &[source, out, take], general);
         }
-        self.emit_copy_cell(builder, module, (source, out), how, general)
+        let scalar = match value {
+            CalcOperand::Const(value) => constant_scalar(builder, value),
+            CalcOperand::Use(place) if self.header(builder, *place).is_none() => {
+                match self.register(*place) {
+                    Some(_) => self.load_scalar(builder, module, *place)?,
+                    None => None,
+                }
+            }
+            CalcOperand::Use(_) => None,
+        };
+        let Some((value, lane)) = scalar else {
+            return self.emit_copy_cell(builder, module, (source, out), how, general);
+        };
+        // A number over a value that owns nothing.
+        let in_memory = self.inline_state().steps_in_memory.get();
+        let old = builder.ins().load(types::I16, trusted(), out, 0);
+        let owns = builder.ins().icmp_imm(
+            ir::condcodes::IntCC::UnsignedGreaterThanOrEqual,
+            old,
+            i64::from(VarType::String as u16),
+        );
+        let [direct, other, next] = self.branches(builder);
+        builder.ins().brif(owns, other, &[], direct, &[]);
+        self.enter(builder, other);
+        let take = builder.ins().iconst(types::I32, i64::from(how));
+        let address = plain::rt_jit_plain_copy as *const u8;
+        self.emit_plain(builder, module, address, &[source, out, take], general)?;
+        builder.ins().jump(next, &[]);
+        self.enter(builder, direct);
+        self.store_cell(builder, out, 0, lane, value);
+        builder.ins().jump(next, &[]);
+        self.enter(builder, next);
+        self.inline_state().steps_in_memory.set(in_memory);
+        Ok(())
     }
 
     /// Copy a Variant from one cell to another.

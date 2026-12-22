@@ -189,7 +189,7 @@ impl<'p> CompiledImage<'p> {
             exec,
             initialized: false,
             initialization_failed: false,
-            as_new_slots: HashMap::new(),
+            as_new_slots: BySlot::default(),
             next_collection_instance_id: i32::MIN + 1,
             ended: false,
         })
@@ -454,9 +454,9 @@ impl<'p> CompiledImage<'p> {
             global_count: globals.len(),
             frames: Vec::new(),
             explicit_refs: Vec::new(),
-            for_each: HashMap::new(),
+            for_each: BySlot::default(),
             as_new_slots: std::mem::take(&mut session.as_new_slots),
-            param_array_aliases: HashMap::new(),
+            param_array_aliases: BySlot::default(),
             next_collection_instance_id: session.next_collection_instance_id,
             programs: program_images.as_ptr(),
             program_count: program_images.len(),
@@ -724,7 +724,7 @@ pub struct JitSession<'p> {
     exec: ExecState<'p>,
     initialized: bool,
     initialization_failed: bool,
-    as_new_slots: HashMap<SlotAlias, AsNewSlot>,
+    as_new_slots: BySlot<AsNewSlot>,
     next_collection_instance_id: i32,
     /// A run ended with `End` since the host last asked ([`JitSession::take_ended`]).
     ended: bool,
@@ -807,9 +807,9 @@ pub(crate) struct JitRun {
     #[allow(clippy::vec_box)]
     pub(crate) frames: Vec<Box<JitFrame>>,
     pub(crate) explicit_refs: Vec<Variant>,
-    pub(crate) for_each: HashMap<SlotAlias, JitForEachState>,
-    pub(crate) as_new_slots: HashMap<SlotAlias, AsNewSlot>,
-    pub(crate) param_array_aliases: HashMap<SlotAlias, Vec<Option<SlotAlias>>>,
+    pub(crate) for_each: BySlot<JitForEachState>,
+    pub(crate) as_new_slots: BySlot<AsNewSlot>,
+    pub(crate) param_array_aliases: BySlot<Vec<Option<SlotAlias>>>,
     pub(crate) next_collection_instance_id: i32,
     pub(crate) programs: *const JitProgramImage,
     pub(crate) program_count: usize,
@@ -1117,6 +1117,9 @@ impl Default for JitFrame {
         }
     }
 }
+
+/// What is known of some variables; a loop over a collection looks its own up for every element.
+pub(crate) type BySlot<T> = HashMap<SlotAlias, T, foldhash::fast::FixedState>;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct SlotAlias {

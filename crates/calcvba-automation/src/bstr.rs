@@ -350,14 +350,28 @@ impl Eq for BStr {}
 
 impl From<String> for BStr {
     fn from(value: String) -> Self {
-        let units = value.encode_utf16().collect::<Vec<_>>();
-        Self::from_utf16_units(&units).expect("BSTR payload length should fit in u32 byte count")
+        Self::from(value.as_str())
     }
 }
 
 impl From<&str> for BStr {
     fn from(value: &str) -> Self {
-        Self::from(value.to_string())
+        const SHORT: usize = 64;
+        let mut short = [0u16; SHORT];
+        let long: Vec<u16>;
+        let units = if !value.is_ascii() {
+            long = value.encode_utf16().collect();
+            &long[..]
+        } else if value.len() <= SHORT {
+            for (unit, byte) in short.iter_mut().zip(value.bytes()) {
+                *unit = u16::from(byte);
+            }
+            &short[..value.len()]
+        } else {
+            long = value.bytes().map(u16::from).collect();
+            &long[..]
+        };
+        Self::from_utf16_units(units).expect("BSTR payload length should fit in u32 byte count")
     }
 }
 
@@ -777,6 +791,18 @@ unsafe fn free_raw_bstr(ptr: *mut u16) {
 #[allow(clippy::undocumented_unsafe_blocks)]
 mod tests {
     use super::{BStr, OwnedBStrCore, borrow_raw_bstr};
+
+    #[test]
+    fn text_of_every_length_and_alphabet_becomes_its_units() {
+        for tail in ["", "\u{e9}", "\u{1f600}x", "\0"] {
+            for length in [0, 1, 7, 63, 64, 65, 200] {
+                let text = "ab~".repeat(67)[..length].to_string() + tail;
+                let units: Vec<u16> = text.encode_utf16().collect();
+                assert_eq!(BStr::from(text.as_str()).payload_units(), &units[..]);
+                assert_eq!(BStr::from(text).payload_units(), &units[..]);
+            }
+        }
+    }
     use crate::live_counters::thread_live_handle_counts;
     use crate::vba_record::{
         OwningFailureMode, clear_owning_boundary_failure, inject_owning_boundary_failure,

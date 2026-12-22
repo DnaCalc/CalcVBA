@@ -2403,8 +2403,8 @@ impl FileSystemHal for StandardHostServices {
         // terminator (when not suppressed by a trailing `;`/`,`) — so this sink writes
         // the text verbatim at the current position.
         let text = data
-            .as_bstr()
-            .map(|t| t.as_str().to_string())
+            .borrowed_string_units()
+            .map(String::from_utf16_lossy)
             .unwrap_or_default();
         let bytes = ansi_encode(&text);
         let mut state = self.borrow_fs(capability, "print_line")?;

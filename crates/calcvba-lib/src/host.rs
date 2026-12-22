@@ -195,16 +195,17 @@ const PRINT_ZONE_WIDTH: usize = 14;
 /// The per-field separator spec the binder packs into `args[1]` (one char per
 /// field). Empty when there are no fields.
 fn separator_spec(args: &[Variant]) -> String {
-    opt(args, 1)
-        .and_then(|value| value.as_bstr())
-        .map(|spec| spec.as_str().to_string())
-        .unwrap_or_default()
+    item_spec(args, 1)
 }
 
 fn print_item_spec(args: &[Variant]) -> String {
-    opt(args, 2)
-        .and_then(|value| value.as_bstr())
-        .map(|spec| spec.as_str().to_string())
+    item_spec(args, 2)
+}
+
+fn item_spec(args: &[Variant], index: usize) -> String {
+    opt(args, index)
+        .and_then(Variant::borrowed_string_units)
+        .map(String::from_utf16_lossy)
         .unwrap_or_default()
 }
 
@@ -337,27 +338,26 @@ fn assemble_print_record_with_column(
     start_col: usize,
     width: usize,
 ) -> LibResult<String> {
-    let seps: Vec<char> = seps.chars().collect();
-    let kinds: Vec<char> = kinds.chars().collect();
+    let (seps, kinds) = (seps.as_bytes(), kinds.as_bytes());
     let mut out = String::new();
     let mut col = start_col;
     let width = active_width(width);
     for (index, field) in fields.iter().enumerate() {
-        match kinds.get(index).copied().unwrap_or('v') {
-            's' => {
+        match kinds.get(index).copied().unwrap_or(b'v') {
+            b's' => {
                 let count = non_negative_count(field, "Spc")?;
                 append_spaces(&mut out, &mut col, count, width);
             }
-            't' => append_tab(&mut out, &mut col, field, width)?,
-            'z' => append_next_print_zone(&mut out, &mut col, width),
+            b't' => append_tab(&mut out, &mut col, field, width)?,
+            b'z' => append_next_print_zone(&mut out, &mut col, width),
             // An empty item between commas prints nothing; its comma still advances a zone.
-            'e' => {}
+            b'e' => {}
             _ => {
                 let text = print_field_text(field);
                 append_print_text(&mut out, &mut col, &text, width);
             }
         }
-        if let Some(',') = seps.get(index).copied() {
+        if let Some(b',') = seps.get(index).copied() {
             let target = ((col / PRINT_ZONE_WIDTH) + 1) * PRINT_ZONE_WIDTH;
             if width.is_some_and(|width| target >= width) {
                 append_line_break(&mut out, &mut col);
@@ -367,7 +367,7 @@ fn assemble_print_record_with_column(
             }
         }
     }
-    if !matches!(seps.last().copied(), Some(',') | Some(';')) {
+    if !matches!(seps.last().copied(), Some(b',') | Some(b';')) {
         out.push_str("\r\n");
     }
     Ok(out)

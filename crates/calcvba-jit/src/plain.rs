@@ -8,6 +8,7 @@
 //! the error.
 
 use super::*;
+use calcvba_automation::bstr::BStr;
 
 /// The operation was not done; run the general helper.
 pub(crate) const DECLINED: i32 = -1;
@@ -227,6 +228,61 @@ pub(crate) unsafe extern "C" fn rt_jit_plain_string(
     }
     // SAFETY: as the contract above.
     unsafe { rt_jit_plain_copy(src, out, how) }
+}
+
+/// Copy a String element of an array into a String or a Variant.
+pub(crate) unsafe extern "C" fn rt_jit_plain_text_element_get(
+    element: *const *mut u16,
+    out: *mut Variant,
+) -> i32 {
+    answered(|| {
+        // SAFETY: as the contract above; an element of a String array is null or a BSTR that
+        // the array owns.
+        let (text, out) = unsafe { (*element, &mut *out) };
+        if !is_plain(out) {
+            return None;
+        }
+        // SAFETY: the array keeps `text` through this call.
+        let copy = unsafe { BStr::clone_from_raw_bstr(text) }.ok()?;
+        *out = Variant::from_string(copy);
+        Some(())
+    })
+}
+
+/// Store a String in a String element of an array.
+pub(crate) unsafe extern "C" fn rt_jit_plain_text_element_set(
+    src: *mut Variant,
+    element: *mut *mut u16,
+    how: u32,
+) -> i32 {
+    answered(|| {
+        // SAFETY: as the contract above.
+        if unsafe { (*src).raw_vt() } != VarType::String as u16 {
+            return None;
+        }
+        if how == TAKE {
+            // SAFETY: a String cell's payload is null or the BSTR it owns, and so is the
+            // element: each now owns what the other held.
+            unsafe {
+                let payload = src
+                    .cast::<u8>()
+                    .add(calcvba_automation::abi::PAYLOAD_OFFSET)
+                    .cast::<*mut u16>();
+                if !(*payload).is_null() {
+                    calcvba_runtime::bstr::record_string_build();
+                }
+                std::ptr::swap(payload, element);
+            }
+            return Some(());
+        }
+        // SAFETY: `src` keeps its text through this call; the element owns the old text, which
+        // is freed once the element holds the copy.
+        unsafe {
+            let copy = BStr::clone_from_raw_bstr((*src).raw_bstr_ptr()).ok()?;
+            drop(BStr::from_raw_bstr(element.replace(copy.into_raw_bstr())));
+        }
+        Some(())
+    })
 }
 
 pub(crate) unsafe extern "C" fn rt_jit_plain_numeric(

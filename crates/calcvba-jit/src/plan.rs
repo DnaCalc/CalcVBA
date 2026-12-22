@@ -24,6 +24,24 @@ pub(crate) enum Lane {
     Date,
 }
 
+/// What an array holds, of the kinds inline code can index.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ElementKind {
+    Number(Lane),
+    Text,
+    Variant,
+}
+
+impl ElementKind {
+    pub(crate) fn of(element: &CalcTy) -> Option<Self> {
+        match element {
+            CalcTy::Str => Some(Self::Text),
+            CalcTy::Variant => Some(Self::Variant),
+            _ => Lane::of(element).map(Self::Number),
+        }
+    }
+}
+
 impl Lane {
     pub(crate) fn of(ty: &CalcTy) -> Option<Self> {
         Some(match ty {
@@ -137,8 +155,8 @@ pub(crate) struct Plan {
     /// In a frameless form, the module-level numbers the procedure uses, and whether it writes
     /// them.
     pub(crate) globals: std::collections::BTreeMap<usize, (Lane, bool)>,
-    /// The arrays of numbers in fields of its own object that a class member uses, by token.
-    pub(crate) own_arrays: std::collections::BTreeMap<i32, Lane>,
+    /// The arrays in fields of its own object that a class member uses, by token.
+    pub(crate) own_arrays: std::collections::BTreeMap<i32, ElementKind>,
     /// Blocks `Resume`, `Return` and fault dispatch choose at run time.
     pub(crate) runtime_targets: Vec<BlockId>,
     /// The Strings a loop appends to.
@@ -360,9 +378,9 @@ impl Plan {
             | CalcInst::FieldArraySet { object, field, .. } = inst
                 && let Some(field) = own_field(program, func, object, *field)
                 && let CalcTy::Array(element, _) = &field.ty
-                && let Some(lane) = Lane::of(element)
+                && let Some(kind) = ElementKind::of(element)
             {
-                plan.own_arrays.insert(field.token, lane);
+                plan.own_arrays.insert(field.token, kind);
             }
         }
         if frameless {

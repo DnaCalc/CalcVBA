@@ -211,6 +211,41 @@ fn elements_of_array_fields_match_vm3() {
     }
 }
 
+/// The same where the elements own what they hold: texts, null strings, objects and arrays
+/// replace each other, and an element is stored in itself.
+#[test]
+fn owning_elements_of_array_fields_match_vm3() {
+    let class = "Private texts() As String\nPrivate things() As Variant\n\
+         Private Sub Class_Initialize()\n    ReDim texts(0 To 3)\n    ReDim things(0 To 3, 1 To 2)\nEnd Sub\n\
+         Private Function Describe(ByVal v As Variant) As String\n\
+         \x20   If IsObject(v) Then\n        Describe = \"obj\" & v.Count\n\
+         \x20   ElseIf IsArray(v) Then\n        Describe = \"arr\" & UBound(v)\n\
+         \x20   Else\n        Describe = TypeName(v) & v\n    End If\nEnd Function\n\
+         Private Sub Join2(ByRef a() As String, ByRef s As String)\n\
+         \x20   Dim i As Long\n    For i = LBound(a) To UBound(a)\n\
+         \x20       s = s & a(i)\n        a(i) = a(i) & \"+\"\n        s = a(i)\n    Next i\nEnd Sub\n\
+         Public Function Work(ByVal at As Long, ByVal value As Variant) As String\n\
+         \x20   Dim s As String, v As Variant\n    On Error Resume Next\n\
+         \x20   s = texts(at)\n    Work = s & (StrPtr(s) = 0) & (StrPtr(texts(at)) = 0) & Err.Number\n    Err.Clear\n\
+         \x20   texts(at) = value\n    texts(at) = texts(at)\n    v = texts(at)\n\
+         \x20   Work = Work & TypeName(v) & v & Err.Number\n    Err.Clear\n\
+         \x20   texts(0) = texts(at) & at\n    texts(1) = vbNullString\n    s = texts(0)\n\
+         \x20   Join2 texts, texts(2)\n    Join2 texts, s\n    Work = Work & s & Len(texts(1)) & Err.Number\n    Err.Clear\n\
+         \x20   If IsObject(value) Then Set things(at, 1) = value Else things(at, 1) = value\n\
+         \x20   Work = Work & Describe(things(at, 1)) & Err.Number\n    Err.Clear\n\
+         \x20   things(at, 2) = things(at, 1)\n    things(at, 1) = things(at, 1)\n\
+         \x20   Work = Work & Describe(things(at, 2)) & Err.Number\n    Err.Clear\n\
+         \x20   things(at - 1, 2) = s\n    s = things(at, 2)\n    v = things(at, 2)\n\
+         \x20   Work = Work & s & Describe(v) & Err.Number & \" \"\nEnd Function\n";
+    let main = "Public r As String\n\
+         Sub Main()\n    Dim a As New Holder, i As Long, c As New Collection\n    c.Add 7\n\
+         \x20   For i = 0 To 5\n\
+         \x20       r = r & a.Work(i Mod 5, \"t\" & i) & a.Work(1, i) & a.Work(2, Null) & a.Work(1, c)\n\
+         \x20       r = r & a.Work(1, Array(1, 2)) & a.Work(2, c) & a.Work(1, vbNullString) & a.Work(1, Empty)\n\
+         \x20   Next i\nEnd Sub\n";
+    assert_jit_matches_vm3(&[("Holder", class)], main);
+}
+
 /// A result that fails reaches its field, element or record before the error does.
 #[test]
 fn a_failed_result_is_stored_before_its_error_as_on_vm3() {

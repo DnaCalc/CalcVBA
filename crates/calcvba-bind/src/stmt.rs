@@ -996,12 +996,32 @@ impl<'a> ProcLower<'a> {
 
     /// Whether `property` has a Property Get that returns an object and no Property Let. A Let on
     /// it writes the returned object's default member, as for a read-only COM getter.
-    fn is_get_only_object_property(&self, property: SymbolId, name: &str) -> bool {
+    pub(crate) fn is_get_only_object_property(&self, property: SymbolId, name: &str) -> bool {
         self.project_property_accessor_signature(property, ProjectMemberKind::PropertyLet, name)
             .is_err()
             && self
                 .project_property_accessor_signature(property, ProjectMemberKind::PropertyGet, name)
                 .is_ok_and(|get| matches!(get.return_type, Some(VarTypeRef::Object(_))))
+    }
+
+    /// Whether a Let on `ty`'s default member (`rs("Code") = 5`) is a Let on the object it returns:
+    /// the member is a project class's Property Get of an object, without a Property Let.
+    pub(crate) fn has_get_only_object_default(
+        &self,
+        ty: &VarTypeRef,
+        kind: ProjectMemberKind,
+    ) -> bool {
+        kind == ProjectMemberKind::PropertyLet
+            && matches!(ty, VarTypeRef::Object(_))
+            && self.resolve_default_member_kind(ty, Some(kind)).is_none()
+            && self
+                .resolve_default_member_kind(ty, Some(ProjectMemberKind::PropertyGet))
+                .is_some_and(|binding| {
+                    matches!(binding.route, DispatchRoute::ProjectMember { .. })
+                        && binding.symbol.is_some_and(|property| {
+                            self.is_get_only_object_property(property, "default member")
+                        })
+                })
     }
 
     fn bind_com_property_assignment(
@@ -1439,17 +1459,17 @@ impl<'a> ProcLower<'a> {
             let counter_ty = place
                 .as_ref()
                 .map_or(VarTypeRef::Variant, |(_, ty)| ty.clone());
-            let start = self.bind_required(node.for_start(), "For start");
-            let start = self
-                .g
-                .coerce_store(self.recover_value(node, start)?, &counter_ty);
-            let end = self.bind_required(node.for_end(), "For end");
-            let end = self
-                .g
-                .coerce_store(self.recover_value(node, end)?, &counter_ty);
+            // An object gives its default member's value once, on entry: the counter never holds
+            // the object (Excel 16.0.20625: `For i = 1 To 3 Step field` counts 1, 2, 3).
+            let start = self.bind_required_bound(node.for_start(), "For start");
+            let start = self.recover_value(node, start.map(|bound| let_value(bound).value))?;
+            let start = self.g.coerce_store(start, &counter_ty);
+            let end = self.bind_required_bound(node.for_end(), "For end");
+            let end = self.recover_value(node, end.map(|bound| let_value(bound).value))?;
+            let end = self.g.coerce_store(end, &counter_ty);
             let step = match node.for_step() {
                 Some(s) => {
-                    let step = self.bind_expr(s).map(|step| step.value);
+                    let step = self.bind_expr(s).map(|bound| let_value(bound).value);
                     let step = self.recover_value(node, step)?;
                     Some(self.g.coerce_store(step, &counter_ty))
                 }

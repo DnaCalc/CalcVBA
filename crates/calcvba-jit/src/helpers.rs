@@ -3831,6 +3831,23 @@ pub(crate) unsafe fn invoke_project_default_member_values(
     kind: ProjectMemberKind,
     values: &[Variant],
 ) -> Result<Variant, i32> {
+    // SAFETY: the caller's contract is this function's.
+    unsafe { invoke_member_values(run, state, recv_value, "", true, kind, values) }
+}
+
+/// Call the member `name` (`""` for the default one) of an object with evaluated arguments.
+///
+/// # Safety
+/// As [`invoke_project_default_member_values`].
+unsafe fn invoke_member_values(
+    run: *mut JitRun,
+    state: *mut RawExecState,
+    recv_value: Variant,
+    name: &str,
+    public_only: bool,
+    kind: ProjectMemberKind,
+    values: &[Variant],
+) -> Result<Variant, i32> {
     if run.is_null() {
         return Err(ST_FAULT);
     }
@@ -3882,9 +3899,9 @@ pub(crate) unsafe fn invoke_project_default_member_values(
             run,
             recv_value,
             ProjectMemberInvocation {
-                public_only: true,
+                public_only,
                 from_call_by_name: false,
-                name: "",
+                name,
                 early_member: None,
                 kind,
                 args: &args,
@@ -4198,6 +4215,44 @@ pub(crate) unsafe fn invoke_project_member_to_slot_for_jit(
     };
     let member = match member {
         Ok(member) => member,
+        // The object the getter returns takes the value, as on VM3.
+        Err(fault)
+            if calcvba_rt_abi::let_goes_through_getter(&fault, runtime_kind, args.len())
+                && names.iter().all(|name| name.len < 0) =>
+        {
+            // SAFETY: this shared run borrow ends with the read.
+            let mut index = match collection_call_arg_values_for_jit(unsafe { &*run }, args) {
+                Ok(values) => values,
+                Err(status) => return status,
+            };
+            let value = index.pop().unwrap_or_else(Variant::empty);
+            // SAFETY: the live roots; the receiver and arguments are owned values and no borrow
+            // of either root is held.
+            let written = unsafe {
+                invoke_member_values(
+                    run,
+                    state,
+                    recv_value,
+                    name,
+                    public_only,
+                    ProjectMemberKind::PropertyGet,
+                    &index,
+                )
+                .and_then(|target| {
+                    if target.vtype() != VarType::Object {
+                        return Err(rt_raise_runtime_error_number(state, 438));
+                    }
+                    invoke_project_default_member_values(
+                        run,
+                        state,
+                        target,
+                        ProjectMemberKind::PropertyLet,
+                        &[value],
+                    )
+                })
+            };
+            return written.map_or_else(|status| status, |_| ST_OK);
+        }
         // SAFETY: the active JIT entry owns the live same-thread error state.
         Err(fault) => return unsafe { calcvba_rt_abi::seat_fault(state, fault) },
     };
@@ -7910,7 +7965,23 @@ unsafe fn arithmetic_value_for_jit(
     run: *mut JitRun,
     value: Variant,
 ) -> Result<Variant, i32> {
-    calcvba_rt_abi::read_default_value(
+    // SAFETY: the caller's contract is this function's.
+    unsafe { default_value_for_jit(state, run, value, false) }
+}
+
+/// [`arithmetic_value_for_jit`]; with `keep_without`, an outside object that has no default member
+/// to read without arguments is the answer itself.
+/// # Safety
+/// As [`arithmetic_value_for_jit`].
+unsafe fn default_value_for_jit(
+    state: *mut RawExecState,
+    run: *mut JitRun,
+    value: Variant,
+    keep_without: bool,
+) -> Result<Variant, i32> {
+    let original = keep_without.then(|| value.clone());
+    let mut without = false;
+    let read = calcvba_rt_abi::read_default_value(
         value,
         |value| {
             // SAFETY: the current compiled call owns the live state.
@@ -7944,18 +8015,26 @@ unsafe fn arithmetic_value_for_jit(
                 })?
             };
             result.map_err(|error| {
+                let fault = Fault::from_hal(error);
+                if keep_without && calcvba_rt_abi::has_no_default_value(fault.code) {
+                    without = true;
+                    return ST_FAULT;
+                }
                 // SAFETY: host callback returned and no state borrow is live.
                 let Some(exec) = (unsafe { jit_exec_state_mut(state) }) else {
                     return ST_FAULT;
                 };
-                exec.err_engine
-                    .raise(Fault::from_hal(error), current_unit_source(run));
+                exec.err_engine.raise(fault, current_unit_source(run));
                 ST_FAULT
             })
         },
         // SAFETY: no run or state borrow survives a dispatch.
         |fault| unsafe { calcvba_rt_abi::seat_fault(state, fault) },
-    )
+    );
+    match original {
+        Some(object) if without => Ok(object),
+        _ => read,
+    }
 }
 
 /// VBE7's answer for a binary operator over a VBA class object held in a Variant
@@ -9842,30 +9921,38 @@ pub(crate) unsafe extern "C" fn rt_jit_lib_invoke_to_slot(
                     Ok(value) => answer = Some(value),
                     Err(status) => return status,
                 }
-            } else if !id.keeps_object_args() || var_type {
-                for arg in argv.iter_mut() {
+            } else {
+                use calcvba_bundle::native::ObjectArgument;
+                for (index, arg) in argv.iter_mut().enumerate() {
                     if arg.vtype() != VarType::Object {
                         continue;
                     }
-                    if arg
+                    let takes = id.object_argument(index);
+                    if var_type || takes == ObjectArgument::ValueIfAny {
+                        // `VarType` reads only a VBA class object's default Property Get, as VM3;
+                        // any other object is vbObject (a Scripting.Dictionary's default
+                        // `Item(Key)` needs an argument: Excel answers 9, examples/native/breadth).
+                        let read = if var_type {
+                            calcvba_rt_abi::project_has_default_get(arg)
+                        } else {
+                            calcvba_rt_abi::may_have_default_value(arg)
+                        };
+                        if !read {
+                            continue;
+                        }
+                    } else if takes == ObjectArgument::Object {
+                        continue;
+                    } else if arg
                         .as_object_ref()
                         .is_none_or(|o| o.is_nothing_placeholder())
                     {
-                        if var_type {
-                            continue;
-                        }
                         // A value-reading function of Nothing is 91 (`CStr(z)`), as VM3.
                         // SAFETY: the enclosing JIT boundary validated `state` as the live, uniquely owned execution state.
                         return unsafe { rt_raise_runtime_error_number(state, 91) };
                     }
-                    // `VarType` reads only a VBA class object's default Property Get, as VM3; any
-                    // other object is vbObject (a Scripting.Dictionary's default `Item(Key)`
-                    // needs an argument: Excel answers 9, examples/native/breadth).
-                    if var_type && !calcvba_rt_abi::project_has_default_get(arg) {
-                        continue;
-                    }
+                    let keep_without = takes == ObjectArgument::ValueIfAny;
                     // SAFETY: the operand-read borrow ended above; no run borrow is held.
-                    match unsafe { arithmetic_value_for_jit(state, run, arg.clone()) } {
+                    match unsafe { default_value_for_jit(state, run, arg.clone(), keep_without) } {
                         Ok(value) => *arg = value,
                         Err(status) => return status,
                     }

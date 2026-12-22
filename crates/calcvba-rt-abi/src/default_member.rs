@@ -90,6 +90,31 @@ pub fn project_has_default_get(value: &Variant) -> bool {
     })
 }
 
+/// Whether to ask `value` for a default value, for a function that takes the object where there is
+/// none ([`calcvba_bundle::native::ObjectArgument::ValueIfAny`]).
+pub fn may_have_default_value(value: &Variant) -> bool {
+    value.as_object_ref().is_some_and(|object| {
+        !object.is_nothing_placeholder()
+            && match object_member_route(&object) {
+                ObjectMemberRoute::Project => project_has_default_get(value),
+                ObjectMemberRoute::Foreign => true,
+                ObjectMemberRoute::Library | ObjectMemberRoute::Collection => false,
+            }
+    })
+}
+
+/// Whether an outside object answered that it has no default member to read without arguments.
+pub fn has_no_default_value(error: i32) -> bool {
+    matches!(error, 438 | 449 | 450)
+}
+
+/// Whether a late Let that found no Let accessor goes on through the getter: with
+/// `rs As Object`, `rs!Code = 5` and `rs.Fields("Code") = 5` write the default member of the field
+/// a read-only `Fields` returns (Excel 16.0.20625, dc-z07hc). `args` counts the value too.
+pub fn let_goes_through_getter(fault: &Fault, kind: RuntimeMemberInvokeKind, args: usize) -> bool {
+    fault.code == 438 && kind == RuntimeMemberInvokeKind::PropertyLet && args >= 2
+}
+
 /// Which operand of a binary operator VBE7 answers with its default member.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ClassOperandPick {

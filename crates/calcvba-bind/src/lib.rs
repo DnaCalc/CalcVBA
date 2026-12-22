@@ -1996,6 +1996,13 @@ impl Lower<'_> {
         })
     }
 
+    /// Whether `ty` is a form's class, whose name is no variable (`UserForm1` passed ByRef
+    /// `As UserForm` is a copy).
+    pub(crate) fn is_user_form(&self, ty: &VarTypeRef) -> bool {
+        self.document_host_type(ty)
+            .is_some_and(|host| host.eq_ignore_ascii_case("MSForms.UserForm"))
+    }
+
     fn document_host_type(&self, ty: &VarTypeRef) -> Option<&str> {
         let VarTypeRef::Object(name) = ty else {
             return None;

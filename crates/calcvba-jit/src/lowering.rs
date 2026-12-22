@@ -5645,8 +5645,14 @@ impl<'a> LowerFunc<'a> {
                     *param_ty == CalcTy::Variant && actual.is_byref_variant_reference();
                 // A class field or an element of an array it holds, and a record field, is passed
                 // ByRef through a Variant-carried temp holding the value (written back after the
-                // call). The binder has checked its declared type, and the slot is the same.
-                let field_copy = matches!(place, CalcPlace::Temp(_)) && *actual == CalcTy::Variant;
+                // call). The binder has checked its declared type, and the slot is the same. So is
+                // that of a document module's object, whose type may have two names here
+                // (`Workbook`, `Excel.Workbook`).
+                let field_copy = matches!(place, CalcPlace::Temp(_))
+                    && matches!(
+                        (actual, param_ty),
+                        (CalcTy::Variant, _) | (CalcTy::Object(_), CalcTy::Object(_))
+                    );
                 if actual != param_ty && !same_array_element && !variant_reference && !field_copy {
                     return Err(JitError::unsupported(format!(
                         "M4-4 static call subset requires exact ByRef type match, got {actual:?} for {param_ty:?} at {place:?}"

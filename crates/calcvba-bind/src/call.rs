@@ -1110,6 +1110,7 @@ impl<'a> ProcLower<'a> {
             && self
                 .g
                 .is_document_host(&place_ty, &self.g.resolve_udt_type(param.ty.clone()))
+            && !self.g.is_user_form(&place_ty)
         {
             // `ThisWorkbook` passed ByRef As Workbook is the variable that holds the workbook:
             // after `Set book = Nothing`, `ThisWorkbook.Name` is error 91, in the next run too

@@ -3198,7 +3198,7 @@ fn a_document_passed_byref_is_the_callers_variable() {
         r#"
 Private Sub Look(sheet As AlphaLib.SheetDoc)
 End Sub
-Private Sub Forget(sheet As AlphaLib.SheetDoc)
+Private Sub Forget(sheet As SheetDoc)
     Set sheet = Nothing
 End Sub
 Public Function Use() As String
@@ -3325,5 +3325,52 @@ End Function
             .unwrap();
         let heard = session.call_bound(&bound, &[], 100_000).unwrap();
         assert_eq!(heard.as_bstr().unwrap().as_str(), "7 True 7", "{backend:?}");
+    }
+}
+
+/// A form's name passed ByRef `As UserForm` is a copy: the form stays when the parameter is emptied.
+#[test]
+fn a_form_passed_byref_keeps_the_form() {
+    let mut project = api::Project::module(
+        "Api",
+        r#"
+Private Sub Forget(form As UserForm)
+    Set form = Nothing
+End Sub
+Public Function Go() As String
+    Forget Form1
+    Go = Form1.Name
+End Function
+"#,
+    );
+    project.modules.push(api::SourceModule {
+        name: "Form1".into(),
+        source: "Public Marker As Long\n".into(),
+    });
+    project.references = vec![
+        api::TypeLibraryReference::named("MSForms"),
+        api::TypeLibraryReference::named("AlphaLib"),
+    ];
+    let host = Arc::new(TestHost {
+        base: HostBuilder::new().build(),
+        root: Default::default(),
+    });
+    let module = Provider::with_host(host)
+        .with_type_libraries(Rc::new(FormsResolver))
+        .with_document_modules(vec![("Form1".into(), "MSForms.UserForm".into())])
+        .compile(&project)
+        .unwrap();
+    for backend in [Backend::Interpreter, Backend::Jit]
+        .into_iter()
+        .filter(|backend| *backend != Backend::Jit || cfg!(feature = "jit"))
+    {
+        let session = module.clone().into_session(backend).unwrap();
+        let form = make_object(Rc::new(World::default()), NodeKind::Sheet("Main".into()));
+        session.attach_document("Form1", &form).unwrap();
+        let bound = session.bind("Api", "Go", ProcedureKind::Function).unwrap();
+        let name = session
+            .call_bound(&bound, &[], 100_000)
+            .unwrap_or_else(|error| panic!("{backend:?}: {error:?}"));
+        assert_eq!(name.as_bstr().unwrap().as_str(), "Main", "{backend:?}");
     }
 }

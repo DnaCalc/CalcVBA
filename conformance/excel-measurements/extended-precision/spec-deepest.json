@@ -1,0 +1,26 @@
+{
+ "cases": [
+  {
+   "id": "VPrecDeepest",
+   "entry": "VPrecDeepest.Run",
+   "cell": "=Run()",
+   "modules": [
+    {
+     "name": "VPrecCore",
+     "kind": 1,
+     "path": "VPrecCore.bas"
+    },
+    {
+     "name": "VPrecBox",
+     "kind": 2,
+     "path": "VPrecBox.cls"
+    },
+    {
+     "name": "VPrecDeepest",
+     "kind": 1,
+     "path": "VPrecDeepest.bas"
+    }
+   ]
+  }
+ ]
+}

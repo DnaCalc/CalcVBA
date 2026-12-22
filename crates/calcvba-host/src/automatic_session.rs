@@ -258,6 +258,10 @@ impl Session<'_> {
                 .ok_or_else(|| Error::UnsupportedSignature("invalid owning callee".into()))?
                 .as_ref()
                 .map_err(|e| Error::UnsupportedSignature(e.clone()))?;
+            #[cfg(feature = "jit")]
+            if let Executable::Jit(image, _) = &self.executable {
+                image.prepare_activation(unit, id).map_err(jit_error)?;
+            }
             pending.extend(entry.layout().calls.keys().map(|id| (unit, *id)));
             pending.extend(entry.layout().extern_calls.values().filter_map(
                 |call| match call.target {

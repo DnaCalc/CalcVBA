@@ -7,8 +7,55 @@ use calcvba_rt_abi::host_entry::activation::{
 use calcvba_rt_abi::host_entry::{Arguments, Scalar, ScalarLayout, ScalarType, TypedContext};
 use std::marker::PhantomData;
 
+/// The resumable form of one procedure, in memory of its own.
 pub(crate) struct ResumableEntry {
-    pub(crate) pointer: *const u8,
+    pointer: *const u8,
+    module: Option<JITModule>,
+}
+impl Drop for ResumableEntry {
+    fn drop(&mut self) {
+        if let Some(module) = self.module.take() {
+            // SAFETY: the image owns this entry and is borrowed by every activation of it.
+            unsafe { module.free_memory() };
+        }
+    }
+}
+
+/// The resumable procedures the host has started so far. Most images never need one, so each
+/// is compiled when it first runs.
+pub(crate) struct ResumableEntries {
+    configuration: JitConfiguration,
+    entries: Vec<Vec<std::cell::OnceCell<Option<ResumableEntry>>>>,
+}
+impl ResumableEntries {
+    pub(crate) fn new(configuration: JitConfiguration, programs: &[&CalcProgram]) -> Self {
+        Self {
+            configuration,
+            entries: programs
+                .iter()
+                .map(|program| program.funcs.iter().map(|_| Default::default()).collect())
+                .collect(),
+        }
+    }
+    /// The entry's address, compiled now if need be; `None` for a procedure without one.
+    fn get(
+        &self,
+        programs: &[&CalcProgram],
+        unit: usize,
+        func: FuncId,
+    ) -> Result<Option<*const u8>, JitError> {
+        let Some(slot) = self.entries.get(unit).and_then(|p| p.get(func.0)) else {
+            return Ok(None);
+        };
+        if slot.get().is_none() {
+            let entry = compile_resumable_entry(&self.configuration, programs, unit, func.0)?;
+            let _ = slot.set(entry);
+        }
+        Ok(slot
+            .get()
+            .and_then(Option::as_ref)
+            .map(|entry| entry.pointer))
+    }
 }
 
 pub(crate) struct ScalarEntry {
@@ -63,6 +110,11 @@ impl<A: Arguments, R: Scalar> TypedEntry<A, R> {
     }
 }
 impl CompiledImage<'_> {
+    /// Compile the resumable form of a procedure, if it has one, before an activation of it
+    /// starts: running one allocates nothing.
+    pub fn prepare_activation(&self, unit: usize, func: FuncId) -> Result<(), JitError> {
+        self.resumable.get(&self.programs, unit, func).map(drop)
+    }
     /// # Safety
     /// frame was admitted and initialized for exactly func in this image; its
     /// canonical global store and factory-object owners remain leased.
@@ -75,13 +127,7 @@ impl CompiledImage<'_> {
     ) -> Result<i32, i32> {
         // SAFETY: forwards this exact admitted frame to the root unit.
         unsafe {
-            self.resume_activation_in(
-                self.resumable_functions.len() - 1,
-                func,
-                frame,
-                context,
-                operations,
-            )
+            self.resume_activation_in(self.programs.len() - 1, func, frame, context, operations)
         }
     }
     /// # Safety
@@ -94,15 +140,15 @@ impl CompiledImage<'_> {
         context: &mut TypedContext,
         operations: u64,
     ) -> Result<i32, i32> {
+        // 51 is VBA's internal error: `prepare_activation` reports the compiler's own message.
         let entry = self
-            .resumable_functions
-            .get(unit)
-            .and_then(|p| p.get(func.0))
-            .and_then(Option::as_ref)
+            .resumable
+            .get(&self.programs, unit, func)
+            .map_err(|_| 51)?
             .ok_or(5)?;
         // SAFETY: this exact signature is emitted below; self retains its code.
         let call: unsafe extern "C" fn(*mut TypedContext, *mut RawActivation, u64) -> i32 =
-            unsafe { std::mem::transmute(entry.pointer) };
+            unsafe { std::mem::transmute(entry) };
         // SAFETY: caller proves admitted slots, unique frame and live storage.
         let status = unsafe { call(context, frame.raw_mut(), operations) };
         frame.clear_scratch();
@@ -173,194 +219,188 @@ impl CompiledImage<'_> {
     }
 }
 
-pub(crate) type ResumableDefinitions = Vec<Vec<Option<ClifFuncId>>>;
-pub(crate) fn compile_resumable_entries(
-    module: &mut impl Module,
+fn compile_resumable_entry(
+    configuration: &JitConfiguration,
     programs: &[&CalcProgram],
-) -> Result<ResumableDefinitions, JitError> {
-    let mut entries = Vec::new();
-    for (p, program) in programs.iter().enumerate() {
-        let mut functions = Vec::new();
-        for (f, func) in program.funcs.iter().enumerate() {
-            let Ok(layout) = ScalarLayout::with_programs(func, program, programs) else {
-                functions.push(None);
-                continue;
-            };
-            let mut signature = module.make_signature();
-            signature.params = vec![AbiParam::new(types::I64); 3];
-            signature.returns.push(AbiParam::new(types::I32));
-            let id = module
-                .declare_function(&format!("ox$resume$p{p}$f{f}"), Linkage::Local, &signature)
-                .map_err(module_err)?;
-            let mut context = module.make_context();
-            context.func.signature = signature;
-            let mut function_context = FunctionBuilderContext::new();
-            {
-                let mut b = FunctionBuilder::new(&mut context.func, &mut function_context);
-                let entry = b.create_block();
-                b.switch_to_block(entry);
-                b.append_block_params_for_function_params(entry);
-                let params = b.block_params(entry).to_vec();
-                let runtime = params[0];
-                let frame = params[1];
-                b.ins().store(
-                    ir::MemFlagsData::new(),
-                    params[2],
-                    frame,
-                    std::mem::offset_of!(RawActivation, remaining_operations) as i32,
-                );
-                let slice = b.create_sized_stack_slot(StackSlotData::new(
-                    StackSlotKind::ExplicitSlot,
-                    8,
-                    3,
-                ));
-                b.ins().stack_store(params[2], slice, 0);
-                let dispatch = b.create_block();
-                b.ins().jump(dispatch, &[]);
-                let mut starts = HashMap::new();
-                let mut operations = Vec::new();
-                let mut pc = 0u32;
-                for block in &func.blocks {
-                    starts.insert(block.id, pc);
-                    let count = u32::try_from(block.instrs.len())
-                        .map_err(|_| JitError::unsupported("typed PC overflow"))?
-                        .checked_add(2)
-                        .ok_or_else(|| JitError::unsupported("typed PC overflow"))?;
-                    let end = pc
-                        .checked_add(count)
-                        .filter(|end| *end != FINISHED_PC)
-                        .ok_or_else(|| JitError::unsupported("typed PC overflow"))?;
-                    for offset in 0..count {
-                        operations.push((pc + offset, block, offset as usize, b.create_block()));
-                    }
-                    pc = end;
-                }
-                if pc == FINISHED_PC {
-                    return Err(JitError::unsupported("typed PC overflow"));
-                }
-                let lower = ScalarLower {
-                    layout: &layout,
-                    slots: PhysicalSlots::Frame(frame),
-                    runtime,
-                    call_conv: module.target_config().default_call_conv,
-                    fault_target: std::cell::Cell::new(None),
-                };
-                b.switch_to_block(dispatch);
-                let current = b.ins().load(
-                    types::I32,
-                    ir::MemFlagsData::new(),
-                    frame,
-                    std::mem::offset_of!(RawActivation, pc) as i32,
-                );
-                let mut switch = cranelift_frontend::Switch::new();
-                for (pc, _, _, block) in &operations {
-                    switch.set_entry(u128::from(*pc), *block);
-                }
-                let invalid = b.create_block();
-                switch.emit(&mut b, current, invalid);
-                b.switch_to_block(invalid);
-                let status = b.ins().iconst(types::I32, 5);
-                b.ins().return_(&[status]);
-                for (pc, block, offset, native) in operations {
-                    b.switch_to_block(native);
-                    let left = b.ins().stack_load(types::I64, slice, 0);
-                    let exhausted = b.ins().icmp_imm(ir::condcodes::IntCC::Equal, left, 0);
-                    lower.fail_if(&mut b, exhausted, SUSPENDED);
-                    let left = b.ins().iadd_imm(left, -1);
-                    b.ins().stack_store(left, slice, 0);
-                    b.ins().store(
-                        ir::MemFlagsData::new(),
-                        left,
-                        frame,
-                        std::mem::offset_of!(RawActivation, remaining_operations) as i32,
-                    );
-                    let mut next_pc = None;
-                    if offset == 0 {
-                        let remaining =
-                            b.ins()
-                                .load(types::I64, ir::MemFlagsData::new(), runtime, 0);
-                        let exhausted = b.ins().icmp_imm(ir::condcodes::IntCC::Equal, remaining, 0);
-                        lower.fail_if(&mut b, exhausted, -1);
-                        let remaining = b.ins().iadd_imm(remaining, -1);
-                        b.ins()
-                            .store(ir::MemFlagsData::new(), remaining, runtime, 0);
-                    } else if let Some(inst) = block.instrs.get(offset - 1) {
-                        if calcvba_rt_abi::host_entry::stack_instruction(inst, &layout)
-                            || matches!(inst, CalcInst::StmtBoundary { .. })
-                        {
-                            let status = b.ins().iconst(types::I32, i64::from(CONTROL));
-                            b.ins().return_(&[status]);
-                            continue;
-                        }
-                        lower.instruction(&mut b, inst);
-                    } else {
-                        if calcvba_rt_abi::host_entry::stack_terminator(&block.terminator) {
-                            let status = b.ins().iconst(types::I32, i64::from(CONTROL));
-                            b.ins().return_(&[status]);
-                            continue;
-                        }
-                        match &block.terminator {
-                            CalcTerminator::Jump(target) => {
-                                next_pc =
-                                    Some(b.ins().iconst(types::I32, i64::from(starts[target])));
-                            }
-                            CalcTerminator::Branch {
-                                cond,
-                                then_blk,
-                                else_blk,
-                            } => {
-                                let test = lower.operand(&mut b, cond, ScalarType::Boolean);
-                                let yes = b.ins().iconst(types::I32, i64::from(starts[then_blk]));
-                                let no = b.ins().iconst(types::I32, i64::from(starts[else_blk]));
-                                next_pc = Some(b.ins().select(test, yes, no));
-                            }
-                            CalcTerminator::Return => {
-                                next_pc = Some(b.ins().iconst(types::I32, i64::from(FINISHED_PC)));
-                            }
-                            _ => {
-                                let status = b.ins().iconst(types::I32, 5);
-                                b.ins().return_(&[status]);
-                                continue;
-                            }
-                        }
-                    }
-                    // Release transient global receiver borrows after completing
-                    // the instruction, before its continuation can be published.
-                    let mut clear = ir::Signature::new(module.target_config().default_call_conv);
-                    clear.params.push(AbiParam::new(types::I64));
-                    let sig = b.import_signature(clear);
-                    let address = b
-                        .ins()
-                        .iconst(types::I64, activation::scratch_clear as *const u8 as i64);
-                    b.ins().call_indirect(sig, address, &[frame]);
-                    let next =
-                        next_pc.unwrap_or_else(|| b.ins().iconst(types::I32, i64::from(pc + 1)));
-                    b.ins().store(
-                        ir::MemFlagsData::new(),
-                        next,
-                        frame,
-                        std::mem::offset_of!(RawActivation, pc) as i32,
-                    );
-                    if offset == block.instrs.len() + 1
-                        && matches!(block.terminator, CalcTerminator::Return)
-                    {
-                        let status = b.ins().iconst(types::I32, 0);
-                        b.ins().return_(&[status]);
-                    } else {
-                        b.ins().jump(dispatch, &[]);
-                    }
-                }
-                b.seal_all_blocks();
-                b.finalize();
+    p: usize,
+    f: usize,
+) -> Result<Option<ResumableEntry>, JitError> {
+    let program = programs[p];
+    let func = &program.funcs[f];
+    let Ok(layout) = ScalarLayout::with_programs(func, program, programs) else {
+        return Ok(None);
+    };
+    let mut module = UnpublishedModule(Some(JITModule::new(configuration.builder())));
+    let mut signature = module.make_signature();
+    signature.params = vec![AbiParam::new(types::I64); 3];
+    signature.returns.push(AbiParam::new(types::I32));
+    let id = module
+        .declare_function(&format!("ox$resume$p{p}$f{f}"), Linkage::Local, &signature)
+        .map_err(module_err)?;
+    let mut context = module.make_context();
+    context.func.signature = signature;
+    let mut function_context = FunctionBuilderContext::new();
+    {
+        let mut b = FunctionBuilder::new(&mut context.func, &mut function_context);
+        let entry = b.create_block();
+        b.switch_to_block(entry);
+        b.append_block_params_for_function_params(entry);
+        let params = b.block_params(entry).to_vec();
+        let runtime = params[0];
+        let frame = params[1];
+        b.ins().store(
+            ir::MemFlagsData::new(),
+            params[2],
+            frame,
+            std::mem::offset_of!(RawActivation, remaining_operations) as i32,
+        );
+        let slice =
+            b.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3));
+        b.ins().stack_store(params[2], slice, 0);
+        let dispatch = b.create_block();
+        b.ins().jump(dispatch, &[]);
+        let mut starts = HashMap::new();
+        let mut operations = Vec::new();
+        let mut pc = 0u32;
+        for block in &func.blocks {
+            starts.insert(block.id, pc);
+            let count = u32::try_from(block.instrs.len())
+                .map_err(|_| JitError::unsupported("typed PC overflow"))?
+                .checked_add(2)
+                .ok_or_else(|| JitError::unsupported("typed PC overflow"))?;
+            let end = pc
+                .checked_add(count)
+                .filter(|end| *end != FINISHED_PC)
+                .ok_or_else(|| JitError::unsupported("typed PC overflow"))?;
+            for offset in 0..count {
+                operations.push((pc + offset, block, offset as usize, b.create_block()));
             }
-            module
-                .define_function(id, &mut context)
-                .map_err(module_err)?;
-            functions.push(Some(id));
+            pc = end;
         }
-        entries.push(functions);
+        if pc == FINISHED_PC {
+            return Err(JitError::unsupported("typed PC overflow"));
+        }
+        let lower = ScalarLower {
+            layout: &layout,
+            slots: PhysicalSlots::Frame(frame),
+            runtime,
+            call_conv: module.target_config().default_call_conv,
+            fault_target: std::cell::Cell::new(None),
+        };
+        b.switch_to_block(dispatch);
+        let current = b.ins().load(
+            types::I32,
+            ir::MemFlagsData::new(),
+            frame,
+            std::mem::offset_of!(RawActivation, pc) as i32,
+        );
+        let mut switch = cranelift_frontend::Switch::new();
+        for (pc, _, _, block) in &operations {
+            switch.set_entry(u128::from(*pc), *block);
+        }
+        let invalid = b.create_block();
+        switch.emit(&mut b, current, invalid);
+        b.switch_to_block(invalid);
+        let status = b.ins().iconst(types::I32, 5);
+        b.ins().return_(&[status]);
+        for (pc, block, offset, native) in operations {
+            b.switch_to_block(native);
+            let left = b.ins().stack_load(types::I64, slice, 0);
+            let exhausted = b.ins().icmp_imm(ir::condcodes::IntCC::Equal, left, 0);
+            lower.fail_if(&mut b, exhausted, SUSPENDED);
+            let left = b.ins().iadd_imm(left, -1);
+            b.ins().stack_store(left, slice, 0);
+            b.ins().store(
+                ir::MemFlagsData::new(),
+                left,
+                frame,
+                std::mem::offset_of!(RawActivation, remaining_operations) as i32,
+            );
+            let mut next_pc = None;
+            if offset == 0 {
+                let remaining = b
+                    .ins()
+                    .load(types::I64, ir::MemFlagsData::new(), runtime, 0);
+                let exhausted = b.ins().icmp_imm(ir::condcodes::IntCC::Equal, remaining, 0);
+                lower.fail_if(&mut b, exhausted, -1);
+                let remaining = b.ins().iadd_imm(remaining, -1);
+                b.ins()
+                    .store(ir::MemFlagsData::new(), remaining, runtime, 0);
+            } else if let Some(inst) = block.instrs.get(offset - 1) {
+                if calcvba_rt_abi::host_entry::stack_instruction(inst, &layout)
+                    || matches!(inst, CalcInst::StmtBoundary { .. })
+                {
+                    let status = b.ins().iconst(types::I32, i64::from(CONTROL));
+                    b.ins().return_(&[status]);
+                    continue;
+                }
+                lower.instruction(&mut b, inst);
+            } else {
+                if calcvba_rt_abi::host_entry::stack_terminator(&block.terminator) {
+                    let status = b.ins().iconst(types::I32, i64::from(CONTROL));
+                    b.ins().return_(&[status]);
+                    continue;
+                }
+                match &block.terminator {
+                    CalcTerminator::Jump(target) => {
+                        next_pc = Some(b.ins().iconst(types::I32, i64::from(starts[target])));
+                    }
+                    CalcTerminator::Branch {
+                        cond,
+                        then_blk,
+                        else_blk,
+                    } => {
+                        let test = lower.operand(&mut b, cond, ScalarType::Boolean);
+                        let yes = b.ins().iconst(types::I32, i64::from(starts[then_blk]));
+                        let no = b.ins().iconst(types::I32, i64::from(starts[else_blk]));
+                        next_pc = Some(b.ins().select(test, yes, no));
+                    }
+                    CalcTerminator::Return => {
+                        next_pc = Some(b.ins().iconst(types::I32, i64::from(FINISHED_PC)));
+                    }
+                    _ => {
+                        let status = b.ins().iconst(types::I32, 5);
+                        b.ins().return_(&[status]);
+                        continue;
+                    }
+                }
+            }
+            // Release transient global receiver borrows after completing
+            // the instruction, before its continuation can be published.
+            let mut clear = ir::Signature::new(module.target_config().default_call_conv);
+            clear.params.push(AbiParam::new(types::I64));
+            let sig = b.import_signature(clear);
+            let address = b
+                .ins()
+                .iconst(types::I64, activation::scratch_clear as *const u8 as i64);
+            b.ins().call_indirect(sig, address, &[frame]);
+            let next = next_pc.unwrap_or_else(|| b.ins().iconst(types::I32, i64::from(pc + 1)));
+            b.ins().store(
+                ir::MemFlagsData::new(),
+                next,
+                frame,
+                std::mem::offset_of!(RawActivation, pc) as i32,
+            );
+            if offset == block.instrs.len() + 1
+                && matches!(block.terminator, CalcTerminator::Return)
+            {
+                let status = b.ins().iconst(types::I32, 0);
+                b.ins().return_(&[status]);
+            } else {
+                b.ins().jump(dispatch, &[]);
+            }
+        }
+        b.seal_all_blocks();
+        b.finalize();
     }
-    Ok(entries)
+    module
+        .define_function(id, &mut context)
+        .map_err(module_err)?;
+    module.finalize_definitions().map_err(module_err)?;
+    Ok(Some(ResumableEntry {
+        pointer: module.get_finalized_function(id),
+        module: module.0.take(),
+    }))
 }
 
 pub(crate) fn machine_type(ty: ScalarType) -> ir::Type {

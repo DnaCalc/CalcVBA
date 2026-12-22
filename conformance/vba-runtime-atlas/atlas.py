@@ -34,9 +34,11 @@ import json
 import math
 import os
 import platform
+import random
 import struct
 import subprocess
 import sys
+from fractions import Fraction
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.normpath(os.path.join(HERE, "..", ".."))
@@ -330,6 +332,152 @@ def rnd_shape():
     calls += [("Rnd", "r4:%08x" % (0x80000000 | struct.unpack("<I", struct.pack("<f", k * 0.37))[0]))
               for k in range(1, 51)]
     return [(f"rnd-shape.{i + 1}", fn, args) for i, (fn, args) in enumerate(calls)]
+
+
+def round_bits(v, precision, emin):
+    """The exact Fraction v to `precision` significant bits, ties to even, subnormal below 2^emin."""
+    if v == 0:
+        return v
+    a = abs(v)
+    e = a.numerator.bit_length() - a.denominator.bit_length()
+    if Fraction(2) ** e > a:
+        e -= 1
+    quantum = Fraction(2) ** (max(e, emin) - precision + 1)
+    r = round(a / quantum) * quantum
+    return r if v > 0 else -r
+
+
+def rounds_twice(v):
+    """Whether rounding v to 64 bits (an x87 register) and then to a Double gives another Double."""
+    once = round_bits(v, 53, -1022)
+    return round_bits(round_bits(v, 64, -16382), 53, -1022) != once
+
+
+def root_beside_tie(rng):
+    """x whose square root is so close below the middle of two Doubles that 64 bits reach the middle:
+    M*M - r = x * 2^55 with M an odd 54-bit number and r small."""
+    while True:
+        r = rng.getrandbits(38) * 8 + 1
+        m = 1
+        for k in range(3, 56):  # a square root of r modulo 2^k, one bit at a time
+            if (m * m - r) >> k & 1:
+                m += 1 << (k - 1)
+        for middle in (m % 2 ** 54, (2 ** 55 - m) % 2 ** 54):
+            if middle.bit_length() != 54 or (middle * middle - r) % 2 ** 55:
+                continue
+            word = (middle * middle - r) >> 55
+            # Half to even: the middle is (middle + 1) / 2 or (middle - 1) / 2; only the first is wrong.
+            if word.bit_length() == 53 and (middle + 1) // 2 % 2 == 0:
+                return math.ldexp(word, 2 * rng.randint(-30, 30) - 51)
+
+
+def arith_shape():
+    """Single arithmetic operations whose Double result differs when the operation runs with 64
+    significant bits and is rounded again on the store (x87), as Variants and as typed variables;
+    Single operands beside every subtype; Currency and LongLong into Double and Single."""
+    rng = random.Random(20261222)
+    calls = []
+
+    def near_tie(a, b, op, eb):
+        """Whether bits 54 to 64 of a op b * 2^eb are those of a tie, or one below: only then can it round twice."""
+        a, b = a << 80, b << (80 + eb)
+        n = {"+": a + b, "-": a - b, "*": a * b, "/": (a << 80) // b}[op]
+        return n >> (n.bit_length() - 64) & 0x7FF in (0x3FF, 0x400)
+
+    work = {"+": lambda a, b: a + b, "-": lambda a, b: a - b, "*": lambda a, b: a * b, "/": lambda a, b: a / b}
+
+    def pairs(op, count, exponents, limit=None):
+        while count:
+            a, b = (rng.getrandbits(52) | 1 << 52 for _ in exponents)
+            ea, eb = (rng.randint(*e) for e in exponents)
+            if limit is None and not near_tie(a, b, op, eb if op in "+-" else 0):
+                continue
+            a, b = math.ldexp(a, ea - 52), math.ldexp(b, eb - 52)
+            if op in "+-" and rng.random() < 0.5:
+                a, b = b, a
+            v = work[op](Fraction(a), Fraction(b))
+            if rounds_twice(v) and (limit is None or abs(v) < limit):
+                count -= 1
+                yield a, b
+
+    subnormal = Fraction(1, 2 ** 1022)
+    for op in work:
+        found = list(pairs(op, 60, ((0, 0), (-30, -14)) if op in "+-" else ((-40, 40), (-40, 40))))
+        if op in "*/":
+            found += pairs(op, 20, ((-512, -512), (-512, -512)) if op == "*" else ((-1000, -1000), (23, 23)), subnormal)
+        for a, b in found:
+            calls += [(op, r8(a) + " " + r8(b)), (op + ":DD", r8(a) + " " + r8(b))]
+        if op != "/":
+            calls += [(op + "=:DD", r8(a) + " " + r8(b)) for a, b in found[:20]]
+    for _ in range(40):
+        x = root_beside_tie(rng)
+        calls += [("Sqr", r8(x)), ("Sqr:D", r8(x))]
+    singles = ["r4:%08x" % (0x3F800000 + rng.getrandbits(25)) for _ in range(12)]
+    others = ["i2:3039", "i2:0003", "i4:075bcd15", "i4:00000003", "ui1:07", "bool:ffff", "cy:0000000000007531",
+              r8(1.1), "date:40e5b2a666666666", "i8:0000000000000007", "empty", "bstr:" + "".join("%04x" % ord(c) for c in "1.1")]
+    for op in work:
+        for i, f in enumerate(singles):
+            g, other = singles[(i + 5) % len(singles)], others[i]
+            calls += [(op, f + " " + g), (op + ":FF", f + " " + g), (op, f + " " + other), (op, other + " " + f)]
+    # Currency into Double. n / 10000 is never within 1/1250 of a unit in the last place of a tie, so
+    # working with 64 bits cannot change it; multiplying by the Double 0.0001 would.
+    for _ in range(60):
+        n = rng.getrandbits(rng.randint(20, 63))
+        calls += [(fn, cy(n)) for fn in ("CDbl", "CSng")] + [("*", cy(n) + " " + r8(1.0)), ("/", cy(n) + " " + r8(1.0))]
+    # LongLong into Single: just above a tie, which rounding to a Double first turns into the tie.
+    for _ in range(40):
+        n = (1 << 23 | rng.getrandbits(23)) << 39 | 1 << 38 | rng.randint(1, 255)
+        calls += [("CSng", i8(n)), ("CDbl", i8(n))]
+    return [(f"arith-shape.{i + 1}", fn, args) for i, (fn, args) in enumerate(calls)]
+
+
+def maths_wide_shape():
+    """Sin Cos Tan Atn Exp Log over their whole argument ranges with random significands (MathShape
+    has few arguments past 2^16 and none of the subnormal ones)."""
+    rng = random.Random(20261223)
+    calls = []
+
+    def word(e):
+        return math.copysign(math.ldexp(1 + rng.random(), e), rng.random() - 0.5)
+
+    for fn in ("Sin", "Cos", "Tan"):
+        calls += [(fn, r8(word(e))) for e in range(-30, 62) for _ in range(8)]
+    calls += [("Atn", r8(word(e))) for e in list(range(-30, 70)) * 6 + [-1074, -1030, -600, 300, 1000]]
+    calls += [("Exp", r8(rng.uniform(-745.2, 709.8))) for _ in range(600)]
+    calls += [("Exp", r8(rng.uniform(-745.2, -708.3))) for _ in range(150)]
+    calls += [("Exp", r8(word(e))) for e in range(-60, 0) for _ in range(3)]
+    calls += [("Log", r8(abs(word(e)))) for e in range(-1070, 1024, 3)]
+    calls += [("Log", r8(1 + word(e))) for e in range(-52, -1) for _ in range(4)]
+    return [(f"maths-wide-shape.{i + 1}", fn, args) for i, (fn, args) in enumerate(calls)]
+
+
+def round_large_shape():
+    """Round with digits on values too large to have them, where scaling by a power of ten can change
+    the Double, and digit counts whose power of ten is not exact."""
+    rng = random.Random(20261224)
+    calls = []
+    for e in range(44, 70, 2):
+        for d in (0, 1, 2, 3, 6, 9, 15, 22):
+            calls += [("Round", r8(math.ldexp(1 + rng.random(), e)) + " " + i4(d)) for _ in range(3)]
+    for e in range(-10, 44, 6):
+        for d in (12, 14, 15, 16, 17, 20, 22):
+            calls += [("Round", r8(math.ldexp(1 + rng.random(), e)) + " " + i4(d)) for _ in range(2)]
+    calls += [("Round", r8(x) + " " + i4(d)) for x in (1e100, 1e290, 1e300, 1.7976931348623157e308) for d in (0, 1, 5, 9, 15, 22)]
+    calls += [("Round", "r4:%08x" % (0x3F000000 + rng.getrandbits(27)) + " " + i4(d)) for d in range(0, 8) for _ in range(6)]
+    return [(f"round-large-shape.{i + 1}", fn, args) for i, (fn, args) in enumerate(calls)]
+
+
+def randomize_shape():
+    """Rnd -1, Randomize x, then the next Rnd: the seed VBA takes from x (`Randomize` in the probe)."""
+    rng = random.Random(20261225)
+    calls = [("Randomize", r8(math.copysign(math.ldexp(1 + rng.random(), rng.randint(-60, 60)), rng.random() - 0.5))) for _ in range(120)]
+    calls += [("Randomize", r8(x)) for x in (0.0, -0.0, 1.0, 86399.99, 43200.5, 5e-324, 1.7976931348623157e308)]
+    calls += [("Randomize", "r4:%08x" % rng.randint(0x30000000, 0x50000000)) for _ in range(30)]
+    calls += [("Randomize", i4(rng.getrandbits(32))) for _ in range(20)] + [("Randomize", i2(rng.getrandbits(16))) for _ in range(10)]
+    calls += [("Randomize", cy(rng.getrandbits(40))) for _ in range(15)]
+    calls += [("Randomize", c) for c in ("ui1:07", "bool:ffff", "bool:0000", "i8:0000000200000001", "date:40e5b2a666666666",
+                                         "null", "empty", "error:000007d7", "bstr:", "bstr:0031002e0035", "bstr:0061")]
+    return [(f"randomize-shape.{i + 1}", fn, args) for i, (fn, args) in enumerate(calls)]
 
 
 PROBE_CELLS = ["empty", "null", "i2:0000", "i2:8000", "i2:ffff", "i4:80000000", "i4:7fffffff",
@@ -1306,6 +1454,12 @@ def cmd_rows():
     write_rows("conv-shape", conv_shape(), "CInt CLng CByte CLngLng CCur CSng ties; LongLong edges; Hex and Oct")
     write_rows("cy-shape", cy_shape(), "Currency * / + rounding; Int Fix Abs Round of Currency; \\ and Mod operand rounding; Integer and Long overflow")
     write_rows("rnd-shape", rnd_shape(), "Rnd(-x) seeds for Double and Single arguments")
+    write_rows("arith-shape", arith_shape(),
+               "single operations that round differently through 64 bits, Variant and typed; Single operands; Currency and"
+               " LongLong into Double and Single")
+    write_rows("maths-wide-shape", maths_wide_shape(), "Sin Cos Tan Atn Exp Log over their whole argument ranges")
+    write_rows("round-large-shape", round_large_shape(), "Round with digits on large values and with 12 to 22 digits")
+    write_rows("randomize-shape", randomize_shape(), "Rnd -1: Randomize x: the next Rnd")
     write_rows("conv-edges", conv_edges(),
                "conversion canaries: CStr Str Format of every subtype and 15-digit ties; text to numbers and dates; named"
                " formats; FormatNumber/Currency/Percent/DateTime; comparisons and &; IsNumeric IsDate VarType TypeName")

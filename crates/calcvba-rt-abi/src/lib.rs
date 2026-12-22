@@ -1080,7 +1080,8 @@ unsafe fn read_in<'a, T>(
     }
 }
 
-fn numeric_mode_from_raw(raw: u32) -> Result<NumericMode, Fault> {
+/// Decode the numeric regime compiled code passes.
+pub fn numeric_mode_from_raw(raw: u32) -> Result<NumericMode, Fault> {
     let mode = match raw {
         RT_NUMERIC_WIDENING => NumericMode::Widening,
         RT_NUMERIC_CHECKED_BYTE => NumericMode::Checked(NumericCoerceTarget::Byte),

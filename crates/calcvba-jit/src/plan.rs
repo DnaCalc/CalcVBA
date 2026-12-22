@@ -98,6 +98,9 @@ pub(crate) struct Plan {
     pub(crate) resets: Vec<usize>,
     /// Temporaries that hold a `VT_BYREF` reference (`MakeRef`): only the helpers follow it.
     pub(crate) references: HashSet<usize>,
+    /// Temporaries written once and read once, later in the same block: the read may take the
+    /// value instead of copying it.
+    pub(crate) movable: HashSet<usize>,
     /// By block position and instruction index.
     pub(crate) boundaries: HashMap<(usize, usize), Release>,
     /// The procedure has an `On Error GoTo label` or `Resume Next`, so a fault can stay in it.
@@ -340,12 +343,15 @@ impl Plan {
         let temps = func.temps.len();
         let mut undefined = HashSet::new();
         let mut writes = vec![0usize; temps];
+        let mut write_at = vec![None; temps];
+        let mut reads = vec![(0usize, None); temps];
         for (index, (block, mut facts)) in func.blocks.iter().zip(at_start).enumerate() {
             let mut read = |operand: &CalcOperand, facts: &Facts| {
-                if let CalcOperand::Use(CalcPlace::Temp(temp)) = operand
-                    && !facts.defined.get(temp.0)
-                {
-                    undefined.insert(temp.0);
+                if let CalcOperand::Use(CalcPlace::Temp(temp)) = operand {
+                    reads[temp.0] = (reads[temp.0].0 + 1, Some(index));
+                    if !facts.defined.get(temp.0) {
+                        undefined.insert(temp.0);
+                    }
                 }
             };
             for (at, inst) in block.instrs.iter().enumerate() {
@@ -355,6 +361,7 @@ impl Plan {
                 for place in written_places(inst) {
                     if let CalcPlace::Temp(temp) = place {
                         writes[temp.0] += 1;
+                        write_at[temp.0] = Some(index);
                     }
                 }
                 if let CalcInst::StmtBoundary {
@@ -383,6 +390,16 @@ impl Plan {
                 read(operand, &facts);
             }
         }
+        let escaped = escape_facts(func).temps;
+        self.movable = (0..temps)
+            .filter(|temp| {
+                writes[*temp] == 1
+                    && reads[*temp].0 == 1
+                    && reads[*temp].1 == write_at[*temp]
+                    && !undefined.contains(temp)
+                    && !escaped[*temp]
+            })
+            .collect();
         self.resets = undefined
             .iter()
             .copied()

@@ -79,6 +79,7 @@ use thiserror::Error;
 
 mod admission;
 mod callbacks;
+mod code;
 mod consts;
 mod error;
 mod events;
@@ -89,6 +90,7 @@ mod inline;
 mod library;
 mod lowering;
 pub mod native;
+mod plain;
 mod plan;
 mod stack_guard;
 mod typed;

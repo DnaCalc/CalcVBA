@@ -22,15 +22,17 @@ pub(crate) struct AutomaticEvents {
 }
 impl AutomaticEvents {
     pub fn new(state: Rc<RefCell<AutomaticEventState>>) -> Rc<Self> {
-        Rc::new(Self {
+        let events = Rc::new(Self {
             next_generation: Cell::new(0),
             unhandled: RefCell::new(None),
             session: RefCell::new(Weak::new()),
-            state: RefCell::new(state),
+            state: RefCell::new(state.clone()),
             documents: RefCell::default(),
             handling: RefCell::default(),
             leaving: RefCell::default(),
-        })
+        });
+        events.adopt(state);
+        events
     }
     pub fn clear(&self) {
         self.unhandled.borrow_mut().take();
@@ -38,57 +40,25 @@ impl AutomaticEvents {
         let old = std::mem::take(&mut state.borrow_mut().bindings);
         drop(old);
     }
+    /// Adopt the canonical state of a new executable, and serve its `Set` of a WithEvents
+    /// variable in VM3 frames.
+    pub fn adopt(self: &Rc<Self>, state: Rc<RefCell<AutomaticEventState>>) {
+        let events = Rc::downgrade(self);
+        state.borrow_mut().bind = Some(Rc::new(move |unit, owner, binding, source, program| {
+            let events = events.upgrade().ok_or(5)?;
+            events.set(unit, owner, binding, source, program, None)
+        }));
+        *self.state.borrow_mut() = state;
+    }
     pub fn collect(&self) {
         let state = self.state.borrow().clone();
-        let (retired, terminating) = {
-            let state = state.borrow();
-            let mut counts = HashMap::<i32, u32>::new();
-            for binding in state.bindings.values() {
-                if let Some(owner) = &binding.owner {
-                    *counts.entry(owner.raw()).or_default() += 1;
-                }
-            }
-            let mut retired = Vec::new();
-            let mut terminating = Vec::new();
-            for (key, binding) in &state.bindings {
-                if let Some(owner) = &binding.owner
-                    && owner.strong_count() <= counts[&owner.raw()]
-                {
-                    if owner.terminates_on_release() {
-                        terminating.push(*key)
-                    } else {
-                        retired.push(*key)
-                    }
-                }
-            }
-            (retired, terminating)
-        };
-        let old = retired
-            .into_iter()
-            .filter_map(|key| state.borrow_mut().bindings.remove(&key))
-            .collect::<Vec<_>>();
-        drop(old);
-        let owners = terminating
-            .into_iter()
-            .filter_map(|key| {
-                state
-                    .borrow_mut()
-                    .bindings
-                    .get_mut(&key)
-                    .and_then(|binding| binding.owner.take())
-            })
-            .collect::<Vec<_>>();
-        // Dropping these final private references parks the canonical instance
-        // for its normal finalizer drain, while WithEvents remains readable.
-        drop(owners);
+        AutomaticEventState::collect(&state);
     }
     pub fn get(&self, unit: usize, owner: &calcvba_runtime::ObjectRef, binding: i32) -> Variant {
         let state = self.state.borrow().clone();
         state
             .borrow()
-            .bindings
-            .get(&(unit, owner.raw(), binding))
-            .map(|b| b.source.clone())
+            .source(unit, owner, binding)
             .unwrap_or_else(Variant::nothing)
     }
     /// Disconnect an unloaded form. The code after `Unload Me`
@@ -149,7 +119,7 @@ impl AutomaticEvents {
         binding: i32,
         source: Variant,
         program: &CalcProgram,
-        // `None`: the session runs its handlers in VM3 frames (under the debugger).
+        // `None`: the session runs its handlers in VM3 frames.
         entries: Option<&[Result<calcvba_vm3::typed::TypedInterpreter<'_>, String>]>,
     ) -> Result<(), i32> {
         let key = (unit, owner.raw(), binding);

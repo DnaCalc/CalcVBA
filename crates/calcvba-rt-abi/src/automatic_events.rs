@@ -16,7 +16,17 @@ pub struct AutomaticEventState {
     pub forms: HashMap<(usize, usize), std::rc::Rc<FormRegistration>>,
     pub bindings: HashMap<BindingKey, AutomaticBinding>,
     pub next_generation: u64,
+    /// Set by the host session, for a WithEvents variable set in VM3 frames.
+    pub bind: Option<BindSource>,
+    /// Whether a WithEvents variable ever got a source here (not only documents and forms).
+    pub variables: bool,
 }
+
+/// Subscribe a WithEvents variable of `owner` in a project unit to a source of the host's own
+/// object model: unit, owner, binding, source and the unit's program.
+pub type BindSource = std::rc::Rc<
+    dyn Fn(usize, ObjectRef, i32, Variant, &calcvba_ir::CalcProgram) -> Result<(), i32>,
+>;
 
 /// Bind a fresh instance to the default window or a new host window. The host
 /// session owns handler selection and the subscriptions for each generation.
@@ -28,6 +38,58 @@ pub struct FormRegistration {
 }
 
 impl AutomaticEventState {
+    /// The source a WithEvents variable holds.
+    pub fn source(&self, unit: usize, owner: &ObjectRef, binding: i32) -> Option<Variant> {
+        use calcvba_runtime::ObjectRefExt;
+        self.bindings
+            .get(&(unit, owner.raw(), binding))
+            .map(|entry| entry.source.clone())
+    }
+    /// Release each WithEvents subscription whose owner only its subscriptions still hold.
+    pub fn collect(state: &std::cell::RefCell<Self>) {
+        use calcvba_runtime::ObjectRefExt;
+        let (retired, terminating) = {
+            let state = state.borrow();
+            let mut counts = HashMap::<i32, u32>::new();
+            for binding in state.bindings.values() {
+                if let Some(owner) = &binding.owner {
+                    *counts.entry(owner.raw()).or_default() += 1;
+                }
+            }
+            let mut retired = Vec::new();
+            let mut terminating = Vec::new();
+            for (key, binding) in &state.bindings {
+                if let Some(owner) = &binding.owner
+                    && owner.strong_count() <= counts[&owner.raw()]
+                {
+                    if owner.terminates_on_release() {
+                        terminating.push(*key)
+                    } else {
+                        retired.push(*key)
+                    }
+                }
+            }
+            (retired, terminating)
+        };
+        let old = retired
+            .into_iter()
+            .filter_map(|key| state.borrow_mut().bindings.remove(&key))
+            .collect::<Vec<_>>();
+        drop(old);
+        let owners = terminating
+            .into_iter()
+            .filter_map(|key| {
+                state
+                    .borrow_mut()
+                    .bindings
+                    .get_mut(&key)
+                    .and_then(|binding| binding.owner.take())
+            })
+            .collect::<Vec<_>>();
+        // Dropping these final private references parks the canonical instance
+        // for its normal finalizer drain, while WithEvents remains readable.
+        drop(owners);
+    }
     /// UserForms and the subscription each hold one private reference. A
     /// default also has a singleton root. A modeless window outlives its last
     /// VBA reference while visible. Return one owner at a time so Terminate

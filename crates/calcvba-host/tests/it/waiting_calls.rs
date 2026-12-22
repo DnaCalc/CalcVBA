@@ -2,6 +2,7 @@
 // A session takes its host in an `Arc`, also one of a single thread.
 #![allow(clippy::arc_with_non_send_sync)]
 
+use crate::service_early_binding::World;
 use calcvba_hal::adapters::builder::HostBuilder;
 use calcvba_hal::error::{HalError, HalResult};
 use calcvba_hal::model::{CapabilityId, HalDescriptor, HalProfileId, HostPolicy};
@@ -502,7 +503,12 @@ fn the_audit_has_one_record_for_each_prompt() {
 
 /// A module with `main` and the document `Doc1`, whose `Changed` event runs `handler`.
 fn with_document(main: &str, handler: &str, backend: Backend) -> Run {
-    use crate::service_early_binding::{NodeKind, TwoLibResolver, World, make_object};
+    with_modules(main, handler, "", backend).0
+}
+
+/// [`with_document`] and the class module `Watcher`, with the world that keeps each subscribed handler.
+fn with_modules(main: &str, handler: &str, class: &str, backend: Backend) -> (Run, Rc<World>) {
+    use crate::service_early_binding::{NodeKind, TwoLibResolver, make_object};
     let unit = |name: &str, kind, attributes, source: &str| sym::ModuleUnit {
         module_name: name.into(),
         module_kind: kind,
@@ -531,6 +537,12 @@ fn with_document(main: &str, handler: &str, backend: Backend) -> Run {
                 main,
             ),
             unit("Doc1", sym::ModuleKind::Document, document, handler),
+            unit(
+                "Watcher",
+                sym::ModuleKind::Class,
+                sym::ModuleAttributes::named("Watcher"),
+                class,
+            ),
         ],
         references: vec![library("AlphaLib"), library("BetaLib")],
         reference_projects: vec![],
@@ -550,7 +562,7 @@ fn with_document(main: &str, handler: &str, backend: Backend) -> Run {
     run.session.attach_document("Doc1", &sheet).unwrap();
     HANDLER.set(world.callbacks.borrow().last().cloned());
     PARKED.set(0);
-    run
+    (run, world)
 }
 
 const RAISES: &str = r#"
@@ -691,6 +703,64 @@ fn a_handler_the_host_raised_waits_by_itself() {
     run.session.cancel_waiting();
     assert_eq!(run.call("Levels").unwrap().as_i32(), Some(3));
     assert_eq!(run.log(), ["in 3", "asked handler 3"]);
+}
+
+/// A run that may wait sets its WithEvents variables in frames; their handlers wait as a document's do.
+#[test]
+fn a_withevents_variable_set_by_a_waiting_run_hears_the_hosts_object() {
+    let main = r#"
+Private held As Watcher
+Public Function Watch() As Long
+    Set held = New Watcher
+    Set held.Source = Doc1
+    Watch = IIf(held.Source Is Nothing, 0, 1) + MsgBox("own")
+End Function
+Public Function Forget() As Long
+    Set held.Source = Nothing
+    Forget = IIf(held.Source Is Nothing, 1, 0)
+End Function
+Public Function Release() As Long
+    Set held = Nothing
+End Function
+"#;
+    let class = r#"
+Public WithEvents Source As AlphaLib.SheetDoc
+Private Sub Source_Changed(ByVal Target As AlphaLib.Item)
+    Debug.Print "heard " & MsgBox("handler")
+End Sub
+Private Sub Class_Terminate()
+    Debug.Print "gone"
+End Sub
+"#;
+    let (run, world) = with_modules(main, "", class, Backend::Interpreter);
+    let watch = || {
+        waits(run.start("Watch"));
+        assert_eq!(returned(run.answer(4)), 5);
+        HANDLER.set(world.callbacks.borrow().last().cloned());
+        run.log()
+    };
+    let raise = |delivery| {
+        let _delivery = wait::deliver(delivery);
+        let result = deliver();
+        (wait::take_paused(), result)
+    };
+    assert_eq!(watch(), ["asked own"]);
+    assert_eq!(world.callbacks.borrow().len(), 1);
+    assert!(raise(wait::Delivery::Start).0);
+    run.host.answers.lock().unwrap().push_back(6);
+    assert_eq!(raise(wait::Delivery::Resume), (false, Ok(())));
+    assert_eq!(run.log(), ["asked handler", "heard 6"]);
+
+    assert_eq!(returned(run.start("Forget")), 1);
+    assert_eq!(raise(wait::Delivery::Start), (false, Ok(())));
+    assert!(run.log().is_empty());
+
+    // Its subscription does not keep the owner alive.
+    assert_eq!(watch(), ["gone", "asked own"]);
+    assert_eq!(returned(run.start("Release")), 0);
+    assert_eq!(run.log(), ["gone"]);
+    assert_eq!(raise(wait::Delivery::Start), (false, Ok(())));
+    assert!(run.log().is_empty());
 }
 
 #[test]

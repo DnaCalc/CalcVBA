@@ -921,6 +921,21 @@ impl<'h> Vm3<'h> {
         Some(&debugger.error.as_ref()?.fault)
     }
 
+    /// The host's record of the failed request about an object outside the project that raised
+    /// [`Self::debug_error`]. `None` when the error came from anything else: the host keeps its
+    /// last failure, so the record must have this error's number and this stop's statement.
+    pub fn debug_outside_failure(&self) -> Option<calcvba_hal::OutsideCall> {
+        let code = self.debug_error()?.code;
+        let at = self.debugger.as_ref()?.current?.stop.at;
+        let call = self.exec.host.audit_log()?.last_failure()?;
+        let site = calcvba_rt_abi::outside::CodeSite {
+            program: self.exec.programs.get(at.unit)?.program,
+            func: at.func,
+            block: at.block,
+        };
+        (call.error.as_ref()?.number == code && call.location == site.location()).then_some(call)
+    }
+
     /// Set a breakpoint at a statement entry. `false` if `at` is not one.
     pub fn set_breakpoint(&mut self, at: CodeLocation) -> bool {
         let Some(debugger) = self.debugger.as_mut() else {

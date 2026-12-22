@@ -108,11 +108,46 @@ pub fn has_no_default_value(error: i32) -> bool {
     matches!(error, 438 | 449 | 450)
 }
 
-/// Whether a late Let that found no Let accessor goes on through the getter: with
-/// `rs As Object`, `rs!Code = 5` and `rs.Fields("Code") = 5` write the default member of the field
-/// a read-only `Fields` returns (Excel 16.0.20625, dc-z07hc). `args` counts the value too.
-pub fn let_goes_through_getter(fault: &Fault, kind: RuntimeMemberInvokeKind, args: usize) -> bool {
-    fault.code == 438 && kind == RuntimeMemberInvokeKind::PropertyLet && args >= 2
+/// What a late Let or Set does that found no accessor for it (`fault`, 438). `Ok`: the object the
+/// member returns takes the value in its default member, or error 451 if it returns none; so
+/// `rs!Code = 5`, `rs.Fields("Code") = 5` and `rs.Current = 5` write through read-only members. A
+/// function takes a value only after an index, and nothing returned takes a Set (450). `name` is
+/// `""` for the default member; `args` counts the value too. Excel 16.0.20625, dc-z07hc.
+pub fn late_write_reads_getter(
+    descriptor: &RuntimeClassDescriptor,
+    name: &str,
+    kind: RuntimeMemberInvokeKind,
+    args: usize,
+    public_only: bool,
+    fault: Fault,
+) -> Result<(), Fault> {
+    use RuntimeMemberInvokeKind::{Method, PropertyGet, PropertyLet, PropertySet};
+    if fault.code != 438 || !matches!(kind, PropertyLet | PropertySet) {
+        return Err(fault);
+    }
+    let getter = descriptor.dispatch_interface().and_then(|interface| {
+        interface.members.iter().find(|member| {
+            (if name.is_empty() {
+                member.dispatch_id == 0
+            } else {
+                member.name.eq_ignore_ascii_case(name.trim())
+            }) && matches!(member.invoke_kind, Method | PropertyGet)
+                && member.return_type.is_some()
+                && (!public_only || member.externally_visible)
+        })
+    });
+    match (getter, kind, args >= 2) {
+        (Some(_), PropertyLet, true) => Ok(()),
+        (Some(_), PropertySet, true) => Err(Fault::standard(450)),
+        (Some(member), PropertyLet, false) if !name.is_empty() => {
+            if member.invoke_kind == PropertyGet {
+                Ok(())
+            } else {
+                Err(Fault::standard(450))
+            }
+        }
+        _ => Err(fault),
+    }
 }
 
 /// Which operand of a binary operator VBE7 answers with its default member.

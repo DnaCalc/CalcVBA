@@ -4455,21 +4455,22 @@ impl<'h> Vm3<'h> {
                     };
                     let m = match resolved {
                         Ok(member) => member,
-                        // The Let has the value to write besides the arguments.
-                        Err(fault)
-                            if calcvba_rt_abi::let_goes_through_getter(
-                                &fault,
+                        Err(fault) => {
+                            calcvba_rt_abi::late_write_reads_getter(
+                                descriptor,
+                                if call.default_member { "" } else { &call.name },
                                 runtime_kind,
                                 pargs.len(),
-                            ) =>
-                        {
+                                call.public_only || obj_bundle != cur_prog,
+                                fault,
+                            )
+                            .map_err(Vm3Error::Fault)?;
                             let inst = &self.exec.programs[cur_prog].program.funcs[cur_func.0]
                                 .blocks[call.inst.block as usize]
                                 .instrs[call.inst.inst as usize];
                             self.exec(inst)?;
                             return Ok(self.frames.len() - 1 != top);
                         }
-                        Err(fault) => return Err(Vm3Error::Fault(fault)),
                     };
                     call.ic_descriptor.set(desc_ptr);
                     call.ic_member.set(Some(m));
@@ -7823,15 +7824,21 @@ impl<'h> Vm3<'h> {
         ) {
             Ok(member) => member,
             Err(fault) => {
-                if !calcvba_rt_abi::let_goes_through_getter(&fault, runtime_kind, args.len()) {
-                    return Err(Vm3Error::Fault(fault));
-                }
+                calcvba_rt_abi::late_write_reads_getter(
+                    object.class_descriptor(),
+                    "",
+                    runtime_kind,
+                    args.len(),
+                    obj_bundle != self.cur,
+                    fault,
+                )
+                .map_err(Vm3Error::Fault)?;
                 let mut index = args;
                 let value = index.pop().expect("a Let has its value");
                 let target = self.dispatch_project_default_member_values(
                     object,
                     me,
-                    TypeLibMemberInvokeKind::PropertyGet,
+                    TypeLibMemberInvokeKind::Method,
                     index,
                 )?;
                 return self.let_default_value(target, value);
@@ -7923,9 +7930,9 @@ impl<'h> Vm3<'h> {
         self.dispatch_resolved_project_member(object, me, obj_bundle, member, runtime_kind, args)
     }
 
-    /// A late Let whose member (`""` for the default one) only reads: the object its getter
-    /// returns takes the value ([`calcvba_rt_abi::let_goes_through_getter`]). Any other call
-    /// keeps its `fault`.
+    /// A late write whose member (`""` for the default one) only reads: the object its getter
+    /// returns takes the value, or the write fails as
+    /// [`calcvba_rt_abi::late_write_reads_getter`] says.
     fn let_through_getter(
         &mut self,
         me: Variant,
@@ -7935,27 +7942,33 @@ impl<'h> Vm3<'h> {
         public_only: bool,
         fault: Fault,
     ) -> Result<Variant, Vm3Error> {
-        if !calcvba_rt_abi::let_goes_through_getter(&fault, kind, args.len()) {
-            return Err(Vm3Error::Fault(fault));
-        }
+        let object = variant_to_object(&me)?;
+        calcvba_rt_abi::late_write_reads_getter(
+            object.class_descriptor(),
+            name,
+            kind,
+            args.len(),
+            public_only || object.bundle_id() as usize != self.cur,
+            fault,
+        )
+        .map_err(Vm3Error::Fault)?;
         let (value, index) = args.split_last().expect("a Let has its value");
         let value = self.eval_call_arg_value(value)?;
-        let object = variant_to_object(&me)?;
         let target = self.dispatch_project_method(
             object,
             me,
             name,
-            TypeLibMemberInvokeKind::PropertyGet,
+            TypeLibMemberInvokeKind::Method,
             index,
             public_only,
         )?;
         self.let_default_value(target, value)
     }
 
-    /// Write the default member of the object a getter returned; another value has none (438).
+    /// Write the default member of the object a getter returned; it must be one (451).
     fn let_default_value(&mut self, target: Variant, value: Variant) -> Result<Variant, Vm3Error> {
         if target.vtype() != VarType::Object {
-            return Err(Vm3Error::Fault(Fault::standard(438)));
+            return Err(Vm3Error::Fault(Fault::standard(451)));
         }
         self.dispatch_default_member_values(
             target,
@@ -8998,8 +9011,7 @@ impl<'h> Vm3<'h> {
     }
 
     /// Read the default member of each object argument whose value the library function takes
-    /// ([`NativeImplId::object_argument`]). `VarType` reads a VBA class object's when there is
-    /// one (an object without a default member is `vbObject`).
+    /// ([`NativeImplId::object_argument`]).
     fn native_object_values(
         &mut self,
         id: NativeImplId,
@@ -9011,11 +9023,6 @@ impl<'h> Vm3<'h> {
                 continue;
             }
             match id.object_argument(index) {
-                _ if id == NativeImplId::VarType => {
-                    if !is_nothing(arg) && project_has_default_get(arg) {
-                        *arg = self.arithmetic_value(arg.clone())?;
-                    }
-                }
                 ObjectArgument::Object => {}
                 ObjectArgument::Value => {
                     if is_nothing(arg) {

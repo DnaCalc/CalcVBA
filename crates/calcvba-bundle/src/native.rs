@@ -354,14 +354,14 @@ impl NativeImplId {
 
     /// How this function takes an object given as its argument `index` (from 0). `IIf`, `Choose`
     /// and `Switch` test the object's value and hand on the others; `IsNull`, `IsEmpty`,
-    /// `IsNumeric` and `IsDate` test the value of an object that has one, a recordset's field or a
-    /// cell (Excel 16.0.20625, dc-z07hc).
+    /// `IsNumeric`, `IsDate`, `IsError` and `VarType` test the value of an object that has one, a
+    /// recordset's field or a cell (Excel 16.0.20625, dc-z07hc).
     pub fn object_argument(self, index: usize) -> ObjectArgument {
         use NativeImplId::*;
         match self {
             IIf | Choose if index == 0 => ObjectArgument::Value,
             Switch if index.is_multiple_of(2) => ObjectArgument::Value,
-            IsNull | IsEmpty | IsNumeric | IsDate => ObjectArgument::ValueIfAny,
+            IsNull | IsEmpty | IsNumeric | IsDate | IsError | VarType => ObjectArgument::ValueIfAny,
             _ if self.keeps_object_args() => ObjectArgument::Object,
             _ => ObjectArgument::Value,
         }

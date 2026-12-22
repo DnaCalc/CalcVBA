@@ -526,14 +526,23 @@ pub fn file_unlock(args: &[Variant], host: &dyn HostServices) -> LibResult<Varia
 
 // ── Interaction / process ──
 pub fn msg_box(args: &[Variant], host: &dyn HostServices) -> LibResult<Variant> {
-    Ok(host
-        .ui()
-        .msg_box_variant(req(args, 0)?, arg_or_empty(args, 1))?)
+    Ok(host.ui().msg_box(calcvba_hal::MsgBoxCall {
+        prompt: req(args, 0)?,
+        buttons: arg_or_empty(args, 1),
+        title: arg_or_empty(args, 2),
+        help_file: arg_or_empty(args, 3),
+        context: arg_or_empty(args, 4),
+    })?)
 }
 pub fn input_box(args: &[Variant], host: &dyn HostServices) -> LibResult<Variant> {
-    Ok(host
-        .ui()
-        .input_box_variant(req(args, 0)?, arg_or_empty(args, 2))?)
+    Ok(host.ui().input_box(calcvba_hal::InputBoxCall {
+        prompt: req(args, 0)?,
+        title: arg_or_empty(args, 1),
+        default: arg_or_empty(args, 2),
+        position: [arg_or_empty(args, 3), arg_or_empty(args, 4)],
+        help_file: arg_or_empty(args, 5),
+        context: arg_or_empty(args, 6),
+    })?)
 }
 pub fn beep(_host: &dyn HostServices) -> LibResult<Variant> {
     // FIDELITY: no HAL beep facet yet; a no-op until one is added.

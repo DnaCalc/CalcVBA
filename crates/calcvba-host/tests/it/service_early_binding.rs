@@ -2270,6 +2270,7 @@ Private Sub UserForm_Activate()
     Trace = Trace & "A"
     If CloseOnActivate Then
         Unload Me
+        Me.Width = 300
         Trace = Trace & "!"
     End If
 End Sub
@@ -2295,12 +2296,12 @@ End Sub"#,
                 assert_eq!(
                     probe_form(session, owning),
                     concat!(
-                        "0I/AR",   // Load once, Show returns, DoEvents activates, Width resizes.
-                        "Q11",     // Cancel keeps Count at 1.
-                        "Q1T0",    // Unload closes it.
-                        "IQ1T0",   // Unload before the pump skips Activate.
-                        "IAQ0T0",  // Modal close box.
-                        "IAQ1T!0"  // Unload Me returns into Activate.
+                        "0I/AR",    // Load once, Show returns, DoEvents activates, Width resizes.
+                        "Q11",      // Cancel keeps Count at 1.
+                        "Q1T0",     // Unload closes it.
+                        "IQ1T0",    // Unload before the pump skips Activate.
+                        "IAQ0T0",   // Modal close box.
+                        "IAQ1TR!0"  // Unload Me returns into Activate, where Me still answers.
                     ),
                     "{backend:?} owning={owning}"
                 );

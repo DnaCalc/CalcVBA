@@ -537,6 +537,8 @@ impl Session<'_> {
             return None;
         }
         let _executing = self.executing.try_borrow_mut().ok()?;
+        // A handler runs inside the host call that raised its event.
+        let _wait = calcvba_hal::wait::scope(false);
         match &self.executable {
             Executable::Interpreter(state) => {
                 let mut vm = state.try_borrow_mut().ok()?;
@@ -705,9 +707,7 @@ impl Session<'_> {
                 // runs outside all map borrows. A late Terminate cannot evict a replacement.
                 if unsafe { defaults.clear_predeclared_if_same(unit, class, owner) } {
                     forms.unloaded(owner);
-                    owner
-                        .project_field_set(calcvba_bundle::HOST_DOCUMENT_FIELD, Variant::nothing());
-                    events.clear_owner(unit, owner);
+                    events.release_form(unit, owner);
                 }
             });
             let terminate = self.programs[unit]

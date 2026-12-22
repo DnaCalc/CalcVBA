@@ -5,7 +5,7 @@
 //! and what each statement boundary has to release.
 
 use super::*;
-use crate::refine::Refined;
+use crate::refine::{Refined, own_field};
 use calcvba_ir::analysis::{escape_facts, operands, written_places};
 use calcvba_ir::inst::terminator_operands;
 use std::collections::HashSet;
@@ -66,6 +66,20 @@ impl Lane {
         vartype as u16
     }
 
+    pub(crate) fn ty(self) -> &'static CalcTy {
+        match self {
+            Self::Bool => &CalcTy::Bool,
+            Self::Byte => &CalcTy::Byte,
+            Self::Integer => &CalcTy::Integer,
+            Self::Long => &CalcTy::Long,
+            Self::LongLong => &CalcTy::LongLong,
+            Self::Single => &CalcTy::Single,
+            Self::Double => &CalcTy::Double,
+            Self::Currency => &CalcTy::Currency,
+            Self::Date => &CalcTy::Date,
+        }
+    }
+
     /// The machine type of a value of this lane: a Boolean is 0 or 1, the narrow integers are
     /// already widened to 32 bits.
     pub(crate) fn register(self) -> ir::Type {
@@ -117,6 +131,9 @@ pub(crate) struct Plan {
     pub(crate) boundaries: HashMap<(usize, usize), Release>,
     /// The procedure has an `On Error GoTo label` or `Resume Next`, so a fault can stay in it.
     pub(crate) handles_errors: bool,
+    /// The numbers in fields of its own object that a class member reads or writes, by token,
+    /// and whether it writes them.
+    pub(crate) own_fields: std::collections::BTreeMap<i32, (Lane, bool)>,
     /// Blocks `Resume`, `Return` and fault dispatch choose at run time.
     pub(crate) runtime_targets: Vec<BlockId>,
 }
@@ -278,6 +295,16 @@ impl Plan {
             {
                 plan.references.insert(temp.0);
                 plan.registers.remove(&CalcPlace::Temp(*temp));
+            }
+        }
+        for inst in func.blocks.iter().flat_map(|block| &block.instrs) {
+            if let CalcInst::FieldGet { object, field, .. }
+            | CalcInst::FieldSet { object, field, .. } = inst
+                && let Some(field) = own_field(program, func, object, *field)
+                && let Some(lane) = Lane::of(&field.ty)
+            {
+                let (_, written) = plan.own_fields.entry(field.token).or_insert((lane, false));
+                *written |= matches!(inst, CalcInst::FieldSet { .. });
             }
         }
         plan.keep_typed_temps(program, func);

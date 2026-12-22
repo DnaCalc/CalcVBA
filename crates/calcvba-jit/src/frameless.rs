@@ -72,8 +72,11 @@ pub(crate) fn callees(func: &CalcFunc) -> impl Iterator<Item = usize> + '_ {
 }
 
 fn only_computes(program: &CalcProgram, func: &CalcFunc) -> bool {
-    let numbers = func.return_local.is_some()
-        && func.locals.iter().all(|local| {
+    let numbers = func
+        .locals
+        .iter()
+        .skip(hidden_me_receiver_param_count(func))
+        .all(|local| {
             Lane::of(&local.ty).is_some() && !local.param.as_ref().is_some_and(|info| info.variadic)
         });
     let own = |place: &CalcPlace| match place {
@@ -119,6 +122,11 @@ fn only_computes(program: &CalcProgram, func: &CalcFunc) -> bool {
                         resolve_vba_library_import(program, *import)
                             .is_ok_and(|(_, id, _)| id == NativeImplId::Sqr)
                     }
+                    CalcInst::FieldGet { object, field, .. }
+                    | CalcInst::FieldSet { object, field, .. } => {
+                        crate::refine::own_field(program, func, object, *field)
+                            .is_some_and(|field| Lane::of(&field.ty).is_some())
+                    }
                     CalcInst::CallProc { args, .. } => args
                         .iter()
                         .all(|arg| matches!(arg, CalcArg::ByVal(_) | CalcArg::ByRef(_))),
@@ -139,9 +147,14 @@ fn only_computes(program: &CalcProgram, func: &CalcFunc) -> bool {
         })
 }
 
-/// `(run, steps, stack left, arguments...)` to `(steps, result)`. A negative step count means
-/// that the procedure gave up.
+/// The step count of a procedure that gave up. One that finishes was charged at least one step,
+/// so even an unlimited budget, which counts down from the same bits, is then below it.
+pub(crate) const GAVE_UP: i64 = -1;
+
+/// `(run, steps, stack left, arguments...)` to `(steps, result)`, or to `(steps)` for a Sub. The first argument of a class member
+/// is the address of its object.
 fn signature(func: &CalcFunc) -> Result<ir::Signature, JitError> {
+    let me = hidden_me_receiver_param_count(func);
     let lane = |index: usize| {
         Lane::of(&func.locals[index].ty)
             .map(Lane::register)
@@ -149,14 +162,19 @@ fn signature(func: &CalcFunc) -> Result<ir::Signature, JitError> {
     };
     let mut signature = ir::Signature::new(cranelift_codegen::isa::CallConv::Tail);
     signature.params = vec![AbiParam::new(types::I64); 3];
-    for index in 0..func.param_count {
+    signature.params.extend(vec![AbiParam::new(types::I64); me]);
+    for index in me..func.param_count {
         signature.params.push(AbiParam::new(lane(index)?));
     }
-    let result = func
-        .return_local
-        .ok_or_else(|| JitError::unsupported("a frameless procedure has a result"))?;
-    signature.returns = vec![AbiParam::new(types::I64), AbiParam::new(lane(result.0)?)];
+    signature.returns = vec![AbiParam::new(types::I64)];
+    if let Some(result) = func.return_local {
+        signature.returns.push(AbiParam::new(lane(result.0)?));
+    }
     Ok(signature)
+}
+
+fn result_lane(func: &CalcFunc) -> Option<Lane> {
+    Lane::of(&func.locals[func.return_local?.0].ty)
 }
 
 impl<'a> LowerFunc<'a> {
@@ -198,7 +216,8 @@ impl<'a> LowerFunc<'a> {
                 calls: RefCell::default(),
             },
         ));
-        for (index, value) in params[3..].iter().enumerate() {
+        let me = hidden_me_receiver_param_count(self.func);
+        for (index, value) in params[3..].iter().enumerate().skip(me) {
             self.take_argument(builder, index, *value)?;
         }
         let no_stack = builder
@@ -216,6 +235,9 @@ impl<'a> LowerFunc<'a> {
             .ins()
             .icmp(ir::condcodes::IntCC::UnsignedLessThan, here, low);
         self.give_up_if(builder, no_stack);
+        if me != 0 {
+            self.take_own_fields(builder, params[3], pointer);
+        }
         Ok(())
     }
 
@@ -268,15 +290,12 @@ impl<'a> LowerFunc<'a> {
         ordinary: impl FnOnce(&mut FunctionBuilder<'_>, &mut M) -> Result<(), JitError>,
     ) -> Result<bool, JitError> {
         let callee = &self.program.funcs[proc.0];
-        let (true, Some(result)) = (self.candidates[proc.0], callee.return_local) else {
+        // A class member called this way has its object among the arguments, as a variable.
+        if !self.candidates[proc.0] || args.len() != callee.param_count {
             return Ok(false);
-        };
-        let lane = Lane::of(&callee.locals[result.0].ty);
-        if args.len() != callee.param_count
-            || match dst {
-                Some(dst) => Lane::of(self.place_ty(dst)?) != lane,
-                None => false,
-            }
+        }
+        if let Some(dst) = dst
+            && self.place_lane(dst)? != result_lane(callee)
         {
             return Ok(false);
         }
@@ -292,16 +311,106 @@ impl<'a> LowerFunc<'a> {
                 }
                 _ => return Ok(false),
             };
-            let same = match &operand {
-                CalcOperand::Use(place) => Lane::of(self.place_ty(*place)?) == Some(lane),
-                CalcOperand::Const(value) => crate::plan::const_lane(value) == Some(lane),
-            };
-            if !same {
+            if self.operand_lane(&operand)? != Some(lane) {
                 return Ok(false);
             }
             operands.push((lane, operand));
         }
+        self.emit_frameless(builder, module, dst, proc, None, &operands, ordinary)?;
+        Ok(true)
+    }
 
+    /// The procedure a member call reaches when its receiver has the class it is declared with,
+    /// or the only one with such a member, and the arguments of its frameless form.
+    #[allow(clippy::type_complexity)]
+    pub(crate) fn frameless_member(
+        &self,
+        inputs: &ProjectMemberCallInputs<'_>,
+        kind: ProjectMemberKind,
+        dst: Option<CalcPlace>,
+    ) -> Result<Option<(FuncId, Vec<(Lane, CalcOperand)>)>, JitError> {
+        if self.frameless().is_some() || inputs.default_member {
+            return Ok(None);
+        }
+        let declared = match operand_static_ty(self.program, self.func, inputs.recv)? {
+            CalcTy::Object(ObjClass::Class(class)) => Some(class.0),
+            _ => None,
+        };
+        let mut members = self
+            .program
+            .classes
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| declared.is_none_or(|class| class == *index))
+            .flat_map(|(_, class)| &class.methods)
+            .filter(|method| method.name.eq_ignore_ascii_case(inputs.name) && method.kind == kind);
+        let (Some(method), None) = (members.next(), members.next()) else {
+            return Ok(None);
+        };
+        let proc = method.proc;
+        let callee = &self.program.funcs[proc.0];
+        if !self.candidates[proc.0]
+            || hidden_me_receiver_param_count(callee) != 1
+            || callee.param_count != inputs.args.len() + 1
+        {
+            return Ok(None);
+        }
+        if let Some(dst) = dst {
+            let result = result_lane(callee);
+            let variant = *self.place_ty(dst)? == CalcTy::Variant
+                && !self.is_reference(dst)
+                && !matches!(dst, CalcPlace::Temp(temp) if self.names_a_variable(temp));
+            if result.is_none() || !variant && self.place_lane(dst)? != result {
+                return Ok(None);
+            }
+        }
+        let mut operands = Vec::with_capacity(inputs.args.len());
+        for (arg, param) in inputs.args.iter().zip(&callee.locals[1..]) {
+            let Some(lane) = Lane::of(&param.ty) else {
+                return Ok(None);
+            };
+            let by_ref = param.param.as_ref().is_some_and(|info| info.by_ref);
+            let operand = match arg {
+                CalcCallArg::Operand(operand) => operand.clone(),
+                // A ByRef parameter of the caller may be one of the object's own fields.
+                CalcCallArg::ByRef(place) if !by_ref || !self.is_reference(*place) => {
+                    CalcOperand::Use(*place)
+                }
+                _ => return Ok(None),
+            };
+            let fits = match (self.operand_lane(&operand)?, lane) {
+                (Some(given), lane) if given == lane => true,
+                (Some(Lane::Integer | Lane::Long), Lane::Double)
+                | (Some(Lane::Integer), Lane::Long) => !by_ref,
+                _ => false,
+            };
+            if !fits {
+                return Ok(None);
+            }
+            operands.push((lane, operand));
+        }
+        Ok(Some((proc, operands)))
+    }
+
+    /// Call the frameless form of `proc` where it has one and nothing speaks against it, else
+    /// run `ordinary`. A class member comes with the cell of its object and the call's site.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn emit_frameless<M: Module>(
+        &self,
+        builder: &mut FunctionBuilder<'_>,
+        module: &mut M,
+        dst: Option<CalcPlace>,
+        proc: FuncId,
+        receiver: Option<(Value, *const crate::plain::MemberSite)>,
+        operands: &[(Lane, CalcOperand)],
+        ordinary: impl FnOnce(&mut FunctionBuilder<'_>, &mut M) -> Result<(), JitError>,
+    ) -> Result<(), JitError> {
+        let callee = &self.program.funcs[proc.0];
+        let lane = result_lane(callee);
+        let variant = match dst {
+            Some(dst) => self.place_lane(dst)?.is_none(),
+            None => false,
+        };
         let pointer = module.target_config().pointer_type();
         self.steps_to_register(builder);
         let [ready, attempt, general, retry, next] =
@@ -336,14 +445,33 @@ impl<'a> LowerFunc<'a> {
                     builder
                         .ins()
                         .icmp(ir::condcodes::IntCC::UnsignedGreaterThan, used, gave_up_at);
-                let stay = builder.ins().bor(waiting, below);
+                let mut stay = builder.ins().bor(waiting, below);
+                if let Some(dst) = dst.filter(|_| variant) {
+                    let free = self.variant_slot_is_free(builder, dst)?;
+                    let owns = builder.ins().bxor_imm(free, 1);
+                    stay = builder.ins().bor(stay, owns);
+                }
+                // A member may store what it is given; a function's result never carries an
+                // observation in compiled code.
+                for (_, operand) in operands.iter().filter(|_| receiver.is_some()) {
+                    if let Some(observed) = self.observation(builder, operand)? {
+                        let observed =
+                            builder
+                                .ins()
+                                .icmp_imm(ir::condcodes::IntCC::NotEqual, observed, 0);
+                        stay = builder.ins().bor(stay, observed);
+                    }
+                }
                 builder.ins().brif(stay, general, &[], attempt, &[]);
                 (self.run, left)
             }
         };
         self.enter(builder, attempt);
         let mut values = vec![run, self.steps_left(builder), stack_left];
-        for (lane, operand) in &operands {
+        if let Some((cell, site)) = receiver {
+            values.push(self.expected_receiver(builder, pointer, cell, site, general));
+        }
+        for (lane, operand) in operands {
             values.push(self.lower_lane_operand(builder, module, *lane, operand)?);
         }
         let signature = builder.import_signature(signature(callee)?);
@@ -351,18 +479,21 @@ impl<'a> LowerFunc<'a> {
         if let Some(frameless) = self.frameless() {
             frameless.calls.borrow_mut().insert(call);
         }
-        let [steps, value] = builder.inst_results(call)[..] else {
-            unreachable!("a frameless procedure has two results");
-        };
+        let steps = builder.inst_results(call)[0];
+        let value = builder.inst_results(call).get(1).copied();
         let done = builder.create_block();
         let gave_up = builder
             .ins()
-            .icmp_imm(ir::condcodes::IntCC::SignedLessThan, steps, 0);
+            .icmp_imm(ir::condcodes::IntCC::Equal, steps, GAVE_UP);
         builder.ins().brif(gave_up, retry, &[], done, &[]);
         self.enter(builder, done);
         self.set_steps_left(builder, steps);
-        if let (Some(dst), Some(lane)) = (dst, lane) {
-            self.store_scalar(builder, module, dst, lane, value)?;
+        if let (Some(dst), Some(lane), Some(value)) = (dst, lane, value) {
+            if variant {
+                self.store_in_variant(builder, dst, lane, value)?;
+            } else {
+                self.store_scalar(builder, module, dst, lane, value)?;
+            }
         }
         builder.ins().jump(next, &[]);
         if self.frameless().is_none() {
@@ -391,6 +522,6 @@ impl<'a> LowerFunc<'a> {
         if let Some(dst) = dst {
             self.mark_stored(dst);
         }
-        Ok(true)
+        Ok(())
     }
 }

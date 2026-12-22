@@ -226,6 +226,71 @@ End Function
     }
 }
 
+/// From the second call on compiled code passes such a member its numbers in registers.
+#[test]
+fn a_class_member_keeps_the_observation_of_a_number_it_stores() {
+    use calcvba_symbol::manifest as sym;
+    let module = |name: &str, kind: sym::ModuleKind, source: &str| sym::ModuleUnit {
+        module_name: name.into(),
+        module_kind: kind,
+        attributes: sym::ModuleAttributes::named(name),
+        source: source.into(),
+    };
+    let probe = |name: &str, act: &str| {
+        format!(
+            "Public Function {name}(ByVal incoming As Variant) As Variant\n\
+             Dim a As New Holder, given As Double, i As Long\ngiven = incoming\n\
+             For i = 1 To 4\n{act}\nNext i\n{name} = a.Shown\nEnd Function\n"
+        )
+    };
+    let main = [
+        probe("Stored", "a.Take given"),
+        probe("Moved", "a.Shown = given\na.Move"),
+        probe("Computed", "a.Take given + 0"),
+        probe("Replaced", "a.Take given\na.Take 20.5"),
+    ]
+    .concat();
+    let holder = "Public Shown As Double\nPrivate other As Double\n\
+         Public Sub Take(x As Double)\nShown = x\nEnd Sub\n\
+         Public Sub Move()\nother = Shown\nShown = 0\nShown = other\nEnd Sub\n";
+    let manifest = sym::SymbolProjectManifest {
+        project_name: "Fields".into(),
+        project_kind: sym::ProjectKind::Source,
+        modules: vec![
+            module("Main", sym::ModuleKind::Procedural, &main),
+            module("Holder", sym::ModuleKind::Class, holder),
+        ],
+        references: Vec::new(),
+        reference_projects: Vec::new(),
+        conditional_constants: Default::default(),
+        conditional_compilation_target: Default::default(),
+        codepage: None,
+    };
+    let tag = std::num::NonZeroU32::new(71).unwrap();
+    let plain = Variant::from_f64(20.5);
+    let mut observed = plain.clone();
+    assert!(observed.set_observation_tag(tag));
+    let module = Module::load_project(&manifest, &calcvba_symbol::CatalogTypeLibResolver).unwrap();
+    for backend in backends() {
+        let session = module.prepare(backend).unwrap();
+        for (name, kept) in [
+            ("Stored", Some(tag)),
+            ("Moved", Some(tag)),
+            ("Computed", None),
+            ("Replaced", None),
+        ] {
+            let probe = session.bind("Main", name, ProcedureKind::Function).unwrap();
+            for (given, expected) in [(&observed, kept), (&plain, None), (&observed, kept)] {
+                let result = session
+                    .call_bound(&probe, std::slice::from_ref(given), 10_000)
+                    .unwrap();
+                assert_eq!(result, plain, "{backend:?} {name}");
+                assert_eq!(result.observation_tag(), expected, "{backend:?} {name}");
+            }
+        }
+    }
+}
+
 #[test]
 #[cfg(not(windows))]
 fn portable_dictionary_binary_string_lookup_fits_execution_budget() {

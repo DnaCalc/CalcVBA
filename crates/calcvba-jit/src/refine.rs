@@ -14,7 +14,7 @@ use std::collections::HashSet;
 
 #[derive(Default)]
 pub(crate) struct Refined {
-    /// Temporaries that only ever hold a Double, or a known False.
+    /// Temporaries that only ever hold one type of number, or a known False.
     temps: HashMap<usize, Known>,
     /// Blocks no path reaches.
     dead: HashSet<BlockId>,
@@ -22,9 +22,12 @@ pub(crate) struct Refined {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Known {
-    Double,
+    /// A value of this type, never Null or Empty.
+    Number(Lane),
     False,
 }
+
+const DOUBLE: State = State::Known(Known::Number(Lane::Double));
 
 /// What a temporary may hold, as far as the reached instructions say.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -183,7 +186,7 @@ impl Refined {
     /// The type compiled code gives a temporary, when it is narrower than the declared one.
     pub(crate) fn ty(&self, temp: usize) -> Option<&'static CalcTy> {
         self.temps.get(&temp).map(|known| match known {
-            Known::Double => &CalcTy::Double,
+            Known::Number(lane) => lane.ty(),
             Known::False => &CalcTy::Bool,
         })
     }
@@ -199,6 +202,27 @@ impl Refined {
     pub(crate) fn is_dead(&self, block: BlockId) -> bool {
         self.dead.contains(&block)
     }
+}
+
+/// The declaration of a field a class member reads or writes on its own object. Any other
+/// variable may hold an object of a class that implements its declared one.
+pub(crate) fn own_field<'a>(
+    program: &'a CalcProgram,
+    func: &CalcFunc,
+    object: &CalcOperand,
+    token: i32,
+) -> Option<&'a calcvba_ir::CalcClassField> {
+    let CalcOperand::Use(CalcPlace::Local(calcvba_ir::LocalId(0))) = object else {
+        return None;
+    };
+    let CalcTy::Object(ObjClass::Class(class)) = func.locals[0].ty else {
+        return None;
+    };
+    if hidden_me_receiver_param_count(func) != 1 {
+        return None;
+    }
+    let class = program.classes.get(class.0)?;
+    class.fields.iter().find(|field| field.token == token)
 }
 
 fn operand(func: &CalcFunc, states: &[State], operand: &CalcOperand) -> Operand {
@@ -217,7 +241,7 @@ fn operand(func: &CalcFunc, states: &[State], operand: &CalcOperand) -> Operand 
         CalcOperand::Use(CalcPlace::Global(_)) => Operand::Anything,
         CalcOperand::Use(CalcPlace::Temp(temp)) => match states[temp.0] {
             State::Unwritten => Operand::Unwritten,
-            State::Known(Known::Double) => Operand::Double,
+            State::Known(Known::Number(lane)) => of_type(lane.ty()),
             State::Known(Known::False) => Operand::False,
             // `/` leaves Null in a Double temporary when an operand is Null; the other
             // operators of this pass only look at temporaries it follows itself.
@@ -246,14 +270,14 @@ fn result(program: &CalcProgram, func: &CalcFunc, states: &[State], inst: &CalcI
     let of = |value: &CalcOperand| operand(func, states, value);
     let copied = |value: &CalcOperand| match of(value) {
         Operand::Unwritten => State::Unwritten,
-        Operand::Double => State::Known(Known::Double),
+        Operand::Double => DOUBLE,
         Operand::False => State::Known(Known::False),
         _ => State::Anything,
     };
     let double_pair =
         |lhs: &CalcOperand, rhs: &CalcOperand, whole_pair: bool| match (of(lhs), of(rhs)) {
             (Operand::Unwritten, _) | (_, Operand::Unwritten) => State::Unwritten,
-            (lhs, rhs) if gives_double(lhs, rhs, whole_pair) => State::Known(Known::Double),
+            (lhs, rhs) if gives_double(lhs, rhs, whole_pair) => DOUBLE,
             _ => State::Anything,
         };
     match inst {
@@ -262,20 +286,24 @@ fn result(program: &CalcProgram, func: &CalcFunc, states: &[State], inst: &CalcI
         CalcInst::Coerce {
             target: CalcCoerceTarget::Numeric(NumericCoerceTarget::Double),
             ..
-        } => State::Known(Known::Double),
+        } => DOUBLE,
         CalcInst::ArrayGet {
             array: CalcOperand::Use(array),
             ..
         } => match place_ty(program, func, *array) {
-            Ok(CalcTy::Array(element, _)) if **element == CalcTy::Double => {
-                State::Known(Known::Double)
-            }
+            Ok(CalcTy::Array(element, _)) if **element == CalcTy::Double => DOUBLE,
             _ => State::Anything,
         },
+        CalcInst::FieldGet { object, field, .. } => {
+            match own_field(program, func, object, *field).and_then(|field| Lane::of(&field.ty)) {
+                Some(lane) => State::Known(Known::Number(lane)),
+                None => State::Anything,
+            }
+        }
         CalcInst::CallProc { proc, .. } => {
             let callee = &program.funcs[proc.0];
             match callee.return_local {
-                Some(id) if callee.locals[id.0].ty == CalcTy::Double => State::Known(Known::Double),
+                Some(id) if callee.locals[id.0].ty == CalcTy::Double => DOUBLE,
                 _ => State::Anything,
             }
         }
@@ -310,7 +338,7 @@ fn result(program: &CalcProgram, func: &CalcFunc, states: &[State], inst: &CalcI
             match of(arg) {
                 _ if !double => State::Anything,
                 Operand::Unwritten => State::Unwritten,
-                Operand::Double | Operand::Whole => State::Known(Known::Double),
+                Operand::Double | Operand::Whole => DOUBLE,
                 _ => State::Anything,
             }
         }

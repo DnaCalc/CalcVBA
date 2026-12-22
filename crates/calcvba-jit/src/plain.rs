@@ -650,6 +650,18 @@ pub(crate) unsafe extern "C" fn rt_jit_plain_field_get(
     })
 }
 
+/// The cell of a field of a project object, or null when `object` is not one. It stays where it
+/// is while the object lives.
+pub(crate) unsafe extern "C" fn rt_jit_field_cell(
+    object: *const Variant,
+    field: i32,
+) -> *mut Variant {
+    // SAFETY: as the contract above.
+    let object = unsafe { &*object };
+    catch_unwind(|| calcvba_runtime::object_ref::borrow_project_field_cell(object, field))
+        .unwrap_or(std::ptr::null_mut())
+}
+
 pub(crate) unsafe extern "C" fn rt_jit_plain_field_set(
     object: *const Variant,
     field: i32,
@@ -738,6 +750,11 @@ pub(crate) struct MemberSite {
     pub(crate) collection: Option<CollectionMethod>,
     /// The class, program and procedure of the last receiver.
     pub(crate) found: std::cell::Cell<Option<(&'static RuntimeClassDescriptor, usize, usize)>>,
+    /// The program and procedure whose frameless form compiled code calls here.
+    pub(crate) expected: Option<(usize, usize)>,
+    /// The vtable and class descriptor of the receivers for which that is the right procedure,
+    /// or zeros.
+    pub(crate) shape: std::cell::Cell<[usize; 2]>,
 }
 
 /// An argument of a member call: its value's cell and, for a variable, its slot (else the area
@@ -874,6 +891,10 @@ pub(crate) unsafe extern "C" fn rt_jit_enter_member(
                     return None;
                 };
                 site.found.set(Some((class, program_index, proc)));
+                let shape = calcvba_runtime::object_ref::borrow_project_object_shape(receiver)
+                    .filter(|_| site.expected == Some((program_index, proc)));
+                site.shape
+                    .set(shape.map_or([0; 2], |(vtable, class)| [vtable, class]));
                 proc
             }
         };

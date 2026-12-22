@@ -4,7 +4,7 @@
 
 Steps 1 and 3 of [JIT_SPEED.md](JIT_SPEED.md), as far as they are done: the JIT works out which
 intermediate results are Doubles and keeps them in registers, divides and takes square roots
-inline, and calls procedures that only compute with numbers without a frame. One cloud container
+inline, and calls procedures and class members that only use numbers without a frame. One cloud container
 (4 virtual CPUs, other builds running), one run each, median of five calls:
 
 | Workload | JIT before ms | JIT now ms | Now / before |
@@ -13,6 +13,8 @@ inline, and calls procedures that only compute with numbers without a frame. One
 | ArrayScan | 0.38 | 0.15 | 0.40× |
 | ArraySort | 1.58 | 1.31 | 0.83× |
 | UdtArray | 2.50 | 1.76 | 0.70× |
+| ClassCalls | 12.04 | 0.33 | 0.03× |
+| LateClassCalls | 12.29 | 8.24 | 0.67× |
 | Recursion | 3.70 | 0.10 | 0.03× |
 | SampleInvoices | 9.70 | 0.29 | 0.03× |
 | SampleLoads | 10.27 | 0.26 | 0.03× |

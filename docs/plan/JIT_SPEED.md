@@ -82,8 +82,8 @@ the benchmark checksums. Each records its figures in [VBA_PERFORMANCE.md](VBA_PE
    tests that have one possible answer, and keep Double, Single, Date and Currency values in
    registers. The rules come from `calcvba-eval` and a test compares each with what it returns.
    *Done when* LoopDouble's loop calls no helper but the arithmetic Excel's precision needs.
-   Done for temporaries on 22 December (`refine.rs`); declared fields of classes and the other
-   mathematical functions are still to do.
+   Done for temporaries and for the number fields of a class's own object on 22 December
+   (`refine.rs`); the other mathematical functions are still to do.
 2. **Exact Double expressions inline** (dc-tey4.12, dc-3xpyp), in one of the two ways above.
    *Done when* the extended-precision cases match Excel and LoopDouble is at least twice as fast as
    Excel.
@@ -91,8 +91,9 @@ the benchmark checksums. Each records its figures in [VBA_PERFORMANCE.md](VBA_PE
    passed and returned in registers, then small procedures inlined. Recursion depth, `Err`, `Erl`
    and `Class_Terminate` keep their order. *Done when* Recursion, SampleLoads, SampleInvoices and
    ClassCalls are at least twice as fast as Excel.
-   Done for procedures that only compute with numbers on 22 December (`frameless.rs`); members of
-   classes, procedures with other variables and inlining are still to do.
+   Done on 22 December for procedures that only compute with numbers and for class members that
+   only use numbers, in variables and in fields of their own object (`frameless.rs`). Still to do:
+   procedures with other variables, members that call other members, and inlining.
 4. **Real Variants.** Test the two type tags inline for the common pairs of numbers. Where a loop
    keeps a Variant at one type, compile the loop for that type behind one test. *Done when*
    VariantMix is at least three times as fast as Excel.

@@ -56,6 +56,15 @@ Private Function ReadsAndWrites(ByVal n As Long) As String
     ReadsAndWrites = all & "/" & s & "/" & t & "/" & total
 End Function
 
+Private Function Nothings(ByVal n As Long) As String
+    Dim i As Long, s As String, t As String, v As Variant
+    For i = 1 To n
+        s = s & t
+        s = s & "" & Null & Empty
+        If i = n Then v = s: Nothings = TypeName(v) & Len(v) & "[" & s & "]"
+    Next i
+End Function
+
 Private Function Kinds() As String
     Dim i As Long, s As String, v As Variant, d As Date, c As Currency, b As Boolean, f As Double
     d = #1/2/2020#: c = 1.5: f = 0.1
@@ -189,6 +198,8 @@ fn appended_texts_match_vm3() {
         "OwnResult(0, \"head\")",
         "ReadsAndWrites(9)",
         "Kinds()",
+        "Nothings(1)",
+        "Nothings(3)",
         "Errors(10)",
         "Handler(10)",
         "Objects()",

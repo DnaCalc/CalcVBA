@@ -102,7 +102,8 @@ const TEXT_ROOM: usize = 64;
 fn append_units(buffer: &mut Variant, length: usize, units: &[u16]) -> Option<i64> {
     let joined = length.checked_add(units.len())?;
     let held = buffer.borrowed_string_units().unwrap_or(&[]);
-    if joined > held.len() {
+    // An empty text needs a buffer too.
+    if joined >= held.len() {
         let room = joined.checked_mul(2)?.max(TEXT_ROOM);
         // A String holds at most this many bytes; the ordinary `&` says so.
         i32::try_from(room.checked_mul(2)?).ok()?;

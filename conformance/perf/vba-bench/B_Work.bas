@@ -10,6 +10,9 @@ Private Type Rec
     Name As String
 End Type
 
+Private mCount As Long
+Private mTotal As Double
+
 Public Function LoopLong(ByVal n As Long) As Double
     Dim i As Long, acc As Long
     For i = 1 To n
@@ -234,4 +237,127 @@ Public Function SampleLoads(ByVal n As Long) As Double
         span = EngineeringMath.Hypotenuse(3# * factor, 4# * factor)
         SampleLoads = SampleLoads + EngineeringMath.ScaleLoad(span, 1.25)
     Next i
+End Function
+
+' A loop over module-level variables, half of it in another procedure.
+Private Sub AddToTotal(ByVal amount As Double)
+    mCount = mCount + 1
+    mTotal = mTotal + amount
+End Sub
+
+Public Function ModuleState(ByVal n As Long) As Double
+    Dim i As Long
+    mCount = 0
+    mTotal = 0
+    For i = 1 To n
+        mTotal = mTotal + (i Mod 5)
+        AddToTotal i * 0.5
+    Next i
+    ModuleState = mTotal + mCount
+End Function
+
+Public Function MatrixMultiply(ByVal n As Long) As Double
+    Dim a() As Double, b() As Double, c() As Double
+    Dim i As Long, j As Long, k As Long, acc As Double
+    ReDim a(1 To n, 1 To n)
+    ReDim b(1 To n, 1 To n)
+    ReDim c(1 To n, 1 To n)
+    For i = 1 To n
+        For j = 1 To n
+            a(i, j) = (i + j) Mod 7
+            b(i, j) = (i * j) Mod 5
+        Next j
+    Next i
+    For i = 1 To n
+        For j = 1 To n
+            acc = 0
+            For k = 1 To n
+                acc = acc + a(i, k) * b(k, j)
+            Next k
+            c(i, j) = acc
+        Next j
+    Next i
+    For i = 1 To n
+        MatrixMultiply = MatrixMultiply + c(i, n + 1 - i)
+    Next i
+End Function
+
+' The shape Range.Value gives: a two-dimensional Variant array of numbers, texts and empty cells.
+Public Function VariantGrid(ByVal n As Long) As Double
+    Dim data As Variant, r As Long, c As Long, acc As Double
+    ReDim data(1 To n, 1 To 4)
+    For r = 1 To n
+        data(r, 1) = CDbl(r)
+        data(r, 2) = r * 0.25
+        If r Mod 3 = 0 Then data(r, 3) = "text"
+        data(r, 4) = (r Mod 2 = 0)
+    Next r
+    For r = 1 To UBound(data, 1)
+        For c = 1 To UBound(data, 2)
+            If IsEmpty(data(r, c)) Then
+                acc = acc + 1
+            ElseIf VarType(data(r, c)) = vbDouble Then
+                acc = acc + data(r, c)
+            ElseIf data(r, c) = "text" Then
+                acc = acc + 2
+            End If
+        Next c
+        data(r, 3) = data(r, 1) + data(r, 2)
+        acc = acc + data(r, 3)
+    Next r
+    VariantGrid = acc
+End Function
+
+Public Function SelectCases(ByVal n As Long) As Double
+    Dim i As Long, acc As Double
+    For i = 1 To n
+        Select Case i Mod 11
+            Case 0
+                acc = acc + 1
+            Case 1, 3, 5
+                acc = acc + 2
+            Case 6 To 8
+                acc = acc + 3
+            Case Is > 9
+                acc = acc + 4
+            Case Else
+                acc = acc - 1
+        End Select
+    Next i
+    SelectCases = acc
+End Function
+
+' Every tenth division fails and the next statement goes on, as code that skips bad cells does.
+Public Function ErrorResume(ByVal n As Long) As Double
+    Dim i As Long, d As Double, acc As Double
+    On Error Resume Next
+    For i = 1 To n
+        d = 0
+        d = 64 / (i Mod 10)
+        If Err.Number <> 0 Then
+            acc = acc + Err.Number
+            Err.Clear
+        ElseIf i Mod 10 = 4 Then
+            acc = acc + d
+        End If
+    Next i
+    ErrorResume = acc
+End Function
+
+' Splits a text at its commas with Mid$, one character at a time.
+Public Function CharScan(ByVal n As Long) As Double
+    Dim i As Long, p As Long, s As String, part As Long, acc As Double
+    s = "north,12,south,305,east,7,west,41,"
+    For i = 1 To n
+        part = 0
+        For p = 1 To Len(s)
+            If Mid$(s, p, 1) = "," Then
+                acc = acc + part
+                part = 0
+            Else
+                part = part + Asc(Mid$(s, p, 1)) Mod 16
+            End If
+        Next p
+    Next i
+    CharScan = acc
 End Function

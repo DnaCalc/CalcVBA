@@ -17,6 +17,12 @@ VariantMix	100000	long
 Amort	2000	long
 SampleInvoices	20000	long
 SampleLoads	20000	long
+ModuleState	100000	long
+MatrixMultiply	60	long
+VariantGrid	10000	long
+SelectCases	200000	long
+ErrorResume	20000	long
+CharScan	5000	long
 RangeBlock	2000	sheet
 RangeCells	2000	sheet
 UdfRecalculate	10000	sheet

@@ -72,6 +72,70 @@ pub enum NumericCoerceTarget {
     Date,
 }
 
+/// One step of a typed floating expression ([`RealStep`] lists are postfix). A load takes the
+/// expression's next operand; the operators work on the values loaded so far. Between the steps a
+/// value keeps 64 significant bits, as in Excel VBA; `calcvba_eval::real` evaluates the list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[repr(u8)]
+pub enum RealStep {
+    /// A Double or a Date.
+    LoadDouble,
+    LoadSingle,
+    /// A Boolean, Byte, Integer or Long.
+    LoadLong,
+    /// Rounded to a Double first.
+    LoadLongLong,
+    LoadCurrency,
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Neg,
+    Abs,
+    Int,
+    Fix,
+    Sgn,
+    /// Stands for an expression with more than [`REAL_DEPTH`] waiting values: error 16.
+    TooComplex,
+}
+
+impl RealStep {
+    /// Every step; a step's number is its place here.
+    pub const ALL: [Self; 15] = [
+        Self::LoadDouble,
+        Self::LoadSingle,
+        Self::LoadLong,
+        Self::LoadLongLong,
+        Self::LoadCurrency,
+        Self::Add,
+        Self::Sub,
+        Self::Mul,
+        Self::Div,
+        Self::Neg,
+        Self::Abs,
+        Self::Int,
+        Self::Fix,
+        Self::Sgn,
+        Self::TooComplex,
+    ];
+
+    pub fn is_load(self) -> bool {
+        self as u8 <= Self::LoadCurrency as u8
+    }
+
+    /// How many values the step takes off those held.
+    pub fn arity(self) -> usize {
+        match self {
+            Self::Add | Self::Sub | Self::Mul | Self::Div => 2,
+            Self::TooComplex => 0,
+            _ => usize::from(!self.is_load()),
+        }
+    }
+}
+
+/// The values a typed floating expression may hold at once. One more is error 16 in Excel VBA.
+pub const REAL_DEPTH: usize = 8;
+
 /// How an arithmetic opcode (`Add`/`Sub`/`Mul`/`Neg`/`IntDiv`/`Mod`) types its result
 /// — the bytecode's *complete* description of the numeric regime. The binder picks it
 /// from the operands' static types (the same runtime tags can mean different regimes,

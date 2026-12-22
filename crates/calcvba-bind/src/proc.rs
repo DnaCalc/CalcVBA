@@ -37,6 +37,7 @@ impl<'a> Lower<'a> {
             statement_span: None,
             then_part_end: None,
             block_lead: None,
+            bound_ahead: None,
         }
     }
 

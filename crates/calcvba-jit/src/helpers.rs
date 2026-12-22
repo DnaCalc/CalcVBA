@@ -8001,6 +8001,54 @@ unsafe fn store_operator_answer(
     store_slot(state, slot, value)
 }
 
+/// Run a [`CalcInst::Real`] on operands in their slots.
+pub(crate) unsafe extern "C" fn rt_jit_real_to_slot(
+    state: *mut RawExecState,
+    run: *mut JitRun,
+    inst: *const CalcInst,
+) -> i32 {
+    status_guard(|| {
+        if run.is_null() || state.is_null() || inst.is_null() {
+            return ST_FAULT;
+        }
+        // SAFETY: an instruction of a program the image retains.
+        let CalcInst::Real {
+            dst,
+            to,
+            quiet,
+            steps,
+            operands,
+        } = (unsafe { &*inst })
+        else {
+            return ST_FAULT;
+        };
+        let mut raw = Vec::with_capacity(operands.len());
+        for (step, operand) in calcvba_eval::real::loads(steps).zip(operands) {
+            // SAFETY: null was rejected; each shared borrow ends with the value it reads.
+            let run = unsafe { &*run };
+            let desc = plain::operand_descriptor(operand);
+            let Some(value) = variant_operand_value_from_compiled_desc!(run, desc) else {
+                return ST_FAULT;
+            };
+            raw.push(calcvba_eval::real::operand(step, &value));
+        }
+        match calcvba_eval::real::evaluate_values(steps, raw, *to, *quiet) {
+            Ok((value, overflow)) => {
+                let (area, index) = place_addr(*dst);
+                // SAFETY: null was rejected and no operand borrow of `run` remains.
+                let status = unsafe { store_operator_answer(state, run, area, index, value) };
+                if status == ST_OK && overflow {
+                    // SAFETY: the enclosing JIT boundary validated `state`.
+                    return unsafe { rt_raise_runtime_error_number(state, 6) };
+                }
+                status
+            }
+            // SAFETY: as above.
+            Err(error) => unsafe { rt_raise_runtime_error_number(state, error.code) },
+        }
+    })
+}
+
 pub(crate) unsafe extern "C" fn rt_jit_arith_v_to_slot(
     state: *mut RawExecState,
     run: *mut JitRun,

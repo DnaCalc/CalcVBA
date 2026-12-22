@@ -191,6 +191,7 @@ pub fn needs_helper(inst: &CalcInst, layout: &ScalarLayout) -> bool {
             .get(method)
             .is_some_and(|p| p.native.is_some()),
         CalcInst::Box { .. }
+        | CalcInst::Real { .. }
         | CalcInst::CompareObjectIs { .. }
         | CalcInst::TypeOfIs { .. }
         | CalcInst::Unbox { .. }
@@ -323,6 +324,7 @@ pub unsafe extern "C" fn evaluate(
             })()
             .map_or_else(|e| e, |()| 0);
         }
+        let mut overflowed = false;
         let result = (|| -> Result<(CalcPlace, Value), i32> {
             let (dst, result) = match inst {
                 CalcInst::Assign { dst, value } => (*dst, read(value)?),
@@ -496,6 +498,23 @@ pub unsafe extern "C" fn evaluate(
                     .map_err(|e| e.code)?;
                     (*dst, result)
                 }
+                CalcInst::Real {
+                    dst,
+                    to,
+                    quiet,
+                    steps,
+                    operands,
+                } => {
+                    let mut raw = Vec::with_capacity(operands.len());
+                    for (step, operand) in calcvba_eval::real::loads(steps).zip(operands) {
+                        raw.push(calcvba_eval::real::operand(step, &read_value(operand)?));
+                    }
+                    let (value, overflow) =
+                        calcvba_eval::real::evaluate_values(steps, raw, *to, *quiet)
+                            .map_err(|e| e.code)?;
+                    overflowed = overflow;
+                    (*dst, value)
+                }
                 CalcInst::Neg { dst, src, mode } => (
                     *dst,
                     arith::neg(&read_value(src)?, *mode).map_err(|e| e.code)?,
@@ -557,6 +576,9 @@ pub unsafe extern "C" fn evaluate(
                 .map_or_else(|e| e, |()| 0);
                 if status != 0 {
                     return status;
+                }
+                if overflowed {
+                    return 6;
                 }
                 if matches!(inst, CalcInst::Arith { .. } | CalcInst::Div { .. })
                     && match &value {

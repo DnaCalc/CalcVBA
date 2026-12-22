@@ -20,6 +20,7 @@ pub use calcvba_automation::com_record;
 pub mod date;
 pub mod date_text;
 pub use calcvba_automation::decimal;
+pub use calcvba_automation::extended;
 pub mod events;
 pub use calcvba_automation::live_counters;
 pub mod object_owner;

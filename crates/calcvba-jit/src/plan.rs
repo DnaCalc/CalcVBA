@@ -357,7 +357,8 @@ impl Plan {
             CalcInst::Coerce {
                 target: CalcCoerceTarget::Numeric(_),
                 ..
-            } => true,
+            }
+            | CalcInst::Real { .. } => true,
             CalcInst::Assign { value, .. } => match value {
                 CalcOperand::Use(place) => {
                     self.is_number(func, value)
@@ -400,6 +401,7 @@ impl Plan {
             for inst in func.blocks.iter().flat_map(|block| &block.instrs) {
                 let plain = match inst {
                     CalcInst::Arith { .. }
+                    | CalcInst::Real { .. }
                     | CalcInst::Neg { .. }
                     | CalcInst::Div { .. }
                     | CalcInst::Pow { .. }

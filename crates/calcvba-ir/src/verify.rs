@@ -16,7 +16,7 @@ use crate::passes::{assign_repr_preserving, operand_ty, place_ty};
 use crate::program::{CalcFunc, CalcProgram};
 use crate::ty::CalcTy;
 use crate::value::{CalcAddrBase, CalcAddrStep, CalcArg, CalcCallArg, CalcOperand, CalcPlace};
-use calcvba_bundle::{ProcedureKind, ProjectMemberKind};
+use calcvba_bundle::{ProcedureKind, ProjectMemberKind, REAL_DEPTH, RealStep};
 
 /// A single structural defect found by [`verify_program`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -335,6 +335,12 @@ pub enum VerifyError {
         inst: usize,
         iface: usize,
     },
+    /// A `Real` expression whose steps do not fit its operands.
+    BadRealExpression {
+        func: usize,
+        block: usize,
+        inst: usize,
+    },
     /// A `ComCallEarly` names a member index past the end of its COM interface's
     /// member list.
     BadComMemberRef {
@@ -345,6 +351,29 @@ pub enum VerifyError {
         member: usize,
         members: usize,
     },
+}
+
+/// Whether the steps use every operand, never hold too many values, and leave one.
+fn real_steps_balance(steps: &[RealStep], operands: usize) -> bool {
+    if steps == [RealStep::TooComplex] {
+        return operands == 0;
+    }
+    let mut held = 0usize;
+    let mut loads = 0;
+    for step in steps {
+        if step.is_load() {
+            held += 1;
+            loads += 1;
+        } else if *step == RealStep::TooComplex || held < step.arity() {
+            return false;
+        } else {
+            held -= step.arity() - 1;
+        }
+        if held > REAL_DEPTH {
+            return false;
+        }
+    }
+    held == 1 && loads == operands
 }
 
 fn site(block: usize, inst: Option<usize>) -> String {
@@ -408,6 +437,10 @@ impl std::fmt::Display for VerifyError {
             } => write!(
                 f,
                 "func {func} block {block}: fault_target {target} out of range ({blocks} blocks)"
+            ),
+            VerifyError::BadRealExpression { func, block, inst } => write!(
+                f,
+                "func {func} block {block} inst {inst}: malformed floating expression"
             ),
             VerifyError::MissingFaultTarget { func, block, inst } => write!(
                 f,
@@ -1667,6 +1700,24 @@ fn verify_inst_places(
             check_place(fi, bi, site, dst, locals, globals, temps, errors);
             check_operand(fi, bi, site, lhs, locals, globals, temps, errors);
             check_operand(fi, bi, site, rhs, locals, globals, temps, errors);
+        }
+        CalcInst::Real {
+            dst,
+            steps,
+            operands,
+            ..
+        } => {
+            check_place(fi, bi, site, dst, locals, globals, temps, errors);
+            for operand in operands {
+                check_operand(fi, bi, site, operand, locals, globals, temps, errors);
+            }
+            if !real_steps_balance(steps, operands.len()) {
+                errors.push(VerifyError::BadRealExpression {
+                    func: fi,
+                    block: bi,
+                    inst: site.unwrap_or_default(),
+                });
+            }
         }
         CalcInst::CallProc { dst, args, .. }
         | CalcInst::CallProcRef { dst, args, .. }

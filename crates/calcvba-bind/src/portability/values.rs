@@ -222,6 +222,7 @@ impl<'a> Flow<'a> {
             | CalcInst::VariantChanged { dst, .. }
             | CalcInst::Arith { dst, .. }
             | CalcInst::Div { dst, .. }
+            | CalcInst::Real { dst, .. }
             | CalcInst::Pow { dst, .. }
             | CalcInst::Neg { dst, .. }
             | CalcInst::Compare { dst, .. }

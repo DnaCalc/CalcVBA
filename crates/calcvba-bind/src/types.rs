@@ -279,7 +279,7 @@ pub(crate) fn variant_into_date(value: CoreValue, from: &VarTypeRef, to: &VarTyp
 /// An operator expression (`a - b`, `-a`, `Not a`), whose VBA type is fixed by its operands.
 pub(crate) fn is_operator_value(value: &CoreValue) -> bool {
     match value {
-        CoreValue::Unary { .. } | CoreValue::Binary { .. } => true,
+        CoreValue::Unary { .. } | CoreValue::Binary { .. } | CoreValue::Real { .. } => true,
         CoreValue::Coerce { value, .. } | CoreValue::LetValue(value) => is_operator_value(value),
         _ => false,
     }
@@ -418,6 +418,9 @@ fn is_integer_builtin(b: BuiltinType) -> bool {
 /// `LongLong` is `Double`, otherwise `Single`. A non-numeric operand makes the result `Variant`.
 fn arith_result(ctx: TypeContext, op: CoreBinOp, lhs: &VarTypeRef, rhs: &VarTypeRef) -> VarTypeRef {
     use BuiltinType::*;
+    if let Some(real) = mixed_real_result(ctx, op, lhs, rhs) {
+        return builtin(real);
+    }
     // A declared Date with a number, or two Dates added, is a Date; `Date - Date` is a Double.
     let date = |ty: &VarTypeRef| matches!(ty, VarTypeRef::Builtin(Date));
     let date_or_number = |ty: &VarTypeRef| date(ty) || typed_numeric(ctx, ty).is_some();
@@ -469,8 +472,108 @@ fn rank_of_integer(b: BuiltinType) -> u8 {
 
 /// `/`: `Double`, except `Single` when both operands are `Byte`, `Integer` or `Single` and at
 /// least one is `Single`.
+/// The floating result of `+ - * /` with a declared String, Boolean or Date operand, where the
+/// operation is typed (Excel's order questions, `Rest.*`): a String reads as a Double and a
+/// Boolean as an Integer, and only `+` and `-` keep a Date.
+fn mixed_real_result(
+    ctx: TypeContext,
+    op: CoreBinOp,
+    lhs: &VarTypeRef,
+    rhs: &VarTypeRef,
+) -> Option<BuiltinType> {
+    use BuiltinType::*;
+    let additive = matches!(op, CoreBinOp::Add | CoreBinOp::Sub);
+    let number = |ty: &VarTypeRef| typed_numeric(ctx, ty);
+    let is = |ty: &VarTypeRef, b: BuiltinType| *ty == builtin(b);
+    match (is_text(lhs), is_text(rhs)) {
+        // `+` of two Strings joins them.
+        (true, true) => return (op != CoreBinOp::Add).then_some(Double),
+        (false, false) => {}
+        (text, _) => {
+            let other = number(if text { rhs } else { lhs })?;
+            return (other != Currency || op == CoreBinOp::Div).then_some(Double);
+        }
+    }
+    if is(lhs, Date) || is(rhs, Date) {
+        let factor =
+            |ty: &VarTypeRef| is(ty, Date) || number(ty).is_some_and(|other| other != Currency);
+        return (!additive && factor(lhs) && factor(rhs)).then_some(Double);
+    }
+    if !is_boolean(lhs) && !is_boolean(rhs) {
+        return None;
+    }
+    let as_number = |ty: &VarTypeRef| {
+        if is_boolean(ty) {
+            Some(Integer)
+        } else {
+            number(ty)
+        }
+    };
+    let (l, r) = (as_number(lhs)?, as_number(rhs)?);
+    if op == CoreBinOp::Div {
+        let VarTypeRef::Builtin(quotient) = div_result(ctx, &builtin(l), &builtin(r)) else {
+            return None;
+        };
+        return Some(quotient);
+    }
+    [Double, Single]
+        .into_iter()
+        .find(|float| [l, r].contains(float))
+}
+
+pub(crate) fn is_text(ty: &VarTypeRef) -> bool {
+    matches!(
+        ty,
+        VarTypeRef::Builtin(BuiltinType::String) | VarTypeRef::FixedString(_)
+    )
+}
+
+/// Whether arithmetic of this result type keeps 64 significant bits until it is stored.
+pub(crate) fn is_real(ty: &VarTypeRef) -> bool {
+    matches!(
+        ty,
+        VarTypeRef::Builtin(BuiltinType::Single | BuiltinType::Double | BuiltinType::Date)
+    )
+}
+
+/// The declared result type of a VBA library function whose result takes part in typed
+/// arithmetic (the library's public type information).
+pub(crate) fn library_result(member: &str) -> Option<BuiltinType> {
+    Some(match member.to_ascii_lowercase().as_str() {
+        "cbool" => BuiltinType::Boolean,
+        "cbyte" => BuiltinType::Byte,
+        "cint" => BuiltinType::Integer,
+        "clng" | "len" | "lenb" => BuiltinType::Long,
+        "clnglng" => BuiltinType::LongLong,
+        "clngptr" => BuiltinType::LongPtr,
+        "ccur" => BuiltinType::Currency,
+        "cdate" => BuiltinType::Date,
+        "csng" | "rnd" | "timer" => BuiltinType::Single,
+        "cdbl" | "sqr" | "sin" | "cos" | "tan" | "atn" | "exp" | "log" | "val" | "ddb" | "fv"
+        | "ipmt" | "irr" | "mirr" | "nper" | "npv" | "pmt" | "ppmt" | "pv" | "rate" | "sln"
+        | "syd" => BuiltinType::Double,
+        _ => return None,
+    })
+}
+
+/// The integer type a VBA library function declares for its argument `index` (from 0).
+pub(crate) fn library_integer_argument(member: &str, index: usize) -> Option<BuiltinType> {
+    let member = member.trim_end_matches('$').to_ascii_lowercase();
+    Some(match (member.as_str(), index) {
+        ("left" | "leftb" | "right" | "rightb" | "mid" | "midb" | "round" | "weekdayname", 1)
+        | ("space" | "string" | "chr" | "chrb" | "chrw" | "monthname", 0)
+        | ("instrrev" | "split", 2)
+        | ("replace", 3 | 4) => BuiltinType::Long,
+        ("dateserial" | "timeserial" | "rgb", 0..=2) | ("qbcolor", 0) => BuiltinType::Integer,
+        _ => return None,
+    })
+}
+
 fn div_result(ctx: TypeContext, lhs: &VarTypeRef, rhs: &VarTypeRef) -> VarTypeRef {
     use BuiltinType::*;
+    if let Some(real) = mixed_real_result(ctx, CoreBinOp::Div, lhs, rhs) {
+        return builtin(real);
+    }
     let (Some(l), Some(r)) = (typed_numeric(ctx, lhs), typed_numeric(ctx, rhs)) else {
         return VarTypeRef::Variant;
     };

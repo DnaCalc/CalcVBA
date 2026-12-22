@@ -273,6 +273,7 @@ pub fn operands(inst: &CalcInst) -> Vec<&CalcOperand> {
             ..
         } => [object, value].into_iter().chain(indices).collect(),
         CalcInst::ArrayLiteral { values, .. } => values.iter().collect(),
+        CalcInst::Real { operands, .. } => operands.iter().collect(),
         CalcInst::ArrayRedim {
             upper_bounds,
             lower_bounds,
@@ -340,6 +341,7 @@ pub fn written_places(inst: &CalcInst) -> Vec<CalcPlace> {
         | CalcInst::VariantChanged { dst, .. }
         | CalcInst::Arith { dst, .. }
         | CalcInst::Div { dst, .. }
+        | CalcInst::Real { dst, .. }
         | CalcInst::Pow { dst, .. }
         | CalcInst::Neg { dst, .. }
         | CalcInst::Concat { dst, .. }

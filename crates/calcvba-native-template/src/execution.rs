@@ -451,6 +451,57 @@ pub unsafe extern "C" fn cvb_value_binary(
     })
 }
 
+/// Evaluate a typed floating expression. `plan` holds the result's type, whether it is a
+/// comparison's operand, the number of steps and of operands, then the steps and the operands'
+/// kinds; `cells` the operands' addresses.
+///
+/// # Safety
+/// The plan is one the compiler wrote, and the cells have its kinds and remain live for the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cvb_value_real(
+    context: *mut Context,
+    out: *mut u8,
+    kind: u32,
+    plan: *const u32,
+    cells: *const *const u8,
+) -> i32 {
+    super::values::boundary(|| {
+        // SAFETY: the operands are read into private values before anything is written.
+        unsafe {
+            let [to, quiet, steps, operands] = *plan.cast::<[u32; 4]>();
+            let (steps, operands) = (steps as usize, operands as usize);
+            let steps: Vec<_> = std::slice::from_raw_parts(plan.add(4), steps)
+                .iter()
+                .map(|step| calcvba_bundle::RealStep::ALL[*step as usize])
+                .collect();
+            let kinds = std::slice::from_raw_parts(plan.add(4 + steps.len()), operands);
+            let to = calcvba_rt_abi::numeric_target_from_raw(to).map_err(|_| 5)?;
+            let mut raw = Vec::with_capacity(operands);
+            for (i, step) in calcvba_eval::real::loads(&steps).enumerate() {
+                let value = read(context, *cells.add(i), kinds[i])?;
+                raw.push(calcvba_eval::real::operand(step, &value));
+            }
+            let error = match calcvba_eval::real::evaluate_values(&steps, raw, to, quiet != 0) {
+                Ok((value, overflow)) => {
+                    write(context, out, kind, &value)?;
+                    if !overflow {
+                        return Ok(());
+                    }
+                    calcvba_eval::arith::ArithError::overflow()
+                }
+                Err(error) => error,
+            };
+            let runtime = &mut *runtime(context);
+            let source = runtime.exec.default_error_source.clone();
+            runtime
+                .exec
+                .err_engine
+                .raise(calcvba_rt_abi::Fault::from_arith(error), source);
+            finish(context, calcvba_rt_abi::ST_FAULT)
+        }
+    })
+}
+
 /// # Safety
 /// Cells have the exact declared native kinds and remain live for the call.
 #[unsafe(no_mangle)]

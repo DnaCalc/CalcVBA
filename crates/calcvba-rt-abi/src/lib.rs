@@ -1110,7 +1110,7 @@ pub fn numeric_mode_from_raw(raw: u32) -> Result<NumericMode, Fault> {
     Ok(mode)
 }
 
-fn numeric_target_from_raw(raw: u32) -> Result<NumericCoerceTarget, Fault> {
+pub fn numeric_target_from_raw(raw: u32) -> Result<NumericCoerceTarget, Fault> {
     let target = match raw {
         RT_NUMERIC_CHECKED_BYTE => NumericCoerceTarget::Byte,
         RT_NUMERIC_CHECKED_INTEGER => NumericCoerceTarget::Integer,

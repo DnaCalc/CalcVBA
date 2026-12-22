@@ -20,7 +20,8 @@
 use serde::{Deserialize, Serialize};
 
 use calcvba_bundle::{
-    ArrayElementType, AssignmentIntent, AssignmentTargetKind, NumericMode, StringCompareMode,
+    ArrayElementType, AssignmentIntent, AssignmentTargetKind, NumericCoerceTarget, NumericMode,
+    RealStep, StringCompareMode,
 };
 
 use calcvba_com::TypeLibMemberInvokeKind;
@@ -145,6 +146,17 @@ pub enum CalcInst {
         dst: CalcPlace,
         lhs: CalcOperand,
         rhs: CalcOperand,
+    },
+    /// A typed floating expression, whole: `steps` are postfix, each load takes the next of
+    /// `operands`, and 64 significant bits are kept until the result is converted to `to` for
+    /// `dst` (`calcvba_eval::real`). `dst` has the type `to`. `quiet` is a comparison's operand,
+    /// which passes the Double range without error 6.
+    Real {
+        dst: CalcPlace,
+        to: NumericCoerceTarget,
+        quiet: bool,
+        steps: Vec<RealStep>,
+        operands: Vec<CalcOperand>,
     },
     /// Exponentiation (`^`) — always `f64`.
     Pow {

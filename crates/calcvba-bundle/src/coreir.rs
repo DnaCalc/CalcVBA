@@ -22,7 +22,7 @@ use crate::native::NativeImplId;
 use crate::{
     ArrayElementType, AssignmentIntent, AssignmentTargetKind, ComClassExport, EventRoute,
     ExternalCallDescriptor, NumericCoerceTarget, NumericMode, ProcedureKind, ProjectMemberKind,
-    StringCompareMode, VarTypeRef,
+    RealStep, StringCompareMode, VarTypeRef,
 };
 
 // ── Resolved logical ids ──────────────────────────────────────────────────────
@@ -650,6 +650,16 @@ pub enum CoreValue {
         rhs: Box<CoreValue>,
         mode: StringCompareMode,
         num: NumericMode,
+    },
+    /// Typed floating arithmetic: `op` is an operator [`RealStep`] on declared numbers, giving a
+    /// value whose type is `ty` (Single, Double or Date; Integer for `Sgn`). Nested directly, the
+    /// operations keep 64 significant bits between them; whatever else takes the value converts
+    /// it, to `ty` or straight to its own type.
+    Real {
+        op: RealStep,
+        lhs: Box<CoreValue>,
+        rhs: Option<Box<CoreValue>>,
+        ty: NumericCoerceTarget,
     },
     /// The one call node — project proc, library, COM, or `Declare`.
     Call {

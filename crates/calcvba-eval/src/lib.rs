@@ -27,4 +27,5 @@
 
 pub mod arith;
 pub mod collection;
+pub mod real;
 pub mod typed;

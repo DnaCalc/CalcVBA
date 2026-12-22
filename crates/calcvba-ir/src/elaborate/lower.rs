@@ -43,7 +43,7 @@
 //! boundaries, the fault-status-carrying return, and the `Class_Terminate` drain are
 //! deferred to the typed-execution (vm3) work.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use calcvba_bundle::coreir::{
     self, CoreArg, CoreAsNew, CoreBinOp, CoreClass, CoreConst, CoreLongPtrWidth, CoreProc,
@@ -55,6 +55,8 @@ use calcvba_bundle::{
 };
 
 use calcvba_com::{TypeLibInterfaceMetadata, TypeLibMemberInvokeKind, TypeLibMemberMetadata};
+
+mod real;
 
 use crate::analysis::apply_escape_analysis;
 use crate::com::{ComInterface, ComMethodRef};
@@ -497,6 +499,8 @@ struct ProgramResolver {
     class_field_types: HashMap<(ClassId, i32), CalcTy>,
     /// See [`ElaborateOptions::byref_references`].
     byref_references: bool,
+    /// The imported library functions that are no call (`real::import_works_in_place`).
+    in_place_imports: HashSet<usize>,
 }
 
 impl ProgramResolver {
@@ -510,6 +514,9 @@ impl ProgramResolver {
             .collect();
         let mut this = Self {
             byref_references: true,
+            in_place_imports: (0..program.imports.len())
+                .filter(|&i| real::import_works_in_place(&program.imports[i]))
+                .collect(),
             class_field_types: HashMap::new(),
             classes,
             records: HashMap::new(),
@@ -985,6 +992,10 @@ struct Lowerer<'a> {
     /// The temp holding each in-scope `With` receiver (by the binder's `With` id), so
     /// `WithTemp(id)` references read it.
     with_temps: HashMap<usize, TempId>,
+    /// The values of the current statement worked out ahead of their turn, by node.
+    ready: HashMap<*const CoreValue, (CalcOperand, CalcTy)>,
+    /// How many floating values wait for the one being lowered.
+    waiting: usize,
     /// The program-level typed-COM interface-table builder (shared across procs); an
     /// early-bound call interns its resolved member here and names it by a `ComMethodRef`.
     com: &'a mut ComInterner,
@@ -1053,6 +1064,8 @@ impl<'a> Lowerer<'a> {
             has_error_handler: false,
             label_lines: inputs.label_lines,
             with_temps: HashMap::new(),
+            ready: HashMap::new(),
+            waiting: 0,
             com: inputs.com,
             global_tys: inputs.global_tys,
             record_ids: inputs.record_ids,
@@ -1538,6 +1551,20 @@ impl<'a> Lowerer<'a> {
                 target_name,
                 target_type_name,
             } => {
+                self.run_early_calls(Some(place), value)?;
+                if let CoreValue::Coerce {
+                    value: real,
+                    to: coreir::CoerceTarget::Numeric(to),
+                } = value
+                    && matches!(**real, CoreValue::Real { .. })
+                    && self.place_static_ty(place) == Some(numeric_coerce_type(*to))
+                    && Self::is_simple_place(place)
+                {
+                    let dst = self.simple_place(place)?;
+                    self.lower_real(real, Some(dst), *to, false)?;
+                    self.finish_to(CalcTerminator::Jump(s_next), s_next);
+                    return Ok(());
+                }
                 if *intent != AssignmentIntent::Set
                     && *target_kind != AssignmentTargetKind::Object
                     && matches!(self.place_static_ty(place), Some(CalcTy::Double))
@@ -1568,8 +1595,7 @@ impl<'a> Lowerer<'a> {
                                     | NumericMode::Checked(NumericCoerceTarget::Double)
                             ))
                     {
-                        let (mut l, l_ty) = self.lower_value(lhs)?;
-                        let (mut r, r_ty) = self.lower_value(rhs)?;
+                        let [(l, l_ty), (r, r_ty)] = self.lower_operand_pair(lhs, rhs)?;
                         if *op == CoreBinOp::Div && (l_ty.is_variant() || r_ty.is_variant()) {
                             let quotient = self.new_temp(CalcTy::Variant);
                             self.emit(CalcInst::Div {
@@ -1583,13 +1609,6 @@ impl<'a> Lowerer<'a> {
                         }
                         let dst = self.simple_place(place)?;
                         if *op == CoreBinOp::Div {
-                            // Typed Single operands: the quotient reaches the Double without being
-                            // rounded to Single first, as Excel stores `sA + 1` and `sA * 2`
-                            // (numeric-mode-matrix, store.Double.add1.Single1).
-                            if *num == NumericMode::Checked(NumericCoerceTarget::Single) {
-                                l = self.widened_to_double(l);
-                                r = self.widened_to_double(r);
-                            }
                             self.emit(CalcInst::Div {
                                 dst,
                                 lhs: l,
@@ -1642,12 +1661,13 @@ impl<'a> Lowerer<'a> {
                 Ok(())
             }
             CoreStmt::LSetRecord { place, value } => {
-                let (src, _) = self.lower_value(value)?;
+                let (src, _) = self.lower_whole_value(value)?;
                 self.lset_record_to_place(place, src)?;
                 self.finish_to(CalcTerminator::Jump(s_next), s_next);
                 Ok(())
             }
             CoreStmt::Eval(value) => {
+                self.run_early_calls(None, value)?;
                 // Evaluate for effect; the result (if any) is discarded. A call in
                 // statement position is lowered with no result destination.
                 match value {
@@ -1824,7 +1844,7 @@ impl<'a> Lowerer<'a> {
             }
             CoreStmt::With { id, receiver, body } => {
                 // Evaluate the receiver once into a temp the body's `WithTemp(id)` reads.
-                let (recv, recv_ty) = self.lower_value(receiver)?;
+                let (recv, recv_ty) = self.lower_whole_value(receiver)?;
                 let t = self.new_temp(recv_ty);
                 self.emit(CalcInst::Assign {
                     dst: CalcPlace::Temp(t),
@@ -1860,7 +1880,7 @@ impl<'a> Lowerer<'a> {
                 };
                 let src = match src {
                     Some(src) => src,
-                    None => self.lower_value(source)?.0,
+                    None => self.lower_whole_value(source)?.0,
                 };
                 let iter = self.new_temp(CalcTy::Variant);
                 self.start_loop_state(iter);
@@ -2102,7 +2122,9 @@ impl<'a> Lowerer<'a> {
         let if_pad = self.cur_fault;
         for arm in arms {
             self.cur_fault = if_pad;
-            let (cond, cond_ty) = self.lower_value(&arm.condition)?;
+            self.run_early_calls(None, &arm.condition)?;
+            let (cond, cond_ty) =
+                self.lower_value_to(&arm.condition, NumericCoerceTarget::Boolean)?;
             // A String condition reads as CBool does (Excel: with s1 As String, `If s1` is
             // True for "True" and 5 for vbNullString, as CBool(s1) is).
             let cond = if matches!(cond_ty, CalcTy::Str | CalcTy::FixedStr(_)) {
@@ -2198,7 +2220,8 @@ impl<'a> Lowerer<'a> {
     /// truthiness coercion, so vm3's branch-taken value is `is_truthy(<continuation>)` —
     /// matching vm2's `JumpIfZero` truthiness on the same continuation operand.
     fn lower_loop_condition(&mut self, condition: &CoreValue, until: bool) -> Result<CalcOperand> {
-        let (cond, cond_ty) = self.lower_value(condition)?;
+        self.run_early_calls(None, condition)?;
+        let (cond, cond_ty) = self.lower_value_to(condition, NumericCoerceTarget::Boolean)?;
         let cond = if until {
             let not_ty = not_result_type(&cond_ty);
             let t = self.new_temp(not_ty);
@@ -2259,16 +2282,16 @@ impl<'a> Lowerer<'a> {
 
         // VBA evaluates the start, limit and step, and only then assigns the counter:
         // `i = 10: For i = 1 To i + 2` runs the limit with i = 10.
-        let (start_op, start_ty) = self.lower_value(start)?;
+        let (start_op, start_ty) = self.lower_whole_value(start)?;
         let start_t = self.new_temp(start_ty.clone());
         self.emit(CalcInst::Assign {
             dst: CalcPlace::Temp(start_t),
             value: start_op,
         });
         // limit and step are evaluated once into temps.
-        let (end_op, mut end_ty) = self.lower_value(end)?;
+        let (end_op, mut end_ty) = self.lower_whole_value(end)?;
         let (step_op, mut step_ty) = match step {
-            Some(s) => self.lower_value(s)?,
+            Some(s) => self.lower_whole_value(s)?,
             None => (CalcOperand::Const(CalcConst::I16(1)), CalcTy::Integer),
         };
         // A Variant counter takes numeric bounds: a numeric-string bound is converted
@@ -2288,22 +2311,19 @@ impl<'a> Lowerer<'a> {
         });
         // A Variant counter takes the widest type of its start, limit and step.
         let mut start_op = CalcOperand::temp(start_t);
+        let mut widest_ty = counter_ty.clone();
         if counter_ty.is_variant()
             && let (Some(a), Some(b), Some(c)) = (
                 for_numeric_rank(&start_ty),
                 for_numeric_rank(&end_ty),
                 for_numeric_rank(&step_ty),
             )
-            && a < b.max(c)
         {
-            let (widest, target) = for_numeric_widest(b.max(c));
-            let wide_t = self.new_temp(widest);
-            self.emit(CalcInst::Coerce {
-                dst: CalcPlace::Temp(wide_t),
-                src: start_op,
-                target: CalcCoerceTarget::Numeric(target),
-            });
-            start_op = CalcOperand::temp(wide_t);
+            let (widest, target) = for_numeric_widest(a.max(b).max(c));
+            if a < b.max(c) {
+                start_op = self.converted(start_op, target).0;
+            }
+            widest_ty = widest;
         }
         // A body that carries a label can be entered by a GoTo that skips this header. The
         // limit and step temporaries are then still 0 and `Next` leaves the loop; the
@@ -2350,7 +2370,7 @@ impl<'a> Lowerer<'a> {
         let nonneg_b = self.truthy_cond(CalcOperand::temp(nonneg));
         self.finish_to(
             CalcTerminator::Branch {
-                cond: nonneg_b,
+                cond: nonneg_b.clone(),
                 then_blk: asc,
                 else_blk: desc,
             },
@@ -2415,6 +2435,27 @@ impl<'a> Lowerer<'a> {
             );
         }
         let step_lhs = self.reload_for_counter(var, &var_op, simple_counter)?;
+        // A floating counter's sum is compared with the limit before it is rounded.
+        let beyond = self.floating_next(
+            &step_lhs,
+            &counter_ty,
+            &widest_ty,
+            [
+                (CalcOperand::temp(step_t), step_ty.clone()),
+                (CalcOperand::temp(limit), end_ty),
+            ],
+        );
+        if let Some(to) = float_target(&counter_ty) {
+            let next = match &var_place {
+                Some(place) => *place,
+                None => CalcPlace::Temp(self.new_temp(counter_ty.clone())),
+            };
+            self.emit_sum(next, to, (step_lhs, &counter_ty), (step_t, &step_ty));
+            if var_place.is_none() {
+                self.store_to_place(var, CalcOperand::Use(next))?;
+            }
+            return self.finish_next(beyond, nonneg_b, cond_t, [head, test, after]);
+        }
         match &var_place {
             Some(place) => self.emit(CalcInst::Arith {
                 dst: *place,
@@ -2434,6 +2475,41 @@ impl<'a> Lowerer<'a> {
                 });
                 self.store_to_place(var, CalcOperand::temp(next))?;
             }
+        }
+        self.finish_next(beyond, nonneg_b, cond_t, [head, test, after])
+    }
+
+    /// End a `Next`: test the counter again, or `beyond` ([`Self::floating_next`]) instead.
+    fn finish_next(
+        &mut self,
+        beyond: Option<CalcOperand>,
+        nonneg_b: CalcOperand,
+        cond_t: TempId,
+        [head, test, after]: [BlockId; 3],
+    ) -> Result<()> {
+        if let Some(beyond) = beyond {
+            let up = self.reserve();
+            let down = self.reserve();
+            self.finish_to(
+                CalcTerminator::Branch {
+                    cond: nonneg_b,
+                    then_blk: up,
+                    else_blk: down,
+                },
+                up,
+            );
+            for (op, next) in [(CmpOp::Le, down), (CmpOp::Ge, after)] {
+                self.emit(CalcInst::Compare {
+                    coercion: calcvba_bundle::ComparisonCoercion::Strict,
+                    dst: CalcPlace::Temp(cond_t),
+                    op,
+                    lhs: beyond.clone(),
+                    rhs: CalcOperand::Const(CalcConst::I16(0)),
+                    mode: calcvba_bundle::StringCompareMode::Binary,
+                });
+                self.finish_to(CalcTerminator::Jump(test), next);
+            }
+            return Ok(());
         }
         self.finish_to(CalcTerminator::Jump(head), after);
         Ok(())
@@ -2495,7 +2571,8 @@ impl<'a> Lowerer<'a> {
         // The selector and every case's clause comparisons belong to the Select
         // statement (fault to its pad); the case bodies have their own pads.
         let select_pad = self.cur_fault;
-        let (sel, sel_ty) = self.lower_value(selector)?;
+        self.run_early_calls(None, selector)?;
+        let (sel, sel_ty) = self.lower_compared(selector, true)?;
         // Evaluate the selector once into a temp so each case can compare against it.
         let sel_t = self.new_temp(sel_ty.clone());
         self.emit(CalcInst::Assign {
@@ -2553,7 +2630,7 @@ impl<'a> Lowerer<'a> {
         end: BlockId,
     ) -> Result<()> {
         let pad = self.cur_fault;
-        let (sel_raw, _) = self.lower_value(selector)?;
+        let (sel_raw, _) = self.lower_whole_value(selector)?;
         // Evaluate once into a temp, coerced to Long (VBA rounds the selector; a
         // non-numeric selector faults to this statement's pad — error 13).
         // The selector is an Integer, so 40000 overflows (6); a negative one or one
@@ -2723,7 +2800,7 @@ impl<'a> Lowerer<'a> {
     ) -> Result<CalcOperand> {
         match clause {
             coreir::CaseClause::Value(v) => {
-                let (val, val_ty) = self.lower_value(v)?;
+                let (val, val_ty) = self.lower_case_value(v, sel_ty)?;
                 let (sel, val) = self.case_operands(sel, sel_ty, val, &val_ty);
                 let t = self.new_temp(CalcTy::Variant);
                 self.emit(CalcInst::Compare {
@@ -2737,7 +2814,7 @@ impl<'a> Lowerer<'a> {
                 Ok(CalcOperand::temp(t))
             }
             coreir::CaseClause::Range { lo, hi } => {
-                let (lo_op, lo_ty) = self.lower_value(lo)?;
+                let (lo_op, lo_ty) = self.lower_case_value(lo, sel_ty)?;
                 let (sel_lo, lo_op) = self.case_operands(sel, sel_ty, lo_op, &lo_ty);
                 let ge = self.new_temp(CalcTy::Variant);
                 self.emit(CalcInst::Compare {
@@ -2748,7 +2825,7 @@ impl<'a> Lowerer<'a> {
                     rhs: lo_op,
                     mode,
                 });
-                let (hi_op, hi_ty) = self.lower_value(hi)?;
+                let (hi_op, hi_ty) = self.lower_case_value(hi, sel_ty)?;
                 let (sel_hi, hi_op) = self.case_operands(sel, sel_ty, hi_op, &hi_ty);
                 let le = self.new_temp(CalcTy::Variant);
                 self.emit(CalcInst::Compare {
@@ -2769,7 +2846,7 @@ impl<'a> Lowerer<'a> {
                 Ok(CalcOperand::temp(both))
             }
             coreir::CaseClause::Is { op, value } => {
-                let (val, val_ty) = self.lower_value(value)?;
+                let (val, val_ty) = self.lower_case_value(value, sel_ty)?;
                 let (sel, val) = self.case_operands(sel, sel_ty, val, &val_ty);
                 let cmp = bin_cmp(*op).ok_or(ElaborateError::Malformed(
                     "Case Is with a non-comparison operator".into(),
@@ -2786,6 +2863,15 @@ impl<'a> Lowerer<'a> {
                 Ok(CalcOperand::temp(t))
             }
         }
+    }
+
+    fn lower_case_value(
+        &mut self,
+        value: &CoreValue,
+        sel_ty: &CalcTy,
+    ) -> Result<(CalcOperand, CalcTy)> {
+        self.run_early_calls(None, value)?;
+        self.lower_compared(value, is_number_ty(sel_ty))
     }
 
     /// The break target for `Exit For`/`Exit Do`: the nearest loop of the matching
@@ -2849,7 +2935,13 @@ impl<'a> Lowerer<'a> {
     }
 
     fn lower_value(&mut self, value: &CoreValue) -> Result<(CalcOperand, CalcTy)> {
+        if !self.ready.is_empty()
+            && let Some(ready) = self.ready.get(&std::ptr::from_ref(value))
+        {
+            return Ok(ready.clone());
+        }
         match value {
+            CoreValue::Real { ty, .. } => self.lower_real(value, None, *ty, false),
             CoreValue::Const(c) => Ok((CalcOperand::Const(lower_const(c)), const_type(c))),
             CoreValue::Load(place) => self.lower_place_load(place),
             CoreValue::Unary { op, expr, num } => self.lower_unary(*op, expr, *num),
@@ -3077,17 +3169,6 @@ impl<'a> Lowerer<'a> {
         Ok((CalcOperand::temp(t), ty))
     }
 
-    /// `operand` converted into a new Double temp.
-    fn widened_to_double(&mut self, operand: CalcOperand) -> CalcOperand {
-        let wide = self.new_temp(CalcTy::Double);
-        self.emit(CalcInst::Coerce {
-            dst: CalcPlace::Temp(wide),
-            src: operand,
-            target: CalcCoerceTarget::Numeric(NumericCoerceTarget::Double),
-        });
-        CalcOperand::temp(wide)
-    }
-
     fn lower_binary(
         &mut self,
         op: CoreBinOp,
@@ -3096,23 +3177,28 @@ impl<'a> Lowerer<'a> {
         mode: calcvba_bundle::StringCompareMode,
         num: NumericMode,
     ) -> Result<(CalcOperand, CalcTy)> {
-        let (mut l, l_ty) = self.lower_value(lhs)?;
-        let (mut r, r_ty) = self.lower_value(rhs)?;
+        let waiting = self.waiting;
+        let [(mut l, l_ty), (mut r, r_ty)] = if op == CoreBinOp::Pow || bin_cmp(op).is_some() {
+            let l = self.lower_compared(lhs, self.is_number_value(rhs))?;
+            // The base of a power and the left side of a comparison wait as well.
+            self.waiting += usize::from(is_floating_ty(&l.1));
+            let r = self.lower_compared(rhs, self.is_number_value(lhs))?;
+            [l, r]
+        } else {
+            self.lower_operand_pair(lhs, rhs)?
+        };
+        self.waiting = waiting;
+        if op == CoreBinOp::Pow
+            && let Some(failure) = self.too_deep_power()
+        {
+            return Ok(failure);
+        }
         let ty = match op {
             CoreBinOp::Add
             | CoreBinOp::Sub
             | CoreBinOp::Mul
             | CoreBinOp::IntDiv
             | CoreBinOp::Mod => numeric_result_type(num),
-            // `Byte`, `Integer` and `Single` operands divide to a `Single` in Office.
-            CoreBinOp::Div
-                if matches!(
-                    num,
-                    NumericMode::Checked(calcvba_bundle::NumericCoerceTarget::Single)
-                ) =>
-            {
-                CalcTy::Single
-            }
             // A Variant operand can make the quotient a Single, a Decimal or Null.
             CoreBinOp::Div if l_ty.is_variant() || r_ty.is_variant() => CalcTy::Variant,
             CoreBinOp::Div | CoreBinOp::Pow => CalcTy::Double,
@@ -3145,21 +3231,6 @@ impl<'a> Lowerer<'a> {
                     lhs: l,
                     rhs: r,
                     mode: num,
-                });
-            }
-            CoreBinOp::Div if ty == CalcTy::Single => {
-                l = self.widened_to_double(l);
-                r = self.widened_to_double(r);
-                let wide = self.new_temp(CalcTy::Double);
-                self.emit(CalcInst::Div {
-                    dst: CalcPlace::Temp(wide),
-                    lhs: l,
-                    rhs: r,
-                });
-                self.emit(CalcInst::Coerce {
-                    dst,
-                    src: CalcOperand::temp(wide),
-                    target: CalcCoerceTarget::Numeric(calcvba_bundle::NumericCoerceTarget::Single),
                 });
             }
             CoreBinOp::Div => {
@@ -3290,7 +3361,8 @@ impl<'a> Lowerer<'a> {
     /// A `ReDim` bound as a Long operand. A Variant-carried bound (a record field read,
     /// `ReDim .items(.count)`) is converted as VBA converts a subscript.
     fn lower_array_bound(&mut self, value: &CoreValue) -> Result<CalcOperand> {
-        let (operand, ty) = self.lower_value(value)?;
+        self.run_early_calls(None, value)?;
+        let (operand, ty) = self.lower_value_to(value, NumericCoerceTarget::Long)?;
         if matches!(
             ty,
             CalcTy::Long | CalcTy::Integer | CalcTy::Byte | CalcTy::Bool
@@ -3314,6 +3386,9 @@ impl<'a> Lowerer<'a> {
         to: &coreir::CoerceTarget,
     ) -> Result<(CalcOperand, CalcTy)> {
         use crate::value::CalcCoerceTarget;
+        if let (CoreValue::Real { .. }, coreir::CoerceTarget::Numeric(to)) = (value, to) {
+            return self.lower_real(value, None, *to, false);
+        }
         let (src, _) = self.lower_value(value)?;
         let (target, ty) = match to {
             coreir::CoerceTarget::Numeric(n) => {
@@ -3689,7 +3764,12 @@ impl<'a> Lowerer<'a> {
     ) -> Result<(Vec<CalcArg>, Vec<ArgWriteback>)> {
         let mut out = Vec::with_capacity(args.len());
         let mut writebacks = Vec::new();
-        for (index, arg) in args.iter().enumerate() {
+        // A project procedure's arguments are worked out from the last to the first, as in Excel.
+        let mut order: Vec<_> = args.iter().enumerate().collect();
+        if callee.is_some() {
+            order.reverse();
+        }
+        for (index, arg) in order {
             let variant_param = callee
                 .and_then(|proc| self.proc_byref_variant_params.get(proc))
                 .and_then(|params| params.get(index))
@@ -3725,6 +3805,10 @@ impl<'a> Lowerer<'a> {
                 // binder has already resolved the position).
                 CoreArg::Named { value, .. } => CalcArg::ByVal(self.lower_value(value)?.0),
             });
+        }
+        if callee.is_some() {
+            out.reverse();
+            writebacks.reverse();
         }
         Ok((out, writebacks))
     }
@@ -4171,7 +4255,7 @@ impl<'a> Lowerer<'a> {
     fn lower_record_array_indices(&mut self, indices: &[CoreValue]) -> Result<Vec<CalcOperand>> {
         let mut out = Vec::with_capacity(indices.len());
         for i in indices {
-            let (op, ty) = self.lower_value(i)?;
+            let (op, ty) = self.lower_value_to(i, NumericCoerceTarget::Long)?;
             if ty == CalcTy::Variant {
                 let t = self.new_temp(CalcTy::Long);
                 self.emit(CalcInst::Coerce {
@@ -4190,7 +4274,7 @@ impl<'a> Lowerer<'a> {
     fn lower_indices(&mut self, indices: &[CoreValue]) -> Result<Vec<CalcOperand>> {
         let mut out = Vec::with_capacity(indices.len());
         for i in indices {
-            out.push(self.lower_value(i)?.0);
+            out.push(self.lower_value_to(i, NumericCoerceTarget::Long)?.0);
         }
         Ok(out)
     }
@@ -4499,6 +4583,19 @@ fn logical_result_type(lhs: &CalcTy, rhs: &CalcTy) -> CalcTy {
         // Byte with Byte answers a Byte, carried as a Variant; other types follow the
         // runtime's logic width.
         CalcTy::Variant
+    }
+}
+
+fn is_floating_ty(ty: &CalcTy) -> bool {
+    float_target(ty).is_some()
+}
+
+fn float_target(ty: &CalcTy) -> Option<NumericCoerceTarget> {
+    match ty {
+        CalcTy::Double => Some(NumericCoerceTarget::Double),
+        CalcTy::Single => Some(NumericCoerceTarget::Single),
+        CalcTy::Date => Some(NumericCoerceTarget::Date),
+        _ => None,
     }
 }
 

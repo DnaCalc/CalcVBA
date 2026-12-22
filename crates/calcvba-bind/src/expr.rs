@@ -2,11 +2,11 @@
 //! `VarTypeRef` bottom-up, and emits a `CoreValue` (plus a `CorePlace` when the
 //! expression denotes an l-value).
 
-use calcvba_bundle::NumericMode;
 use calcvba_bundle::coreir::{
-    CoreArg, CoreBinOp, CoreCallee, CoreConst, CorePlace, CoreUnOp, CoreValue,
+    CoerceTarget, CoreArg, CoreBinOp, CoreCallee, CoreConst, CorePlace, CoreUnOp, CoreValue,
 };
 use calcvba_bundle::{BundleImport, ExportToken, ProjectMemberKind};
+use calcvba_bundle::{NumericMode, RealStep};
 use calcvba_symbol::binding::DispatchRoute;
 use calcvba_symbol::model::SymbolKind;
 use calcvba_symbol::signature::{BuiltinType, VarTypeRef};
@@ -40,6 +40,12 @@ pub(crate) fn value_bound(mut value: CoreValue, ty: VarTypeRef) -> Bound {
 
 impl<'a> ProcLower<'a> {
     pub(crate) fn bind_expr(&mut self, node: SyntaxNode<'_>) -> Result<Bound, BindError> {
+        if let Some((_, _, bound)) = self
+            .bound_ahead
+            .take_if(|(kind, range, _)| (*kind, *range) == (node.kind(), node.text_range()))
+        {
+            return Ok(bound);
+        }
         self.g.sites.clear();
         let bound = self
             .bind_expr_node(node)
@@ -306,6 +312,9 @@ impl<'a> ProcLower<'a> {
                 } else {
                     operand.ty.clone()
                 };
+                if types::is_real(&ty) {
+                    return Ok(self.real(RealStep::Neg, operand, None, ty));
+                }
                 let value = CoreValue::Unary {
                     op: CoreUnOp::Negate,
                     expr: Box::new(operand.value),
@@ -342,6 +351,101 @@ impl<'a> ProcLower<'a> {
             }
             other => Err(BindError::Unsupported(format!("unary {other:?}"))),
         }
+    }
+
+    /// One typed floating operation (`CoreValue::Real`).
+    pub(crate) fn real(
+        &self,
+        op: RealStep,
+        lhs: Bound,
+        rhs: Option<Bound>,
+        ty: VarTypeRef,
+    ) -> Bound {
+        if op == RealStep::Neg {
+            let negated = match lhs.value {
+                CoreValue::Const(CoreConst::F64(bits)) => {
+                    Some(CoreConst::F64((-f64::from_bits(bits)).to_bits()))
+                }
+                CoreValue::Const(CoreConst::F32(bits)) => {
+                    Some(CoreConst::F32((-f32::from_bits(bits)).to_bits()))
+                }
+                _ => None,
+            };
+            if let Some(negated) = negated {
+                return value_bound(CoreValue::Const(negated), ty);
+            }
+        }
+        // An operand keeps its declared type: that is how it is read, whatever carries it.
+        let operand = |operand: Bound| {
+            Box::new(match operand.value {
+                value @ (CoreValue::Real { .. } | CoreValue::Const(_)) => value,
+                value if types::is_text(&operand.ty) => {
+                    self.g.coerce_store(value, &builtin(BuiltinType::Double))
+                }
+                value => self.g.coerce_store(value, &operand.ty),
+            })
+        };
+        let Some(CoerceTarget::Numeric(target)) = self.g.coerce_target(&ty) else {
+            unreachable!("a floating operation has a numeric type");
+        };
+        let value = CoreValue::Real {
+            op,
+            lhs: operand(lhs),
+            rhs: rhs.map(operand),
+            ty: target,
+        };
+        value_bound(value, ty)
+    }
+
+    /// A floating operation converted to `to`; any other value as it is.
+    fn converted_real(&self, value: CoreValue, to: BuiltinType) -> CoreValue {
+        match value {
+            CoreValue::Real { .. } => self.g.coerce_store(value, &builtin(to)),
+            other => other,
+        }
+    }
+
+    /// `Abs`, `Int`, `Fix` and `Sgn` of a typed floating argument are operations of the
+    /// expression around them, and a conversion of a floating expression takes its 64 bits.
+    /// `None` leaves the call to the library.
+    pub(crate) fn real_function(
+        &mut self,
+        member: &str,
+        argument: SyntaxNode<'_>,
+    ) -> Result<Option<Bound>, BindError> {
+        let step = match member.to_ascii_lowercase().as_str() {
+            "abs" => Some(RealStep::Abs),
+            "int" => Some(RealStep::Int),
+            "fix" => Some(RealStep::Fix),
+            "sgn" => Some(RealStep::Sgn),
+            "cbool" | "cbyte" | "cint" | "clng" | "clnglng" | "clngptr" | "csng" | "cdbl"
+            | "ccur" => None,
+            _ => return Ok(None),
+        };
+        let node = argument;
+        let argument = self.bind_expr(node)?;
+        // The library call binds its argument itself; it is given this one.
+        let keep = |argument| Some((node.kind(), node.text_range(), argument));
+        let Some(step) = step else {
+            let Some(ty) = types::library_result(member)
+                .filter(|_| matches!(argument.value, CoreValue::Real { .. }))
+            else {
+                self.bound_ahead = keep(argument);
+                return Ok(None);
+            };
+            let value = self.g.coerce_store(argument.value, &builtin(ty));
+            return Ok(Some(value_bound(value, builtin(ty))));
+        };
+        if !types::is_real(&argument.ty) {
+            self.bound_ahead = keep(argument);
+            return Ok(None);
+        }
+        let ty = if step == RealStep::Sgn {
+            builtin(BuiltinType::Integer)
+        } else {
+            argument.ty.clone()
+        };
+        Ok(Some(self.real(step, argument, None, ty)))
     }
 
     /// A logical operator's operand statically typed String, Let into a Long; any other operand
@@ -499,6 +603,45 @@ impl<'a> ProcLower<'a> {
         // Every op's result type comes from the promotion lattice (`\` and `Mod` yield the
         // wider integer operand type, `LongLong` when either side is 64-bit).
         let ty = self.g.result_type(op, &lhs.ty, &rhs.ty);
+        let step = match op {
+            CoreBinOp::Add => Some(RealStep::Add),
+            CoreBinOp::Sub => Some(RealStep::Sub),
+            CoreBinOp::Mul => Some(RealStep::Mul),
+            CoreBinOp::Div => Some(RealStep::Div),
+            _ => None,
+        };
+        if let Some(step) = step
+            && types::is_real(&ty)
+        {
+            return Ok(self.real(step, lhs, Some(rhs), ty));
+        }
+        // An operator on whole numbers or Currency converts a floating operand straight from its
+        // 64 bits. Beside a Variant the operand is a Double first.
+        if !types::is_variant(&lhs.ty) && !types::is_variant(&rhs.ty) {
+            let own = match op {
+                CoreBinOp::IntDiv
+                | CoreBinOp::Mod
+                | CoreBinOp::And
+                | CoreBinOp::Or
+                | CoreBinOp::Xor
+                | CoreBinOp::Eqv
+                | CoreBinOp::Imp => Some(if self.g.is_longlong(&ty) {
+                    BuiltinType::LongLong
+                } else {
+                    BuiltinType::Long
+                }),
+                CoreBinOp::Add | CoreBinOp::Sub | CoreBinOp::Mul
+                    if ty == builtin(BuiltinType::Currency) =>
+                {
+                    Some(BuiltinType::Currency)
+                }
+                _ => None,
+            };
+            if let Some(own) = own {
+                lhs.value = self.converted_real(lhs.value, own);
+                rhs.value = self.converted_real(rhs.value, own);
+            }
+        }
         // The numeric regime (checked-fixed vs widening) rides on the op itself, so the
         // VM and the JIT type the arithmetic without a separate coercion node.
         let value = CoreValue::Binary {

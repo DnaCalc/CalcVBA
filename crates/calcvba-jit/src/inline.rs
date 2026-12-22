@@ -1276,7 +1276,7 @@ impl<'a> LowerFunc<'a> {
 
     /// Run the current instruction in the general runtime helper, which reads its operands from
     /// their slots: objects with default members, references, errors.
-    fn emit_general(
+    pub(crate) fn emit_general(
         &self,
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
@@ -1306,11 +1306,13 @@ impl<'a> LowerFunc<'a> {
         // A typed overflow stores its infinity and then raises error 6, so a variable in a
         // register needs what the helper left in its slot on the way to the handler too.
         let written = match current {
-            CalcInst::Arith { dst, .. } | CalcInst::Div { dst, .. } | CalcInst::Pow { dst, .. } => {
-                self.register(*dst)
-                    .filter(|(_, lane)| !lane.is_settled())
-                    .map(|(variable, lane)| (*dst, variable, lane))
-            }
+            CalcInst::Arith { dst, .. }
+            | CalcInst::Div { dst, .. }
+            | CalcInst::Pow { dst, .. }
+            | CalcInst::Real { dst, .. } => self
+                .register(*dst)
+                .filter(|(_, lane)| !lane.is_settled())
+                .map(|(variable, lane)| (*dst, variable, lane)),
             _ => None,
         };
         if let Some((dst, variable, lane)) = written {

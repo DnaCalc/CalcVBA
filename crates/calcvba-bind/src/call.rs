@@ -28,7 +28,35 @@ use crate::semantic::ComCallSelector;
 use crate::types;
 use crate::{Bound, ProcLower};
 
+/// The argument of a call with exactly one, given by position.
+fn single_positional(arglist: Option<SyntaxNode<'_>>) -> Option<SyntaxNode<'_>> {
+    match arglist?.arg_items()[..] {
+        [ArgItem::Positional(expr, _)] => Some(expr),
+        _ => None,
+    }
+}
+
 impl<'a> ProcLower<'a> {
+    /// A floating expression given for an integer parameter is converted from its 64 bits.
+    fn real_integer_arguments(&self, member: &str, args: &mut [CoreArg]) {
+        for (index, arg) in args.iter_mut().enumerate() {
+            if let CoreArg::ByVal(value @ CoreValue::Real { .. }) = arg
+                && let Some(ty) = types::library_integer_argument(member, index)
+            {
+                *value = self.g.coerce_store(value.clone(), &builtin(ty));
+            }
+        }
+    }
+
+    /// A VBA library call's result, as a value of the type the library declares for it. The
+    /// call itself answers a Variant.
+    fn library_value(&self, member: &str, call: CoreValue) -> Bound {
+        match types::library_result(member) {
+            Some(ty) => value_bound(self.g.coerce_store(call, &builtin(ty)), builtin(ty)),
+            None => value_bound(call, VarTypeRef::Variant),
+        }
+    }
+
     fn validate_len_operand(&mut self, arglist: Option<SyntaxNode<'_>>) -> Result<(), BindError> {
         let Some(item) = arglist.and_then(|args| args.arg_items().into_iter().next()) else {
             return Ok(());
@@ -290,6 +318,12 @@ impl<'a> ProcLower<'a> {
                 {
                     self.validate_len_operand(arglist)?;
                 }
+                if unit.eq_ignore_ascii_case("VBA")
+                    && let Some(argument) = single_positional(arglist)
+                    && let Some(value) = self.real_function(member, argument)?
+                {
+                    return Ok(value);
+                }
                 let import = self.g.intern_import(BundleImport {
                     unit: unit.clone(),
                     token: ExportToken::ModuleFunc {
@@ -373,23 +407,17 @@ impl<'a> ProcLower<'a> {
                 self.inject_option_compare(member, &mut args);
                 if unit.eq_ignore_ascii_case("VBA") {
                     self.literal_radix_text_into_long_long(member, &mut args);
+                    self.real_integer_arguments(member, &mut args);
                 }
-                // CByte expressions use checked Byte arithmetic (P_TypeName.49).
-                let ty = if unit.eq_ignore_ascii_case("VBA")
-                    && owner.eq_ignore_ascii_case("Conversion")
-                    && member.eq_ignore_ascii_case("CByte")
-                {
-                    builtin(BuiltinType::Byte)
-                } else {
-                    VarTypeRef::Variant
+                let call = CoreValue::Call {
+                    callee: CoreCallee::ExternProc { import },
+                    args,
                 };
-                Ok(value_bound(
-                    CoreValue::Call {
-                        callee: CoreCallee::ExternProc { import },
-                        args,
-                    },
-                    ty,
-                ))
+                Ok(if unit.eq_ignore_ascii_case("VBA") {
+                    self.library_value(member, call)
+                } else {
+                    value_bound(call, VarTypeRef::Variant)
+                })
             }
             DispatchRoute::PredeclaredObject(PredeclaredObjectId::Err) => {
                 if arglist.is_some_and(|a| !a.arg_items().is_empty()) {
@@ -404,19 +432,19 @@ impl<'a> ProcLower<'a> {
                 ))
             }
             DispatchRoute::Native(id) => {
-                let args = self.bind_native_args(*id, arglist)?;
-                let ty = if *id == NativeImplId::CByte {
-                    builtin(BuiltinType::Byte)
-                } else {
-                    VarTypeRef::Variant
+                let member = id.library_member().map_or("", |(_, member)| member);
+                if let Some(argument) = single_positional(arglist)
+                    && let Some(value) = self.real_function(member, argument)?
+                {
+                    return Ok(value);
+                }
+                let mut args = self.bind_native_args(*id, arglist)?;
+                self.real_integer_arguments(member, &mut args);
+                let call = CoreValue::Call {
+                    callee: CoreCallee::Native(*id),
+                    args,
                 };
-                Ok(value_bound(
-                    CoreValue::Call {
-                        callee: CoreCallee::Native(*id),
-                        args,
-                    },
-                    ty,
-                ))
+                Ok(self.library_value(member, call))
             }
             DispatchRoute::Declare { descriptor_id } => {
                 // ByRef `Declare` params write back to the caller slot (copy-out).

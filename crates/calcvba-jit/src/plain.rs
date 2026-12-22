@@ -300,7 +300,7 @@ pub(crate) const OPERATE: u32 = 0;
 /// Only its assignment, of the one operand to the result.
 pub(crate) const STORE: u32 = 1;
 
-fn operand_descriptor(operand: &CalcOperand) -> JitVariantOperandDesc {
+pub(crate) fn operand_descriptor(operand: &CalcOperand) -> JitVariantOperandDesc {
     let (kind, value) = match operand {
         CalcOperand::Use(place) => {
             let (area, index) = place_addr(*place);
@@ -346,6 +346,38 @@ fn operand_descriptor(operand: &CalcOperand) -> JitVariantOperandDesc {
     }
 }
 
+/// One operation on two Doubles. An infinity or NaN sends the caller to the general helper,
+/// which stores what is to be stored and raises the error.
+pub(crate) extern "C" fn rt_jit_real_pair(op: u32, a: f64, b: f64) -> f64 {
+    calcvba_eval::real::pair(RealStep::ALL[op as usize], a, b)
+        .map_or(f64::NAN, |stored| f64::from_bits(stored.raw))
+}
+
+/// A [`CalcInst::Real`] on Doubles and whole numbers, given as Doubles; the answer as for
+/// [`rt_jit_real_pair`].
+pub(crate) unsafe extern "C" fn rt_jit_real(inst: *const CalcInst, operands: *const f64) -> f64 {
+    // SAFETY: an instruction of a program the image retains.
+    let CalcInst::Real {
+        to, quiet, steps, ..
+    } = (unsafe { &*inst })
+    else {
+        return f64::NAN;
+    };
+    let mut raw = [0; calcvba_bundle::REAL_DEPTH * 4];
+    let mut count = 0;
+    for step in calcvba_eval::real::loads(steps) {
+        // SAFETY: the caller stores one Double for each operand.
+        let value = unsafe { *operands.add(count) };
+        raw[count] = match step {
+            RealStep::LoadDouble => value.to_bits(),
+            _ => value as i64 as u64,
+        };
+        count += 1;
+    }
+    calcvba_eval::real::evaluate(steps, &raw[..count], *to, *quiet)
+        .map_or(f64::NAN, |stored| f64::from_bits(stored.raw))
+}
+
 /// Run one instruction in its general helper, on operands in their slots.
 pub(crate) unsafe extern "C" fn rt_jit_general(
     state: *mut RawExecState,
@@ -381,6 +413,7 @@ pub(crate) unsafe extern "C" fn rt_jit_general(
                 let operands = [desc(lhs), desc(rhs)];
                 rt_jit_arith_v_to_slot(state, run, op, mode, operands.as_ptr(), area, index)
             }
+            CalcInst::Real { .. } => rt_jit_real_to_slot(state, run, inst),
             CalcInst::Div { dst, lhs, rhs } | CalcInst::Pow { dst, lhs, rhs } => {
                 let op = if matches!(inst, CalcInst::Div { .. }) {
                     RT_ARITH_DIV

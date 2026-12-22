@@ -8,7 +8,7 @@
 
 use calcvba_bundle::{
     ArrayElementType, AssignmentIntent, AssignmentTargetKind, ExportTarget, NativeBody,
-    NativeImplId, NumericCoerceTarget, NumericMode, ProjectMemberKind, StringCompareMode,
+    NativeImplId, NumericCoerceTarget, NumericMode, ProjectMemberKind, RealStep, StringCompareMode,
     array_element_type_for_vartype, default_array_element, redim_safearray_from_elements,
     safearray_vartype_for_element, vba_library_bundle, vba_record_layout_for_fields,
 };

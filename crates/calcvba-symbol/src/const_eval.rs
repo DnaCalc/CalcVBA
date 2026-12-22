@@ -14,6 +14,7 @@ use std::collections::{HashMap, HashSet};
 use calcvba_bundle::coreir::{CoreBinOp, CoreConst};
 use calcvba_bundle::{ProjectMemberKind, StringCompareMode};
 use calcvba_runtime::CurrencyValue;
+use calcvba_runtime::extended::Extended;
 use calcvba_syntax::{SyntaxKind, SyntaxNode};
 
 use crate::binding::DispatchRoute;
@@ -1022,28 +1023,56 @@ fn eval_inner(
     external: ExternalConstants<'_>,
     mode: StringCompareMode,
 ) -> ConstEval {
+    let mut wide = None;
+    eval_wide(
+        symbols, scope, node, values, const_syms, external, mode, &mut wide,
+    )
+}
+
+/// [`eval_inner`], with the 64-bit value of a floating operation left in `wide`: like any typed
+/// expression, a constant one is rounded only where it ends.
+#[allow(clippy::too_many_arguments)]
+fn eval_wide(
+    symbols: &SymbolTable,
+    scope: ScopeId,
+    node: SyntaxNode<'_>,
+    values: &HashMap<SymbolId, CoreConst>,
+    const_syms: Option<&HashSet<SymbolId>>,
+    external: ExternalConstants<'_>,
+    mode: StringCompareMode,
+    wide: &mut Option<Extended>,
+) -> ConstEval {
     match node.kind() {
         SyntaxKind::LiteralExpr => match fold_const_literal(node) {
             Some(c) => ConstEval::Value(c),
             None => ConstEval::Unresolvable,
         },
         SyntaxKind::ParenExpr => match node.paren_inner() {
-            Some(inner) => eval_inner(symbols, scope, inner, values, const_syms, external, mode),
+            Some(inner) => eval_wide(
+                symbols, scope, inner, values, const_syms, external, mode, wide,
+            ),
             None => ConstEval::Unresolvable,
         },
         SyntaxKind::UnaryExpr => {
             let Some(operand) = node.unary_operand() else {
                 return ConstEval::Unresolvable;
             };
-            let inner =
-                match eval_inner(symbols, scope, operand, values, const_syms, external, mode) {
-                    ConstEval::Value(c) => c,
-                    other => return other,
-                };
+            let inner = match eval_wide(
+                symbols, scope, operand, values, const_syms, external, mode, wide,
+            ) {
+                ConstEval::Value(c) => c,
+                other => return other,
+            };
             match node.unary_op_token().map(|t| t.kind) {
                 Some(SyntaxKind::Plus) => ConstEval::Value(inner),
-                Some(SyntaxKind::Minus) => opt(negate_const(inner)),
-                Some(SyntaxKind::KwNot) => opt(not_const(inner)),
+                Some(SyntaxKind::Minus) => {
+                    *wide = wide.map(|value| -value);
+                    opt(negate_const(inner))
+                }
+                Some(SyntaxKind::KwNot) => {
+                    *wide = None;
+                    opt(not_const(inner))
+                }
                 _ => ConstEval::Unresolvable,
             }
         }
@@ -1108,19 +1137,57 @@ fn eval_inner(
             let Some(op) = core_binop(op_tok.kind) else {
                 return ConstEval::Unresolvable;
             };
+            let (mut left, mut right) = (None, None);
             match (
-                eval_inner(symbols, scope, lhs_n, values, const_syms, external, mode),
-                eval_inner(symbols, scope, rhs_n, values, const_syms, external, mode),
+                eval_wide(
+                    symbols, scope, lhs_n, values, const_syms, external, mode, &mut left,
+                ),
+                eval_wide(
+                    symbols, scope, rhs_n, values, const_syms, external, mode, &mut right,
+                ),
             ) {
                 (ConstEval::Pending, _) | (_, ConstEval::Pending) => ConstEval::Pending,
                 (ConstEval::Value(l), ConstEval::Value(r)) => {
-                    opt(fold_const_binary(op, &l, &r, mode))
+                    let folded = fold_const_binary(op, &l, &r, mode);
+                    if !matches!(folded, Some(CoreConst::F64(_))) {
+                        return opt(folded);
+                    }
+                    let (Some(left), Some(right)) = (
+                        left.or_else(|| extended_const(&l)),
+                        right.or_else(|| extended_const(&r)),
+                    ) else {
+                        return opt(folded);
+                    };
+                    let value = match op {
+                        CoreBinOp::Add => left + right,
+                        CoreBinOp::Sub => left - right,
+                        CoreBinOp::Mul => left * right,
+                        CoreBinOp::Div => left / right,
+                        _ => return opt(folded),
+                    };
+                    let rounded = value.to_f64();
+                    if !rounded.is_finite() {
+                        return ConstEval::Unresolvable;
+                    }
+                    *wide = Some(value);
+                    ConstEval::Value(f64_const(rounded))
                 }
                 _ => ConstEval::Unresolvable,
             }
         }
         _ => ConstEval::Unresolvable,
     }
+}
+
+/// A numeric constant as a typed floating operation reads it.
+fn extended_const(value: &CoreConst) -> Option<Extended> {
+    Some(match value {
+        CoreConst::Currency(scaled) => Extended::from_currency(*scaled),
+        value => match const_num(value)? {
+            ConstNum::Int(n) => Extended::from_i64(n),
+            ConstNum::Float(n) => Extended::from_f64(n),
+        },
+    })
 }
 
 fn eval_resolved_const(

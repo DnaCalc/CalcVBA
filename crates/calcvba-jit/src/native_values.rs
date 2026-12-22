@@ -163,6 +163,10 @@ pub(super) const HELPERS: &[(&str, &[ir::Type])] = &[
             types::I32,
         ],
     ),
+    (
+        "cvb_value_real",
+        &[types::I64, types::I64, types::I32, types::I64, types::I64],
+    ),
     ("cvb_services_clear", &[types::I64]),
     ("cvb_value_type", &[types::I64, types::I64, types::I32]),
     (
@@ -2144,6 +2148,46 @@ impl Values<'_> {
             {
                 self.object_type(module, b, src, target_type_name, true, None);
             }
+            return true;
+        }
+        if let CalcInst::Real {
+            dst,
+            to,
+            quiet,
+            steps,
+            operands,
+        } = inst
+        {
+            let index = layout.slot(*dst).unwrap();
+            // As `cvb_value_real` reads it.
+            let mut plan = vec![
+                raw_numeric_target(*to).expect("numeric target"),
+                u32::from(*quiet),
+                steps.len() as u32,
+                operands.len() as u32,
+            ];
+            plan.extend(steps.iter().map(|step| u32::from(*step as u8)));
+            plan.extend(operands.iter().map(|op| kind_of_operand(layout, op)));
+            let bytes = plan.into_iter().flat_map(u32::to_le_bytes).collect();
+            let plan = data(module, b, bytes, 4);
+            let cells = b.create_sized_stack_slot(StackSlotData::new(
+                StackSlotKind::ExplicitSlot,
+                (operands.len().max(1) * 8) as u32,
+                3,
+            ));
+            for (i, operand) in operands.iter().enumerate() {
+                let cell = self.cell(module, b, operand);
+                b.ins().stack_store(cell, cells, (i * 8) as i32);
+            }
+            let cells = b.ins().stack_addr(types::I64, cells, 0);
+            let out = self.address(b, index);
+            let kind = b.ins().iconst(types::I32, i64::from(self.slot_kind(index)));
+            self.call(
+                module,
+                b,
+                "cvb_value_real",
+                &[self.lower.runtime, out, kind, plan, cells],
+            );
             return true;
         }
         let owning_copy = match inst {

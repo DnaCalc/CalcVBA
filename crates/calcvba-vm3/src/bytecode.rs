@@ -9,6 +9,7 @@
 
 use std::cell::Cell;
 
+use calcvba_bundle::RealStep;
 use calcvba_bundle::{
     ComparisonCoercion, NativeImplId, NumericCoerceTarget, NumericMode, StringCompareMode,
 };
@@ -302,6 +303,14 @@ pub(crate) enum VmOp {
         lhs: PackedOp,
         rhs: PackedOp,
     },
+    /// One floating operation on two numbers, stored in a Double.
+    RealPair {
+        dst: PackedPlace,
+        lhs: PackedOp,
+        rhs: PackedOp,
+        op: RealStep,
+    },
+    Real(u32),
     Neg {
         dst: PackedPlace,
         src: PackedOp,
@@ -406,6 +415,15 @@ pub(crate) enum LocalSlotInit {
     Array(usize),
 }
 
+/// A floating expression (`CalcInst::Real`).
+pub(crate) struct RealData {
+    pub(crate) dst: PackedPlace,
+    pub(crate) to: NumericCoerceTarget,
+    pub(crate) quiet: bool,
+    pub(crate) steps: Box<[RealStep]>,
+    pub(crate) operands: Box<[(RealStep, PackedOp)]>,
+}
+
 pub(crate) struct CompiledFunc {
     pub(crate) ops: Vec<VmOp>,
     pub(crate) block_start_pc: Vec<u32>,
@@ -414,6 +432,7 @@ pub(crate) struct CompiledFunc {
     pub(crate) branches: Vec<BranchData>,
     pub(crate) for_checks: Vec<ForCheckData>,
     pub(crate) for_step_checks: Vec<ForStepCheckData>,
+    pub(crate) reals: Vec<RealData>,
     pub(crate) arr_rec_gets: Vec<ArrRecGetData>,
     pub(crate) arr_rec_sets: Vec<ArrRecSetData>,
     pub(crate) proc_calls: Vec<FastProcCall>,
@@ -633,6 +652,12 @@ impl TempUsage {
             | CalcInst::Neg { dst, src, .. }
             | CalcInst::Not { dst, src } => {
                 self.read_op(src);
+                self.write_place(dst);
+            }
+            CalcInst::Real { dst, operands, .. } => {
+                for operand in operands {
+                    self.read_op(operand);
+                }
                 self.write_place(dst);
             }
             CalcInst::ValidateAssignment { src, .. }
@@ -1318,6 +1343,7 @@ impl CompiledFunc {
             branches: Vec::new(),
             for_checks: Vec::new(),
             for_step_checks: Vec::new(),
+            reals: Vec::new(),
             arr_rec_gets: Vec::new(),
             arr_rec_sets: Vec::new(),
             proc_calls: Vec::new(),
@@ -2045,6 +2071,43 @@ impl CompiledFunc {
                 } else {
                     (VmOp::SlowInst(iref), 1)
                 }
+            }
+            CalcInst::Real {
+                dst,
+                to,
+                quiet,
+                steps,
+                operands,
+            } => {
+                let packed: Option<Vec<_>> = operands.iter().map(|op| self.pack_op(op)).collect();
+                let (Some(dst), Some(packed)) = (PackedPlace::from_ox(*dst, num_locals), packed)
+                else {
+                    return (VmOp::SlowInst(iref), 1);
+                };
+                let as_double = |step: &RealStep| {
+                    matches!(
+                        step,
+                        RealStep::LoadDouble | RealStep::LoadSingle | RealStep::LoadLong
+                    )
+                };
+                if let ([a, b, op], [lhs, rhs]) = (&steps[..], &packed[..])
+                    && as_double(a)
+                    && as_double(b)
+                    && *to == NumericCoerceTarget::Double
+                    && !quiet
+                {
+                    let (lhs, rhs, op) = (*lhs, *rhs, *op);
+                    return (VmOp::RealPair { dst, lhs, rhs, op }, 1);
+                }
+                let index = self.reals.len() as u32;
+                self.reals.push(RealData {
+                    dst,
+                    to: *to,
+                    quiet: *quiet,
+                    steps: steps.as_slice().into(),
+                    operands: calcvba_eval::real::loads(steps).zip(packed).collect(),
+                });
+                (VmOp::Real(index), 1)
             }
             CalcInst::Neg { dst, src, mode } => {
                 if let (Some(p_dst), Some(p_src)) =

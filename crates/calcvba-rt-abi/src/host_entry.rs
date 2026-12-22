@@ -2257,6 +2257,13 @@ impl ScalarLayout {
             }
             return Ok(());
         }
+        if let CalcInst::Real { dst, operands, .. } = inst {
+            self.slot(*dst)?;
+            for operand in operands {
+                self.operand_type(operand)?;
+            }
+            return Ok(());
+        }
         if self.native_numbers {
             match inst {
                 CalcInst::AsNew { place, .. } => {
@@ -3199,6 +3206,7 @@ fn instruction_destination(inst: &CalcInst) -> Option<CalcPlace> {
         | CalcInst::Truthy { dst, .. }
         | CalcInst::Arith { dst, .. }
         | CalcInst::Div { dst, .. }
+        | CalcInst::Real { dst, .. }
         | CalcInst::Neg { dst, .. }
         | CalcInst::Not { dst, .. }
         | CalcInst::Compare { dst, .. }

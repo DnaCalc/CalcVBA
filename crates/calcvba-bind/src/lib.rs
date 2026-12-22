@@ -1956,6 +1956,10 @@ impl Lower<'_> {
         self.imports.borrow_mut().intern(import)
     }
 
+    fn coerce_target(&self, to: &VarTypeRef) -> Option<calcvba_bundle::coreir::CoerceTarget> {
+        types::coerce_target_with(self.type_ctx, to)
+    }
+
     fn coerce_store(&self, value: CoreValue, to: &VarTypeRef) -> CoreValue {
         types::coerce_store_with(self.type_ctx, value, to)
     }
@@ -2348,6 +2352,8 @@ struct ProcLower<'a> {
     g: &'a Lower<'a>,
     info: LowerContext,
     locals: Vec<CoreLocal>,
+    /// A call's argument bound to learn its type, by kind and range, for the call to take.
+    bound_ahead: Option<(calcvba_syntax::SyntaxKind, (u32, u32), Bound)>,
     implicit_local_of: HashMap<String, LocalId>,
     /// Active `With` receivers (for leading-dot member access).
     with_stack: Vec<Bound>,

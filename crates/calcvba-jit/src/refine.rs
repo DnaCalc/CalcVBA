@@ -279,6 +279,10 @@ fn result(program: &CalcProgram, func: &CalcFunc, states: &[State], inst: &CalcI
                 _ => State::Anything,
             }
         }
+        CalcInst::Real {
+            to: NumericCoerceTarget::Double,
+            ..
+        } => State::Known(Known::Double),
         CalcInst::Neg { src, .. } if of(src) != Operand::Whole => copied(src),
         CalcInst::Box { src, .. } => copied(src),
         CalcInst::Truthy { src, .. } => match of(src) {

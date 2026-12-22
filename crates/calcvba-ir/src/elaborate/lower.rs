@@ -1570,14 +1570,25 @@ impl<'a> Lowerer<'a> {
                     {
                         let (mut l, l_ty) = self.lower_value(lhs)?;
                         let (mut r, r_ty) = self.lower_value(rhs)?;
-                        if *op == CoreBinOp::Div && (l_ty.is_variant() || r_ty.is_variant()) {
-                            let quotient = self.new_temp(CalcTy::Variant);
-                            self.emit(CalcInst::Div {
-                                dst: CalcPlace::Temp(quotient),
-                                lhs: l,
-                                rhs: r,
+                        // A Variant can hold Null, which only the store refuses (error 94).
+                        if l_ty.is_variant() || r_ty.is_variant() {
+                            let result = self.new_temp(CalcTy::Variant);
+                            let dst = CalcPlace::Temp(result);
+                            self.emit(match arith_op(*op) {
+                                Some(op) => CalcInst::Arith {
+                                    dst,
+                                    op,
+                                    lhs: l,
+                                    rhs: r,
+                                    mode: NumericMode::Widening,
+                                },
+                                None => CalcInst::Div {
+                                    dst,
+                                    lhs: l,
+                                    rhs: r,
+                                },
                             });
-                            self.store_to_place(place, CalcOperand::temp(quotient))?;
+                            self.store_to_place(place, CalcOperand::temp(result))?;
                             self.finish_to(CalcTerminator::Jump(s_next), s_next);
                             return Ok(());
                         }

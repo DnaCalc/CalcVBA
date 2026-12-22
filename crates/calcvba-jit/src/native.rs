@@ -1189,7 +1189,9 @@ pub fn compile_native_scalars(
                             if class_call_arity(&program.funcs[procedure.0], args.len())
                                 != ClassCallArity::Fits
                             {
-                                let status = b.ins().iconst(types::I32, 450);
+                                let parameters = program.funcs[procedure.0].param_count - 1;
+                                let number = if args.len() > parameters { 450 } else { 449 };
+                                let status = b.ins().iconst(types::I32, number);
                                 lower.check_status(&mut b, status);
                                 b.ins().jump(end, &[]);
                                 b.switch_to_block(next);

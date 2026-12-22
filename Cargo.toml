@@ -4,6 +4,7 @@ members = [
     "crates/calcvba-office",
     "crates/calcvba-ovba",
     "crates/calcvba-diagnostics",
+    "crates/calcvba-com-matrix",
     "crates/calcvba-hal",
     "crates/calcvba-syntax",
     "crates/calcvba-automation",
@@ -71,6 +72,7 @@ calcvba-office = { path = "crates/calcvba-office" }
 calcvba-ovba = { path = "crates/calcvba-ovba" }
 calcvba-syntax = { path = "crates/calcvba-syntax" }
 calcvba-diagnostics = { path = "crates/calcvba-diagnostics" }
+calcvba-com-matrix = { path = "crates/calcvba-com-matrix" }
 calcvba-hal = { path = "crates/calcvba-hal" }
 calcvba-automation = { path = "crates/calcvba-automation" }
 calcvba-runtime = { path = "crates/calcvba-runtime" }

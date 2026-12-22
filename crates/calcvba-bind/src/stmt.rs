@@ -815,6 +815,9 @@ impl<'a> ProcLower<'a> {
                 let call = self.late_member_call(name, kind, recv, args);
                 Ok(Some(vec![CoreStmt::Eval(call)]))
             }
+            SyntaxKind::MemberExpr if target.member_is_bang() => {
+                self.bind_bang_assignment(target, kind, &rhs).map(Some)
+            }
             SyntaxKind::MemberExpr => {
                 let Some(member) = target.member_name_token().map(|t| t.text) else {
                     return Ok(None);

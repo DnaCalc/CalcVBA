@@ -38,6 +38,7 @@ calcvba-eval.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]
+calcvba-com-matrix.workspace = true
 calcvba-jit = { workspace = true, features = ["test-decline"] }
 calcvba-office.workspace = true
 calcvba-runtime = { workspace = true, features = ["live-counters"] }

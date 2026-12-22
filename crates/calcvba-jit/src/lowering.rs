@@ -3203,18 +3203,18 @@ impl<'a> LowerFunc<'a> {
                 self.return_if_not_ok(builder, status);
                 Ok(())
             }
-            CalcAsNew::ExternClass { import } if self.is_vba_collection_import(*import)? => {
+            CalcAsNew::ExternClass { import } => {
+                if !self.is_vba_collection_import(*import)? {
+                    self.resolve_cross_project_class(*import)?;
+                }
                 let (area, index) = place_addr(place);
                 let area = builder.ins().iconst(types::I32, i64::from(area));
                 let index = builder.ins().iconst(types::I32, index as i64);
-                let program = i32::try_from(self.program_index).map_err(|_| {
-                    JitError::unsupported("JIT AsNew Collection program index is too large")
-                })?;
-                let program = builder.ins().iconst(types::I32, i64::from(program));
-                let callee = self.import(builder, module, self.imports.as_new_collection_slot);
-                let call = builder
-                    .ins()
-                    .call(callee, &[self.run, area, index, program]);
+                let import = i32::try_from(import.0)
+                    .map_err(|_| JitError::unsupported("JIT AsNew import index is too large"))?;
+                let import = builder.ins().iconst(types::I32, i64::from(import));
+                let callee = self.import(builder, module, self.imports.as_new_extern_class_slot);
+                let call = builder.ins().call(callee, &[self.run, area, index, import]);
                 let status = builder.inst_results(call)[0];
                 self.return_if_not_ok(builder, status);
                 Ok(())
@@ -3236,9 +3236,6 @@ impl<'a> LowerFunc<'a> {
                 self.return_if_not_ok(builder, status);
                 Ok(())
             }
-            CalcAsNew::ExternClass { .. } => Err(JitError::unsupported(
-                "JIT AsNew external project class requires a linked constructor",
-            )),
         }
     }
 
@@ -3521,74 +3518,14 @@ impl<'a> LowerFunc<'a> {
     }
 
     fn is_vba_collection_import(&self, import: calcvba_ir::ImportId) -> Result<bool, JitError> {
-        let imp = self.program.imports.get(import.0).ok_or_else(|| {
-            JitError::Compile(format!("NewExtern import {} out of range", import.0))
-        })?;
-        if !imp.unit.eq_ignore_ascii_case("VBA") {
-            return Ok(false);
-        }
-        let lib = vba_library_bundle();
-        let Some(export) = lib
-            .exports
-            .iter()
-            .find(|export| export.token.matches(&imp.token))
-        else {
-            return Ok(false);
-        };
-        let ExportTarget::Class(class_index) = export.target else {
-            return Ok(false);
-        };
-        Ok(lib
-            .classes
-            .get(class_index)
-            .is_some_and(|class| class.name.eq_ignore_ascii_case("Collection")))
+        is_vba_collection_import(self.program, import)
     }
 
     fn resolve_cross_project_class(
         &self,
         import: calcvba_ir::ImportId,
     ) -> Result<(usize, usize), JitError> {
-        let imp = self.program.imports.get(import.0).ok_or_else(|| {
-            JitError::Compile(format!("NewExtern import {} out of range", import.0))
-        })?;
-        if imp.unit.eq_ignore_ascii_case("VBA") {
-            return Err(JitError::unsupported(
-                "JIT NewExtern for imported VBA/COM library classes remains unsupported; referenced-project classes are supported",
-            ));
-        }
-        let program_index = self
-            .programs
-            .iter()
-            .position(|program| program.unit_name.eq_ignore_ascii_case(&imp.unit))
-            .ok_or_else(|| {
-                JitError::unsupported(format!(
-                    "JIT cross-project class import names unresolved unit '{}'",
-                    imp.unit
-                ))
-            })?;
-        let program = self.programs[program_index];
-        let export = program
-            .exports
-            .iter()
-            .find(|export| export.token.matches(&imp.token))
-            .ok_or_else(|| {
-                JitError::unsupported(format!(
-                    "JIT cross-project class import {} has no matching export in '{}'",
-                    import.0, imp.unit
-                ))
-            })?;
-        let ExportTarget::Class(class_index) = export.target else {
-            return Err(JitError::unsupported(
-                "JIT cross-project class import resolved to a non-class export",
-            ));
-        };
-        if class_index >= program.classes.len() {
-            return Err(JitError::unsupported(format!(
-                "JIT cross-project class import {} resolved to out-of-range class {}",
-                import.0, class_index
-            )));
-        }
-        Ok((program_index, class_index))
+        resolve_cross_project_class(self.programs, self.program, import)
     }
 
     fn emit_withevents_get_to_slot(
@@ -9233,4 +9170,82 @@ mod ownership_tests {
             );
         }
     }
+}
+
+/// Whether `import` is the VBA library's `Collection`.
+pub(crate) fn is_vba_collection_import(
+    program: &CalcProgram,
+    import: calcvba_ir::ImportId,
+) -> Result<bool, JitError> {
+    let imp = program
+        .imports
+        .get(import.0)
+        .ok_or_else(|| JitError::Compile(format!("NewExtern import {} out of range", import.0)))?;
+    if !imp.unit.eq_ignore_ascii_case("VBA") {
+        return Ok(false);
+    }
+    let lib = vba_library_bundle();
+    let Some(export) = lib
+        .exports
+        .iter()
+        .find(|export| export.token.matches(&imp.token))
+    else {
+        return Ok(false);
+    };
+    let ExportTarget::Class(class_index) = export.target else {
+        return Ok(false);
+    };
+    Ok(lib
+        .classes
+        .get(class_index)
+        .is_some_and(|class| class.name.eq_ignore_ascii_case("Collection")))
+}
+
+/// The program and class of a referenced project's class that `importer` names as `import`.
+pub(crate) fn resolve_cross_project_class(
+    programs: &[&CalcProgram],
+    importer: &CalcProgram,
+    import: calcvba_ir::ImportId,
+) -> Result<(usize, usize), JitError> {
+    let imp = importer
+        .imports
+        .get(import.0)
+        .ok_or_else(|| JitError::Compile(format!("NewExtern import {} out of range", import.0)))?;
+    if imp.unit.eq_ignore_ascii_case("VBA") {
+        return Err(JitError::unsupported(
+            "JIT NewExtern for imported VBA/COM library classes remains unsupported; referenced-project classes are supported",
+        ));
+    }
+    let program_index = programs
+        .iter()
+        .position(|program| program.unit_name.eq_ignore_ascii_case(&imp.unit))
+        .ok_or_else(|| {
+            JitError::unsupported(format!(
+                "JIT cross-project class import names unresolved unit '{}'",
+                imp.unit
+            ))
+        })?;
+    let program = programs[program_index];
+    let export = program
+        .exports
+        .iter()
+        .find(|export| export.token.matches(&imp.token))
+        .ok_or_else(|| {
+            JitError::unsupported(format!(
+                "JIT cross-project class import {} has no matching export in '{}'",
+                import.0, imp.unit
+            ))
+        })?;
+    let ExportTarget::Class(class_index) = export.target else {
+        return Err(JitError::unsupported(
+            "JIT cross-project class import resolved to a non-class export",
+        ));
+    };
+    if class_index >= program.classes.len() {
+        return Err(JitError::unsupported(format!(
+            "JIT cross-project class import {} resolved to out-of-range class {}",
+            import.0, class_index
+        )));
+    }
+    Ok((program_index, class_index))
 }

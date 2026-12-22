@@ -4526,6 +4526,22 @@ impl<'h> Vm3<'h> {
         {
             return Ok(None);
         }
+        // A required parameter without its argument is error 449, which the general path raises.
+        let required = |local: &calcvba_ir::CalcLocal| {
+            local
+                .param
+                .as_ref()
+                .is_none_or(|param| !param.optional && !param.variadic)
+        };
+        if callee.locals[pargs.len() + 1..callee.param_count]
+            .iter()
+            .any(required)
+            || pargs.iter().enumerate().any(|(i, arg)| {
+                matches!(arg, FastCallArg::Omitted) && required(&callee.locals[i + 1])
+            })
+        {
+            return Ok(None);
+        }
         let dst_loc = dst.map(|p| self.resolve_packed(top, cur_prog, p));
         let me = self.eval_packed_op(top, cur_prog, code, recv)?;
         let base = self.frames.len();
@@ -7540,11 +7556,15 @@ impl<'h> Vm3<'h> {
                 (lowered, name)
             })
             .collect::<Vec<_>>();
-        Ok(calcvba_rt_abi::order_project_arguments(callee, actuals)
+        Ok(
+            calcvba_rt_abi::order_project_arguments(callee, actuals, |arg| {
+                matches!(arg, CalcArg::Omitted)
+            })
             .map_err(Vm3Error::Fault)?
             .into_iter()
             .map(|arg| arg.unwrap_or(CalcArg::Omitted))
-            .collect())
+            .collect(),
+        )
     }
 
     fn dispatch_project_default_member(

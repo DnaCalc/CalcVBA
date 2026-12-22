@@ -4569,6 +4569,31 @@ pub(crate) unsafe fn invoke_foreign_member_to_slot_for_jit(
     }
 }
 
+/// # Safety
+/// The active state is unborrowed across the synchronous host call, which
+/// may reenter this run or call a typed procedure in a different session.
+unsafe fn call_host_member<T>(
+    state: *mut RawExecState,
+    call: impl FnOnce(&dyn calcvba_hal::HostServices) -> T,
+) -> Result<T, i32> {
+    let (steps, host) = {
+        // SAFETY: the live state borrow ends before calling the host.
+        let exec = unsafe { jit_exec_state_mut(state) }.ok_or(ST_FAULT)?;
+        (exec.steps, exec.host)
+    };
+    let (result, spent) = steps.with_callbacks(|| call(host));
+    // SAFETY: the call returned and the state is no longer borrowed.
+    if let Some(status) = unsafe { crate::events::event_abort_status(state) } {
+        return Err(status);
+    }
+    // SAFETY: the abort check returned and left no state borrow.
+    let exec = unsafe { jit_exec_state_mut(state) }.ok_or(ST_FAULT)?;
+    if !exec.consume_execution_steps(spent) {
+        return Err(calcvba_rt_abi::ST_ABORT);
+    }
+    Ok(result)
+}
+
 /// A call on a COM object, late bound or early bound (`early`; VM3's `dispatch_com_method` and
 /// `dispatch_early_com_method` do the same): ByVal arguments are the slots' values, borrowed by
 /// the call; a ByRef argument is the `VT_BYREF` reference to its slot, which the callee writes
@@ -4632,15 +4657,6 @@ unsafe fn invoke_com_member_for_jit(
             name: name.as_deref(),
         })
         .collect();
-    let host = {
-        // SAFETY: copying the host reference ends this typed state borrow before a host call
-        // that may synchronously re-enter VBA.
-        let exec = match unsafe { jit_exec_state_mut(state) } {
-            Some(exec) => exec,
-            None => return ST_FAULT,
-        };
-        exec.host
-    };
     let member = if name.is_empty() {
         calcvba_com::call::ComMember::Id(0)
     } else {
@@ -4654,14 +4670,17 @@ unsafe fn invoke_com_member_for_jit(
     };
     // SAFETY: the run is live and no borrow of it is held.
     let site = unsafe { code_site(run) };
-    let result = match early {
-        Some(member) => outside::call_early(host, site, &object, member, &call_args),
-        None => outside::call_late(host, site, &object, member, call_kind, &call_args),
+    // SAFETY: the run is suspended inside this helper without a state borrow.
+    let result = unsafe {
+        call_host_member(state, |host| match early {
+            Some(member) => outside::call_early(host, site, &object, member, &call_args),
+            None => outside::call_late(host, site, &object, member, call_kind, &call_args),
+        })
     };
-    // SAFETY: the host call returned; the state is not borrowed.
-    if let Some(status) = unsafe { crate::events::event_abort_status(state) } {
-        return status;
-    }
+    let result = match result {
+        Ok(result) => result,
+        Err(status) => return status,
+    };
     let value = match result {
         Ok(value) => value,
         Err(err) => {
@@ -7837,27 +7856,20 @@ unsafe fn arithmetic_value_for_jit(
                     )
                 };
             }
-            let host = {
-                // SAFETY: bounded state borrow ends before host member entry.
-                let Some(exec) = (unsafe { jit_exec_state_mut(state) }) else {
-                    return Err(ST_FAULT);
-                };
-                exec.host
+            // SAFETY: no state or run borrow survives a default member call.
+            let result = unsafe {
+                let site = code_site(run);
+                call_host_member(state, |host| {
+                    outside::call_late(
+                        host,
+                        site,
+                        &object,
+                        calcvba_com::call::ComMember::Id(0),
+                        calcvba_com::call::ComCallKind::Get,
+                        &[],
+                    )
+                })?
             };
-            // SAFETY: the run is live and no borrow of it is held.
-            let site = unsafe { code_site(run) };
-            let result = outside::call_late(
-                host,
-                site,
-                &object,
-                calcvba_com::call::ComMember::Id(0),
-                calcvba_com::call::ComCallKind::Get,
-                &[],
-            );
-            // SAFETY: the host call returned and the state is not borrowed.
-            if let Some(status) = unsafe { crate::events::event_abort_status(state) } {
-                return Err(status);
-            }
             result.map_err(|error| {
                 // SAFETY: host callback returned and no state borrow is live.
                 let Some(exec) = (unsafe { jit_exec_state_mut(state) }) else {

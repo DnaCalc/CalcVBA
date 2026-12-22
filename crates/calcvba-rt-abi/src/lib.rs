@@ -754,6 +754,18 @@ impl StepBudget {
         }
     }
 
+    /// Lend the current limit to typed callbacks during a synchronous host call.
+    /// Return the amount used, since a reentrant procedure on the running executor
+    /// can also spend steps during the call. No executor borrow may span it.
+    pub fn with_callbacks<T>(self, call: impl FnOnce() -> T) -> (T, u64) {
+        let start = self.limit().unwrap_or(u64::MAX);
+        let mut context = calcvba_host_api::TypedContext {
+            remaining_blocks: start,
+        };
+        let result = calcvba_host_api::with_native_call(&mut context, call);
+        (result, start.saturating_sub(context.remaining_blocks))
+    }
+
     /// Whether `steps` more entries may run.
     #[inline]
     pub const fn allows(&self, steps: u64) -> bool {

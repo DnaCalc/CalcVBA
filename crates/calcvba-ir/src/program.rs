@@ -96,6 +96,42 @@ pub struct CalcFunc {
     pub blocks: Vec<CalcBlock>,
     /// The entry block.
     pub entry: BlockId,
+    /// Where the function's code comes from, for diagnostics.
+    #[serde(default, skip_serializing_if = "FuncLines::is_empty")]
+    pub lines: FuncLines,
+}
+
+/// The module that declares a function and the source line of each of its blocks. Empty for a
+/// compiler-generated function and for a program built without source.
+///
+/// Lines are no part of the code: a function moved down its module by an edit above it is equal
+/// to what it was, so a debugger's edit can go on in it.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct FuncLines {
+    pub module: String,
+    /// Parallel to the function's blocks: the 1-based line of the statement whose code the block
+    /// holds, 0 for a block that holds none.
+    pub blocks: Vec<u32>,
+}
+
+impl PartialEq for FuncLines {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for FuncLines {}
+
+impl FuncLines {
+    pub fn is_empty(&self) -> bool {
+        self.module.is_empty()
+    }
+
+    /// The module and line of the statement whose code `block` holds.
+    pub fn at(&self, block: BlockId) -> Option<(&str, u32)> {
+        let line = *self.blocks.get(block.0)?;
+        (line != 0).then_some((self.module.as_str(), line))
+    }
 }
 
 /// A late-bound-callable member of a project class.

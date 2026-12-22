@@ -33,6 +33,7 @@ pub mod invoke_policy;
 pub mod model;
 pub mod platform;
 pub mod refcount;
+pub mod route;
 pub mod runtime_state;
 pub mod stub_bridge;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]

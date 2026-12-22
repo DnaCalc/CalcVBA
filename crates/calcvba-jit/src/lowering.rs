@@ -242,6 +242,7 @@ impl<'p> Compiler<'p> {
                 state,
                 current_fault_target: None,
                 runtime_dispatch: None,
+                site: can_ask_an_object(program, func).then_some(index),
                 inline: None,
             };
             let slot = builder.create_sized_stack_slot(StackSlotData::new(
@@ -366,6 +367,7 @@ impl<'p> Compiler<'p> {
                 state,
                 current_fault_target: None,
                 runtime_dispatch: None,
+                site: can_ask_an_object(program, func).then_some(index),
                 inline: None,
             };
             lower.begin_inline(&mut builder, &mut *self.module)?;
@@ -394,6 +396,8 @@ pub(crate) struct LowerFunc<'a> {
     pub(crate) state: Value,
     pub(crate) current_fault_target: Option<ir::Block>,
     runtime_dispatch: Option<ir::Block>,
+    /// This function's index in its program, when its statements store where they are.
+    site: Option<usize>,
     /// Inline scalar code; the typed-entry thunks have no frame and use the helpers.
     pub(crate) inline: Option<crate::inline::Inline>,
 }
@@ -510,6 +514,28 @@ pub(crate) enum FloatCompareLane {
     Date,
 }
 
+/// Whether `func` can make a request about an object, itself or through a default member. One
+/// that holds only numbers and strings and calls no object need not say where it is.
+fn can_ask_an_object(program: &CalcProgram, func: &CalcFunc) -> bool {
+    let plain = |ty: &CalcTy| crate::plan::Lane::of(ty).is_some();
+    !(func.locals.iter().all(|local| plain(&local.ty))
+        && func.temps.iter().all(plain)
+        && program.globals.iter().all(|global| plain(&global.ty)))
+        || func
+            .blocks
+            .iter()
+            .flat_map(|block| &block.instrs)
+            .any(|inst| {
+                matches!(
+                    inst,
+                    CalcInst::CallNative { .. }
+                        | CalcInst::ComCallEarly { .. }
+                        | CalcInst::ComCallLate { .. }
+                        | CalcInst::CallByName { .. }
+                )
+            })
+}
+
 impl<'a> LowerFunc<'a> {
     fn define_blocks(
         &mut self,
@@ -532,6 +558,20 @@ impl<'a> LowerFunc<'a> {
             let clif_block = self.clif_block(block.id)?;
             builder.switch_to_block(clif_block);
             self.begin_block(builder);
+            if let Some(func) = self.site
+                && block
+                    .instrs
+                    .iter()
+                    .any(|inst| matches!(inst, CalcInst::StmtBoundary { .. }))
+            {
+                let site = builder
+                    .ins()
+                    .iconst(types::I64, crate::runtime::site_of(func, block.id) as i64);
+                let offset = std::mem::offset_of!(JitRun, current.site) as i32;
+                builder
+                    .ins()
+                    .store(crate::inline::trusted(), site, self.run, offset);
+            }
             let mut skip = 0;
             for (index, inst) in block.instrs.iter().enumerate() {
                 if skip > 0 {

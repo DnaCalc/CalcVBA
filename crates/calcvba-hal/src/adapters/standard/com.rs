@@ -34,6 +34,8 @@ use std::sync::Arc;
 
 use super::StandardHostServices;
 
+use calcvba_com::route::{Route, note_route};
+
 const DYNAMIC_NAME_UNRESOLVED_LABEL: &str = "COM-E-DYNAMIC-NAME-UNRESOLVED";
 
 fn dynamic_member_name_unresolved(profile: HalProfileId, name: &str) -> HalError {
@@ -175,12 +177,17 @@ fn invoke_portable_dispatch(
     request: &DynamicCallRequest,
 ) -> HalResult<Option<calcvba_runtime::RuntimeCallResult>> {
     #[cfg(not(windows))]
+    if super::builtin_com::BuiltinObject::type_name(&request.object).is_some() {
+        note_route(Route::PortableClass);
+    }
+    #[cfg(not(windows))]
     if let Some(value) = super::builtin_com::BuiltinObject::invoke(host, request)? {
         return Ok(Some(value));
     }
     let Some(dispatch) = portable_dispatch_for_object(host, &request.object)? else {
         return Ok(None);
     };
+    note_route(Route::PortableClass);
     let capability = CapabilityId::ComActivationDispatch;
     let member_name = match &request.member {
         DynamicMemberSelector::Name(name) => name.as_str(),
@@ -487,6 +494,7 @@ impl ComHal for StandardHostServices {
         if let Some(projection) = &self.portable_objects
             && let Some(dispatch) = projection.create_object(prog_id_name)
         {
+            note_route(Route::PortableClass);
             // Portable registry matched: return a synthetic object handle.
             // The handle base mirrors the existing fallback convention.
             let object = allocate_projection_object_ref(self, prog_id_name, Some(dispatch))?;
@@ -496,6 +504,7 @@ impl ComHal for StandardHostServices {
         }
         #[cfg(not(windows))]
         if let Some(value) = super::builtin_com::BuiltinObject::create(self, prog_id_name)? {
+            note_route(Route::PortableClass);
             return Ok(value);
         }
         #[cfg(not(windows))]
@@ -503,10 +512,14 @@ impl ComHal for StandardHostServices {
             return Err(absent());
         }
         if !self.supports(capability) {
-            return Err(self.unsupported(capability, "create_object"));
+            // A platform with no COM has no such class: VBA's error for that.
+            return Err(self
+                .unsupported(capability, "create_object")
+                .with_host_error_code(429));
         }
         #[cfg(target_os = "windows")]
         if self.native_com_enabled() {
+            note_route(Route::SystemCom);
             // An object the host supplied for this ProgID (a test fixture, a projected class).
             if let Some(object) = self
                 .com_bridge
@@ -556,6 +569,7 @@ impl ComHal for StandardHostServices {
                 return Ok(existing.clone());
             }
             if let Some(dispatch) = projection.create_object(class.trim()) {
+                note_route(Route::PortableClass);
                 let object = allocate_projection_object_ref(self, class.trim(), Some(dispatch))?;
                 #[cfg(target_os = "windows")]
                 try_bind_projection_object_metadata(self, object.clone(), class.trim())?;
@@ -569,6 +583,7 @@ impl ComHal for StandardHostServices {
         }
         #[cfg(target_os = "windows")]
         if self.native_com_enabled() {
+            note_route(Route::SystemCom);
             self.ensure_thread_com_apartment("app_object")?;
             // A registered instance needs no permission; creating one is an activation.
             let create = self.policy.allow_com_activation
@@ -724,11 +739,14 @@ impl ComHal for StandardHostServices {
         }
 
         if !self.supports(capability) && !self.policy.windows_faithful {
-            return Err(self.unsupported(capability, "get_object"));
+            return Err(self
+                .unsupported(capability, "get_object")
+                .with_host_error_code(if pathname_absent_or_empty { 429 } else { 432 }));
         }
 
         #[cfg(target_os = "windows")]
         if self.native_com_enabled() {
+            note_route(Route::SystemCom);
             self.ensure_thread_com_apartment("get_object")?;
             // The VBA Err.Number a failure surfaces depends on the shape: the
             // running-instance form is 429 ("can't create object"), the file form
@@ -1103,6 +1121,7 @@ impl ComHal for StandardHostServices {
         if self.policy.allow_com_activation
             && let Some(items) = super::builtin_com::BuiltinObject::enumerate(self, &object)?
         {
+            note_route(Route::PortableClass);
             return Ok(items);
         }
         if !self.supports(capability) {

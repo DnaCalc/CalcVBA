@@ -123,6 +123,8 @@ pub struct CoreGlobal {
 #[derive(Debug, Clone, PartialEq)]
 pub struct CoreProc {
     pub name: String,
+    /// The module that declares it; empty for a compiler-generated procedure.
+    pub module: String,
     pub kind: ProcedureKind,
     /// Parameters; occupy the first frame slots in order.
     pub params: Vec<CoreParam>,
@@ -906,9 +908,9 @@ pub struct CoreCaseBlock {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum CoreStmt {
-    /// Debug compilations only: the next statement in this list begins the source
-    /// statement at this span. It has no effect of its own; elaboration records the span
-    /// against that statement's breakable entry.
+    /// The next statement in this list begins the source statement at this span. It has no
+    /// effect of its own: elaboration keeps its line with the function's blocks, and in a debug
+    /// compilation records the span against that statement's breakable entry.
     Source(crate::source::SourceMark),
     /// Register an `As New` object slot. The statement itself does not instantiate
     /// or mutate the slot; reads through the VM create an object only when the slot

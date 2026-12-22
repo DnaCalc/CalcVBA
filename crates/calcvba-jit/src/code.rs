@@ -281,6 +281,7 @@ impl JitRun {
             gosub_stack: Vec::new(),
             saved_err: RtSavedErrState::default(),
             current_line: 0,
+            site: 0,
         })
     }
 

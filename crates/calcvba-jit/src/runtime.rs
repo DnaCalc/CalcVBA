@@ -331,6 +331,7 @@ impl<'p> CompiledImage<'p> {
                 gosub_stack: Vec::new(),
                 saved_err: RtSavedErrState::default(),
                 current_line: 0,
+                site: 0,
             };
             // SAFETY: the run is live; this push borrow ends before the member is entered.
             unsafe { &mut *run }.push_frame(frame);
@@ -349,7 +350,7 @@ impl<'p> CompiledImage<'p> {
             };
             // SAFETY: the member returned and the temporary frame is topmost again.
             let run_ref = unsafe { &mut *run };
-            if let Some(mut frame) = run_ref.frames.pop() {
+            if let Some(mut frame) = run_ref.pop_frame() {
                 for (index, &first) in aliases.iter().enumerate() {
                     if let Some(value) = frame.temps.get_mut(first) {
                         args[index] = value.clone();
@@ -782,6 +783,15 @@ pub(crate) struct CurrentSlots {
     pub(crate) globals: *mut Variant,
     /// Set when an object waits for `Class_Terminate`.
     pub(crate) pending: *const bool,
+    /// The statement the frame pushed last is running ([`site_of`]), stored by compiled code; 0
+    /// before its first one, in a frame that only holds values for a call, and in a procedure
+    /// that cannot ask anything of an object.
+    pub(crate) site: u64,
+}
+
+/// A function and one of its blocks as [`CurrentSlots::site`] holds them.
+pub(crate) fn site_of(func: usize, block: BlockId) -> u64 {
+    ((func as u64) << 32) | (block.0 as u64 + 1)
 }
 
 impl Default for CurrentSlots {
@@ -792,6 +802,7 @@ impl Default for CurrentSlots {
             temps: std::ptr::null_mut(),
             globals: std::ptr::null_mut(),
             pending: &raw const NOTHING_PENDING,
+            site: 0,
         }
     }
 }
@@ -817,7 +828,14 @@ impl JitRun {
         } else {
             std::ptr::null_mut()
         };
+        frame.site = std::mem::replace(&mut self.current.site, 0);
         self.frames.push(frame);
+    }
+
+    pub(crate) fn pop_frame(&mut self) -> Option<JitFrame> {
+        let frame = self.frames.pop()?;
+        self.current.site = frame.site;
+        Some(frame)
     }
 }
 
@@ -948,7 +966,7 @@ pub(crate) unsafe extern "C" fn jit_proc_invoke(
         let cleanup_status = {
             // SAFETY: entry returned and no typed run borrow is live.
             let run = unsafe { &mut *ctx.run };
-            let Some(frame) = run.frames.pop() else {
+            let Some(frame) = run.pop_frame() else {
                 // SAFETY: the activation was entered successfully and the live
                 // callback state remains valid even if the run stack is corrupt.
                 let restore_status = unsafe { rt_err_restore_activation(ctx.state, &saved_err) };
@@ -1005,6 +1023,8 @@ pub(crate) struct JitFrame {
     pub(crate) gosub_stack: Vec<u32>,
     pub(crate) saved_err: RtSavedErrState,
     pub(crate) current_line: i32,
+    /// The caller's [`CurrentSlots::site`] while this frame is on top.
+    pub(crate) site: u64,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -1080,6 +1100,7 @@ pub(crate) fn new_jit_frame(
         gosub_stack: Vec::new(),
         saved_err: RtSavedErrState::default(),
         current_line: 0,
+        site: 0,
     })
 }
 
@@ -1270,6 +1291,69 @@ pub(crate) fn program_image(run: &JitRun, program_index: usize) -> Option<JitPro
 pub(crate) fn current_program_image(run: &JitRun) -> Option<(usize, JitProgramImage)> {
     let program_index = run.frames.last()?.program_index;
     Some((program_index, program_image(run, program_index)?))
+}
+
+/// [`rt_lib_invoke_with_policy`] for the statement `run` is in.
+///
+/// # Safety
+/// As [`rt_lib_invoke_with_policy`]; `run` is the live run and no borrow of it is held.
+pub(crate) unsafe fn lib_invoke(
+    run: *mut JitRun,
+    state: *mut RawExecState,
+    native_id: u32,
+    args: &[Variant],
+    string_typed_alias: i32,
+    out: &mut Variant,
+) -> i32 {
+    // SAFETY: copying the host reference ends this state borrow before the call.
+    let Some(host) = (unsafe { jit_exec_state_mut(state) }).map(|exec| exec.host) else {
+        return ST_FAULT;
+    };
+    calcvba_rt_abi::outside::library_call(
+        host,
+        NativeImplId::ALL.get(native_id as usize).copied(),
+        // SAFETY: the call returned; the run is live and not borrowed.
+        || unsafe { code_site(run) },
+        // SAFETY: forwarded from the caller.
+        || unsafe {
+            rt_lib_invoke_with_policy(
+                state,
+                native_id,
+                args.as_ptr(),
+                args.len(),
+                string_typed_alias,
+                out,
+            )
+        },
+    )
+}
+
+/// The code the run is in, for the record of a request made outside it.
+///
+/// # Safety
+/// `run` is null or a live run that is not mutably borrowed, and its program images outlive
+/// `'p`.
+pub(crate) unsafe fn code_site<'p>(
+    run: *const JitRun,
+) -> Option<calcvba_rt_abi::outside::CodeSite<'p>> {
+    // SAFETY: forwarded from the caller; the borrow ends with this function.
+    let run = unsafe { run.as_ref() }?;
+    // A frame that only holds values belongs to the statement of the frame below it.
+    let mut site = run.current.site;
+    let mut frames = run.frames.iter().rev();
+    let mut frame = frames.next()?;
+    while site == 0 {
+        site = frame.site;
+        frame = frames.next()?;
+    }
+    let (func, block) = (site >> 32, (site & 0xFFFF_FFFF) - 1);
+    let program = program_image(run, frame.program_index)?.program;
+    Some(calcvba_rt_abi::outside::CodeSite {
+        // SAFETY: a non-null image program is the compiled image's own, which outlives the run.
+        program: unsafe { program.as_ref() }?,
+        func: calcvba_ir::FuncId(func as usize),
+        block: BlockId(block as usize),
+    })
 }
 
 pub(crate) fn frame_local_alias(run: &JitRun, frame: usize, index: usize) -> Option<SlotAlias> {
@@ -1698,10 +1782,17 @@ pub(crate) unsafe fn instantiate_as_new_for_jit(
                 let argument = Variant::from_string(prog_id.as_str());
                 let mut result = Variant::empty();
                 let native_id =
-                    native_impl_index(NativeImplId::CreateObject).map_err(|_| ST_FAULT)?;
+                    native_impl_index(NativeImplId::NewComObject).map_err(|_| ST_FAULT)?;
                 // SAFETY: state remains uniquely owned; no run borrow spans host activation.
                 let status = unsafe {
-                    rt_lib_invoke_with_policy(state, native_id, &argument, 1, 0, &mut result)
+                    lib_invoke(
+                        run,
+                        state,
+                        native_id,
+                        std::slice::from_ref(&argument),
+                        0,
+                        &mut result,
+                    )
                 };
                 return if status == ST_OK {
                     Ok(result)

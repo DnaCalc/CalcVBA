@@ -70,6 +70,7 @@ pub mod library;
 pub mod native_callback;
 pub mod native_export;
 pub mod object_types;
+pub mod outside;
 pub mod stack_budget;
 
 /// Coerce an array subscript or ReDim bound to a VBA Long.

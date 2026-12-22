@@ -32,6 +32,7 @@ impl<'a> Lower<'a> {
             label_ref_spans: HashMap::new(),
             defined_labels: HashSet::new(),
             label_lines: Vec::new(),
+            module: None,
             source_module: None,
             statement_span: None,
             then_part_end: None,
@@ -129,9 +130,11 @@ impl<'a> Lower<'a> {
         &'a self,
         info: &'a ProcInfo,
         decl: SyntaxNode<'a>,
+        module: u32,
         source_module: Option<u32>,
     ) -> Result<BoundProcBody, BindError> {
         let mut pl = self.proc_lower(info);
+        pl.module = Some(module);
         pl.source_module = source_module;
         // A debug compilation stops on the declaration line on entry and on the `End` line.
         let header = pl.line_stop(crate::source::statement_span(decl));
@@ -241,6 +244,7 @@ impl<'a> Lower<'a> {
             return Ok(None);
         }
         Ok(Some(CoreProc {
+            module: String::new(),
             name: "Class_Initialize".to_string(),
             kind: ProcedureKind::Sub,
             params,

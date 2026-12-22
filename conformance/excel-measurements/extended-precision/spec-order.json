@@ -1,0 +1,112 @@
+{
+ "cases": [
+  {
+   "id": "VOrderCalls",
+   "entry": "VOrderCalls.VOrderCallsAnswers",
+   "cell": "=VOrderCallsAnswers()",
+   "modules": [
+    {
+     "name": "VPrecCore",
+     "kind": 1,
+     "path": "VPrecCore.bas"
+    },
+    {
+     "name": "VOrderCore",
+     "kind": 1,
+     "path": "VOrderCore.bas"
+    },
+    {
+     "name": "VOrderBox",
+     "kind": 2,
+     "path": "VOrderBox.cls"
+    },
+    {
+     "name": "VOrderCalls",
+     "kind": 1,
+     "path": "VOrderCalls.bas"
+    }
+   ]
+  },
+  {
+   "id": "VOrderValues",
+   "entry": "VOrderValues.VOrderValuesAnswers",
+   "cell": "=VOrderValuesAnswers()",
+   "modules": [
+    {
+     "name": "VPrecCore",
+     "kind": 1,
+     "path": "VPrecCore.bas"
+    },
+    {
+     "name": "VOrderCore",
+     "kind": 1,
+     "path": "VOrderCore.bas"
+    },
+    {
+     "name": "VOrderBox",
+     "kind": 2,
+     "path": "VOrderBox.cls"
+    },
+    {
+     "name": "VOrderValues",
+     "kind": 1,
+     "path": "VOrderValues.bas"
+    }
+   ]
+  },
+  {
+   "id": "VOrderDepths",
+   "entry": "VOrderDepths.VOrderDepthsAnswers",
+   "cell": "=VOrderDepthsAnswers()",
+   "modules": [
+    {
+     "name": "VPrecCore",
+     "kind": 1,
+     "path": "VPrecCore.bas"
+    },
+    {
+     "name": "VOrderCore",
+     "kind": 1,
+     "path": "VOrderCore.bas"
+    },
+    {
+     "name": "VOrderBox",
+     "kind": 2,
+     "path": "VOrderBox.cls"
+    },
+    {
+     "name": "VOrderDepths",
+     "kind": 1,
+     "path": "VOrderDepths.bas"
+    }
+   ]
+  },
+  {
+   "id": "VOrderRest",
+   "entry": "VOrderRest.VOrderRestAnswers",
+   "cell": "=VOrderRestAnswers()",
+   "modules": [
+    {
+     "name": "VPrecCore",
+     "kind": 1,
+     "path": "VPrecCore.bas"
+    },
+    {
+     "name": "VOrderCore",
+     "kind": 1,
+     "path": "VOrderCore.bas"
+    },
+    {
+     "name": "VOrderBox",
+     "kind": 2,
+     "path": "VOrderBox.cls"
+    },
+    {
+     "name": "VOrderRest",
+     "kind": 1,
+     "path": "VOrderRest.bas"
+    }
+   ]
+  }
+ ]
+}

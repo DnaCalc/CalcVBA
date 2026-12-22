@@ -48,17 +48,35 @@ fn cases() -> Vec<Case> {
 }
 
 fn answers(executor: Executor, module: &str) -> BTreeMap<String, String> {
-    let main =
-        format!("Public result As String\nSub Main()\n    result = {module}.Run()\nEnd Sub\n");
-    let source = read(&format!("{module}.bas"));
-    let core = read("VPrecCore.bas");
-    let class = read("VPrecBox.cls");
-    let modules = [
-        ("Main", Procedural, main.as_str()),
-        (module, Procedural, source.as_str()),
-        ("VPrecCore", Procedural, core.as_str()),
-        ("VPrecBox", Class, class.as_str()),
+    run(
+        executor,
+        &format!("{module}.Run()"),
+        module,
+        &["VPrecCore"],
+        "VPrecBox",
+    )
+}
+
+fn run(
+    executor: Executor,
+    entry: &str,
+    module: &str,
+    shared: &[&str],
+    class: &str,
+) -> BTreeMap<String, String> {
+    let main = format!("Public result As String\nSub Main()\n    result = {entry}\nEnd Sub\n");
+    let mut sources = vec![
+        ("Main", Procedural, main),
+        (module, Procedural, read(&format!("{module}.bas"))),
+        (class, Class, read(&format!("{class}.cls"))),
     ];
+    for name in shared {
+        sources.push((name, Procedural, read(&format!("{name}.bas"))));
+    }
+    let modules: Vec<_> = sources
+        .iter()
+        .map(|(name, kind, text)| (*name, *kind, text.as_str()))
+        .collect();
     let outcome = run_modules(executor, &modules, "VBAProject");
     assert!(
         outcome.unsupported.is_none(),
@@ -161,3 +179,42 @@ fn every_module_is_tested() {
     let modules: BTreeSet<String> = cases().into_iter().map(|c| c.module).collect();
     assert_eq!(modules.len(), 8, "{modules:?}");
 }
+
+/// `order.py`'s questions: the order of the calls in an expression, how deep one may nest, and
+/// precision cases the first run left open (dc-ocdkd). Until `order-excel.tsv` holds Excel's
+/// answers, the engines are compared with each other.
+fn check_order(module: &str) {
+    let entry = format!("{module}.{module}Answers()");
+    let ask = |executor| {
+        run(
+            executor,
+            &entry,
+            module,
+            &["VPrecCore", "VOrderCore"],
+            "VOrderBox",
+        )
+    };
+    let (vm3, jit) = (ask(Executor::Vm3), ask(Executor::Jit));
+    if let Ok(folder) = std::env::var("CALCVBA_ORDER_ANSWERS") {
+        let lines: String = vm3.iter().map(|(id, a)| format!("{id}\t{a}\n")).collect();
+        std::fs::write(PathBuf::from(folder).join(module), lines).expect("answers are written");
+    }
+    let differ: Vec<_> = vm3
+        .iter()
+        .filter(|(id, a)| jit.get(*id) != Some(*a))
+        .map(|(id, a)| format!("{id}: vm3 {a}, jit {:?}", jit.get(id)))
+        .collect();
+    assert!(differ.is_empty(), "{}", differ.join("\n"));
+}
+
+macro_rules! order_modules {
+    ($($name:ident $module:literal),*) => {$(
+        #[test]
+        fn $name() {
+            check_order($module);
+        }
+    )*};
+}
+
+order_modules!(order_calls "VOrderCalls", order_values "VOrderValues", order_depths "VOrderDepths",
+    order_rest "VOrderRest");

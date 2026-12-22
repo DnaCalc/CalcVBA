@@ -1,6 +1,6 @@
 # VBA performance against Excel
 
-## Linux, December 22, evening: cheaper calls, text elements, `ReDim Preserve`, dates
+## Linux, December 22, evening: cheaper calls, text elements, `ReDim Preserve`, dates, text files
 
 0ac89402d against the same code with the third batch, JIT, ms: the best of three rounds taken in
 turns in the same cloud container (busy, so differences under 10% mean nothing). Windows and Excel
@@ -11,6 +11,7 @@ have not been timed again.
 | Dict | 21.5 | 10.2 | 2.1× |
 | Amort | 16.4 | 12.5 | 1.3× |
 | ArraySort | 1.16 | 0.91 | 1.3× |
+| FileLines | 1.6 | 1.2 | 1.4× |
 
 The other programs are within 10%, but for SampleLoads (0.41 to 0.35), which is too short to say.
 Dict is CalcVBA's own Dictionary class, which Windows does not use; its gain is that of any class

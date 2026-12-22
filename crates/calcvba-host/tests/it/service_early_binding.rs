@@ -710,6 +710,12 @@ impl EventPumpHal for TestHost {
                 .payload()
                 .and_then(|p| p.downcast_ref::<FormWindow>())
         {
+            let copies = form.copies.borrow().clone();
+            for copy in copies {
+                if copy.pending.replace(false) {
+                    copy.fire("Activate", &mut []);
+                }
+            }
             if form.pending.replace(false) {
                 form.fire("Activate", &mut []);
             }
@@ -2136,6 +2142,10 @@ End Function"#,
 struct FormWindow {
     callbacks: RefCell<BTreeMap<String, EventCallback>>,
     pending: Cell<bool>,
+    visible: Cell<bool>,
+    closed: Cell<bool>,
+    controls: Rc<World>,
+    copies: RefCell<Vec<Rc<FormWindow>>>,
 }
 
 impl FormWindow {
@@ -2159,6 +2169,16 @@ impl FormWindow {
 }
 
 impl HostObjectServices for FormWindow {
+    fn new_user_form(&self) -> Result<HostObject, i32> {
+        let copy = Rc::new(Self::default());
+        self.copies.borrow_mut().push(copy.clone());
+        Ok(copy.object())
+    }
+
+    fn user_form_visible(&self) -> bool {
+        self.visible.get()
+    }
+
     fn subscribe_event(
         &self,
         event: &EventDescriptor,
@@ -2177,6 +2197,7 @@ impl HostObjectServices for FormWindow {
         context: &mut api::TypedContext,
     ) -> Result<Variant, api::TypedFault> {
         if call.name.as_deref() == Some("Load") {
+            self.closed.set(false);
             let callback = self.callbacks.borrow()["Initialize"].clone();
             api::with_native_call(context, || callback(&mut [])).map_err(|number| {
                 api::TypedFault {
@@ -2202,6 +2223,9 @@ impl HostObjectServices for FormWindow {
                     }
                     self.pending.set(false);
                     self.fire("Terminate", &mut []);
+                    self.closed.set(true);
+                    self.visible.set(false);
+                    self.controls.cells.borrow_mut().clear();
                     Variant::empty()
                 }
                 _ => panic!("unexpected form call"),
@@ -2216,18 +2240,227 @@ impl HostObjectServices for FormWindow {
         context: &mut api::TypedContext,
     ) -> Result<Variant, api::TypedFault> {
         match call.name {
+            "Lookup" => {
+                let key = args[0].as_bstr().unwrap().to_string();
+                let control = make_object(self.controls.clone(), NodeKind::Item(key));
+                return Ok(Variant::from_object_ref(control.object_ref()));
+            }
+            "Show" if self.closed.get() => {
+                return Err(api::TypedFault {
+                    number: -2147418105,
+                    description: "Automation error".into(),
+                    source: None,
+                    help_file: None,
+                    help_context: None,
+                });
+            }
             "Show" if args[0].as_i16() == Some(1) => api::with_native_call(context, || {
                 self.fire("Activate", &mut []);
                 let mut args = [0, 0].map(|n| api::Value::Variant(Variant::from_i16(n)));
                 self.fire("QueryClose", &mut args);
                 self.fire("Terminate", &mut []);
             }),
-            "Show" => self.pending.set(true),
+            "Show" => {
+                self.visible.set(true);
+                self.pending.set(true);
+            }
             "Width" => api::with_native_call(context, || self.fire("Resize", &mut [])),
             _ => panic!("unexpected member {}", call.name),
         }
         Ok(Variant::empty())
     }
+}
+
+// frm1, Excel 20625. New and Add initialize immediately, in collection order.
+// Each window exposes the same control names and keeps its own values.
+#[test]
+fn independent_user_forms() {
+    with_form(
+        r#"Option Explicit
+Public Trace As String
+Public Function Probe() As String
+    Dim a As Panel, b As Panel, missing As Object
+    Set a = New Panel
+    Trace = Trace & UserForms.Count
+    Set b = UserForms.Add("Panel")
+    Trace = Trace & UserForms.Count
+    If a Is b Then Trace = Trace & "same"
+    If UserForms(0) Is a Then Trace = Trace & "a"
+    If UserForms(1) Is b Then Trace = Trace & "b"
+    a.Marker = "A"
+    b.Marker = "B"
+    a.Lookup("TextBox1").Value = "x"
+    b.Lookup("TextBox1").Value = "y"
+    Load a
+    a.Show 0
+    b.Show 0
+    DoEvents
+    a.Veto = True
+    Unload a
+    Trace = Trace & UserForms.Count
+    Unload b
+    Trace = Trace & UserForms.Count
+    If UserForms(0) Is a Then Trace = Trace & "a"
+    If b Is Nothing Then Trace = Trace & "lost"
+    a.Veto = False
+    Unload a
+    On Error Resume Next
+    b.Show 0
+    Trace = Trace & "/" & Err.Number
+    Err.Clear
+    Trace = Trace & "/" & b.Lookup("TextBox1").Value & Err.Number
+    Set missing = UserForms.Add("NoSuchForm")
+    Probe = Trace & UserForms.Count & "/" & Err.Number
+End Function"#,
+        r#"Public Marker As String
+Public Veto As Boolean
+Private Sub UserForm_Initialize()
+    Trace = Trace & "I"
+End Sub
+Private Sub UserForm_Activate()
+    Trace = Trace & Marker & Me.Lookup("TextBox1").Value
+End Sub
+Private Sub UserForm_QueryClose(Cancel As Integer, CloseMode As Integer)
+    Trace = Trace & "Q" & Marker & CloseMode
+    If Veto Then Cancel = True
+End Sub
+Private Sub UserForm_Terminate()
+    Trace = Trace & "T" & Marker
+End Sub"#,
+        |session, backend, owning, host, _| {
+            let window = Rc::new(FormWindow::default());
+            let source = window.object();
+            *host.root.lock().unwrap() = Some(Variant::from_object_ref(source.object_ref()));
+            session.register_user_form("Panel", &source).unwrap();
+            assert_eq!(
+                probe_form(session, owning),
+                "I1I2abAxByQA12QB1TB1aQA1TA/-2147418105/00/424",
+                "{backend:?} owning={owning}"
+            );
+        },
+    );
+}
+
+#[test]
+fn unload_me_keeps_a_copys_control_events_until_activate_returns() {
+    with_form(
+        r#"Public Trace As String
+Public Function Probe() As String
+    Dim a As Panel
+    Set a = New Panel
+    a.Show 0
+    DoEvents
+    Probe = Trace & UserForms.Count
+End Function"#,
+        r#"Private Sub UserForm_Initialize()
+    Trace = Trace & "I"
+End Sub
+Private Sub UserForm_Activate()
+    Trace = Trace & "A"
+    Unload Me
+    Me.Width = 300
+    Trace = Trace & "!"
+End Sub
+Private Sub UserForm_QueryClose(Cancel As Integer, CloseMode As Integer)
+    Trace = Trace & "Q"
+End Sub
+Private Sub UserForm_Resize()
+    Trace = Trace & "R"
+End Sub
+Private Sub UserForm_Terminate()
+    Trace = Trace & "T"
+End Sub"#,
+        |session, backend, owning, host, _| {
+            let window = Rc::new(FormWindow::default());
+            let source = window.object();
+            *host.root.lock().unwrap() = Some(Variant::from_object_ref(source.object_ref()));
+            session.register_user_form("Panel", &source).unwrap();
+            assert_eq!(
+                probe_form(session, owning),
+                "IAQTR!0",
+                "{backend:?} owning={owning}"
+            );
+        },
+    );
+}
+
+#[test]
+fn releasing_a_hidden_copy_terminates_without_queryclose_but_show_keeps_it_loaded() {
+    with_form(
+        r#"Public Trace As String
+Private Sub OpenCopy()
+    Dim f As Panel
+    Set f = New Panel
+    f.Show 0
+End Sub
+Public Function Probe() As String
+    Dim a As Panel
+    Set a = New Panel
+    Set a = Nothing
+    Trace = Trace & UserForms.Count
+    OpenCopy
+    Probe = Trace & UserForms.Count
+End Function"#,
+        r#"Private Sub UserForm_Initialize()
+    Trace = Trace & "I"
+End Sub
+Private Sub UserForm_QueryClose(Cancel As Integer, CloseMode As Integer)
+    Trace = Trace & "Q"
+End Sub
+Private Sub UserForm_Terminate()
+    Trace = Trace & "T"
+End Sub"#,
+        |session, backend, owning, _, _| {
+            let window = Rc::new(FormWindow::default());
+            session
+                .register_user_form("Panel", &window.object())
+                .unwrap();
+            assert_eq!(
+                probe_form(session, owning),
+                "IT0I1",
+                "{backend:?} owning={owning}"
+            );
+        },
+    );
+}
+
+#[test]
+fn host_close_targets_only_the_supplied_copy_without_a_terminate_handler() {
+    with_form(
+        r#"Public Trace As String
+Public a As Panel
+Public Function Probe() As String
+    If a Is Nothing Then
+        Load Panel
+        Set a = New Panel
+    End If
+    Probe = Trace & UserForms.Count
+End Function"#,
+        r#"Private Sub UserForm_Initialize()
+    Trace = Trace & "I"
+End Sub
+Private Sub UserForm_Deactivate()
+    Trace = Trace & "D"
+End Sub"#,
+        |session, backend, owning, _, _| {
+            let window = Rc::new(FormWindow::default());
+            session
+                .register_user_form("Panel", &window.object())
+                .unwrap();
+            assert_eq!(probe_form(session, owning), "II2");
+            let copy = window.copies.borrow()[0].clone();
+            session.user_form_closed("Panel", &copy.object()).unwrap();
+            copy.fire("Deactivate", &mut []);
+            window.fire("Deactivate", &mut []);
+            assert_eq!(
+                probe_form(session, owning),
+                "IID1",
+                "{backend:?} owning={owning}"
+            );
+            session.detach_document("Panel").unwrap();
+            assert_eq!(probe_form(session, owning), "IID0");
+        },
+    );
 }
 
 #[test]

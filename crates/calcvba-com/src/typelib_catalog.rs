@@ -54,22 +54,29 @@ fn is_fixture_typelib_identity(identity: &TypeLibResolvedIdentity) -> bool {
 pub fn resolve_known_typelib_identity(
     request: &TypeLibResolveRequest,
 ) -> Option<TypeLibResolvedIdentity> {
-    let normalized_importlib = request
-        .importlib_hint
-        .as_deref()
-        .map(normalize_importlib_token);
-    let normalized_libid = request.libid_hint.as_deref().map(normalize_guid_like);
+    catalog_identity(request, true)
+}
 
-    if normalized_importlib
-        .as_deref()
-        .is_some_and(|value| value == "stdole2.tlb")
-        || normalized_libid
-            .as_deref()
-            .is_some_and(|value| value.eq_ignore_ascii_case(STDOLE_LIBID))
-        || (normalized_libid.is_none()
-            && normalized_importlib.is_none()
-            && request.reference_name.eq_ignore_ascii_case("stdole"))
-    {
+/// Only metadata shipped with the engine. No registry or file lookup,
+/// including on a miss or a request for a particular coclass.
+pub fn embedded_typelib_metadata(request: &TypeLibResolveRequest) -> Option<TypeLibMetadataBlob> {
+    let identity = catalog_identity(request, false)?;
+    Some(embedded_metadata(&identity))
+}
+
+fn catalog_identity(
+    request: &TypeLibResolveRequest,
+    native: bool,
+) -> Option<TypeLibResolvedIdentity> {
+    let normalized_libid = request.libid_hint.as_deref().map(normalize_guid_like);
+    let stdole = match normalized_libid.as_deref() {
+        Some(id) => id.eq_ignore_ascii_case(STDOLE_LIBID),
+        None => match request.importlib_hint.as_deref() {
+            Some(path) => normalize_importlib_token(path) == "stdole2.tlb",
+            None => request.reference_name.eq_ignore_ascii_case("stdole"),
+        },
+    };
+    if stdole {
         return Some(TypeLibResolvedIdentity {
             reference_name: request.reference_name.clone(),
             requested_coclass: request.requested_coclass.clone(),
@@ -80,6 +87,10 @@ pub fn resolve_known_typelib_identity(
             lcid: Some(0),
             cache_key: "typelib:stdole2:2.0:0".to_string(),
         });
+    }
+
+    if !native {
+        return office::resolve(request, normalized_libid.as_deref());
     }
 
     #[cfg(any(test, feature = "fixture-typelibs"))]
@@ -98,7 +109,11 @@ pub fn resolve_known_typelib_identity(
     )
     .is_ok()
     {
-        if let Some(coclass_name) = request.requested_coclass.as_deref() {
+        // An explicit LIBID fixes the library for the entire reference, including
+        // follow-up requests for its classes. Never redirect it via a ProgID.
+        if request.libid_hint.is_none()
+            && let Some(coclass_name) = request.requested_coclass.as_deref()
+        {
             let prog_id_name = format!("{}.{}", request.reference_name.trim(), coclass_name.trim());
             if let Ok(identity) =
                 crate::windows_typelib_loader::resolve_typelib_identity_from_prog_id(&prog_id_name)
@@ -153,6 +168,10 @@ pub fn build_typelib_metadata(identity: &TypeLibResolvedIdentity) -> TypeLibMeta
         return blob;
     }
 
+    embedded_metadata(identity)
+}
+
+fn embedded_metadata(identity: &TypeLibResolvedIdentity) -> TypeLibMetadataBlob {
     let mut blob = TypeLibMetadataBlob {
         constants: Vec::new(),
         identity: identity.clone(),
@@ -393,4 +412,20 @@ fn map_event_metadata_to_spec(event: &TypeLibEventMetadata) -> ComEventSpec {
         connection_point_iid: event.connection_point_iid.clone(),
         dispatch_member_id: event.dispatch_member_id,
     }
+}
+
+#[cfg(test)]
+#[test]
+fn an_import_filename_cannot_substitute_a_different_libid() {
+    let _deny = crate::ComPolicyScope::enter(|_, _| Err("no native metadata".into()));
+    let request = TypeLibResolveRequest {
+        reference_name: "Other".into(),
+        requested_coclass: None,
+        libid_hint: Some("{420B2830-E718-11CF-893D-00A0C9054228}".into()),
+        importlib_hint: Some("stdole2.tlb".into()),
+        major_version_hint: Some(1),
+        minor_version_hint: Some(0),
+        lcid_hint: None,
+    };
+    assert!(resolve_known_typelib_identity(&request).is_none());
 }

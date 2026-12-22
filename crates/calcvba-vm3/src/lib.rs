@@ -2932,7 +2932,7 @@ impl<'h> Vm3<'h> {
                         {
                             self.clear_statement_temps(first_temp);
                         }
-                        if self.exec.object_owner.has_pending() {
+                        if self.exec.needs_termination_check() {
                             let fr = &mut self.frames[top];
                             fr.block = BlockId(cur_block as usize);
                             fr.pc = pc;
@@ -4789,7 +4789,7 @@ impl<'h> Vm3<'h> {
         {
             self.prune_param_array_aliases_from_depth(self.frames.len());
         }
-        if self.exec.object_owner.has_pending() {
+        if self.exec.needs_termination_check() {
             self.maybe_drain();
             self.debug_end_after_drain()?;
         }
@@ -7036,11 +7036,43 @@ impl<'h> Vm3<'h> {
         }
     }
 
+    fn load_user_form(
+        &mut self,
+        unit: usize,
+        class: usize,
+        default: bool,
+    ) -> Result<Variant, Vm3Error> {
+        let classes = self
+            .exec
+            .typed_class_context()
+            .ok_or_else(|| Vm3Error::Fault(Fault::standard(91)))?;
+        let mut context = calcvba_rt_abi::host_entry::TypedContext {
+            remaining_blocks: self.exec.steps.limit().unwrap_or(u64::MAX),
+        };
+        let result = {
+            let _events = self.event_scope();
+            // SAFETY: this VM owns the class lease without a map borrow across Load.
+            unsafe { classes.load_user_form(unit, class, default, &mut context) }
+        };
+        self.take_event_abort()?;
+        result.map_err(Vm3Error::Fault)
+    }
+
     /// Allocate a fresh project-class instance (`New <Class>`): a refcounted IUnknown with a
     /// unique identity, then run its `Class_Initialize` (if any). Mirrors vm2's `Op::NewObject`
     /// (bundle id is always 0 — vm3 runs one program). The instance's `has_terminate` flag is
     /// what later parks it for `Class_Terminate` when its last reference drops.
     fn new_project_instance(&mut self, class_idx: usize) -> Result<Variant, Vm3Error> {
+        if self
+            .exec
+            .events
+            .automatic
+            .borrow()
+            .forms
+            .contains_key(&(self.cur, class_idx))
+        {
+            return self.load_user_form(self.cur, class_idx, false);
+        }
         let descriptor = *self.exec.programs[self.cur]
             .class_descriptors
             .get(class_idx)
@@ -7095,20 +7127,7 @@ impl<'h> Vm3<'h> {
             .forms
             .contains_key(&(self.cur, class_idx))
         {
-            let classes = self
-                .exec
-                .typed_class_context()
-                .ok_or_else(|| Vm3Error::Fault(Fault::standard(91)))?;
-            let mut context = calcvba_rt_abi::host_entry::TypedContext {
-                remaining_blocks: self.exec.steps.limit().unwrap_or(u64::MAX),
-            };
-            let result = {
-                let _events = self.event_scope();
-                // SAFETY: this VM owns the class lease, without a map borrow across Load.
-                unsafe { classes.load_user_form(self.cur, class_idx, &mut context) }
-            };
-            self.take_event_abort()?;
-            return result.map_err(Vm3Error::Fault);
+            return self.load_user_form(self.cur, class_idx, true);
         }
         let descriptor = *self.exec.programs[self.cur]
             .class_descriptors
@@ -8128,6 +8147,14 @@ impl<'h> Vm3<'h> {
             })
             .collect();
         let args = self.collection_args(args)?;
+        if calcvba_lib::objects::is_user_forms(object) && name.eq_ignore_ascii_case("Add") {
+            let classes = self
+                .exec
+                .typed_class_context()
+                .ok_or_else(|| Vm3Error::Fault(Fault::standard(424)))?;
+            let (unit, class) = classes.user_form_class(&args).map_err(Vm3Error::Fault)?;
+            return self.load_user_form(unit, class, false);
+        }
         calcvba_rt_abi::invoke_library_object(&mut self.exec, object, name, kind, &args, &names)
             .map_err(Vm3Error::Fault)
     }

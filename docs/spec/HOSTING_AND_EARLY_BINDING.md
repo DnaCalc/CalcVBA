@@ -56,7 +56,7 @@ Idle delivery needs an STA message pump. Reset/reload/detach reject stale
 callbacks and release subscriptions. Unhandled handler errors abort the
 triggering call; take_event_error exposes idle errors to the host.
 
-## UserForm default instances
+## UserForm instances
 
 Use `register_user_form` for an unloaded `MSForms.UserForm` document and
 `attach_document` for a form the host has already loaded. Registration survives
@@ -65,14 +65,24 @@ instance, subscribes its handlers and adds it to the live, zero-based
 `UserForms` collection before calling the host's dynamic `Load` method.
 The host raises Initialize there. A failed load removes that instance.
 
+For `New` and `UserForms.Add`, implement `HostObjectServices::new_user_form`
+on the registered host object. Return an unloaded window with a distinct
+identity, its own controls and the same form interface. Each copy gets the
+same subscription and Load sequence as the default. Report whether the copy
+is shown through `user_form_visible` without running VBA. A hidden copy's
+last VBA release runs Terminate without QueryClose. A shown copy stays loaded.
+
 The host owns Show, Hide, window events and the DoEvents pump. A modeless
 Show queues Activate. Discard it if the form closes before the next pump.
 On a dynamic `Unload`, raise QueryClose with two ByRef Integer cells
 (Cancel and CloseMode, initially 0 and 1). Return Boolean False on cancellation.
 Otherwise raise Terminate and return Empty. A close box uses CloseMode 0.
 After a host-initiated close, call `user_form_closed` even if the form has no
-Terminate handler. This releases the instance and its subscriptions. Hiding
-a form keeps it loaded.
+Terminate handler. Pass that window's identity. Module-only commands and
+events still address the default. A closed copy leaves the collection and
+loses its subscriptions. If VBA still holds it, its own host object answers
+reads of cleared controls and reports Automation error -2147418105 on Show
+or Tag. Hiding a form keeps it loaded while VBA holds a reference.
 
 ## Event limitations
 

@@ -443,8 +443,7 @@ pub fn predicted_capabilities(program: &CalcProgram) -> Prediction {
 // ── Lexical fallback ─────────────────────────────────────────────────────────────────────────
 
 /// Words that name a gated operation when they start a statement or appear as a call.
-/// Matching is on the identifier alone, case-insensitive; an identifier after a `.` is a member
-/// of some object, not the library function, and is skipped.
+/// The scanner checks module qualification before looking up the folded name.
 fn word_capability(word: &str) -> Option<Capability> {
     use Capability as C;
     Some(match word {
@@ -465,6 +464,9 @@ enum Tok {
     Word(String),
     Str(String),
     Dot,
+    OpenParen,
+    CloseParen,
+    Comma,
     Colon,
     Other,
     Newline,
@@ -521,6 +523,15 @@ fn tokenize(source: &str) -> Vec<Tok> {
             } else {
                 out.push(Tok::Word(word));
             }
+        } else if c.is_whitespace() {
+            i += 1;
+        } else if matches!(c, '(' | ')' | ',') {
+            out.push(match c {
+                '(' => Tok::OpenParen,
+                ')' => Tok::CloseParen,
+                _ => Tok::Comma,
+            });
+            i += 1;
         } else if c == ':' {
             out.push(Tok::Colon);
             i += 1;
@@ -544,16 +555,26 @@ pub fn predicted_capabilities_lexical(sources: &[&str]) -> Prediction {
         let mut i = 0;
         while i < toks.len() {
             let after_dot = i > 0 && toks[i - 1] == Tok::Dot;
-            let vba_qualified = after_dot && {
-                let mut start = i;
-                while start >= 2
-                    && toks[start - 1] == Tok::Dot
-                    && matches!(toks[start - 2], Tok::Word(_))
-                {
-                    start -= 2;
-                }
-                matches!(&toks[start], Tok::Word(w) if w == "vba")
+            let vba_qualified = match &toks[..i] {
+                [.., Tok::Word(root), Tok::Dot, Tok::Word(_), Tok::Dot] => root == "vba",
+                [.., Tok::Word(root), Tok::Dot] => matches!(
+                    root.as_str(),
+                    "vba" | "interaction" | "filesystem" | "information"
+                ),
+                _ => false,
             };
+            let declaration = matches!(&toks[..i], [.., Tok::Word(prev)] if matches!(prev.as_str(), "sub" | "function" | "get" | "let" | "set"));
+            // Without binding we cannot rule out late dispatch, including a
+            // call through an unknown name. Keep these visible to the caller.
+            if let Tok::Word(word) = &toks[i]
+                && ((after_dot && !vba_qualified)
+                    || matches!(word.as_str(), "call" | "callbyname")
+                    || (!declaration
+                        && word_capability(word).is_none()
+                        && toks.get(i + 1) == Some(&Tok::OpenParen)))
+            {
+                prediction.dynamic = true;
+            }
             if let Tok::Word(word) = &toks[i]
                 && (!after_dot || vba_qualified)
             {
@@ -561,6 +582,7 @@ pub fn predicted_capabilities_lexical(sources: &[&str]) -> Prediction {
                     if word == "new" {
                         // Both `Set x = New Class` and deferred `As New Class`.
                         // Project classes may add false positives; fallback is conservative.
+                        prediction.com_progid_unknown = true;
                         prediction.add(Capability::ComActivate, "New");
                     } else if word == "declare" {
                         // Declare [PtrSafe] Function|Sub name Lib "lib" [Alias "sym"]
@@ -623,6 +645,36 @@ pub fn predicted_capabilities_lexical(sources: &[&str]) -> Prediction {
                             prediction.add(Capability::FsWrite, "Name");
                         }
                     } else if let Some(cap) = word_capability(word) {
+                        if cap == Capability::ComActivate {
+                            // Only a complete literal argument names a known
+                            // class. A path, expression or moniker may not.
+                            let args = &toks[i + 1..];
+                            let known = match args {
+                                [
+                                    Tok::OpenParen,
+                                    Tok::Str(id),
+                                    Tok::CloseParen | Tok::Comma,
+                                    ..,
+                                ] if word == "createobject" => !id.is_empty(),
+                                [
+                                    Tok::OpenParen,
+                                    Tok::Comma,
+                                    Tok::Str(id),
+                                    Tok::CloseParen,
+                                    ..,
+                                ]
+                                | [
+                                    Tok::OpenParen,
+                                    Tok::Str(_),
+                                    Tok::Comma,
+                                    Tok::Str(id),
+                                    Tok::CloseParen,
+                                    ..,
+                                ] if word == "getobject" => !id.is_empty(),
+                                _ => false,
+                            };
+                            prediction.com_progid_unknown |= !known;
+                        }
                         let detail = word.clone();
                         prediction.add(cap, detail);
                     }
@@ -673,6 +725,44 @@ mod tests {
                 .capabilities
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn lexical_scan_distinguishes_declarations_and_known_activation_targets() {
+        let p = predicted_capabilities_lexical(&[r#"Sub Main()
+            Set o = Interaction.CreateObject("Example.Widget")
+            x = Interaction . Shell ("program")
+        End Sub"#]);
+        assert!(!p.dynamic);
+        assert!(!p.com_progid_unknown);
+        assert!(p.capabilities.contains(&Capability::Process));
+        assert!(p.capabilities.contains(&Capability::ComActivate));
+    }
+
+    #[test]
+    fn unresolved_lexical_calls_are_marked() {
+        for source in [
+            "o.Shell \"x\"",
+            "CallByName o, member, 1",
+            "Call Unknown()",
+            "x = Unknown(1)",
+            "x = Unknown (1)",
+        ] {
+            assert!(
+                predicted_capabilities_lexical(&[source]).dynamic,
+                "{source}"
+            );
+        }
+        for source in [
+            "Set o = GetObject(path)",
+            "Set o = CreateObject(prog)",
+            "Dim o As New Thing",
+        ] {
+            assert!(
+                predicted_capabilities_lexical(&[source]).com_progid_unknown,
+                "{source}"
+            );
+        }
     }
 
     #[test]

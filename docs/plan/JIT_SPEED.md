@@ -107,8 +107,9 @@ the benchmark checksums. Each records its figures in [VBA_PERFORMANCE.md](VBA_PE
    Done on 22 December: `CInt`, `CLng` and `CDbl` of a number, `Len` of a String, and
    `Mid$(text, index, 1)` that is only compared with one character or passed to `Asc` or `AscW`.
    A String that a loop appends to has a buffer with room to grow (`texts.rs`), and `Line Input #`
-   reads no further than its line. Still to do: `InStr`, `Replace`, `Chr$` and the like still go
-   through the general library entry.
+   reads no further than its line. Text, mathematical and financial functions are called
+   directly (`calcvba_lib::pure_body`), and `refine.rs` knows the type each gives. They still take
+   and return Variants; the date functions that need the calendar go through the general entry.
 6. **No wait for the first call** (dc-467vw, dc-17aqo.7). Translate only what runs. Then start in
    VM3 and compile on another thread the procedures and loops that prove hot. Both engines use the
    same cells for variables, so a loop can change engine at a statement boundary. *Done when* no
@@ -118,7 +119,8 @@ the benchmark checksums. Each records its figures in [VBA_PERFORMANCE.md](VBA_PE
    *Done when* ArrayScan and ArraySort are at least three times as fast as Excel.
    Done on 22 December: elements of arrays with several dimensions, of arrays held in a Variant and
    of a class's own array fields are read and written in place, and `UBound` no longer copies the
-   array. The bounds are still checked on every access.
+   array. In a loop the array's address and bounds stay in registers (`views.rs`); each access still
+   compares its index with them.
 8. **Specialize procedures on their arguments.** A procedure called with the same constants, or a
    worksheet function called from thousands of cells, gets a version for that use. This meets the
    engine's own plan for partial evaluation: a formula and the VBA function it calls could become

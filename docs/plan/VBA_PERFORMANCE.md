@@ -3,35 +3,35 @@
 ## Linux, December 22: after the first parts of steps 1, 3, 4, 5 and 7
 
 [JIT_SPEED.md](JIT_SPEED.md) says what each step does. One cloud container (4 virtual CPUs), JIT
-before at the start of the campaign and now at 31ed99a, median of five calls. The figures for now are
+before at the start of the campaign and now at b51f375, median of five calls. The figures for now are
 the median of three rounds, those for before are one round. The last six programs are new.
 
 | Workload | Size | VM3 now ms | JIT before ms | JIT now ms | JIT now / before |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| LoopLong | 500,000 | 20.19 | 1.74 | 1.67 | 0.96× |
-| LoopDouble | 300,000 | 27.20 | 29.16 | 1.40 | 0.05× |
-| StrBuild | 20,000 | 8.92 | 9.89 | 1.78 | 0.18× |
-| StrFuncs | 20,000 | 14.67 | 15.47 | 10.48 | 0.68× |
-| ArrayScan | 20,000 | 1.33 | 0.38 | 0.15 | 0.40× |
-| ArraySort | 4,096 | 8.41 | 1.58 | 1.35 | 0.85× |
-| Coll | 5,000 | 2.43 | 1.88 | 1.57 | 0.83× |
-| Dict | 2,000 | 52.65 | 60.72 | 16.90 | 0.28× |
-| UdtArray | 50,000 | 6.35 | 2.50 | 0.84 | 0.34× |
-| ClassCalls | 50,000 | 13.61 | 12.04 | 0.34 | 0.03× |
-| LateClassCalls | 50,000 | 13.46 | 12.29 | 0.39 | 0.03× |
-| WorksheetSum | 5,000 | 2.57 | 2.29 | 1.68 | 0.73× |
-| FileLines | 1,000 | 1.51 | 3.18 | 1.36 | 0.43× |
-| Recursion | 21 | 7.46 | 3.70 | 0.10 | 0.03× |
-| VariantMix | 100,000 | 21.77 | 12.42 | 8.62 | 0.69× |
-| Amort | 2,000 | 23.94 | 18.25 | 13.78 | 0.75× |
-| SampleInvoices | 20,000 | 15.21 | 9.70 | 0.27 | 0.03× |
-| SampleLoads | 20,000 | 17.61 | 10.27 | 0.27 | 0.03× |
-| ModuleState | 100,000 | 21.73 | 8.60 | 0.64 | 0.07× |
-| MatrixMultiply | 60 | 49.56 | 42.20 | 1.04 | 0.02× |
-| VariantGrid | 10,000 | 34.42 | 8,774 | 4.62 | 0.001× |
-| SelectCases | 200,000 | 24.23 | 7.90 | 0.87 | 0.11× |
-| ErrorResume | 20,000 | 2.94 | 1.09 | 1.09 | 1.00× |
-| CharScan | 5,000 | 48.37 | 14.50 | 1.03 | 0.07× |
+| LoopLong | 500,000 | 19.72 | 1.74 | 1.71 | 0.98× |
+| LoopDouble | 300,000 | 27.49 | 29.16 | 1.41 | 0.05× |
+| StrBuild | 20,000 | 8.36 | 9.89 | 1.50 | 0.15× |
+| StrFuncs | 20,000 | 14.80 | 15.47 | 7.74 | 0.50× |
+| ArrayScan | 20,000 | 1.29 | 0.38 | 0.12 | 0.31× |
+| ArraySort | 4,096 | 8.04 | 1.58 | 0.95 | 0.60× |
+| Coll | 5,000 | 2.46 | 1.88 | 1.54 | 0.82× |
+| Dict | 2,000 | 52.55 | 60.72 | 16.44 | 0.27× |
+| UdtArray | 50,000 | 6.34 | 2.50 | 0.79 | 0.32× |
+| ClassCalls | 50,000 | 13.14 | 12.04 | 0.32 | 0.03× |
+| LateClassCalls | 50,000 | 13.13 | 12.29 | 0.41 | 0.03× |
+| WorksheetSum | 5,000 | 2.61 | 2.29 | 1.63 | 0.71× |
+| FileLines | 1,000 | 1.49 | 3.18 | 1.27 | 0.40× |
+| Recursion | 21 | 7.11 | 3.70 | 0.10 | 0.03× |
+| VariantMix | 100,000 | 22.20 | 12.42 | 8.35 | 0.67× |
+| Amort | 2,000 | 23.68 | 18.25 | 12.86 | 0.70× |
+| SampleInvoices | 20,000 | 15.11 | 9.70 | 0.27 | 0.03× |
+| SampleLoads | 20,000 | 17.38 | 10.27 | 0.26 | 0.03× |
+| ModuleState | 100,000 | 20.81 | 8.60 | 0.64 | 0.07× |
+| MatrixMultiply | 60 | 50.10 | 42.20 | 0.92 | 0.02× |
+| VariantGrid | 10,000 | 34.57 | 8,774 | 4.63 | 0.001× |
+| SelectCases | 200,000 | 23.51 | 7.90 | 0.85 | 0.11× |
+| ErrorResume | 20,000 | 3.00 | 1.09 | 1.06 | 0.98× |
+| CharScan | 5,000 | 46.68 | 14.50 | 1.04 | 0.07× |
 
 Both engines return the same checksum bits on every workload, and the first 18 still return the
 ones they did. VariantGrid was slow in both engines because `UBound` copied the array. Dict is

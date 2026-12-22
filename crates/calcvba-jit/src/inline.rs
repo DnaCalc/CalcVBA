@@ -2636,13 +2636,19 @@ impl<'a> LowerFunc<'a> {
         Ok((address, builder.ins().ushr_imm(bytes, 1)))
     }
 
+    fn holds_text(&self, place: CalcPlace) -> Result<bool, JitError> {
+        let found = matches!(place, CalcPlace::Temp(temp)
+            if self.inline_state().plan.refined.is_text(temp.0));
+        Ok(found || *self.declared_ty(place)? == CalcTy::Str)
+    }
+
     /// Whether a place is a String variable [`Self::emit_text`] can read.
     fn is_text(&self, place: CalcPlace) -> Result<bool, JitError> {
         let named = matches!(place, CalcPlace::Temp(temp) if self.names_a_variable(temp));
         Ok(self.inline.is_some()
             && self.frameless().is_none()
             && !named
-            && *self.declared_ty(place)? == CalcTy::Str
+            && self.holds_text(place)?
             && (!self.is_reference(place) || self.reference(place).is_some()))
     }
 

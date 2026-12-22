@@ -402,6 +402,86 @@ fn null_propagates(id: NativeImplId, args: &[Variant]) -> bool {
     }
 }
 
+/// The body of a built-in that only reads its arguments and answers.
+pub type PureBody = fn(&[Variant]) -> LibResult<Variant>;
+
+/// The body of `id`, if it calls no host and needs no [`LibContext`]. It does not know the rule
+/// that a `Null` text makes the result `Null`, nor a `$` name's refusal of one:
+/// [`invoke_context_free`] and [`validate_string_alias_args`] do.
+pub const fn pure_body(id: NativeImplId) -> Option<PureBody> {
+    use NativeImplId::*;
+    let body: PureBody = match id {
+        Len => pure::len,
+        LenB => pure::len_b,
+        Left => pure::left,
+        LeftB => pure::left_b,
+        AscB => pure::asc_b,
+        ChrB => pure::chr_b,
+        InStrB => pure::instr_b,
+        MidB => pure::mid_b,
+        Right => pure::right,
+        RightB => pure::right_b,
+        Mid => pure::mid,
+        InStr => |args| pure::instr(args, false),
+        InStrRev => |args| pure::instr(args, true),
+        LCase => pure::lcase,
+        UCase => pure::ucase,
+        Replace => pure::replace,
+        Trim => |args| pure::trim(args, true, true),
+        LTrim => |args| pure::trim(args, true, false),
+        RTrim => |args| pure::trim(args, false, true),
+        StrComp => pure::str_comp,
+        Chr => pure::chr,
+        Asc => pure::asc,
+        ChrW => pure::chr_w,
+        AscW => pure::asc_w,
+        Space => pure::space,
+        StringRepeat => pure::string_repeat,
+        StrReverse => pure::str_reverse,
+        Abs => pure::abs,
+        Int => pure::int_floor,
+        Fix => pure::fix_trunc,
+        Sgn => pure::sgn,
+        Round => pure::round,
+        Sqr => pure::sqr,
+        Sin => |args| pure::trig(args, trig::sin),
+        Cos => |args| pure::trig(args, trig::cos),
+        Log => pure::log,
+        Exp => pure::exp,
+        Atn => |args| pure::math1(args, math::atan),
+        Tan => |args| pure::trig(args, trig::tan),
+        TimeSerial => pure::time_serial,
+        Weekday => |args| pure::date_part(args, pure::DatePart::Weekday, CalendarMode::Gregorian),
+        Hour => |args| pure::date_part(args, pure::DatePart::Hour, CalendarMode::Gregorian),
+        Minute => |args| pure::date_part(args, pure::DatePart::Minute, CalendarMode::Gregorian),
+        Second => |args| pure::date_part(args, pure::DatePart::Second, CalendarMode::Gregorian),
+        Hex => pure::hex,
+        Oct => pure::oct,
+        CStr => pure::cstr,
+        Val => pure::val,
+        CDate => pure::cdate,
+        CDbl => pure::cdbl,
+        CSng => pure::csng,
+        CInt => pure::cint,
+        CLng => pure::clng,
+        CByte => pure::cbyte,
+        CBool => pure::cbool,
+        CCur => pure::ccur,
+        Fv => pure::fv,
+        Pv => pure::pv,
+        Pmt => pure::pmt,
+        NPer => pure::nper,
+        IPmt => pure::ipmt,
+        PPmt => pure::ppmt,
+        IsNumeric => pure::is_numeric,
+        IsObject => |args| pure::is_vtype(args, |t| matches!(t, Vt::Object)),
+        IsNull => |args| pure::is_vtype(args, |t| matches!(t, Vt::Null)),
+        IsEmpty => |args| pure::is_vtype(args, |t| matches!(t, Vt::Empty)),
+        _ => return None,
+    };
+    Some(body)
+}
+
 /// Invoke a built-in that does not access [`LibContext`].
 ///
 /// The exhaustive match is the admission policy: adding a native ID requires an
@@ -422,41 +502,27 @@ pub fn invoke_context_free(
         return Ok(Variant::null());
     }
     let result = match id {
+        // ── Bodies that only read their arguments ──
+        Len | LenB | Left | LeftB | AscB | ChrB | InStrB | MidB | Right | RightB | Mid | InStr
+        | InStrRev | LCase | UCase | Replace | Trim | LTrim | RTrim | StrComp | Chr | Asc
+        | ChrW | AscW | Space | StringRepeat | StrReverse | Abs | Int | Fix | Sgn | Round | Sqr
+        | Sin | Cos | Log | Exp | Atn | Tan | TimeSerial | Weekday | Hour | Minute | Second
+        | Hex | Oct | CStr | Val | CDate | CDbl | CSng | CInt | CLng | CByte | CBool | CCur
+        | Fv | Pv | Pmt | NPer | IPmt | PPmt | IsNumeric | IsObject | IsNull | IsEmpty => {
+            match pure_body(id) {
+                Some(body) => body(args),
+                None => return Err(ContextFreeInvokeError::ContextRequired),
+            }
+        }
+
         // ── Strings ──
-        Len => pure::len(args),
-        LenB => pure::len_b(args),
-        Left => pure::left(args),
-        LeftB => pure::left_b(args),
-        AscB => pure::asc_b(args),
-        ChrB => pure::chr_b(args),
-        InStrB => pure::instr_b(args),
-        MidB => pure::mid_b(args),
-        Right => pure::right(args),
-        RightB => pure::right_b(args),
-        Mid => pure::mid(args),
         MidStmt => pure::mid_stmt(args),
         MidBStmt => pure::mid_b_stmt(args),
         LSetStmt => pure::lset_stmt(args),
         RSetStmt => pure::rset_stmt(args),
-        InStr => pure::instr(args, false),
-        InStrRev => pure::instr(args, true),
-        LCase => pure::lcase(args),
-        UCase => pure::ucase(args),
         Split => pure::split(args),
         Join => pure::join(args),
-        Replace => pure::replace(args),
-        Trim => pure::trim(args, true, true),
-        LTrim => pure::trim(args, true, false),
-        RTrim => pure::trim(args, false, true),
-        StrComp => pure::str_comp(args),
         Like => pure::like(args),
-        Chr => pure::chr(args),
-        Asc => pure::asc(args),
-        ChrW => pure::chr_w(args),
-        AscW => pure::asc_w(args),
-        Space => pure::space(args),
-        StringRepeat => pure::string_repeat(args),
-        StrReverse => pure::str_reverse(args),
         StrConv => pure::str_conv(args),
         Format => return Err(ContextFreeInvokeError::ContextRequired),
         FormatNumber => pure::format_number(args),
@@ -469,18 +535,6 @@ pub fn invoke_context_free(
         // Abs/Int/Fix preserve the argument's numeric subtype (Abs promotes on
         // overflow); Sgn always returns Integer. The transcendentals below stay
         // `math1` (Double).
-        Abs => pure::abs(args),
-        Int => pure::int_floor(args),
-        Fix => pure::fix_trunc(args),
-        Sgn => pure::sgn(args),
-        Round => pure::round(args),
-        Sqr => pure::sqr(args),
-        Sin => pure::trig(args, trig::sin),
-        Cos => pure::trig(args, trig::cos),
-        Log => pure::log(args),
-        Exp => pure::exp(args),
-        Atn => pure::math1(args, math::atan),
-        Tan => pure::trig(args, trig::tan),
 
         // ── DateTime ──
         Calendar | CalendarLet | UserForms | ErrObjectValue | DateSerial | DateValue | DateAdd
@@ -496,12 +550,7 @@ pub fn invoke_context_free(
         AppleScriptTask => pure::apple_script_task(args),
         GrantAccessToMultipleFiles => pure::grant_access_to_multiple_files(args),
         IMEStatus => Ok(vi32(0)),
-        TimeSerial => pure::time_serial(args),
         TimeValue => pure::time_value(args),
-        Weekday => pure::date_part(args, pure::DatePart::Weekday, CalendarMode::Gregorian),
-        Hour => pure::date_part(args, pure::DatePart::Hour, CalendarMode::Gregorian),
-        Minute => pure::date_part(args, pure::DatePart::Minute, CalendarMode::Gregorian),
-        Second => pure::date_part(args, pure::DatePart::Second, CalendarMode::Gregorian),
         MonthName => pure::month_name(args),
         WeekdayName => pure::weekday_name(args),
         DateNow => host::date_now(host),
@@ -514,22 +563,10 @@ pub fn invoke_context_free(
         Timer => host::timer(host),
 
         // ── Conversion ──
-        Hex => pure::hex(args),
-        Oct => pure::oct(args),
-        CStr => pure::cstr(args),
         Str => pure::str_fn(args),
-        Val => pure::val(args),
-        CDate => pure::cdate(args),
         CVDate => pure::cvdate(args),
         CVErr => pure::cverr(args),
-        CDbl => pure::cdbl(args),
-        CSng => pure::csng(args),
-        CInt => pure::cint(args),
-        CLng => pure::clng(args),
         CLngLng | CLngPtr => pure::clnglng(args),
-        CByte => pure::cbyte(args),
-        CBool => pure::cbool(args),
-        CCur => pure::ccur(args),
         CDec => pure::cdec(args),
         CVar => pure::cvar(args),
 
@@ -537,16 +574,10 @@ pub fn invoke_context_free(
         Rnd | Randomize => return Err(ContextFreeInvokeError::ContextRequired),
 
         // ── Financial ──
-        Fv => pure::fv(args),
-        Pv => pure::pv(args),
-        Pmt => pure::pmt(args),
         Npv => pure::npv(args),
         Irr => pure::irr(args),
         Mirr => pure::mirr(args),
         Rate => pure::rate(args),
-        NPer => pure::nper(args),
-        IPmt => pure::ipmt(args),
-        PPmt => pure::ppmt(args),
         Sln => pure::sln(args),
         Syd => pure::syd(args),
         Ddb => pure::ddb(args),
@@ -594,12 +625,8 @@ pub fn invoke_context_free(
             }
             pure::type_name(args)
         }
-        IsNumeric => pure::is_numeric(args),
         IsError => pure::is_vtype(args, |t| matches!(t, Vt::Error)),
         IsDate => pure::is_date(args),
-        IsObject => pure::is_vtype(args, |t| matches!(t, Vt::Object)),
-        IsNull => pure::is_vtype(args, |t| matches!(t, Vt::Null)),
-        IsEmpty => pure::is_vtype(args, |t| matches!(t, Vt::Empty)),
         IsMissing => pure::is_missing(args),
         ErrorText => pure::error_text(args),
         IIf => pure::iif(args),

@@ -674,6 +674,17 @@ pub(crate) fn is_pure_library_function(id: NativeImplId) -> bool {
 /// Arguments a pure library function takes at most.
 pub(crate) const MAX_LIBRARY_ARGUMENTS: usize = 6;
 
+/// [`calcvba_lib::pure_body`] by the function's number.
+static PURE_BODIES: [Option<calcvba_lib::PureBody>; NativeImplId::ALL.len()] = {
+    let mut bodies = [None; NativeImplId::ALL.len()];
+    let mut index = 0;
+    while index < bodies.len() {
+        bodies[index] = calcvba_lib::pure_body(NativeImplId::ALL[index]);
+        index += 1;
+    }
+    bodies
+};
+
 /// Call a pure library function on the arguments in place. Unlike the others this reports the
 /// function's own error: only a [`DECLINED`] call did nothing.
 pub(crate) unsafe extern "C" fn rt_jit_plain_library(
@@ -690,11 +701,14 @@ pub(crate) unsafe extern "C" fn rt_jit_plain_library(
         let args = unsafe { std::slice::from_raw_parts(args, count) };
         let mut views: [std::mem::MaybeUninit<Variant>; MAX_LIBRARY_ARGUMENTS] =
             std::array::from_fn(|_| std::mem::MaybeUninit::uninit());
+        let mut has_null = false;
         for (view, arg) in views.iter_mut().zip(args) {
             // SAFETY: as the contract above.
             if !is_plain(unsafe { &**arg }) {
                 return DECLINED;
             }
+            // SAFETY: as the contract above.
+            has_null |= unsafe { &**arg }.raw_vt() == VarType::Null as u16;
             // SAFETY: a bitwise view of a cell that outlives the call: it is never dropped, and
             // a pure function cannot change the variable it came from.
             view.write(unsafe { std::ptr::read(*arg) });
@@ -702,6 +716,16 @@ pub(crate) unsafe extern "C" fn rt_jit_plain_library(
         // SAFETY: as the contract above.
         if !is_plain(unsafe { &*out }) {
             return DECLINED;
+        }
+        // The general entry has the rules for Null, and raises what the body answers.
+        if !has_null
+            && let Some(Some(body)) = PURE_BODIES.get(id as usize)
+            // SAFETY: the first `count` views were just written.
+            && let Ok(answer) = body(unsafe { std::slice::from_raw_parts(views.as_ptr().cast(), count) })
+        {
+            // SAFETY: as the contract above.
+            unsafe { *out = answer };
+            return ST_OK;
         }
         let mut answer = Variant::empty();
         // SAFETY: the live state, `count` initialized views and unique output storage.

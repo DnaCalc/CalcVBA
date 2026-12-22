@@ -71,7 +71,7 @@ impl Refined {
             .enumerate()
             .map(|(index, ty)| {
                 let follows = match ty {
-                    CalcTy::Variant | CalcTy::Double => true,
+                    CalcTy::Variant | CalcTy::Double | CalcTy::Str => true,
                     // Only to follow a known test into the branch on it.
                     CalcTy::Bool => true,
                     _ => false,
@@ -202,6 +202,11 @@ impl Refined {
             Known::False => Some(&CalcTy::Bool),
             Known::Text => None,
         })
+    }
+
+    /// Whether a temporary always holds a string.
+    pub(crate) fn is_text(&self, temp: usize) -> bool {
+        self.temps.get(&temp) == Some(&Known::Text)
     }
 
     /// The temporaries that are False wherever they are read.
@@ -435,53 +440,29 @@ fn result(program: &CalcProgram, func: &CalcFunc, states: &[State], inst: &CalcI
             (Operand::Unwritten, _) | (_, Operand::Unwritten) => State::Unwritten,
             _ => State::Known(Known::Number(Lane::Bool)),
         },
-        CalcInst::CallExtern { import, args, .. } if args.len() == 3 => {
-            let function = resolve_vba_library_import(program, *import).map(|(_, id, _)| id);
-            match (function, &args[0]) {
-                (Ok(NativeImplId::Mid), CalcArg::ByVal(text)) => match of(text) {
-                    Operand::Unwritten => State::Unwritten,
-                    Operand::Text => State::Known(Known::Text),
-                    _ => State::Anything,
-                },
-                _ => State::Anything,
-            }
-        }
         CalcInst::CallExtern { import, args, .. } => {
-            let [CalcArg::ByVal(arg)] = &args[..] else {
+            let Ok((_, id, _)) = resolve_vba_library_import(program, *import) else {
                 return State::Anything;
             };
-            let function = resolve_vba_library_import(program, *import).map(|(_, id, _)| id);
-            // These refuse Null, so they leave a number.
-            if let Some(lane) = function.as_ref().ok().and_then(|id| conversion(*id)) {
-                return State::Known(Known::Number(lane));
-            }
-            match function {
-                Ok(NativeImplId::Asc | NativeImplId::AscW) => return number(Lane::Integer),
-                Ok(NativeImplId::VarType) => return number(Lane::Long),
-                Ok(
-                    NativeImplId::IsEmpty
-                    | NativeImplId::IsNull
-                    | NativeImplId::IsNumeric
-                    | NativeImplId::IsArray
-                    | NativeImplId::IsError,
-                ) => return number(Lane::Bool),
-                Ok(NativeImplId::Len) => {
-                    return match of(arg) {
-                        Operand::Unwritten => State::Unwritten,
-                        Operand::Text => State::Known(Known::Number(Lane::Long)),
-                        _ => State::Anything,
-                    };
-                }
-                _ => {}
-            }
-            let double = function.is_ok_and(|id| id == NativeImplId::Sqr);
-            match of(arg) {
-                _ if !double => State::Anything,
-                Operand::Unwritten => State::Unwritten,
-                Operand::Double | Operand::Whole(_) => DOUBLE,
-                _ => State::Anything,
-            }
+            let given: Option<Vec<Operand>> = args
+                .iter()
+                .map(|arg| match arg {
+                    CalcArg::ByVal(arg) => Some(of(arg)),
+                    _ => None,
+                })
+                .collect();
+            given.map_or(State::Anything, |given| library_result(id, &given))
         }
+        CalcInst::Concat { lhs, rhs, .. } => match (of(lhs), of(rhs)) {
+            (Operand::Anything, _) | (_, Operand::Anything) => State::Anything,
+            (Operand::Unwritten, _) | (_, Operand::Unwritten) => State::Unwritten,
+            _ => State::Known(Known::Text),
+        },
+        // It refuses Null.
+        CalcInst::Coerce {
+            target: CalcCoerceTarget::Str,
+            ..
+        } => State::Known(Known::Text),
         CalcInst::CallNative {
             callee: CalcNativeCallee::Builtin(NativeImplId::IsObject),
             args,
@@ -496,6 +477,49 @@ fn result(program: &CalcProgram, func: &CalcFunc, states: &[State], inst: &CalcI
                 _ => State::Known(Known::False),
             }
         }
+        _ => State::Anything,
+    }
+}
+
+/// What a library function gives, if it raises no error, for arguments of these types.
+fn library_result(id: NativeImplId, args: &[Operand]) -> State {
+    use NativeImplId::*;
+    let number = |lane: Lane| State::Known(Known::Number(lane));
+    // These refuse Null and objects that give no value.
+    if args.len() == 1
+        && let Some(lane) = conversion(id)
+    {
+        return number(lane);
+    }
+    match id {
+        Asc | AscW => return number(Lane::Integer),
+        VarType => return number(Lane::Long),
+        IsEmpty | IsNull | IsNumeric | IsArray | IsError if args.len() == 1 => {
+            return number(Lane::Bool);
+        }
+        Chr | ChrW | CStr | Space | Replace => return State::Known(Known::Text),
+        _ => {}
+    }
+    if args.contains(&Operand::Anything) {
+        return State::Anything;
+    }
+    if args.contains(&Operand::Unwritten) {
+        return State::Unwritten;
+    }
+    let numbers = |args: &[Operand]| {
+        args.iter()
+            .all(|arg| matches!(arg, Operand::Double | Operand::Whole(_)))
+    };
+    match (id, args) {
+        (Left | Right | Mid | UCase | LCase | Trim | LTrim | RTrim | Hex | Oct, _) => {
+            State::Known(Known::Text)
+        }
+        (Len, [Operand::Text]) | (InStr | InStrRev, _) => number(Lane::Long),
+        (StrComp, _) => number(Lane::Integer),
+        (Sqr | Sin | Cos | Tan | Atn | Exp | Log, [arg]) if numbers(&[*arg]) => DOUBLE,
+        (Abs | Int | Fix, [Operand::Double]) => DOUBLE,
+        (Round, [Operand::Double, ..]) => DOUBLE,
+        (Pmt | IPmt | PPmt | Pv | Fv, _) if numbers(args) => DOUBLE,
         _ => State::Anything,
     }
 }
@@ -552,5 +576,80 @@ mod tests {
                 assert_eq!(negated.vtype(), VarType::Double);
             }
         }
+    }
+
+    /// Nor does any library function give another type than the rules say.
+    #[test]
+    fn library_functions_give_the_type_the_rules_say() {
+        let values = [
+            (Operand::Double, Variant::from_f64(2.5)),
+            (Operand::Double, Variant::from_f64(-0.5)),
+            (Operand::Double, Variant::from_f64(1e300)),
+            (Operand::Double, Variant::from_f64(0.0)),
+            (Operand::Whole(Lane::Long), Variant::from_i32(70000)),
+            (Operand::Whole(Lane::Long), Variant::from_i32(1)),
+            (Operand::Whole(Lane::Integer), Variant::from_i16(3)),
+            (Operand::Whole(Lane::Integer), Variant::from_i16(-3)),
+            (Operand::Number(Lane::Bool), Variant::from_bool(true)),
+            (
+                Operand::Number(Lane::Date),
+                Variant::from_date_f64(43831.25),
+            ),
+            (Operand::False, Variant::from_bool(false)),
+            (Operand::Text, Variant::from_string("")),
+            (Operand::Text, Variant::from_string("a B")),
+            (Operand::Text, Variant::from_string("12")),
+            (Operand::Anything, Variant::null()),
+            (Operand::Anything, Variant::empty()),
+            (Operand::Anything, Variant::from_error_code(5)),
+        ];
+        let mut arguments: Vec<Vec<usize>> = vec![Vec::new()];
+        let mut checked = 0;
+        for count in 1..=4 {
+            arguments = arguments
+                .iter()
+                .flat_map(|first| {
+                    (0..values.len()).map(|next| {
+                        let mut all = first.clone();
+                        all.push(next);
+                        all
+                    })
+                })
+                // Enough of the longer lists.
+                .enumerate()
+                .filter(|(index, _)| count < 4 || index % 7 == 0)
+                .map(|(_, all)| all)
+                .collect();
+            for id in NativeImplId::ALL {
+                let Some(body) = calcvba_lib::pure_body(*id) else {
+                    continue;
+                };
+                for chosen in &arguments {
+                    let types: Vec<_> = chosen.iter().map(|index| values[*index].0).collect();
+                    let State::Known(known) = library_result(*id, &types) else {
+                        continue;
+                    };
+                    let given: Vec<_> = chosen
+                        .iter()
+                        .map(|index| values[*index].1.clone())
+                        .collect();
+                    // The size of a string `Space` makes is the argument.
+                    if *id == NativeImplId::Space && chosen[0] < 5 {
+                        continue;
+                    }
+                    let Ok(value) = body(&given) else {
+                        continue;
+                    };
+                    checked += 1;
+                    let wanted = match known {
+                        Known::Number(lane) => lane.vartype(),
+                        Known::False => VarType::Boolean as u16,
+                        Known::Text => VarType::String as u16,
+                    };
+                    assert_eq!(value.raw_vt(), wanted, "{id:?} of {given:?}");
+                }
+            }
+        }
+        assert!(checked > 10_000, "{checked}");
     }
 }

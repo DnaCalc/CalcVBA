@@ -58,8 +58,24 @@ both engines. The other checksums are unchanged.
 | ClassCalls | 30.6 | 36.3 | 0.6 | 1.1 |
 | LateClassCalls | 33.8 | 38.7 | 0.8 | 1.1 |
 
-The JIT calls one helper for each expression. Inline code for it is step 2 of
-[JIT_SPEED.md](JIT_SPEED.md).
+That JIT calls one helper for each expression. At f684ce8 it emits them inline (step 2 of
+[JIT_SPEED.md](JIT_SPEED.md)). One cloud container, runs of both taken in turns, the best of three
+rounds; the first column is the table above this section, before Excel's precision, on the same kind
+of container:
+
+| Workload | Rounded to 53 bits | Helper | Inline |
+| --- | ---: | ---: | ---: |
+| LoopDouble | 1.41 | 6.80 | 2.42 |
+| MatrixMultiply | 0.92 | 3.01 | 1.70 |
+| ModuleState | 0.64 | 1.70 | 0.89 |
+| SelectCases | 0.85 | 1.29 | 0.96 |
+| UdtArray | 0.79 | 1.23 | 0.80 |
+| SampleInvoices | 0.27 | 1.07 | 0.41 |
+| SampleLoads | 0.26 | 0.91 | 0.30 |
+| ClassCalls | 0.32 | 0.46 | 0.38 |
+| LateClassCalls | 0.41 | 0.50 | 0.43 |
+
+The other workloads are unchanged, and so is every checksum.
 
 ## Linux, December 22: the JIT before and after inline code
 

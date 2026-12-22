@@ -169,6 +169,8 @@ pub(crate) struct StandardHostServices {
     /// printed, which the next `Debug.Print` continues (shared across clones).
     immediate_line: Rc<RefCell<String>>,
     portable_objects: Option<Arc<PortableComProjection>>,
+    /// Requests about objects outside the project, when no policy wraps this host.
+    audit: crate::AuditHandle,
     callbacks: Option<Arc<dyn crate::callbacks::HostCallbacks>>,
     /// What the engine's own clipboard holds, for a host with none (shared across clones).
     #[cfg(not(windows))]
@@ -436,6 +438,7 @@ impl StandardHostServices {
             last_dll_error: Rc::new(Cell::new(0)),
             immediate_line: Rc::new(RefCell::new(String::new())),
             portable_objects: None,
+            audit: crate::AuditHandle::default(),
             callbacks: None,
             #[cfg(not(windows))]
             clipboard: Rc::default(),
@@ -1380,6 +1383,7 @@ impl StandardHostServices {
     #[cfg(target_os = "windows")]
     fn com_createobject_adapter_fault(&self, message: String) -> HalError {
         let hresult = parse_hresult_hex(&message);
+        note_activation_answer(hresult);
         let label = map_com_hresult_label(hresult, None);
         let mut suffix = String::new();
         if let Some(value) = hresult {
@@ -1410,6 +1414,7 @@ impl StandardHostServices {
     #[cfg(target_os = "windows")]
     fn com_getobject_adapter_fault(&self, message: String, default_vba: i32) -> HalError {
         let hresult = parse_hresult_hex(&message);
+        note_activation_answer(hresult);
         let label = map_com_hresult_label(hresult, None);
         let mut suffix = String::new();
         if let Some(value) = hresult {
@@ -1493,6 +1498,18 @@ impl StandardHostServices {
         operation: &'static str,
         fault: calcvba_com::call::ComFault,
     ) -> HalError {
+        if fault.hresult.is_some() {
+            let text = |text: &Option<calcvba_runtime::Utf16String>| {
+                text.as_ref()
+                    .filter(|text| !text.is_empty())
+                    .map(calcvba_runtime::Utf16String::to_string_lossy)
+            };
+            calcvba_com::route::note_server(calcvba_com::route::ServerAnswer {
+                hresult: fault.hresult,
+                description: text(&fault.description),
+                source: text(&fault.source),
+            });
+        }
         let description = fault
             .description
             .clone()
@@ -1656,6 +1673,10 @@ impl HostServices for StandardHostServices {
 
     fn portable_automation_enabled(&self) -> bool {
         !self.policy.mac_dialect
+    }
+
+    fn audit_log(&self) -> Option<&crate::AuditHandle> {
+        Some(&self.audit)
     }
 
     fn com(&self) -> &dyn ComHal {
@@ -1849,6 +1870,16 @@ fn com_event_signature_arity_for_binding(_binding: &ComBinding, _event: i32) -> 
 fn com_event_is_source_interface_only(_binding: &ComBinding, _event: i32) -> bool {
     false
 }
+#[cfg(target_os = "windows")]
+fn note_activation_answer(hresult: Option<u32>) {
+    if let Some(hresult) = hresult {
+        calcvba_com::route::note_server(calcvba_com::route::ServerAnswer {
+            hresult: Some(hresult as i32),
+            ..Default::default()
+        });
+    }
+}
+
 #[cfg(target_os = "windows")]
 fn parse_hresult_hex(message: &str) -> Option<u32> {
     let marker = "HRESULT 0x";

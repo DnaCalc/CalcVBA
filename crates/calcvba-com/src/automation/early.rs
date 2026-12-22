@@ -204,6 +204,7 @@ fn vtable_interface(
     if unsafe { is_proxy(receiver) } && !proxy_vtable_is_typelib(&iid) {
         return Ok(None);
     }
+    crate::route::note_route(crate::route::Route::Vtable);
     // SAFETY: as above.
     match unsafe { query_interface_pointer(receiver, &iid.to_guid()) } {
         // SAFETY: one owned reference from QueryInterface.

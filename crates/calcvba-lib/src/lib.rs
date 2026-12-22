@@ -669,6 +669,7 @@ pub fn invoke_context_free(
         Environ => host::environ(args, host),
         Dir => host::dir(args, host),
         CreateObject => host::create_object(args, host),
+        NewComObject => host::new_com_object(args, host),
         GetObject => host::get_object(args, host),
         ComSubscribeEvent => host::com_subscribe_event(args, host),
         ComUnsubscribeEvent => host::com_unsubscribe_event(args, host),

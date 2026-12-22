@@ -82,6 +82,7 @@ impl EventExecutor for JitEventExecutor {
             gosub_stack: Vec::new(),
             saved_err: RtSavedErrState::default(),
             current_line: 0,
+            site: 0,
         };
         // SAFETY: as above; this push borrow ends before the handler is entered.
         unsafe { &mut *run }.push_frame(frame);
@@ -100,7 +101,7 @@ impl EventExecutor for JitEventExecutor {
         };
         // SAFETY: the handler returned and the temporary frame is topmost again.
         let run_ref = unsafe { &mut *run };
-        if let Some(frame) = run_ref.frames.pop() {
+        if let Some(frame) = run_ref.pop_frame() {
             // SAFETY: nothing still borrows the completed frame.
             let _ = unsafe { after_jit_frame_pop(run_ref, state, &frame) };
         }
@@ -263,6 +264,7 @@ impl EventExecutor for JitEventExecutor {
             gosub_stack: Vec::new(),
             saved_err: RtSavedErrState::default(),
             current_line: 0,
+            site: 0,
         };
         // SAFETY: as in `deliver_event`; this push borrow ends before the handler is entered.
         unsafe { &mut *run }.push_frame(frame);
@@ -273,7 +275,7 @@ impl EventExecutor for JitEventExecutor {
         };
         // SAFETY: the handler returned and the temporary frame is topmost again.
         let run_ref = unsafe { &mut *run };
-        if let Some(frame) = run_ref.frames.pop() {
+        if let Some(frame) = run_ref.pop_frame() {
             for (slot, value) in args.iter_mut().zip(&frame.temps) {
                 *slot = value.clone();
             }
@@ -430,6 +432,7 @@ impl EventExecutor for JitEventExecutor {
                     gosub_stack: Vec::new(),
                     saved_err: RtSavedErrState::default(),
                     current_line: 0,
+                    site: 0,
                 };
                 // SAFETY: bounded push borrow ends before compiled entry.
                 unsafe { &mut *run }.push_frame(frame);
@@ -448,7 +451,7 @@ impl EventExecutor for JitEventExecutor {
                 };
                 // SAFETY: member returned; temporary frame is topmost again.
                 let run_ref = unsafe { &mut *run };
-                if let Some(frame) = run_ref.frames.pop() {
+                if let Some(frame) = run_ref.pop_frame() {
                     for (index, slot) in args.iter_mut().enumerate() {
                         if let Some(updated) = frame.temps.get(aliases[index]) {
                             *slot = updated.clone();

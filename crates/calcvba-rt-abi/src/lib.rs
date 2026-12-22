@@ -65,6 +65,7 @@ pub fn ox_const_variant(c: &CalcConst) -> Variant {
 }
 
 pub mod automatic_events;
+mod forms;
 pub mod library;
 pub mod native_callback;
 pub mod native_export;
@@ -506,6 +507,7 @@ pub struct LoadedProgram<'h> {
 /// Raw class-allocation fields share the same same-thread session lease as the
 /// typed global/Err pointers. No complete ExecState borrow spans a callback.
 pub struct TypedClassContext {
+    automatic: Rc<std::cell::RefCell<automatic_events::AutomaticEventState>>,
     default_lease: std::rc::Weak<()>,
     next: *mut i32,
     pub draining: *mut bool,
@@ -714,6 +716,60 @@ pub fn marshal_ox_call_args<E>(
         .collect()
 }
 
+/// A host budget in OxIR basic-block entries, shared across calls. Compiled code charges
+/// `remaining` itself, one per block entry, and calls [`rt_execution_step`] only when it is
+/// zero: an unlimited budget starts again from `u64::MAX` there.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StepBudget {
+    remaining: u64,
+    limited: bool,
+}
+
+impl StepBudget {
+    /// Byte offset of the count compiled code decrements.
+    pub const REMAINING_OFFSET: usize = std::mem::offset_of!(StepBudget, remaining);
+
+    pub const fn new(limit: Option<u64>) -> Self {
+        match limit {
+            Some(remaining) => Self {
+                remaining,
+                limited: true,
+            },
+            None => Self {
+                remaining: u64::MAX,
+                limited: false,
+            },
+        }
+    }
+
+    /// The entries left, or `None` without a limit.
+    #[inline]
+    pub const fn limit(&self) -> Option<u64> {
+        if self.limited {
+            Some(self.remaining)
+        } else {
+            None
+        }
+    }
+
+    /// Whether `steps` more entries may run.
+    #[inline]
+    pub const fn allows(&self, steps: u64) -> bool {
+        !self.limited || self.remaining >= steps
+    }
+
+    #[inline]
+    fn consume(&mut self, steps: u64) -> bool {
+        if self.remaining >= steps {
+            self.remaining -= steps;
+            return true;
+        }
+        self.remaining = if self.limited { 0 } else { u64::MAX };
+        !self.limited
+    }
+}
+
 /// VM-agnostic observable execution state shared by vm3 and the JIT.
 ///
 /// This is deliberately not an interpreter frame. Stack slots, instruction pointers,
@@ -722,8 +778,8 @@ pub fn marshal_ox_call_args<E>(
 pub struct ExecState<'h> {
     // Drop this lease before dropping the canonical maps and their owners.
     default_instance_lease: Rc<()>,
-    /// Optional host budget in OxIR basic-block entries, shared across calls.
-    pub remaining_steps: Option<u64>,
+    /// The host's budget, charged by both engines and by compiled code.
+    pub steps: StepBudget,
     pub programs: Vec<LoadedProgram<'h>>,
     pub default_error_source: String,
     /// Heap-stable canonical Err state. Typed continuations retain its raw
@@ -740,6 +796,9 @@ pub struct ExecState<'h> {
     _not_send: PhantomData<Rc<()>>,
     pub object_owner: calcvba_runtime::object_owner::RuntimeObjectOwner,
 }
+
+/// Byte offset of [`ExecState::steps`] for compiled code.
+pub const EXEC_STEPS_OFFSET: usize = std::mem::offset_of!(ExecState<'static>, steps);
 
 impl<'h> ExecState<'h> {
     pub fn default_instance_context(&mut self) -> DefaultInstanceContext {
@@ -762,6 +821,7 @@ impl<'h> ExecState<'h> {
             return None;
         }
         Some(TypedClassContext {
+            automatic: self.events.automatic.clone(),
             default_lease: Rc::downgrade(&self.default_instance_lease),
             next: &raw mut self.next_instance_id,
             draining: &raw mut self.draining,
@@ -782,7 +842,7 @@ impl<'h> ExecState<'h> {
         Self {
             default_instance_lease: Rc::new(()),
             object_owner: calcvba_runtime::object_owner::RuntimeObjectOwner::current(),
-            remaining_steps: None,
+            steps: StepBudget::new(None),
             programs: Vec::new(),
             default_error_source: "VBAProject".to_string(),
             err_engine: Box::default(),
@@ -801,31 +861,14 @@ impl<'h> ExecState<'h> {
     /// never a catchable VBA error, so On Error cannot defeat a host budget.
     #[inline]
     pub fn consume_execution_step(&mut self) -> bool {
-        match &mut self.remaining_steps {
-            None => true,
-            Some(0) => false,
-            Some(remaining) => {
-                *remaining -= 1;
-                true
-            }
-        }
+        self.steps.consume(1)
     }
 
     /// Charge `steps` bounded execution checkpoints in one check (used when fused
     /// bytecode hops over empty jump blocks or a loop header chain).
     #[inline]
     pub fn consume_execution_steps(&mut self, steps: u64) -> bool {
-        match &mut self.remaining_steps {
-            None => true,
-            Some(remaining) if *remaining >= steps => {
-                *remaining -= steps;
-                true
-            }
-            Some(remaining) => {
-                *remaining = 0;
-                false
-            }
-        }
+        self.steps.consume(steps)
     }
 }
 
@@ -1037,7 +1080,8 @@ unsafe fn read_in<'a, T>(
     }
 }
 
-fn numeric_mode_from_raw(raw: u32) -> Result<NumericMode, Fault> {
+/// Decode the numeric regime compiled code passes.
+pub fn numeric_mode_from_raw(raw: u32) -> Result<NumericMode, Fault> {
     let mode = match raw {
         RT_NUMERIC_WIDENING => NumericMode::Widening,
         RT_NUMERIC_CHECKED_BYTE => NumericMode::Checked(NumericCoerceTarget::Byte),
@@ -2189,7 +2233,18 @@ pub unsafe extern "C" fn rt_lib_invoke_with_policy(
         let mut context = host_entry::TypedContext {
             remaining_blocks: u64::MAX,
         };
-        let result = match host_entry::host_form_lifecycle(id, argv, &mut context) {
+        let lifecycle = if matches!(id, NativeImplId::Load | NativeImplId::Unload) {
+            // SAFETY: clone the event state before dispatch so no borrow spans the host call.
+            let Some(events) =
+                (unsafe { state_from_raw(state) }).map(|exec| exec.events.automatic.clone())
+            else {
+                return ST_FAULT;
+            };
+            host_entry::form_statement(&events, id, argv, &mut context)
+        } else {
+            None
+        };
+        let result = match lifecycle {
             Some(result) => result.map_err(|fault| {
                 calcvba_lib::ContextFreeInvokeError::Library(calcvba_lib::LibError::new(
                     fault.number,
@@ -2435,17 +2490,46 @@ pub unsafe extern "C" fn rt_project_predeclared_instance(
             let Some(exec) = (unsafe { state_from_raw(state) }) else {
                 return ST_FAULT;
             };
+            if let Some(value) = exec
+                .programs
+                .get(program_index)
+                .and_then(|loaded| loaded.predeclared_singletons.get(&class_index))
+                .cloned()
+            {
+                // SAFETY: the map borrow has ended and the output cell is leased by the caller.
+                return unsafe { write_out(state, out, value) };
+            }
+            if exec
+                .events
+                .automatic
+                .borrow()
+                .forms
+                .contains_key(&(program_index, class_index))
+            {
+                let Some(classes) = exec.typed_class_context() else {
+                    return ST_FAULT;
+                };
+                let mut context = host_entry::TypedContext {
+                    remaining_blocks: u64::MAX,
+                };
+                // SAFETY: the state borrow ended. Load may re-enter through Initialize.
+                let result =
+                    unsafe { classes.load_user_form(program_index, class_index, &mut context) };
+                // SAFETY: callbacks have returned and the helper still owns the output cell.
+                return unsafe {
+                    if let Some(abort) =
+                        state_from_raw(state).and_then(|exec| exec.events.pending_abort.as_ref())
+                    {
+                        abort.status()
+                    } else {
+                        match result {
+                            Ok(value) => write_out(state, out, value),
+                            Err(fault) => seat_fault(state, fault),
+                        }
+                    }
+                };
+            }
             (|| -> Result<PredeclaredInitPlan, Fault> {
-                if let Some(existing) = exec
-                    .programs
-                    .get(program_index)
-                    .and_then(|loaded| loaded.predeclared_singletons.get(&class_index))
-                {
-                    return Ok(PredeclaredInitPlan {
-                        value: existing.clone(),
-                        callback: None,
-                    });
-                }
                 let Some(loaded) = exec.programs.get(program_index) else {
                     return Err(Fault::internal(format!("unknown program {program_index}")));
                 };
@@ -3525,20 +3609,20 @@ mod tests {
             calcvba_hal::adapters::null::NullHostServices::new(calcvba_hal::HostPolicy::default());
         for initial in 0..128 {
             let mut state = ExecState::new(&host);
-            state.remaining_steps = Some(initial);
+            state.steps = StepBudget::new(Some(initial));
             for _ in 0..initial {
                 assert!(state.consume_execution_step());
             }
             assert!(!state.consume_execution_step());
             assert!(!state.consume_execution_step());
-            assert_eq!(state.remaining_steps, Some(0));
+            assert_eq!(state.steps.limit(), Some(0));
             assert_eq!(state.err_engine.err.number, 0);
         }
         let mut state = ExecState::new(&host);
-        state.remaining_steps = Some(u64::MAX);
+        state.steps = StepBudget::new(Some(u64::MAX));
         state.err_engine.err.number = 13;
         assert!(state.consume_execution_step());
-        assert_eq!(state.remaining_steps, Some(u64::MAX - 1));
+        assert_eq!(state.steps.limit(), Some(u64::MAX - 1));
         assert_eq!(state.err_engine.err.number, 13);
     }
     use calcvba_com::{ComCallbackPayload, ComCallbackToken, ComMemberToken, ComObjectDescriptor};

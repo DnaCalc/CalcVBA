@@ -72,7 +72,7 @@ impl JitConfiguration {
     /// this is not a persistent on-disk code format.
     pub fn identity(&self) -> String {
         format!(
-            "{}|{}|{}|private-helpers=5|typed=2|activation=1|carrier={}:{}|jit={}",
+            "{}|{}|{}|private-helpers=6|typed=2|activation=1|carrier={}:{}|jit={}",
             self.isa.triple(),
             self.isa.flags(),
             self.isa
@@ -91,17 +91,13 @@ impl JitConfiguration {
     }
 }
 
-/// A compiled single-program image. Function pointers stay valid because the JITModule is
-/// owned by this value.
+/// A prepared image. Function pointers stay valid because this value owns their memory.
 pub struct CompiledImage<'p> {
-    #[allow(dead_code)]
-    pub(crate) module: Option<JITModule>,
     pub(crate) programs: Vec<&'p CalcProgram>,
-    pub(crate) functions: Vec<Vec<JitEntryFn>>,
+    pub(crate) code: crate::code::NativeCode,
     pub(crate) typed_functions: Vec<Vec<Option<crate::typed::ScalarEntry>>>,
-    pub(crate) resumable_functions: Vec<Vec<Option<crate::typed::ResumableEntry>>>,
+    pub(crate) resumable: crate::typed::ResumableEntries,
     pub(crate) typed_identity: std::sync::Arc<()>,
-    pub(crate) snapshot_entries: Vec<Option<JitEntryFn>>,
 }
 
 impl<'p> CompiledImage<'p> {
@@ -324,8 +320,8 @@ impl<'p> CompiledImage<'p> {
             let frame = JitFrame {
                 stack_used: 0,
                 program_index,
-                local_types: Vec::new(),
-                temp_types: vec![CalcTy::Variant; temps.len()],
+                local_types: std::rc::Rc::new([]),
+                temp_types: vec![CalcTy::Variant; temps.len()].into(),
                 locals: Vec::new(),
                 temps,
                 pointer_strings: Vec::new(),
@@ -400,7 +396,7 @@ impl<'p> CompiledImage<'p> {
         let entry_program_index = self.programs.len() - 1;
         let entry_program = self.programs[entry_program_index];
         let exec = &mut session.exec;
-        exec.remaining_steps = steps;
+        exec.steps = calcvba_rt_abi::StepBudget::new(steps);
         let mut globals = exec
             .programs
             .iter_mut()
@@ -409,11 +405,13 @@ impl<'p> CompiledImage<'p> {
         let program_images = self
             .programs
             .iter()
-            .zip(self.functions.iter())
-            .map(|(program, functions)| JitProgramImage {
+            .enumerate()
+            .map(|(index, program)| JitProgramImage {
+                index,
                 program: *program as *const CalcProgram,
-                functions: functions.as_ptr(),
-                function_count: functions.len(),
+                functions: self.code.table(index),
+                function_count: program.funcs.len(),
+                code: &raw const self.code,
             })
             .collect::<Vec<_>>();
         let mut run = JitRun {
@@ -427,6 +425,11 @@ impl<'p> CompiledImage<'p> {
             next_collection_instance_id: session.next_collection_instance_id,
             programs: program_images.as_ptr(),
             program_count: program_images.len(),
+            current: CurrentSlots {
+                pending: exec.object_owner.pending_flag(),
+                ..CurrentSlots::default()
+            },
+            spare: Vec::new(),
         };
         let run_root = &raw mut run;
         let state = exec_state_as_raw(exec);
@@ -523,7 +526,7 @@ impl<'p> CompiledImage<'p> {
             {
                 let args = invocation.map(|(_, args)| args).unwrap_or(&[]);
                 let snapshot = if invocation.is_none() {
-                    self.snapshot_entries[entry_program_index]
+                    self.code.snapshot(entry_program_index)?
                 } else {
                     None
                 };
@@ -621,33 +624,25 @@ impl<'p> CompiledImage<'p> {
         state: *mut RawExecState,
         snapshot_entry: Option<JitEntryFn>,
     ) -> Result<i32, JitError> {
-        let program = self
-            .programs
-            .get(program_index)
-            .ok_or_else(|| JitError::Runtime(format!("program {program_index} out of range")))?;
-        let f = program
-            .funcs
-            .get(func.0)
-            .ok_or_else(|| JitError::Runtime(format!("function {} out of range", func.0)))?;
         if run.is_null() {
             return Err(JitError::Runtime("JIT run root is null".to_string()));
         }
-        let entry = *self
-            .functions
-            .get(program_index)
-            .and_then(|functions| functions.get(func.0))
-            .ok_or_else(|| {
-                JitError::Runtime(format!(
-                    "function {} not compiled in program {}",
-                    func.0, program_index
-                ))
-            })?;
-        let entry = snapshot_entry.unwrap_or(entry);
-        let mut frame = new_jit_frame(program, program_index, f)?;
-        if frame.stack_used > calcvba_rt_abi::stack_budget::STACK_BUDGET {
+        let entry = match snapshot_entry {
+            Some(entry) => entry,
+            None => self.code.entry(program_index, func.0)?,
+        };
+        let frame = {
+            // SAFETY: null was rejected and no other typed run borrow is live.
+            let run = unsafe { &mut *run };
+            run.frames.clear();
+            run.new_frame(program_index, func.0)
+        };
+        let mut frame = match frame {
+            Ok(frame) => frame,
             // SAFETY: the live execution state is borrowed only to report this fault.
-            return Ok(unsafe { rt_raise_out_of_stack(state) });
-        }
+            Err(None) => return Ok(unsafe { rt_raise_out_of_stack(state) }),
+            Err(Some(error)) => return Err(error),
+        };
         let mut saved_err = RtSavedErrState::default();
         // SAFETY: `state` is the live execution state for this invocation and
         // `saved_err` is initialized, uniquely borrowed output storage.
@@ -758,11 +753,8 @@ impl<'p> JitSession<'p> {
 
 impl Drop for CompiledImage<'_> {
     fn drop(&mut self) {
-        if let Some(module) = self.module.take() {
-            // SAFETY: entries are private and callable only through a borrow of
-            // this image. At drop no invocation or function-pointer borrow exists.
-            unsafe { module.free_memory() };
-        }
+        // Entries are callable only through a borrow of this image, so none is running.
+        self.code.release();
     }
 }
 
@@ -777,6 +769,31 @@ pub(crate) struct JitRun {
     pub(crate) next_collection_instance_id: i32,
     pub(crate) programs: *const JitProgramImage,
     pub(crate) program_count: usize,
+    pub(crate) current: CurrentSlots,
+    pub(crate) spare: Vec<crate::code::SpareSlots>,
+}
+
+/// Addresses compiled procedures read as they start.
+pub(crate) struct CurrentSlots {
+    /// The slots of the frame pushed last, which is the starting procedure's own, and its
+    /// program's globals. Those vectors never move or grow while the frame lives.
+    pub(crate) locals: *mut Variant,
+    pub(crate) temps: *mut Variant,
+    pub(crate) globals: *mut Variant,
+    /// Set when an object waits for `Class_Terminate`.
+    pub(crate) pending: *const bool,
+}
+
+impl Default for CurrentSlots {
+    fn default() -> Self {
+        static NOTHING_PENDING: bool = false;
+        Self {
+            locals: std::ptr::null_mut(),
+            temps: std::ptr::null_mut(),
+            globals: std::ptr::null_mut(),
+            pending: &raw const NOTHING_PENDING,
+        }
+    }
 }
 
 impl JitRun {
@@ -784,14 +801,22 @@ impl JitRun {
         self.frames.last().map_or(0, |frame| frame.stack_used)
     }
 
-    pub(crate) fn stack_limit_reached(&self, func: &CalcFunc) -> bool {
-        use calcvba_rt_abi::stack_budget::{STACK_BUDGET, frame_cost};
+    /// Whether a frame of this logical cost would exceed VBA's stack, or the native one.
+    pub(crate) fn stack_limit_reached(&self, cost: u64) -> bool {
         crate::stack_guard::native_stack_nearly_exhausted()
-            || self.stack_used().saturating_add(frame_cost(func)) > STACK_BUDGET
+            || self.stack_used().saturating_add(cost) > calcvba_rt_abi::stack_budget::STACK_BUDGET
     }
 
     pub(crate) fn push_frame(&mut self, mut frame: JitFrame) {
         frame.stack_used = self.stack_used().saturating_add(frame.stack_used);
+        self.current.locals = frame.locals.as_mut_ptr();
+        self.current.temps = frame.temps.as_mut_ptr();
+        self.current.globals = if frame.program_index < self.global_count {
+            // SAFETY: `globals` holds `global_count` pointers to the run's live global vectors.
+            unsafe { (**self.globals.add(frame.program_index)).as_mut_ptr() }
+        } else {
+            std::ptr::null_mut()
+        };
         self.frames.push(frame);
     }
 }
@@ -816,9 +841,34 @@ impl Drop for ProcInvokerRegistration {
 
 #[derive(Clone, Copy)]
 pub(crate) struct JitProgramImage {
+    pub(crate) index: usize,
     pub(crate) program: *const CalcProgram,
     pub(crate) functions: *const JitEntryFn,
     pub(crate) function_count: usize,
+    /// The image's code; null for a run a unit test builds by hand, with a filled table.
+    pub(crate) code: *const crate::code::NativeCode,
+}
+
+/// Raise what stopped a call before its procedure ran: VBA's stack limit (`None`), or a
+/// compiler failure, which ends the run past every `On Error`.
+///
+/// # Safety
+/// `state` is the live, uniquely owned execution state.
+pub(crate) unsafe fn frame_error_status(state: *mut RawExecState, error: Option<JitError>) -> i32 {
+    match error {
+        // SAFETY: as this function's contract.
+        None => unsafe { rt_raise_out_of_stack(state) },
+        Some(error) => {
+            // SAFETY: as this function's contract.
+            let Some(exec) = (unsafe { crate::helpers::jit_exec_state_mut(state) }) else {
+                return ST_FAULT;
+            };
+            exec.events.pending_abort = Some(calcvba_rt_abi::RunAbort::Fault(Fault::internal(
+                error.to_string(),
+            )));
+            calcvba_rt_abi::ST_ABORT
+        }
+    }
 }
 
 pub(crate) unsafe extern "C" fn jit_proc_invoke(
@@ -856,6 +906,11 @@ pub(crate) unsafe extern "C" fn jit_proc_invoke(
         let Some(func) = program.funcs.get(proc) else {
             return ST_FAULT;
         };
+        let entry = match image.entry(proc) {
+            Ok(entry) => entry,
+            // SAFETY: the callback context validated above holds the live execution state.
+            Err(error) => return unsafe { frame_error_status(ctx.state, Some(error)) },
+        };
         if func.param_count != 1 {
             return ST_FAULT;
         }
@@ -867,18 +922,11 @@ pub(crate) unsafe extern "C" fn jit_proc_invoke(
         {
             return ST_FAULT;
         }
-        // SAFETY: the short read-only borrow ends before any runtime/entry call.
-        let frame_limit_reached = {
-            // SAFETY: null was rejected and this shared borrow ends before entry.
-            unsafe { (&*ctx.run).stack_limit_reached(func) }
-        };
-        if frame_limit_reached {
-            // SAFETY: the callback context validation above established that
-            // `ctx.state` is the live execution state for this synchronous call.
-            return unsafe { rt_raise_out_of_stack(ctx.state) };
-        }
-        let Ok(mut frame) = new_jit_frame(program, target_prog, func) else {
-            return ST_FAULT;
+        // SAFETY: null was rejected and this borrow ends before entry.
+        let mut frame = match unsafe { &mut *ctx.run }.new_frame(target_prog, proc) {
+            Ok(frame) => frame,
+            // SAFETY: the callback context validated above holds the live execution state.
+            Err(error) => return unsafe { frame_error_status(ctx.state, error) },
         };
         // SAFETY: `me` was checked non-null and is borrowed only for this synchronous call.
         frame.locals[0] = unsafe { (*me).clone() };
@@ -894,8 +942,6 @@ pub(crate) unsafe extern "C" fn jit_proc_invoke(
             let run = unsafe { &mut *ctx.run };
             run.push_frame(frame);
         }
-        // SAFETY: function pointer bounds were checked above.
-        let entry = unsafe { *image.functions.add(proc) };
         // SAFETY: the function pointer uses the JIT entry ABI and the stable raw
         // run root/state remain live. No typed run borrow spans this call.
         let status = unsafe { entry(ctx.run, ctx.state) };
@@ -915,7 +961,7 @@ pub(crate) unsafe extern "C" fn jit_proc_invoke(
             // SAFETY: state helpers used by frame cleanup do not invoke entries;
             // this typed run borrow is confined to the post-entry phase.
             let cleanup_status = unsafe { after_jit_frame_pop(run, ctx.state, &frame) };
-            drop(frame);
+            run.recycle(frame);
             cleanup_status
         };
         // SAFETY: the callback state remains live and `saved_err` was initialized
@@ -943,8 +989,8 @@ pub(crate) struct JitFrame {
     // Logical stack cost through this activation, or just its cost before push.
     pub(crate) stack_used: u64,
     pub(crate) program_index: usize,
-    pub(crate) local_types: Vec<CalcTy>,
-    pub(crate) temp_types: Vec<CalcTy>,
+    pub(crate) local_types: std::rc::Rc<[CalcTy]>,
+    pub(crate) temp_types: std::rc::Rc<[CalcTy]>,
     pub(crate) locals: Vec<Variant>,
     pub(crate) temps: Vec<Variant>,
     /// Strings `StrPtr` converted from non-String operands, kept for the statement.
@@ -1024,7 +1070,7 @@ pub(crate) fn new_jit_frame(
         stack_used: calcvba_rt_abi::stack_budget::frame_cost(func),
         program_index,
         local_types: func.locals.iter().map(|local| local.ty.clone()).collect(),
-        temp_types: func.temps.clone(),
+        temp_types: func.temps.iter().cloned().collect(),
         locals,
         temps,
         pointer_strings: Vec::new(),
@@ -1211,13 +1257,6 @@ pub(crate) fn current_frame_slot(run: &JitRun, area: u32, index: u32) -> Option<
         }),
         _ => None,
     }
-}
-
-pub(crate) fn direct_call_arg_alias(run: &JitRun, area: i32, index: i32) -> Option<SlotAlias> {
-    if area < 0 || index < 0 || run.frames.is_empty() {
-        return None;
-    }
-    current_frame_slot(run, area as u32, index as u32)
 }
 
 pub(crate) fn program_image(run: &JitRun, program_index: usize) -> Option<JitProgramImage> {

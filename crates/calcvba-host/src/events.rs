@@ -274,6 +274,14 @@ impl AutomaticEvents {
         let Some(cell) = self.session.borrow().upgrade() else {
             return Ok(());
         };
+        // A close initiated by the host (e.g. the close box during modal Show)
+        // has no Unload statement. Keep Me live until Terminate has returned.
+        let form = state
+            .borrow()
+            .forms
+            .get(&(key.0, owner.route_key() as usize))
+            .filter(|form| form.terminate == Some(handler))
+            .cloned();
         let called = Cell::new(false);
         let result = api::with_native_callback_context(|context| {
             called.set(true);
@@ -284,7 +292,7 @@ impl AutomaticEvents {
                 session.call_event(key.0, FuncId(handler), &owner, arguments, context)
             })
         });
-        match result {
+        let result = match result {
             Ok(result) => result,
             Err(_) if called.get() => Err(5),
             Err(_) => cell.with_dependent(|_, session| {
@@ -301,7 +309,11 @@ impl AutomaticEvents {
                     },
                 )
             }),
+        };
+        if let Some(form) = form {
+            (form.retire)(&owner);
         }
+        result
     }
 }
 /// What event subscription needs of a handler's signature: one entry per parameter (`Me`

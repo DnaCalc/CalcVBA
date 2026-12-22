@@ -60,6 +60,7 @@ mod jit_float_overflow_parity;
 mod jit_linux_safe_generated;
 mod jit_linux_safe_scope;
 mod jit_local_type_carriers;
+mod jit_optimised_loop_errors;
 mod jit_portable_vm3_parity;
 mod jit_project_objects;
 mod jit_udt_class_aggregates;

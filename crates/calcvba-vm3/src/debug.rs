@@ -1688,7 +1688,8 @@ impl<'h> Vm3<'h> {
         if host.is_some()
             && let Some(debugger) = self.debugger.as_mut()
         {
-            debugger.idle_input_budget = self.exec.remaining_steps.take();
+            debugger.idle_input_budget = self.exec.steps.limit();
+            self.exec.steps = calcvba_rt_abi::StepBudget::new(None);
         }
         let outcome = self.run_in_frame(None, unit, swapped, func, entry, &[], value, host);
         drop(program);
@@ -1696,7 +1697,7 @@ impl<'h> Vm3<'h> {
         if let Some(debugger) = self.debugger.as_mut() {
             debugger.terminated = terminated;
             if let Some(steps) = debugger.idle_input_budget.take() {
-                self.exec.remaining_steps = Some(steps);
+                self.exec.steps = calcvba_rt_abi::StepBudget::new(Some(steps));
             }
         }
         outcome
@@ -1819,7 +1820,7 @@ impl<'h> Vm3<'h> {
         value: Option<usize>,
         nested: Option<Box<dyn DebugHost<'h> + 'h>>,
     ) -> Result<Option<Variant>, Vm3Error> {
-        let watch_budget = if nested.is_none() && self.exec.remaining_steps.is_none() {
+        let watch_budget = if nested.is_none() && self.exec.steps.limit().is_none() {
             self.debugger
                 .as_ref()
                 .and_then(|debugger| debugger.idle_input_budget)
@@ -1827,7 +1828,7 @@ impl<'h> Vm3<'h> {
             None
         };
         if let Some(steps) = watch_budget {
-            self.exec.remaining_steps = Some(steps);
+            self.exec.steps = calcvba_rt_abi::StepBudget::new(Some(steps));
         }
         let original = self.exec.programs[unit].program;
         let count = original.funcs.len();
@@ -1871,7 +1872,7 @@ impl<'h> Vm3<'h> {
         self.cache.compiled[unit].truncate(count);
         self.cache.typed_entries[unit].truncate(count);
         if watch_budget.is_some() {
-            self.exec.remaining_steps = None;
+            self.exec.steps = calcvba_rt_abi::StepBudget::new(None);
         }
         outcome
     }
@@ -2714,11 +2715,18 @@ impl<'h> Vm3<'h> {
             Ok(locals) => locals,
             Err(why) => return refuse(why),
         };
-        if !held_before.is_empty() {
+        // Excel 20625 keeps a running loop's original bounds or enumerator and
+        // executes the edited Next. Only With requires the same receiver expression.
+        let mut receivers = held_before
+            .iter()
+            .zip(&held_after)
+            .filter(|(old, _)| old.kind == calcvba_ir::source_map::HeldKind::With)
+            .peekable();
+        if receivers.peek().is_some() {
             let globals = (old.globals != program.globals)
                 .then(|| global_mapping(old, program))
                 .flatten();
-            let headers = held_before.iter().zip(&held_after).map(|(old, new)| {
+            let headers = receivers.map(|(old, new)| {
                 (
                     held_header(
                         before,

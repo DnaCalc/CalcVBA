@@ -20,6 +20,7 @@ pub use aggregate::array_flat_index;
 pub mod collection;
 mod iteration;
 mod member;
+pub use crate::forms::form_statement;
 pub use member::host_form_lifecycle;
 pub mod value;
 
@@ -412,7 +413,7 @@ pub unsafe extern "C" fn typed_context_start(
         }
         // SAFETY: caller supplies aligned writable stack storage.
         unsafe {
-            (*context).remaining_blocks = state.remaining_steps.unwrap_or(u64::MAX);
+            (*context).remaining_blocks = state.steps.limit().unwrap_or(u64::MAX);
         }
         crate::ST_OK
     })
@@ -438,9 +439,9 @@ pub unsafe extern "C" fn typed_context_finish(
         let Some(exec) = (unsafe { crate::state_from_raw(state) }) else {
             return crate::ST_FAULT;
         };
-        if exec.remaining_steps.is_some() {
+        if exec.steps.limit().is_some() {
             // SAFETY: the context is live and generated entry has returned.
-            exec.remaining_steps = Some(unsafe { (*context).remaining_blocks });
+            exec.steps = crate::StepBudget::new(Some(unsafe { (*context).remaining_blocks }));
         }
         match status {
             0 => crate::ST_OK,
@@ -3520,7 +3521,7 @@ mod tests {
         let host = calcvba_hal::adapters::builder::HostBuilder::new().build();
         let mut state = crate::ExecState::new(&*host);
         state.default_error_source = "Caller".into();
-        state.remaining_steps = Some(8);
+        state.steps = crate::StepBudget::new(Some(8));
         let raw = crate::exec_state_as_raw(&mut state);
         let mut context = TypedContext {
             remaining_blocks: 0,
@@ -3534,7 +3535,7 @@ mod tests {
         let status =
             unsafe { typed_context_finish(raw, &context, 6, source.as_ptr(), source.len()) };
         assert_eq!(status, crate::ST_FAULT);
-        assert_eq!(state.remaining_steps, Some(7));
+        assert_eq!(state.steps.limit(), Some(7));
         assert_eq!(state.err_engine.err.source, "NumericLibrary");
         assert_eq!(state.err_engine.err.description, "Overflow");
         let before = state.err_engine.err.clone();

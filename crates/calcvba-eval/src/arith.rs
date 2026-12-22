@@ -470,15 +470,18 @@ pub fn neg(v: &Variant, mode: NumericMode) -> R {
 
 /// The result tag for `\` / `Mod`. The binder emits `Checked(ty)` for typed operands; in the
 /// Variant regime the result takes the wider integer subtype of the operands (`Byte` < `Integer`
-/// < `Long` < `LongLong`, `Empty` counting as `Integer` and any non-integer subtype as `Long`).
+/// < `Long` < `LongLong`, `Empty` and `Boolean` counting as `Integer` and any non-integer subtype
+/// as `Long`).
 fn int_result_type(mode: NumericMode, l: &Variant, r: &Variant) -> NumericCoerceTarget {
     match mode {
         NumericMode::Checked(ty) => ty,
         NumericMode::Widening => {
             let rank = |v: &Variant| match v.vtype() {
                 VarType::Byte => 0,
-                VarType::Integer | VarType::Empty => 1,
+                VarType::Integer | VarType::Boolean | VarType::Empty => 1,
                 VarType::LongLong => 3,
+                // The texts "True" and "False" are Booleans here too (conv-edges.5158).
+                VarType::String if logic_text_bool(v).is_some() => 1,
                 _ => 2,
             };
             match rank(l).max(rank(r)) {
@@ -513,7 +516,15 @@ pub fn int_div(l: &Variant, r: &Variant, mode: NumericMode) -> R {
         return Err(ArithError::div_by_zero());
     }
     let q = typed::checked_i64_binop(CheckedIntBinOp::Div, a, b)?;
-    coerce_numeric(&Variant::from_i64(q), int_result_type(mode, l, r))
+    let ty = int_result_type(mode, l, r);
+    // Variants: -32768 \ -1 does not fit an Integer and is the Long 32768 (Excel, maths-edges).
+    if mode == NumericMode::Widening
+        && ty == NumericCoerceTarget::Integer
+        && i16::try_from(q).is_err()
+    {
+        return coerce_numeric(&Variant::from_i64(q), NumericCoerceTarget::Long);
+    }
+    coerce_numeric(&Variant::from_i64(q), ty)
 }
 
 pub fn modulo(l: &Variant, r: &Variant, mode: NumericMode) -> R {
@@ -877,11 +888,31 @@ pub fn div(l: &Variant, r: &Variant) -> R {
             } else {
                 Err(ArithError::div_by_zero())
             }
+        } else if divides_to_single(l, r) {
+            let q = (a / b) as f32;
+            if q.is_finite() || !(a.is_finite() && b.is_finite()) {
+                Ok(Variant::from_f32(q))
+            } else {
+                Err(ArithError::overflow())
+            }
         } else {
             Ok(Variant::from_f64(a / b))
         }
     })
 }
+
+/// Whether `l / r` is a Single: one operand is, and the other is a Single, Byte, Integer, Boolean
+/// or Empty (Excel's numeric-mode matrix, `bin.*.div.*` and `var.*.div.*`).
+fn divides_to_single(l: &Variant, r: &Variant) -> bool {
+    let narrow = |v: &Variant| {
+        matches!(
+            v.vtype(),
+            VarType::Single | VarType::Byte | VarType::Integer | VarType::Boolean | VarType::Empty
+        )
+    };
+    narrow(l) && narrow(r) && (l.vtype() == VarType::Single || r.vtype() == VarType::Single)
+}
+
 pub fn pow(l: &Variant, r: &Variant) -> R {
     numeric(l, r, |a, b| {
         // Zero raised to a negative power is an invalid procedure call in Office (error 5).
@@ -1310,9 +1341,15 @@ impl LogicOp {
 /// A logical operand as an integer, with the width it works in. A value outside that width's
 /// range is Overflow (Excel: `Not 3000000000#` and `CCur(1E12) Xor 1` raise 6).
 fn logic_operand(v: &Variant) -> Result<(LogicWidth, i64), ArithError> {
+    logic_operand_in(v, logic_width(v))
+}
+
+/// The same for an operation whose wider operand works in `working`: beside a LongLong, a Double
+/// past the Long range is a LongLong (Excel: `4294967296^ Or 2147483647.5` is 6442450944).
+fn logic_operand_in(v: &Variant, working: LogicWidth) -> Result<(LogicWidth, i64), ArithError> {
     let width = logic_width(v);
     let value = int(v)?;
-    if width == LogicWidth::Long && i32::try_from(value).is_err() {
+    if width.max(working) == LogicWidth::Long && i32::try_from(value).is_err() {
         return Err(ArithError::overflow());
     }
     Ok((width, value))
@@ -1371,8 +1408,16 @@ fn bitlogic(l: &Variant, r: &Variant, op: LogicOp) -> R {
             op.bits(-i64::from(a), -i64::from(b)) != 0,
         ));
     }
-    let (lw, a) = logic_operand(l)?;
-    let (rw, b) = logic_operand(r)?;
+    let working = logic_width(l).max(logic_width(r));
+    // The left side of Imp is negated in its own width first (Excel: `2147483647.5 Imp 4294967296^`
+    // raises 6, the other way round does not; logic-edges.1773 and 1849).
+    let left_width = if op == LogicOp::Imp {
+        logic_width(l)
+    } else {
+        working
+    };
+    let (lw, a) = logic_operand_in(l, left_width)?;
+    let (rw, b) = logic_operand_in(r, working)?;
     Ok(logic_value(lw.max(rw), op.bits(a, b)))
 }
 
@@ -1458,7 +1503,11 @@ pub fn coerce_numeric(v: &Variant, target: NumericCoerceTarget) -> R {
                     message: calcvba_runtime::default_error_message(5).to_string(),
                 });
             }
-            Ok(Variant::from_bool(num(v)? != 0.0))
+            let x = num(v)?;
+            if x.is_nan() {
+                return Err(ArithError::overflow());
+            }
+            Ok(Variant::from_bool(x != 0.0))
         }
         NumericCoerceTarget::Byte => {
             // `True` converts to the Byte 255 (its low byte), implicitly and through CByte.
@@ -1508,7 +1557,10 @@ pub fn coerce_numeric(v: &Variant, target: NumericCoerceTarget) -> R {
             }
         }
         NumericCoerceTarget::Double => {
-            let mut result = Variant::from_f64(num(v)?);
+            let mut result = Variant::from_f64(match v.as_currency_scaled_i64() {
+                Some(scaled) => calcvba_runtime::coerce::currency_to_f64(scaled),
+                None => num(v)?,
+            });
             if v.vtype() == VarType::Double
                 && let Some(tag) = v.observation_tag()
             {

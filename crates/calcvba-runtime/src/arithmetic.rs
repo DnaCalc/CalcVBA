@@ -242,6 +242,7 @@ pub fn neg(v: &Variant) -> Result<Variant, String> {
     }
     // Unary minus keeps the operand's type: Single, Currency, Date and Decimal stay themselves.
     match v.vtype() {
+        VarType::Empty => return Ok(Variant::from_i16(0)),
         VarType::Single => return Ok(Variant::from_f32(-v.as_f32().unwrap_or(0.0))),
         VarType::Date => return Ok(Variant::from_date_f64(-v.as_date_f64().unwrap_or(0.0))),
         VarType::Decimal => {

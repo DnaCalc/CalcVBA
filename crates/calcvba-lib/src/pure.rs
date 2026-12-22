@@ -1721,7 +1721,7 @@ pub fn sgn(args: &[Variant]) -> LibResult<Variant> {
     }
     let x = conv_f64(v)?;
     if x.is_nan() {
-        return Err(LibError::invalid_call("Sgn argument must not be NaN"));
+        return Err(LibError::overflow("Sgn"));
     }
     let s: i16 = if x > 0.0 {
         1
@@ -1947,7 +1947,12 @@ pub fn round_f64_digits(x: f64, digits: i32) -> LibResult<f64> {
     Ok(round_float(x, digits as u32))
 }
 
+/// `Round`'s scaling runs in plain Double precision, and a value from 2^53 up comes back unchanged:
+/// both fit all 1,617 Double rows Excel has answered (64-bit intermediates would miss 154).
 fn round_float(x: f64, digits: u32) -> f64 {
+    if x.abs() >= 9_007_199_254_740_992.0 {
+        return x;
+    }
     let factor = 10f64.powi(digits as i32);
     let scaled = x * factor;
     let rounded = scaled.round_ties_even();
@@ -3189,7 +3194,11 @@ fn decimal96_from_variant(value: &Variant) -> LibResult<Decimal96> {
 
 /// `CDbl` — to `Double` (no overflow; the full f64 range).
 pub fn cdbl(args: &[Variant]) -> LibResult<Variant> {
-    Ok(vf64(conv_f64(need(args, 0)?)?))
+    let arg = need(args, 0)?;
+    if let Some(scaled) = arg.as_currency_scaled_i64() {
+        return Ok(vf64(calcvba_runtime::coerce::currency_to_f64(scaled)));
+    }
+    Ok(vf64(conv_f64(arg)?))
 }
 /// `CSng` — to `Single`; a value outside the `Single` range overflows.
 pub fn csng(args: &[Variant]) -> LibResult<Variant> {
@@ -3286,7 +3295,12 @@ pub fn cbool(args: &[Variant]) -> LibResult<Variant> {
             return Err(LibError::invalid_call(default_error_message(5)));
         }
     }
-    Ok(vbool(conv_f64(value)? != 0.0))
+    let x = conv_f64(value)?;
+    // Excel: a NaN is Overflow (typed-shape.7551).
+    if x.is_nan() {
+        return Err(LibError::overflow("CBool"));
+    }
+    Ok(vbool(x != 0.0))
 }
 /// `CCur` — to `Currency` (a fixed 4-decimal scaled i64); out of range overflows.
 pub fn ccur(args: &[Variant]) -> LibResult<Variant> {
@@ -3364,6 +3378,10 @@ pub fn rnd(args: &[Variant], ctx: &mut LibContext) -> LibResult<Variant> {
         Some(v) => as_f64(v)?,
         None => 1.0, // omitted ⇒ next in sequence
     };
+    // The argument is a Single: a Double past its range is Overflow (maths-edges.1655).
+    if value.is_finite() && (value as f32).is_infinite() {
+        return Err(LibError::overflow("Rnd"));
+    }
     let result = if value == 0.0 {
         // Rnd(0): return the most recently generated number, unchanged.
         ctx.rng_state as f64 / RND_SCALE
@@ -5120,7 +5138,8 @@ mod tests {
 
     #[test]
     fn sgn_rejects_nan_double() {
-        assert_eq!(sgn(&[Variant::from_f64(f64::NAN)]).unwrap_err().code, 5);
+        // Excel: Overflow (the atlas's maths-edges.133).
+        assert_eq!(sgn(&[Variant::from_f64(f64::NAN)]).unwrap_err().code, 6);
     }
 
     #[test]

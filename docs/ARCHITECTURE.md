@@ -124,11 +124,17 @@ for a large project, and generates machine code for a procedure when it is
 first called (`code.rs`). The resumable forms the host drives are compiled when
 an activation is validated.
 
-- `plan.rs` decides, before a procedure is lowered, which integer and Boolean
-  variables no alias can reach. They live in registers and are written to their
-  frame slots only for a helper that reads them and at return. The plan also
+- `plan.rs` decides, before a procedure is lowered, which numeric, Date
+  and Boolean variables no alias can reach. They live in registers and are
+  written to their frame slots only for a helper that reads them and at return.
+  A Double that may carry a workbook observation keeps its slot header in a
+  second register. The plan also
   finds loop temporaries that hold one constant and what each statement
   boundary has to release.
+- `refine.rs` runs a procedure on types before that. The IR calls the
+  intermediate results of an expression Variant; this finds those that can only
+  hold a Double, tests with one possible answer and blocks no path reaches. The
+  general path does not change: it still reads and writes a Variant slot.
 - `inline.rs` emits scalar loads and stores, checked integer arithmetic,
   comparisons, branches, elements of one-dimensional scalar and UDT arrays,
   direct calls and statement boundaries. Errors leave through cold blocks that
@@ -139,8 +145,10 @@ an activation is validated.
   `calcvba-lib` functions. They decline objects, references and arrays, and
   compiled code then calls the general helper in `helpers.rs`.
 
-Double arithmetic is not inlined beyond the binary64 `+ - *` of two Doubles
-that the JIT already had. Everything else goes through `calcvba-eval`
+`+ - * /` and `Sqr` on Doubles and whole numbers are binary64 instructions; a
+result that is not finite goes to the general helper, which raises the error. A
+typed overflow stores its infinity before error 6, so the helper's result is
+read back on the way to the handler. Everything else goes through `calcvba-eval`
 (`number_pair` for the common pairs), VM3 through the same functions and its
 own binary64 short cuts.
 

@@ -1,0 +1,127 @@
+# Making the JIT much faster than Excel's VBA
+
+Owner's request, 22 December 2026: use the best techniques known for JIT compilers to make CalcVBA's
+JIT much faster than VBA in Excel. VM3 stays the reference for correctness and for speed, and may
+improve too. The build, the interface and the function sweep come first; this runs beside them.
+
+## Where we start
+
+- **The engines agree.** A survey of 3,156 projects ended with no JIT refusal and no difference from
+  VM3 (Linux, made-up host answers). The JIT has no fallback to VM3: what it cannot compile it
+  refuses, and the shapes still refused are in [ARCHITECTURE.md](../ARCHITECTURE.md#jit-refusals).
+  Native COM and `Declare` on Windows were not part of the survey.
+- **Both still differ from Excel** in the precision of Double expressions (dc-tey4.12), the order of
+  procedure calls in an expression (dc-ocdkd) and outside COM objects (dc-fntyg).
+- **The JIT is about level with Excel.** Over the 18 workloads its time is 1.06 times Excel's
+  (geometric mean; VM3 is at 2.15). Windows, warm calls, JIT at 84d33b613 and Excel on 18 December:
+
+| JIT time / Excel time | Workloads |
+| --- | --- |
+| under 0.5 | LoopLong 0.16, Coll 0.19, LateClassCalls 0.25, WorksheetSum 0.32 |
+| 0.5 to 1.3 | Amort 0.74, ArraySort 0.76, StrFuncs 0.95, UdtArray 0.97, VariantMix 0.97, ArrayScan 0.99, StrBuild 1.11, Dict 1.24 |
+| over 2 | Recursion 2.76, SampleLoads 3.09, SampleInvoices 3.33, LoopDouble 3.66, ClassCalls 3.99, FileLines 4.31 |
+
+LoopLong shows what is possible: once the values live in registers the JIT is six times faster than
+Excel. The rest is slow because it still runs in helpers.
+
+## Where the time goes
+
+Instruction counts (callgrind, Linux, 25e22ef88, preparation included) put only 2 to 14% in generated code. The rest is
+helpers, `Variant` construction, memory allocation and frame set-up. Four causes stand out:
+
+1. **Types are forgotten inside expressions.** In `acc + Sqr(x) / (1# + x)` every operand is a
+   declared Double, but the IR gives each intermediate result the type Variant. Each step then
+   writes a 24-byte cell, calls a helper, reads two type tags and writes another cell. Where
+   the result of `Sqr` is assigned by itself, the program even tests whether it is an object. LoopDouble spends well over
+   a thousand instructions on each pass of its loop.
+2. **Doubles never stay in registers.** Whole numbers and Booleans do (`plan.rs`).
+3. **A call builds a frame in memory.** Two vectors of cells and an alias table are filled, the
+   `Err` state is saved, and everything is undone at return. That is most of Recursion, SampleLoads,
+   SampleInvoices and ClassCalls.
+4. **Library functions take and return Variants**, through one general entry with a policy check.
+
+## What other JIT compilers do, and what fits VBA
+
+| Technique | Known from | Here |
+| --- | --- | --- |
+| Compile whole procedures from a typed intermediate form | V8 Maglev, ZJIT | Yes. We have it. VBA declares most types, so recording traces of hot loops (LuaJIT, CPython) would mostly rediscover them |
+| Partial evaluation: run now what does not depend on the input | Futamura; [weval](https://cfallin.org/pubs/pldi2025_weval.pdf) made SpiderMonkey's and Lua's interpreters 2.17 and 1.84 times faster this way | Yes, on our IR rather than on VM3's machine code: known types, constants and tests with one possible answer. This is step 1. Applying it to VM3 itself would keep VM3's cells and frames, which are what costs time |
+| Specialize on types seen at run time, with a guard and a general path | Maglev; [basic block versioning](https://arxiv.org/pdf/1411.0352) removed 71% of type tests | Yes, for real Variants (step 4). Both paths stay in the machine code, so there is no jump back into VM3 to get right |
+| Inline small procedures | [Cranelift's inliner](https://fitzgen.com/2025/11/19/inliner.html), 1.26 times faster on one real program | Yes, after calls are cheap (step 3) |
+| Track hot code, start in the interpreter | V8, CPython | Yes, to remove the wait for the first call (step 6), not to find what to optimize |
+| Stencils copied at run time | CPython | No. It makes compiling cheaper and the code slower; Cranelift's code is better |
+
+Cranelift limits what we can leave to it. It removes repeated loads and moves pure calculations out
+of loops, but it does not remove dead stores, unroll loops or change the control flow. Repeated work
+in a loop, bounds checks first, has to be removed by us before lowering.
+
+## Excel's precision need not cost speed
+
+Excel keeps 64 significant bits inside a Double expression and rounds again on the store
+([measured](../../conformance/excel-measurements/extended-precision/README.md)), so ordinary SSE
+arithmetic gives a wrong last bit now and then. Measured here on 22 December:
+
+- **x87 code.** A small routine that does `a + x * y` with the processor's x87 instructions takes
+  4.6 ns, call included, against 2.7 ns for the same call with SSE. It gives the 64-bit answer by
+  construction. Cranelift has no x87 instructions, so we write these routines ourselves, one for
+  each expression.
+- **SSE with a check.** For one `+` or `-` stored at once, SSE is right unless the exact result lies
+  next to the middle between two Doubles. The error of the sum is itself exact and shows this. In
+  50 million random additions the check let no wrong answer through and sent 1.8% to the x87
+  routine. Without it 9,439 were wrong, one in 5,300. This form stays inline and also works on ARM.
+
+The routines must set the x87 control word: Windows does not promise 64-bit precision to a thread.
+
+## Steps
+
+Each step lands only with equal results on VM3 and the JIT: the differential tests, the survey and
+the benchmark checksums. Each records its figures in [VBA_PERFORMANCE.md](VBA_PERFORMANCE.md).
+
+1. **Carry types and facts through each procedure.** Work out, for every temporary, the types it can
+   hold, from the operands, the library function's result and the declared fields. Then drop the
+   tests that have one possible answer, and keep Double, Single, Date and Currency values in
+   registers. The rules come from `calcvba-eval` and a test compares each with what it returns.
+   *Done when* LoopDouble's loop calls no helper but the arithmetic Excel's precision needs.
+   Done for temporaries on 22 December (`refine.rs`); declared fields of classes and the other
+   mathematical functions are still to do.
+2. **Exact Double expressions inline** (dc-tey4.12, dc-3xpyp), in one of the two ways above.
+   *Done when* the extended-precision cases match Excel and LoopDouble is at least twice as fast as
+   Excel.
+3. **Cheap calls.** Frames on one preallocated stack, only the parts a procedure uses, numbers
+   passed and returned in registers, then small procedures inlined. Recursion depth, `Err`, `Erl`
+   and `Class_Terminate` keep their order. *Done when* Recursion, SampleLoads, SampleInvoices and
+   ClassCalls are at least twice as fast as Excel.
+4. **Real Variants.** Test the two type tags inline for the common pairs of numbers. Where a loop
+   keeps a Variant at one type, compile the loop for that type behind one test. *Done when*
+   VariantMix is at least three times as fast as Excel.
+5. **Library functions and strings.** Call `Len`, `Mid$`, `Asc`, `Chr$`, `InStr`, `Sqr` and the like
+   with typed arguments. Append to a string in place when nothing else can see it, which turns
+   StrBuild from quadratic to linear. Read and write files in blocks. *Done when* StrFuncs, StrBuild,
+   Dict and FileLines are ahead of Excel.
+6. **No wait for the first call** (dc-467vw, dc-17aqo.7). Translate only what runs. Then start in
+   VM3 and compile on another thread the procedures and loops that prove hot. Both engines use the
+   same cells for variables, so a loop can change engine at a statement boundary. *Done when* no
+   workload's first call is slower than VM3's.
+7. **Loops over arrays.** Check the bounds once before a loop whose index range is known, read the
+   array's address and size once, and tell Cranelift that variables and array data never overlap.
+   *Done when* ArrayScan and ArraySort are at least three times as fast as Excel.
+8. **Specialize procedures on their arguments.** A procedure called with the same constants, or a
+   worksheet function called from thousands of cells, gets a version for that use. This meets the
+   engine's own plan for partial evaluation: a formula and the VBA function it calls could become
+   one piece of code. Decide after step 3, when UdfRecalculate can be timed.
+
+Steps 1 to 5 are ordered by the time they save in the workloads that are behind Excel. Step 6 is
+separate and can run beside them.
+
+**The aim:** over the whole set, at least three times as fast as Excel, with no workload behind it.
+
+## Before the figures can be trusted
+
+- **More kinds of program.** The 18 workloads have no module-level variables in a loop, no
+  two-dimensional or Variant arrays (what `Range.Value` returns), no `Select Case`, no `On Error
+  Resume Next` inside a loop and no search through a string by `Mid$`. Add them to `B_Work.bas`,
+  and time them in Excel, before the steps that would be tuned to the present set.
+- **Counts as well as times.** Instruction counts repeat to within a small fraction on a busy
+  machine. Use them to judge a change, and Windows times against Excel to judge a step.
+- **Cranelift 0.136** (we use 0.133) folds more overflow tests into the branch and makes alias
+  analysis cheaper. Try it on its own, with the survey.

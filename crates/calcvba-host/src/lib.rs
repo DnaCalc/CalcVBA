@@ -804,7 +804,7 @@ impl<'a> Session<'a> {
             #[cfg(feature = "jit")]
             Executable::Jit(_, state) => state.borrow().typed_event_state(),
         };
-        *self.automatic.state.borrow_mut() = state;
+        self.automatic.adopt(state);
         let documents = self
             .automatic
             .documents

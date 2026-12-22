@@ -58,6 +58,7 @@ mod integer_literal_carrier_vm3;
 mod isarray_unallocated_vm3;
 mod jit_bundle_only_references;
 mod jit_conformance_sweep;
+mod jit_double_expressions;
 mod jit_float_overflow_parity;
 mod jit_linux_safe_generated;
 mod jit_linux_safe_scope;

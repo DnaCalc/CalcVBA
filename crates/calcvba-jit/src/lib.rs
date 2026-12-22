@@ -92,6 +92,7 @@ mod lowering;
 pub mod native;
 mod plain;
 mod plan;
+mod refine;
 mod stack_guard;
 mod typed;
 pub use typed::TypedEntry;

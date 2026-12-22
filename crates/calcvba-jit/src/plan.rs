@@ -5,6 +5,7 @@
 //! and what each statement boundary has to release.
 
 use super::*;
+use crate::refine::Refined;
 use calcvba_ir::analysis::{escape_facts, operands, written_places};
 use calcvba_ir::inst::terminator_operands;
 use std::collections::HashSet;
@@ -39,9 +40,10 @@ impl Lane {
         })
     }
 
-    /// Lanes that may live in registers. A Double (or Date, Single, Currency) variable stays in
-    /// its slot: a copy of one also carries a workbook observation in the slot's header.
-    pub(crate) fn in_registers(self) -> bool {
+    /// Lanes whose slots always hold the declared `VARTYPE`. A temporary of another lane can hold
+    /// something else (`Null / 2`), so [`Plan::registers`] takes one only when every instruction
+    /// that writes it gives that type.
+    pub(crate) fn is_settled(self) -> bool {
         matches!(
             self,
             Self::Bool | Self::Byte | Self::Integer | Self::Long | Self::LongLong
@@ -90,7 +92,12 @@ pub(crate) enum Release {
 
 #[derive(Default)]
 pub(crate) struct Plan {
+    /// Types narrower than the declared ones, and unreachable blocks.
+    pub(crate) refined: Refined,
     pub(crate) registers: HashMap<CalcPlace, Lane>,
+    /// Double variables in registers whose value may carry a workbook observation, which the
+    /// header of a slot holds.
+    pub(crate) observed: HashSet<CalcPlace>,
     /// Temporaries that hold one constant wherever they are read; never stored.
     pub(crate) constants: HashMap<usize, CalcConst>,
     /// Register temporaries that some path reads after a boundary cleared them: a boundary
@@ -192,7 +199,7 @@ impl Facts {
         let special = self.special.combine(&other.special, |a, b| a | b);
         defined | owning | special
     }
-    fn step(&mut self, inst: &CalcInst, func: &CalcFunc, in_place: &HashSet<usize>) {
+    fn step(&mut self, inst: &CalcInst, func: &CalcFunc, plan: &Plan) {
         let temps = func.temps.len();
         if let CalcInst::StmtBoundary {
             clear_temps_from, ..
@@ -214,7 +221,10 @@ impl Facts {
         for place in written_places(inst) {
             if let CalcPlace::Temp(temp) = place {
                 self.defined.set(temp.0, true);
-                if Lane::of(&func.temps[temp.0]).is_none() && !in_place.contains(&temp.0) {
+                if Lane::of(&func.temps[temp.0]).is_none()
+                    && plan.refined.ty(temp.0).is_none()
+                    && !plan.in_place.contains(&temp.0)
+                {
                     self.owning.set(temp.0, true);
                 }
                 if special {
@@ -235,21 +245,11 @@ impl Plan {
         for (index, local) in func.locals.iter().enumerate() {
             let by_ref = local.param.as_ref().is_some_and(|info| info.by_ref);
             if let Some(lane) = Lane::of(&local.ty)
-                && lane.in_registers()
                 && !escaped.locals[index]
                 && !by_ref
             {
                 plan.registers
                     .insert(CalcPlace::Local(calcvba_ir::LocalId(index)), lane);
-            }
-        }
-        for (index, ty) in func.temps.iter().enumerate() {
-            if let Some(lane) = Lane::of(ty)
-                && lane.in_registers()
-                && !escaped.temps[index]
-            {
-                plan.registers
-                    .insert(CalcPlace::Temp(calcvba_ir::TempId(index)), lane);
             }
         }
         plan.handles_errors = func.blocks.iter().flat_map(|b| &b.instrs).any(|inst| {
@@ -258,6 +258,18 @@ impl Plan {
                 CalcInst::SetErrorHandler(ErrorHandler::ResumeNext | ErrorHandler::GotoLabel(_))
             )
         });
+        plan.runtime_targets = runtime_targets(func, plan.handles_errors);
+        let undefined = plan.follow_paths(func);
+        plan.refined = Refined::new(program, func, &plan.runtime_targets, &undefined);
+        for (index, ty) in func.temps.iter().enumerate() {
+            let ty = plan.refined.ty(index).unwrap_or(ty);
+            if let Some(lane) = Lane::of(ty)
+                && !escaped.temps[index]
+            {
+                plan.registers
+                    .insert(CalcPlace::Temp(calcvba_ir::TempId(index)), lane);
+            }
+        }
         for inst in func.blocks.iter().flat_map(|block| &block.instrs) {
             if let CalcInst::MakeRef {
                 dst: CalcPlace::Temp(temp),
@@ -268,7 +280,8 @@ impl Plan {
                 plan.registers.remove(&CalcPlace::Temp(*temp));
             }
         }
-        plan.runtime_targets = runtime_targets(func, plan.handles_errors);
+        plan.keep_typed_temps(program, func);
+        plan.find_observed(func);
         plan.count_uses(func);
         for block in &func.blocks {
             for index in 0..block.instrs.len() {
@@ -280,7 +293,144 @@ impl Plan {
             }
         }
         plan.follow_paths(func);
+        for temp in plan.refined.known_false() {
+            plan.constants.insert(temp, CalcConst::Bool(false));
+        }
         plan
+    }
+
+    /// Leave in their slots the temporaries an instruction may give another type.
+    fn keep_typed_temps(&mut self, program: &CalcProgram, func: &CalcFunc) {
+        loop {
+            let mut other = Vec::new();
+            for inst in func.blocks.iter().flat_map(|block| &block.instrs) {
+                for place in written_places(inst) {
+                    if let CalcPlace::Temp(temp) = place
+                        && self.refined.ty(temp.0).is_none()
+                        && let Some(lane) = self.registers.get(&place)
+                        && !lane.is_settled()
+                        && !self.gives_lane(program, func, inst, *lane)
+                    {
+                        other.push(place);
+                    }
+                }
+            }
+            if other.is_empty() {
+                return;
+            }
+            for place in other {
+                self.registers.remove(&place);
+            }
+        }
+    }
+
+    /// Whether an operand is a number of a declared type, never Null, Empty or an object.
+    fn is_number(&self, func: &CalcFunc, operand: &CalcOperand) -> bool {
+        match operand {
+            CalcOperand::Const(value) => matches!(
+                value,
+                CalcConst::Bool(_)
+                    | CalcConst::I16(_)
+                    | CalcConst::I32(_)
+                    | CalcConst::I64(_)
+                    | CalcConst::F32(_)
+                    | CalcConst::F64(_)
+                    | CalcConst::Currency(_)
+                    | CalcConst::Date(_)
+            ),
+            CalcOperand::Use(place @ CalcPlace::Temp(_)) => self.registers.contains_key(place),
+            CalcOperand::Use(CalcPlace::Local(id)) => Lane::of(&func.locals[id.0].ty).is_some(),
+            CalcOperand::Use(CalcPlace::Global(_)) => false,
+        }
+    }
+
+    /// Whether `inst` leaves a value of `lane` in the temporary of that type it writes.
+    fn gives_lane(
+        &self,
+        program: &CalcProgram,
+        func: &CalcFunc,
+        inst: &CalcInst,
+        lane: Lane,
+    ) -> bool {
+        match inst {
+            // A numeric coercion refuses Null.
+            CalcInst::Coerce {
+                target: CalcCoerceTarget::Numeric(_),
+                ..
+            } => true,
+            CalcInst::Assign { value, .. } => match value {
+                CalcOperand::Use(place) => {
+                    self.is_number(func, value)
+                        && place_ty(program, func, *place).ok().and_then(Lane::of) == Some(lane)
+                }
+                CalcOperand::Const(_) => self.is_number(func, value),
+            },
+            CalcInst::Arith { lhs, rhs, .. }
+            | CalcInst::Div { lhs, rhs, .. }
+            | CalcInst::Pow { lhs, rhs, .. } => {
+                self.is_number(func, lhs) && self.is_number(func, rhs)
+            }
+            CalcInst::Neg { src, .. } => self.is_number(func, src),
+            CalcInst::ArrayGet {
+                array: CalcOperand::Use(array),
+                ..
+            } => matches!(place_ty(program, func, *array),
+                Ok(CalcTy::Array(element, _)) if Lane::of(element) == Some(lane)),
+            CalcInst::CallProc { proc, .. } => {
+                let callee = &program.funcs[proc.0];
+                callee
+                    .return_local
+                    .is_some_and(|id| Lane::of(&callee.locals[id.0].ty) == Some(lane))
+            }
+            _ => false,
+        }
+    }
+
+    /// Find the Doubles in registers that may hold a value read from a workbook: arithmetic,
+    /// conversions and stored array elements never carry an observation.
+    fn find_observed(&mut self, func: &CalcFunc) {
+        for (index, local) in func.locals.iter().enumerate().take(func.param_count) {
+            let place = CalcPlace::Local(calcvba_ir::LocalId(index));
+            if local.ty == CalcTy::Double && self.registers.contains_key(&place) {
+                self.observed.insert(place);
+            }
+        }
+        loop {
+            let mut found = false;
+            for inst in func.blocks.iter().flat_map(|block| &block.instrs) {
+                let plain = match inst {
+                    CalcInst::Arith { .. }
+                    | CalcInst::Neg { .. }
+                    | CalcInst::Div { .. }
+                    | CalcInst::Pow { .. }
+                    | CalcInst::ArrayGet { .. } => true,
+                    CalcInst::CallExtern {
+                        dst: Some(CalcPlace::Temp(temp)),
+                        ..
+                    } if self.refined.ty(temp.0).is_some() => true,
+                    CalcInst::Assign { value: src, .. }
+                    | CalcInst::Box { src, .. }
+                    | CalcInst::Coerce { src, .. } => match src {
+                        CalcOperand::Const(_) => true,
+                        CalcOperand::Use(place) => {
+                            self.registers.contains_key(place) && !self.observed.contains(place)
+                        }
+                    },
+                    _ => false,
+                };
+                if plain {
+                    continue;
+                }
+                for place in written_places(inst) {
+                    if self.registers.get(&place) == Some(&Lane::Double) {
+                        found |= self.observed.insert(place);
+                    }
+                }
+            }
+            if !found {
+                return;
+            }
+        }
     }
 
     fn count_uses(&mut self, func: &CalcFunc) {
@@ -300,8 +450,9 @@ impl Plan {
         }
     }
 
-    /// Solve [`Facts`] over every path control can take, errors included.
-    fn follow_paths(&mut self, func: &CalcFunc) {
+    /// Solve [`Facts`] over every path control can take, errors included. Returns the
+    /// temporaries some path reads before writing them.
+    fn follow_paths(&mut self, func: &CalcFunc) -> HashSet<usize> {
         let temps = func.temps.len();
         let position: HashMap<BlockId, usize> = func
             .blocks
@@ -311,7 +462,7 @@ impl Plan {
             .collect();
         let mut at_start = vec![Facts::unreached(temps); func.blocks.len()];
         let Some(entry) = position.get(&func.entry) else {
-            return;
+            return HashSet::new();
         };
         at_start[*entry] = Facts::entry(temps);
         let mut dispatch = Facts::unreached(temps);
@@ -324,7 +475,7 @@ impl Plan {
             // An instruction can fail before or after any other of the block.
             let mut faulting = facts.clone();
             for inst in &block.instrs {
-                facts.step(inst, func, &self.in_place);
+                facts.step(inst, func, self);
                 faulting.meet(&facts);
             }
             let mut flow = |to: BlockId, facts: &Facts| {
@@ -368,10 +519,10 @@ impl Plan {
                 flow(target, &faulting);
             }
         }
-        self.read_facts(func, at_start);
+        self.read_facts(func, at_start)
     }
 
-    fn read_facts(&mut self, func: &CalcFunc, at_start: Vec<Facts>) {
+    fn read_facts(&mut self, func: &CalcFunc, at_start: Vec<Facts>) -> HashSet<usize> {
         let temps = func.temps.len();
         let mut undefined = HashSet::new();
         let mut writes = vec![0usize; temps];
@@ -413,7 +564,7 @@ impl Plan {
                     };
                     self.boundaries.insert((index, at), release);
                 }
-                facts.step(inst, func, &self.in_place);
+                facts.step(inst, func, self);
             }
             for operand in terminator_operands(&block.terminator) {
                 read(operand, &facts);
@@ -442,6 +593,7 @@ impl Plan {
             .collect();
         self.resets.sort_unstable();
         self.find_constants(func, &writes, &undefined);
+        undefined
     }
 
     /// Follow constants through temporaries written once and never read unwritten: a `For`

@@ -277,6 +277,9 @@ native_impl_ids! {
     DeferredCompileError,
     /// Attempt to set the current date with `Date = value`.
     DateLet,
+    /// `New Lib.Class` and `As New Lib.Class` of an imported COM class, by its ProgID: the
+    /// activation `CreateObject` makes, bound early.
+    NewComObject,
 }
 
 /// The `VBA`-typelib-style module a library function belongs to. Provenance for
@@ -322,6 +325,7 @@ impl NativeImplId {
                 | Choose
                 | Switch
                 | CreateObject
+                | NewComObject
                 | GetObject
                 | ComSubscribeEvent
                 | ComUnsubscribeEvent
@@ -391,6 +395,7 @@ impl NativeImplId {
             | Environ
             | Dir
             | CreateObject
+            | NewComObject
             | GetObject
             | ComSubscribeEvent
             | ComUnsubscribeEvent
@@ -916,6 +921,7 @@ impl NativeImplId {
                 | NativeImplId::Environ
                 | NativeImplId::Dir
                 | NativeImplId::CreateObject
+                | NativeImplId::NewComObject
                 | NativeImplId::GetObject
                 | NativeImplId::ComSubscribeEvent
                 | NativeImplId::ComUnsubscribeEvent

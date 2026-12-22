@@ -433,6 +433,7 @@ mod tests {
 
     fn func(instrs: Vec<CalcInst>) -> CalcFunc {
         CalcFunc {
+            lines: Default::default(),
             name: "F".into(),
             kind: ProcedureKind::Sub,
             locals: vec![local("a"), local("b")],

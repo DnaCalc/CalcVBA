@@ -1,6 +1,7 @@
 //! Helper registration, Cranelift imports, and compiled-entry shims.
 
 use super::*;
+use calcvba_rt_abi::{outside, seat_fault};
 use calcvba_runtime::ObjectRefExt;
 use calcvba_runtime::collection::CollectionCursor;
 
@@ -3080,7 +3081,9 @@ pub(crate) unsafe extern "C" fn rt_jit_withevents_set_to_slot(
             && !source.is_project_instance()
             && let Some(interface) = interface
         {
-            match host.com().advise_events(&source, &interface, key as u64) {
+            // SAFETY: the run is live and no borrow of it is held.
+            let site = unsafe { code_site(run) };
+            match outside::subscribe(host, site, &source, &interface, key as u64) {
                 Ok(connection) => {
                     // SAFETY: the host call returned; the state may be borrowed again.
                     let Some(exec) = (unsafe { jit_exec_state_mut(state) }) else {
@@ -3684,7 +3687,7 @@ pub(crate) unsafe fn invoke_project_member_with_me(
         } else {
             None
         };
-        let Some(frame) = run_ref.frames.pop() else {
+        let Some(frame) = run_ref.pop_frame() else {
             // Restore the error activation below even if the entry corrupted the stack.
             // SAFETY: the activation was entered successfully and state remains live.
             let restore_status = unsafe { rt_err_restore_activation(state, &saved_err) };
@@ -3797,7 +3800,7 @@ pub(crate) unsafe fn invoke_project_procedure_values(
         } else {
             None
         };
-        let Some(frame) = run_ref.frames.pop() else {
+        let Some(frame) = run_ref.pop_frame() else {
             // SAFETY: the activation was entered successfully and state remains live.
             let restore_status = unsafe { rt_err_restore_activation(state, &saved_err) };
             return Err(if restore_status == ST_OK {
@@ -3875,6 +3878,7 @@ pub(crate) unsafe fn invoke_project_default_member_values(
         gosub_stack: Vec::new(),
         saved_err: RtSavedErrState::default(),
         current_line: 0,
+        site: 0,
     };
     // SAFETY: the push borrow ends before entering compiled VBA or host code.
     unsafe { &mut *run }.push_frame(frame);
@@ -3899,7 +3903,7 @@ pub(crate) unsafe fn invoke_project_default_member_values(
     };
     // SAFETY: the member returned and the temporary argument frame is still topmost.
     let run_ref = unsafe { &mut *run };
-    let frame = run_ref.frames.pop().ok_or(ST_FAULT)?;
+    let frame = run_ref.pop_frame().ok_or(ST_FAULT)?;
     let result = frame.temps[values.len()].clone();
     // SAFETY: no member or host callback still borrows this completed frame.
     let cleanup = unsafe { after_jit_frame_pop(run_ref, state, &frame) };
@@ -4635,13 +4639,11 @@ unsafe fn invoke_com_member_for_jit(
         ProjectMemberKind::PropertyLet => calcvba_com::call::ComCallKind::Let,
         ProjectMemberKind::PropertySet => calcvba_com::call::ComCallKind::Set,
     };
+    // SAFETY: the run is live and no borrow of it is held.
+    let site = unsafe { code_site(run) };
     let result = match early {
-        Some(member) => host
-            .com()
-            .invoke_early_bound_object(&object, member, &call_args),
-        None => host
-            .com()
-            .invoke_object(&object, member, call_kind, &call_args),
+        Some(member) => outside::call_early(host, site, &object, member, &call_args),
+        None => outside::call_late(host, site, &object, member, call_kind, &call_args),
     };
     // SAFETY: the host call returned; the state is not borrowed.
     if let Some(status) = unsafe { crate::events::event_abort_status(state) } {
@@ -7494,7 +7496,9 @@ pub(crate) unsafe extern "C" fn rt_jit_for_each_init_variant_array(
                     exec.host
                 };
                 // A COM object's enumerator, asked for one item at a time (VM3 the same).
-                let enumerator_result = host.com().object_enumerator(&object);
+                // SAFETY: the run is live and no borrow of it is held.
+                let site = unsafe { code_site(run) };
+                let enumerator_result = outside::enumerate(host, site, &object);
                 // SAFETY: the host call returned; the state is not borrowed.
                 if let Some(status) = unsafe { crate::events::event_abort_status(state) } {
                     return status;
@@ -7593,7 +7597,7 @@ pub(crate) unsafe extern "C" fn rt_jit_for_each_next_variant_array(
             match next {
                 Ok(next) => next,
                 // SAFETY: the compiled caller passes the live, uniquely owned state.
-                Err(fault) => return unsafe { rt_raise_runtime_error_number(state, fault.number) },
+                Err(fault) => return unsafe { seat_fault(state, Fault::from_com(fault)) },
             }
         } else if let Some(state) = run.for_each.get(&iter_alias) {
             if state.position >= state.elements.len() {
@@ -7759,7 +7763,11 @@ unsafe fn arithmetic_value_for_jit(
                 };
                 exec.host
             };
-            let result = host.com().invoke_object(
+            // SAFETY: the run is live and no borrow of it is held.
+            let site = unsafe { code_site(run) };
+            let result = outside::call_late(
+                host,
+                site,
                 &object,
                 calcvba_com::call::ComMember::Id(0),
                 calcvba_com::call::ComCallKind::Get,
@@ -8543,7 +8551,7 @@ pub(crate) unsafe extern "C" fn rt_jit_direct_exit_noarg_sub(
         }
         // SAFETY: null was rejected and compiled code gives unique run ownership.
         let run = unsafe { &mut *run };
-        let Some(frame) = run.frames.pop() else {
+        let Some(frame) = run.pop_frame() else {
             return ST_FAULT;
         };
         // SAFETY: the current compiled-run boundary owns the live unique state handle;
@@ -8611,7 +8619,7 @@ pub(crate) unsafe extern "C" fn rt_jit_direct_exit_noarg_func(
         } else {
             None
         };
-        let Some(frame) = run.frames.pop() else {
+        let Some(frame) = run.pop_frame() else {
             return ST_FAULT;
         };
         // SAFETY: the current compiled-run boundary owns the live unique state handle;
@@ -9055,7 +9063,7 @@ pub(crate) unsafe extern "C" fn rt_jit_call_extern_proc_i32(
             } else {
                 None
             };
-            let Some(frame) = run_ref.frames.pop() else {
+            let Some(frame) = run_ref.pop_frame() else {
                 // SAFETY: the activation was entered successfully and state remains live.
                 let restore_status = unsafe { rt_err_restore_activation(state, &saved_err) };
                 return if restore_status == ST_OK {
@@ -9329,7 +9337,7 @@ pub(crate) unsafe extern "C" fn rt_jit_call_proc_i32(
             } else {
                 None
             };
-            let Some(frame) = run_ref.frames.pop() else {
+            let Some(frame) = run_ref.pop_frame() else {
                 // SAFETY: the activation was entered successfully and state remains live.
                 let restore_status = unsafe { rt_err_restore_activation(state, &saved_err) };
                 return if restore_status == ST_OK {
@@ -9696,15 +9704,14 @@ pub(crate) unsafe extern "C" fn rt_jit_lib_invoke_to_slot(
         if let Some(value) = answer {
             out = value;
         } else {
-            // SAFETY: null state was rejected; `argv` is one live allocation containing
-            // exactly `argv.len()` initialized Variants, and `out` is unique initialized
-            // Variant storage that does not alias the argument allocation.
+            // SAFETY: null state was rejected; `argv` and `out` are distinct initialized
+            // storage, and no run borrow is held.
             let status = unsafe {
-                rt_lib_invoke_with_policy(
+                lib_invoke(
+                    run,
                     state,
                     native_id,
-                    argv.as_ptr(),
-                    argv.len(),
+                    &argv,
                     library_flags & JIT_LIBRARY_STRING_ALIAS,
                     &mut out,
                 )

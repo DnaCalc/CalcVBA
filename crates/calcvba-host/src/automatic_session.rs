@@ -442,9 +442,9 @@ impl Session<'_> {
     }
     /// Whether document handlers run on the session's run instead of typed stacks: under the
     /// debugger (in VM3 frames, where a handler stops at a breakpoint like any call), and in a
-    /// project that uses `End`, which has no typed entries ([`END_TYPED`]).
+    /// project without typed entries (it uses `End`, or outside objects the host keeps off them).
     fn handlers_on_run(&self) -> bool {
-        self.module.debuggable() || self.ends
+        self.module.debuggable() || self.general_only.is_some()
     }
     /// [`Self::call_event`] on the session's run. With no call of this session running the
     /// handler is the run (a host edit's event); from a host call of a running procedure it runs

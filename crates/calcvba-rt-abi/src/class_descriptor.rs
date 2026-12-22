@@ -1494,6 +1494,7 @@ mod tests {
     #[test]
     fn native_class_metadata_roundtrip_builds_identical_descriptor_as_vm3_and_jit() {
         let twice = CalcFunc {
+            lines: Default::default(),
             name: "Twice".into(),
             kind: ProcedureKind::Function,
             locals: vec![
@@ -1524,6 +1525,7 @@ mod tests {
             entry: BlockId(0),
         };
         let terminate = CalcFunc {
+            lines: Default::default(),
             name: "Class_Terminate".into(),
             kind: ProcedureKind::Sub,
             locals: vec![CalcLocal {
@@ -1628,6 +1630,7 @@ mod tests {
         use calcvba_ir::{ArrayShape, RecordLayoutId};
 
         let mut_proc = CalcFunc {
+            lines: Default::default(),
             name: "PairHost::Mutate".into(),
             kind: ProcedureKind::Sub,
             locals: vec![

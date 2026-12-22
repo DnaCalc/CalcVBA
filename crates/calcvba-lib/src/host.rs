@@ -7,8 +7,10 @@
 //! from the legacy VM's `semantics::variant_to_com_*` helpers.
 
 use crate::{LibError, LibResult, as_f64, as_i32, as_str, need, opt, vunit};
+use calcvba_com::route::{Route, note_route};
 use calcvba_com::{ComCallbackToken, ComMemberToken, ComSubscriptionToken};
-use calcvba_hal::HostServices;
+use calcvba_hal::outside::{self, Asked, OutsideRequest, SourceBinding};
+use calcvba_hal::{HalResult, HostServices};
 use calcvba_runtime::ObjectRefExt;
 use calcvba_runtime::Variant;
 use calcvba_runtime::coerce::coerce_to;
@@ -651,17 +653,43 @@ pub fn create_object(args: &[Variant], host: &dyn HostServices) -> LibResult<Var
         // The current COM host interface has no ServerName parameter (dc-q6brh.26).
         let _ = as_str(server)?;
     }
-    if host.portable_automation_enabled()
-        && activation_target(&prog_id).eq_ignore_ascii_case("VBScript.RegExp")
-    {
-        return Ok(crate::regexp::new_regexp());
-    }
+    activate(prog_id, SourceBinding::Late, host)
+}
+
+/// `New Lib.Class` of an imported COM class: the activation `CreateObject` makes.
+pub fn new_com_object(args: &[Variant], host: &dyn HostServices) -> LibResult<Variant> {
+    activate(string_value(need(args, 0)?)?, SourceBinding::Early, host)
+}
+
+fn activate(
+    prog_id: Variant,
+    binding: SourceBinding,
+    host: &dyn HostServices,
+) -> LibResult<Variant> {
     let target = activation_target(&prog_id);
-    if let Some(object) = host.create_offered_object(&target)? {
-        return Ok(object);
-    }
-    host.authorize_com_activation("create_object", &target)?;
-    Ok(host.com().create_object_variant(prog_id)?)
+    let object = outside::request(
+        host,
+        OutsideRequest::Create,
+        |_| Asked {
+            class: Some(target.clone()),
+            binding: Some(binding),
+            ..Asked::default()
+        },
+        || {
+            if host.portable_automation_enabled() && target.eq_ignore_ascii_case("VBScript.RegExp")
+            {
+                note_route(Route::PortableClass);
+                return Ok(crate::regexp::new_regexp());
+            }
+            if let Some(object) = host.create_offered_object(&target)? {
+                note_route(Route::PortableClass);
+                return Ok(object);
+            }
+            host.authorize_com_activation("create_object", &target)?;
+            host.com().create_object_variant(prog_id)
+        },
+    )?;
+    Ok(object)
 }
 
 /// `GetObject([pathname], [class])`. The mode (running instance / new instance / file
@@ -690,21 +718,43 @@ pub fn get_object(args: &[Variant], host: &dyn HostServices) -> LibResult<Varian
     let (pathname, class) = (arg_or_empty(args, 0), arg_or_empty(args, 1));
     let class_text = activation_target(&class);
     let path_text = activation_target(&pathname);
-    let offered = if pathname_arg
-        .is_some_and(|value| value.as_bstr().is_some_and(|text| text.is_empty()))
-        && !class_text.is_empty()
-    {
-        // A present empty path and a class request a new instance.
-        host.create_offered_object(&class_text)?
-    } else if class_arg.is_none()
-        && path_text.eq_ignore_ascii_case(calcvba_com::platform::portable::DATA_OBJECT_MONIKER)
-    {
-        // MSForms.DataObject's portable constructor also accepts its exact class moniker.
-        host.create_offered_object(&path_text)?
-    } else {
-        None
-    };
+    let object = outside::request(
+        host,
+        OutsideRequest::Get,
+        |values| Asked {
+            class: (!class_text.is_empty()).then(|| class_text.clone()),
+            member: (values && !path_text.is_empty()).then(|| path_text.clone()),
+            binding: Some(SourceBinding::Late),
+            path: Some(path_text.clone()),
+            ..Asked::default()
+        },
+        || get(pathname, class, class_arg.is_none(), host),
+    )?;
+    Ok(object)
+}
+
+fn get(
+    pathname: Variant,
+    class: Variant,
+    no_class: bool,
+    host: &dyn HostServices,
+) -> HalResult<Variant> {
+    let class_text = activation_target(&class);
+    let path_text = activation_target(&pathname);
+    let offered =
+        if pathname.as_bstr().is_some_and(|text| text.is_empty()) && !class_text.is_empty() {
+            // A present empty path and a class request a new instance.
+            host.create_offered_object(&class_text)?
+        } else if no_class
+            && path_text.eq_ignore_ascii_case(calcvba_com::platform::portable::DATA_OBJECT_MONIKER)
+        {
+            // MSForms.DataObject's portable constructor also accepts its exact class moniker.
+            host.create_offered_object(&path_text)?
+        } else {
+            None
+        };
     if let Some(object) = offered {
+        note_route(Route::PortableClass);
         return Ok(object);
     }
     let target = if path_text.is_empty() {
@@ -718,7 +768,7 @@ pub fn get_object(args: &[Variant], host: &dyn HostServices) -> LibResult<Varian
     if !path_text.is_empty() {
         host.authorize_capability(calcvba_hal::Capability::FsRead, "get_object", &path_text)?;
     }
-    Ok(host.com().get_object_variant(pathname, class)?)
+    host.com().get_object_variant(pathname, class)
 }
 
 // Variant → typed-handle conversions, ported from the legacy VM
@@ -785,8 +835,21 @@ pub fn com_release_event_callback(args: &[Variant], host: &dyn HostServices) -> 
 /// it; otherwise the HAL creates one when the class is creatable and activation is allowed.
 pub fn app_object(args: &[Variant], host: &dyn HostServices) -> LibResult<Variant> {
     let class = req(args, 0)?;
-    host.authorize_com_activation("app_object", &activation_target(&class))?;
-    Ok(host.com().app_object_variant(class)?)
+    let target = activation_target(&class);
+    let object = outside::request(
+        host,
+        OutsideRequest::ApplicationObject,
+        |_| Asked {
+            class: Some(target.clone()),
+            binding: Some(SourceBinding::Early),
+            ..Asked::default()
+        },
+        || {
+            host.authorize_com_activation("app_object", &target)?;
+            host.com().app_object_variant(class)
+        },
+    )?;
+    Ok(object)
 }
 
 /// `EvaluateForeign(object, text)`: the foreign name `[text]`, evaluated by the object.
@@ -800,7 +863,23 @@ pub fn evaluate_foreign(args: &[Variant], host: &dyn HostServices) -> LibResult<
         object = document;
     }
     let text = req(args, 1)?;
-    Ok(host.com().evaluate_foreign_variant(object, text)?)
+    let value = outside::request_on(
+        host,
+        OutsideRequest::Call,
+        Some(&object),
+        |values| Asked {
+            member: Some("Evaluate".into()),
+            kind: Some(calcvba_com::call::ComCallKind::Method),
+            binding: Some(SourceBinding::Late),
+            arguments: vec![outside::argument(Some(&text), None, values)],
+            ..Asked::default()
+        },
+        || {
+            host.com()
+                .evaluate_foreign_variant(object.clone(), text.clone())
+        },
+    )?;
+    Ok(value)
 }
 
 // ── Diagnostics ──

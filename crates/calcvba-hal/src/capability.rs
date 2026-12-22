@@ -20,7 +20,7 @@
 //! type-library loading and COM member dispatch during compilation and execution.
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -30,6 +30,7 @@ use calcvba_runtime::{BindingHandle, DynLinkSymbol, RuntimeCallArgument, VarType
 use crate::error::{HalError, HalResult, HostErrorInfo};
 use crate::file_open::FileOpenMode;
 use crate::model::{CapabilityId, HalDescriptor, HalProfileId, HostPolicy};
+use crate::outside::{CallRecording, OutsideCall, SourceLocation};
 use crate::traits::{
     ComHal, ConsoleHal, DiagnosticsHal, DynLinkDescriptorView, DynamicLinkHal, EventPumpHal,
     FileSystemHal, HostServices, InputBoxCall, MsgBoxCall, ProcessEnvHal, ProjectCatalogHal,
@@ -214,6 +215,13 @@ pub struct AuditSnapshot {
     /// Requests whose `(capability, detail)` key was past the key cap (counted only in
     /// `total`, `denied` and `capability_counts`).
     pub dropped_keys: u64,
+    /// The most recent [`MAX_CALLS`] requests about objects outside the project, when the log
+    /// records them ([`AuditHandle::record_calls`]).
+    pub calls: Vec<OutsideCall>,
+    /// Earlier recorded requests that `calls` no longer holds.
+    pub dropped_calls: u64,
+    /// The last such request that failed, whether or not the log records them all.
+    pub last_failure: Option<OutsideCall>,
 }
 
 impl AuditSnapshot {
@@ -242,6 +250,7 @@ impl AuditSnapshot {
 pub const DETAIL_MAX: usize = 260;
 pub const MAX_RECORDS: usize = 256;
 pub const MAX_KEYS: usize = 1024;
+pub const MAX_CALLS: usize = 256;
 
 #[derive(Default)]
 struct AuditState {
@@ -254,6 +263,15 @@ struct AuditState {
     dropped_records: u64,
     dropped_keys: u64,
     denials_ever: u64,
+    recording: CallRecording,
+    /// Requests recorded since the log was made, across drains.
+    calls_ever: u64,
+    calls: VecDeque<OutsideCall>,
+    dropped_calls: u64,
+    last_failure: Option<OutsideCall>,
+    /// The log asks an object for its class name to describe a request; that is no request of
+    /// the program's.
+    describing: bool,
 }
 
 /// Shared handle on the audit log. The runtime is single-threaded on the owning VBA thread, so
@@ -271,6 +289,9 @@ impl AuditHandle {
         err: Option<i32>,
     ) {
         let mut state = self.0.borrow_mut();
+        if state.describing {
+            return;
+        }
         state.seq += 1;
         state.total += 1;
         let denied = decision == Decision::Denied;
@@ -341,13 +362,86 @@ impl AuditHandle {
             denied: state.denied,
             dropped_records: state.dropped_records,
             dropped_keys: state.dropped_keys,
+            calls: std::mem::take(&mut state.calls).into(),
+            dropped_calls: state.dropped_calls,
+            last_failure: state.last_failure.take(),
         };
         state.seq = 0;
         state.total = 0;
         state.denied = 0;
         state.dropped_records = 0;
         state.dropped_keys = 0;
+        state.dropped_calls = 0;
         snapshot
+    }
+
+    /// Which requests about objects outside the project the log keeps. The last one that failed
+    /// is kept always.
+    pub fn record_calls(&self, recording: CallRecording) {
+        self.0.borrow_mut().recording = recording;
+    }
+
+    pub fn call_recording(&self) -> CallRecording {
+        self.0.borrow().recording
+    }
+
+    /// The last request about an object outside the project that failed since the last drain.
+    pub fn last_failure(&self) -> Option<OutsideCall> {
+        self.0.borrow().last_failure.clone()
+    }
+
+    /// Runs `describe` without logging what it asks the policy.
+    pub(crate) fn describing<T>(&self, describe: impl FnOnce() -> T) -> T {
+        struct Restore<'a>(&'a AuditHandle, bool);
+        impl Drop for Restore<'_> {
+            fn drop(&mut self) {
+                self.0.0.borrow_mut().describing = self.1;
+            }
+        }
+        let outer = std::mem::replace(&mut self.0.borrow_mut().describing, true);
+        let _restore = Restore(self, outer);
+        describe()
+    }
+
+    pub(crate) fn push_call(&self, mut call: OutsideCall) {
+        let mut state = self.0.borrow_mut();
+        state.calls_ever += 1;
+        call.seq = state.calls_ever;
+        if call.error.is_some() {
+            state.last_failure = Some(call.clone());
+        }
+        if state.recording != CallRecording::LastFailure {
+            if state.calls.len() == MAX_CALLS {
+                state.calls.pop_front();
+                state.dropped_calls += 1;
+            }
+            state.calls.push_back(call);
+        }
+    }
+
+    /// How many requests the log has recorded: a mark for [`Self::locate_calls`].
+    pub fn calls_recorded(&self) -> u64 {
+        self.0.borrow().calls_ever
+    }
+
+    /// Gives the requests recorded since `mark` that have no source location the one of the
+    /// statement that made them.
+    pub fn locate_calls(&self, mark: u64, location: impl FnOnce() -> Option<SourceLocation>) {
+        let mut state = self.0.borrow_mut();
+        if state.calls_ever == mark {
+            return;
+        }
+        let Some(location) = location() else { return };
+        let AuditState {
+            calls,
+            last_failure,
+            ..
+        } = &mut *state;
+        for call in calls.iter_mut().chain(last_failure) {
+            if call.seq > mark && call.location.is_none() {
+                call.location = Some(location.clone());
+            }
+        }
     }
 
     /// Denials since this handle was created, across drains. A harness uses it to mark a session
@@ -357,7 +451,7 @@ impl AuditHandle {
     }
 }
 
-fn truncate(detail: String) -> String {
+pub(crate) fn truncate(detail: String) -> String {
     if detail.chars().count() > DETAIL_MAX {
         detail.chars().take(DETAIL_MAX).collect()
     } else {
@@ -612,6 +706,12 @@ impl HostServices for PolicyHost {
     }
     fn process(&self) -> &dyn ProcessEnvHal {
         self
+    }
+    fn typed_route_takes_outside_objects(&self) -> bool {
+        self.inner.typed_route_takes_outside_objects()
+    }
+    fn audit_log(&self) -> Option<&AuditHandle> {
+        Some(&self.audit)
     }
     fn com(&self) -> &dyn ComHal {
         // COM is gated at activation through `authorize_com_activation`; every other

@@ -60,6 +60,8 @@ pub enum StatementKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct SourceMark {
     pub span: SourceSpan,
+    /// The 1-based line the statement starts on.
+    pub line: u32,
     pub kind: StatementKind,
 }
 

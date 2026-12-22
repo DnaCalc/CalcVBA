@@ -52,15 +52,15 @@ pub(crate) unsafe extern "C" fn rt_jit_plain_arith(
                 RT_ARITH_DIV => arith::number_pair(arith::NumberOp::Div, lhs, rhs, mode),
                 _ => None,
             };
-            match op {
-                _ if pair.is_some() => Ok(pair.expect("a number")),
-                RT_ARITH_ADD => arith::add(lhs, rhs, mode),
-                RT_ARITH_SUB => arith::sub(lhs, rhs, mode),
-                RT_ARITH_MUL => arith::mul(lhs, rhs, mode),
-                RT_ARITH_DIV => arith::div(lhs, rhs),
-                RT_ARITH_INT_DIV => arith::int_div(lhs, rhs, mode),
-                RT_ARITH_MOD => arith::modulo(lhs, rhs, mode),
-                RT_ARITH_POW => arith::pow(lhs, rhs),
+            match (pair, op) {
+                (Some(value), _) => Ok(value),
+                (None, RT_ARITH_ADD) => arith::add(lhs, rhs, mode),
+                (None, RT_ARITH_SUB) => arith::sub(lhs, rhs, mode),
+                (None, RT_ARITH_MUL) => arith::mul(lhs, rhs, mode),
+                (None, RT_ARITH_DIV) => arith::div(lhs, rhs),
+                (None, RT_ARITH_INT_DIV) => arith::int_div(lhs, rhs, mode),
+                (None, RT_ARITH_MOD) => arith::modulo(lhs, rhs, mode),
+                (None, RT_ARITH_POW) => arith::pow(lhs, rhs),
                 _ => return None,
             }
             .ok()?
@@ -94,11 +94,17 @@ pub(crate) unsafe extern "C" fn rt_jit_plain_concat(
     })
 }
 
-/// Copy a value, or with `take` move it out of a temporary nothing reads again.
+/// How [`rt_jit_plain_copy`] gets its value: a copy, a move out of a temporary nothing reads
+/// again, or a copy that only gives a literal an address (for `StrPtr`), which is not a string
+/// VBA built (`Err.LastDllError` asks).
+pub(crate) const COPY: u32 = 0;
+pub(crate) const TAKE: u32 = 1;
+pub(crate) const ADDRESS_LITERAL: u32 = 2;
+
 pub(crate) unsafe extern "C" fn rt_jit_plain_copy(
     src: *mut Variant,
     out: *mut Variant,
-    take: u32,
+    how: u32,
 ) -> i32 {
     answered(|| {
         if src == out {
@@ -109,10 +115,12 @@ pub(crate) unsafe extern "C" fn rt_jit_plain_copy(
         if !(is_plain(src) && is_plain(out)) {
             return None;
         }
-        if take != 0 {
-            std::mem::swap(src, out);
-        } else {
-            *out = src.clone();
+        match how {
+            TAKE => std::mem::swap(src, out),
+            ADDRESS_LITERAL => {
+                *out = calcvba_runtime::bstr::copying_arguments(|| src.clone());
+            }
+            _ => *out = src.clone(),
         }
         Some(())
     })
@@ -122,14 +130,14 @@ pub(crate) unsafe extern "C" fn rt_jit_plain_copy(
 pub(crate) unsafe extern "C" fn rt_jit_plain_string(
     src: *mut Variant,
     out: *mut Variant,
-    take: u32,
+    how: u32,
 ) -> i32 {
     // SAFETY: as the contract above.
     if unsafe { (*src).raw_vt() } != VarType::String as u16 {
         return DECLINED;
     }
     // SAFETY: as the contract above.
-    unsafe { rt_jit_plain_copy(src, out, take) }
+    unsafe { rt_jit_plain_copy(src, out, how) }
 }
 
 pub(crate) unsafe extern "C" fn rt_jit_plain_numeric(

@@ -8,6 +8,7 @@ pub mod error;
 mod file_open;
 pub mod model;
 pub mod output_tap;
+pub mod outside;
 pub mod project;
 pub mod traits;
 pub mod wait;
@@ -25,6 +26,9 @@ pub use model::{
 };
 pub use output_tap::{
     HostOutputChannel, HostOutputTap, ThreadOutputTapGuard, install_thread_output_tap,
+};
+pub use outside::{
+    CallRecording, OutsideArgument, OutsideCall, OutsideRequest, SourceBinding, SourceLocation,
 };
 pub use project::{
     HostExtensionModuleChange, InMemoryProjectCatalog, ProjectCallbackError, ProjectCallbackResult,

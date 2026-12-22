@@ -98,6 +98,7 @@ mod option_base_vm3;
 mod option_compare_vm3;
 mod option_explicit_vm3;
 mod oracle_conformance;
+mod outside_calls;
 mod partition_vm3;
 mod portable_host_unc;
 mod predeclared_singleton_vm3;

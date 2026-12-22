@@ -263,7 +263,13 @@ pub fn runtime_class_spec_for_program(
             name: field.name.clone(),
             token: field.token,
             value_type: runtime_value_type(&field.ty),
-            array_element_type: field.array_element.as_ref().map(runtime_array_element_type),
+            array_element_type: match &field.ty {
+                // The declared element type of an array of UDTs is not in `array_element`.
+                CalcTy::Array(element, _) if matches!(**element, CalcTy::Record(_)) => {
+                    Some(RuntimeValueType::Record)
+                }
+                _ => field.array_element.as_ref().map(runtime_array_element_type),
+            },
             externally_visible: field.externally_visible,
             dispatch_id: field.dispid,
             get_vtable_slot: field.get_vtable_slot,

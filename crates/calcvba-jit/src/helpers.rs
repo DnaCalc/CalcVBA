@@ -3909,6 +3909,7 @@ unsafe fn invoke_member_values(
     let mut temps = values.to_vec();
     temps.push(Variant::empty());
     let frame = JitFrame {
+        template: std::ptr::null(),
         stack_used: 0,
         program_index,
         local_types: std::rc::Rc::new([]),
@@ -6762,10 +6763,7 @@ pub(crate) unsafe extern "C" fn rt_jit_array_redim_to_slot(
             let Some(current) = slot_ref(run_ref, dst_area, dst_index) else {
                 return ST_FAULT;
             };
-            if current
-                .as_safearray()
-                .is_some_and(|array| array.is_fixed_size())
-            {
+            if current.refers_to_fixed_size_array() {
                 // SAFETY: the enclosing JIT boundary validated `state` as the live, uniquely owned execution state.
                 return unsafe { rt_raise_fixed_or_temporarily_locked_array(state) };
             }
@@ -6783,6 +6781,7 @@ pub(crate) unsafe extern "C" fn rt_jit_array_redim_to_slot(
         let Some(current) = slot_ref(unsafe { &*run }, dst_area, dst_index) else {
             return ST_FAULT;
         };
+        let current = current.referenced_cell();
         let element = match calcvba_bundle::array_runtime::resolve_redim_element(
             current,
             declared,
@@ -6793,6 +6792,24 @@ pub(crate) unsafe extern "C" fn rt_jit_array_redim_to_slot(
             // SAFETY: state is the live execution state validated above.
             Err(_) => return unsafe { rt_raise_type_mismatch(state) },
         };
+        if preserve != 0 && fixed == 0 {
+            // SAFETY: null was rejected; `current` is not used again before it is read anew.
+            let Some(slot) = slot_mut(unsafe { &mut *run }, dst_area, dst_index) else {
+                return ST_FAULT;
+            };
+            if calcvba_bundle::array_runtime::redim_preserve_in_place(
+                slot.referenced_cell_mut(),
+                &element,
+                &bounds,
+            ) {
+                return ST_OK;
+            }
+        }
+        // SAFETY: as for the first read of `current`.
+        let Some(current) = slot_ref(unsafe { &*run }, dst_area, dst_index) else {
+            return ST_FAULT;
+        };
+        let current = current.referenced_cell();
         let nominal_record_layout = if let ArrayElementType::Record(fields) = &element {
             current.record_array_layout().filter(|existing| {
                 vba_record_layout_for_fields(fields)
@@ -6868,6 +6885,7 @@ pub(crate) unsafe extern "C" fn rt_jit_array_redim_to_slot(
             let Some(current) = slot_ref(run_ref, dst_area, dst_index) else {
                 return ST_FAULT;
             };
+            let current = current.referenced_cell();
             if let Some((old_bounds, old_len)) = current.safearray_bounds_len() {
                 let rank = bounds.len();
                 let illegal = old_bounds.len() != rank
@@ -6931,7 +6949,7 @@ pub(crate) unsafe extern "C" fn rt_jit_array_redim_to_slot(
         // plain `ReDim` of a Variant gets a new one (Excel, probe redim7c). VM3's
         // `store_redimmed` does the same.
         let array = if preserve != 0 || inherit_current & 2 == 0 {
-            match slot.redim_in_place(array) {
+            match slot.referenced_cell_mut().redim_in_place(array) {
                 Ok(old) => {
                     drop(old);
                     return ST_OK;
@@ -6971,15 +6989,17 @@ pub(crate) unsafe extern "C" fn rt_jit_array_erase_variant_slot(
         // A ByRef Variant parameter bound to a typed array refers to it (`VT_BYREF | VT_ARRAY`).
         let was_array = current.array_element_vartype().is_some();
         let erased_element_vartype = current.array_element_vartype().unwrap_or(VT_VARIANT_VALUE);
-        let fixed = current
-            .as_safearray()
-            .is_some_and(|array| array.is_fixed_size());
+        let fixed = current.refers_to_fixed_size_array();
         // A locked array (an element out as a ByRef argument, a `For Each` walking it).
         if current.holds_locked_array() {
             // SAFETY: the checked entry retains the calling-thread execution state.
             return unsafe { rt_raise_fixed_or_temporarily_locked_array(state) };
         }
-        let replacement = match current.as_safearray().filter(|array| array.is_fixed_size()) {
+        let replacement = match current
+            .refers_to_fixed_size_array()
+            .then(|| current.as_safearray())
+            .flatten()
+        {
             Some(array) => {
                 let bounds = array.bounds().unwrap_or_default();
                 let count = array.len();

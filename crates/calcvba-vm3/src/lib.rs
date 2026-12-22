@@ -6950,6 +6950,24 @@ impl<'h> Vm3<'h> {
         // A plain `ReDim` of a Variant gets a new descriptor; an array variable, or `Preserve`,
         // keeps it (Excel, probe redim7c).
         let keep_descriptor = preserve || !matches!(ty, CalcTy::Variant);
+        if preserve
+            && !fixed
+            && let Ok(bounds) = self.build_bounds(upper_bounds, lower_bounds)
+        {
+            let loc = self.resolve(dst);
+            if let Ok(Some(cell)) = self.read_loc_mut(loc)
+                && let cell = cell.referenced_cell_mut()
+                && let Ok(element) = calcvba_bundle::array_runtime::resolve_redim_element(
+                    cell,
+                    element,
+                    inherit_current,
+                    preserve,
+                )
+                && calcvba_bundle::array_runtime::redim_preserve_in_place(cell, &element, &bounds)
+            {
+                return Ok(());
+            }
+        }
         let cur_value = self.read(dst)?;
         let selected = calcvba_bundle::array_runtime::resolve_redim_element(
             &cur_value,
@@ -6999,7 +7017,7 @@ impl<'h> Vm3<'h> {
         // the runtime analog, error 10 "This array is fixed or temporarily locked". The
         // fixed-`Dim`/UDT-field allocation itself is `fixed = true` against an uninitialized
         // slot, so it is never caught here.
-        if !fixed && cur_value.as_safearray().is_some_and(|a| a.is_fixed_size()) {
+        if !fixed && cur_value.refers_to_fixed_size_array() {
             return Err(Vm3Error::Fault(Fault::new(
                 10,
                 "This array is fixed or temporarily locked",
@@ -7099,7 +7117,7 @@ impl<'h> Vm3<'h> {
         }
         let array = if keep_descriptor {
             match self.read_loc_mut(loc)? {
-                Some(cell) => match cell.redim_in_place(array) {
+                Some(cell) => match cell.referenced_cell_mut().redim_in_place(array) {
                     Ok(old) => {
                         drop(old);
                         return Ok(());

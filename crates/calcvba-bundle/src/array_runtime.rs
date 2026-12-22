@@ -225,6 +225,29 @@ pub fn redim_safearray_from_elements(
     Ok(array)
 }
 
+/// `ReDim Preserve` of `current`, whose element type [`resolve_redim_element`] has accepted, in
+/// place. `false`, with nothing changed, when the new array has to be built element by element,
+/// or an error raised.
+pub fn redim_preserve_in_place(
+    current: &mut Variant,
+    element: &ArrayElementType,
+    bounds: &[SafeArrayBound],
+) -> bool {
+    /// Larger arrays keep the path that refuses an allocation the machine cannot back.
+    const LARGEST: u64 = 1 << 30;
+    let defaults_to_zero = !matches!(
+        element,
+        ArrayElementType::Record(_)
+            | ArrayElementType::FixedArray { .. }
+            | ArrayElementType::DynamicArray(_)
+            | ArrayElementType::FixedString(_)
+    );
+    let bytes = bounds.iter().fold(24u64, |bytes, bound| {
+        bytes.saturating_mul(u64::from(bound.count))
+    });
+    defaults_to_zero && bytes <= LARGEST && current.resize_array_in_place(bounds)
+}
+
 /// The SAFEARRAY element vartype (`VT_*`) for a declared array element type.
 pub fn safearray_vartype_for_element(element_type: &ArrayElementType) -> u16 {
     match element_type {

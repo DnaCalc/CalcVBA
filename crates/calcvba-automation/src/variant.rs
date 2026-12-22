@@ -1927,6 +1927,36 @@ impl Variant {
             .is_some_and(|array| array.is_fixed_size())
     }
 
+    /// The Variant this refers to (`VT_BYREF | VT_VARIANT`), or this one.
+    pub fn referenced_cell(&self) -> &Variant {
+        match self.byref_target() {
+            // SAFETY: a `VT_BYREF | VT_VARIANT` reference targets a live engine cell.
+            Some((0x0C, target)) => unsafe { &*target.cast::<Variant>() },
+            _ => self,
+        }
+    }
+
+    /// [`Self::referenced_cell`], to change it.
+    pub fn referenced_cell_mut(&mut self) -> &mut Variant {
+        match self.byref_target() {
+            // SAFETY: as above; the reference is the one path to that cell this call uses.
+            Some((0x0C, target)) => unsafe { &mut *target.cast::<Variant>() },
+            _ => self,
+        }
+    }
+
+    /// Whether this holds, or refers to, a fixed-size array.
+    pub fn refers_to_fixed_size_array(&self) -> bool {
+        self.referenced_cell()
+            .array_descriptor()
+            .is_some_and(|raw| {
+                // SAFETY: an array cell (or the slot a reference targets) owns its descriptor or
+                // null; the view only reads `fFeatures`.
+                unsafe { SafeArray::borrow_raw(raw, None) }
+                    .is_some_and(|array| array.is_fixed_size())
+            })
+    }
+
     /// Give an array being assigned into `target` the storage kind VBA gives it: a copy is a
     /// dynamic array (Excel: `v = fixedLongs` is `&H80`, not `&H92`), unless `target` is itself
     /// a fixed-size array being written back (a ByRef copy-out into its own variable).
@@ -1966,6 +1996,21 @@ impl Variant {
             return Err(array);
         }
         Ok(array)
+    }
+
+    /// `ReDim Preserve` of the array this cell holds or refers to
+    /// ([`SafeArray::resize_last_dimension`]). `false`, with nothing changed, when that cannot
+    /// do it or the array is locked; the caller then builds the new array and reports errors.
+    pub fn resize_array_in_place(&mut self, bounds: &[SafeArrayBound]) -> bool {
+        if self.holds_locked_array() || self.record_array_layout().is_some() {
+            return false;
+        }
+        self.array_descriptor().is_some_and(|raw| {
+            // SAFETY: an array cell (or the slot a reference targets) owns its descriptor or
+            // null; `&mut self` gives exclusive access while its storage is replaced.
+            unsafe { SafeArray::borrow_raw(raw, None) }
+                .is_some_and(|mut array| array.resize_last_dimension(bounds))
+        })
     }
 
     /// A lock on the array this cell holds or refers to (`None` for a non-array or an

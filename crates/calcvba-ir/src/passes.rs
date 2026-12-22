@@ -65,6 +65,15 @@ fn normalize_assign_inst(
         out.push(CalcInst::Assign { dst, value });
         return;
     }
+    // A number or a text goes into a Variant variable without a stop in a temporary.
+    if dst_ty.is_variant() && (numeric_target(&src_ty).is_some() || src_ty == CalcTy::Str) {
+        out.push(CalcInst::Box {
+            dst,
+            src: value,
+            from: src_ty,
+        });
+        return;
+    }
     let tmp = fresh_temp(temps, dst_ty.clone());
     let Some(convert) = conversion_for_target(tmp, value.clone(), &dst_ty, &src_ty) else {
         out.push(CalcInst::Assign { dst, value });
@@ -247,10 +256,17 @@ mod tests {
             ..CalcProgram::default()
         };
         normalize_assigns(&mut program);
-        let instrs = &program.funcs[0].blocks[0].instrs;
-        assert!(matches!(instrs[0], CalcInst::Box { .. }));
-        assert!(matches!(instrs[1], CalcInst::Assign { .. }));
-        assert_eq!(program.funcs[0].temps, vec![CalcTy::Variant]);
+        let [
+            CalcInst::Box {
+                dst: CalcPlace::Local(LocalId(0)),
+                src: CalcOperand::Use(CalcPlace::Local(LocalId(1))),
+                from: CalcTy::Long,
+            },
+        ] = &program.funcs[0].blocks[0].instrs[..]
+        else {
+            panic!("one Box into the variable");
+        };
+        assert!(program.funcs[0].temps.is_empty());
     }
 
     #[test]

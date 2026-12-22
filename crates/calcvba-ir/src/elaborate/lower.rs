@@ -1809,7 +1809,8 @@ impl<'a> Lowerer<'a> {
                 // A dynamic-array field or an array held in a Variant element is resized
                 // through a reference to it, as VBA resizes it in place: the array's own lock
                 // (an element of it passed ByRef) then raises error 10.
-                let reference = self.array_reference(array)?;
+                // A class's own array too, so `ReDim Preserve` need not copy it out and back.
+                let reference = self.array_reference(array, true)?;
                 let compound = reference.is_none() && !Self::is_simple_place(array);
                 let dst = if let Some(reference) = reference {
                     reference
@@ -1854,7 +1855,7 @@ impl<'a> Lowerer<'a> {
                 // erases that, then writes it back into the nested base — the same
                 // materialize-and-write-back the ReDim arm uses, preserving the
                 // element-type-aware erase for both dynamic and fixed member arrays.
-                let reference = self.array_reference(array)?;
+                let reference = self.array_reference(array, false)?;
                 let compound = reference.is_none() && !Self::is_simple_place(array);
                 let arr = if let Some(reference) = reference {
                     reference
@@ -1915,7 +1916,9 @@ impl<'a> Lowerer<'a> {
                 // A dynamic-array field is iterated through a reference to it, so the loop
                 // walks and locks the field's own array (VBA's loop over the live array).
                 let src = match source {
-                    CoreValue::Load(place) => self.array_reference(place)?.map(CalcOperand::Use),
+                    CoreValue::Load(place) => {
+                        self.array_reference(place, false)?.map(CalcOperand::Use)
+                    }
                     _ => None,
                 };
                 let src = match src {
@@ -4484,14 +4487,29 @@ impl<'a> Lowerer<'a> {
     }
 
     /// For a compound `ReDim`/`Erase` target that is an array a reference can reach (a
-    /// dynamic-array UDT field, or an element holding an array), a statement temporary holding
-    /// that reference; `None` for a simple place or anything that keeps copy and write-back.
-    fn array_reference(&mut self, place: &coreir::CorePlace) -> Result<Option<CalcPlace>> {
+    /// dynamic-array UDT field, an element holding an array or, with `class_fields`, a class's
+    /// own dynamic array), a statement temporary holding that reference; `None` for a simple
+    /// place or anything that keeps copy and write-back.
+    fn array_reference(
+        &mut self,
+        place: &coreir::CorePlace,
+        class_fields: bool,
+    ) -> Result<Option<CalcPlace>> {
         if Self::is_simple_place(place) || !self.resolver.byref_references {
             return Ok(None);
         }
+        let own_array = || match self.place_shape(place, class_fields)? {
+            PlaceShape::Ty(CalcTy::Array(element, ArrayShape::Dynamic))
+                if matches!(place, coreir::CorePlace::Field { .. })
+                    && !matches!(*element, CalcTy::Record(_) | CalcTy::FixedStr(_)) =>
+            {
+                Some(CalcTy::Array(element, ArrayShape::Dynamic))
+            }
+            _ => None,
+        };
         let Some(ty) = self
             .byref_reference_ty(place)
+            .or_else(own_array)
             .filter(|ty| matches!(ty, CalcTy::Array(..)))
         else {
             return Ok(None);

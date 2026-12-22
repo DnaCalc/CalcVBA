@@ -3853,39 +3853,32 @@ struct X80 {
     exp: i32,
 }
 
-/// Round `mant * 2^exp` to `bits` significant bits (nearest, ties to even). Callers keep at
-/// least two bits below the target and fold any discarded low bits into the last bit (sticky).
-fn round_significand(mant: u128, exp: i32, bits: u32) -> (u128, i32) {
-    if mant == 0 {
-        return (0, 0);
-    }
-    let width = 128 - mant.leading_zeros();
-    if width <= bits {
-        let s = bits - width;
-        return (mant << s, exp - s as i32);
-    }
-    let shift = width - bits;
-    let mut m = mant >> shift;
-    let rem = mant & ((1u128 << shift) - 1);
-    let half = 1u128 << (shift - 1);
-    if rem > half || (rem == half && m & 1 == 1) {
-        m += 1;
-    }
-    let mut e = exp + shift as i32;
-    if m >> bits != 0 {
-        m >>= 1;
-        e += 1;
-    }
-    (m, e)
-}
-
 impl X80 {
+    /// Round `mant * 2^exp` to 64 significant bits (nearest, ties to even). Callers keep at
+    /// least two bits below the last one and fold what they discard into the last bit (sticky).
+    /// A value but zero has its top bit set.
     fn new(neg: bool, mant: u128, exp: i32) -> X80 {
-        let (m, e) = round_significand(mant, exp, 64);
+        if mant == 0 {
+            return X80 {
+                neg: false,
+                mant: 0,
+                exp: 0,
+            };
+        }
+        let zeros = mant.leading_zeros();
+        let mant = mant << zeros;
+        let (high, low) = ((mant >> 64) as u64, mant as u64);
+        Self::rounded(neg, high, low, exp + 64 - zeros as i32)
+    }
+
+    /// `(high + low * 2^-64) * 2^exp` rounded; `high` has its top bit set.
+    fn rounded(neg: bool, high: u64, low: u64, exp: i32) -> X80 {
+        let up = low > 1 << 63 || (low == 1 << 63 && high & 1 == 1);
+        let (mant, over) = high.overflowing_add(u64::from(up));
         X80 {
-            neg: neg && m != 0,
-            mant: m as u64,
-            exp: e,
+            neg,
+            mant: if over { 1 << 63 } else { mant },
+            exp: exp + i32::from(over),
         }
     }
 
@@ -3916,14 +3909,18 @@ impl X80 {
         if self.mant == 0 {
             return self;
         }
-        // Two long-division steps give a 125+ bit quotient; the remainder is the sticky bit.
-        let d = u128::from(o.mant);
-        let n = u128::from(self.mant) << 64;
-        let (q1, r1) = (n / d, n % d);
-        let n2 = r1 << 62;
-        let (q2, r2) = (n2 / d, n2 % d);
-        let q = (q1 << 62) | q2 | u128::from(r2 != 0);
-        X80::new(self.neg != o.neg, q, self.exp - o.exp - 126)
+        // Both have their top bit set, so this quotient has 64 bits, the top one set.
+        let shift = 63 + u32::from(self.mant < o.mant);
+        let n = u128::from(self.mant) << shift;
+        let q = (n / u128::from(o.mant)) as u64;
+        let r = (n as u64).wrapping_sub(q.wrapping_mul(o.mant));
+        // The fraction the remainder leaves, to below, at or above a half.
+        let low = match (o.mant - r).cmp(&r) {
+            std::cmp::Ordering::Greater => 0,
+            std::cmp::Ordering::Equal => 1 << 63,
+            std::cmp::Ordering::Less => u64::MAX,
+        };
+        Self::rounded(self.neg != o.neg, q, low, self.exp - o.exp - shift as i32)
     }
 
     fn add(self, o: X80) -> X80 {
@@ -3962,14 +3959,21 @@ impl X80 {
             return Some(f64::from_bits(sign));
         }
         if self.exp + 63 >= -1022 {
-            let (m, e) = round_significand(u128::from(self.mant), self.exp, 53);
-            let top = e + 52;
+            let (mut m, mut top) = (self.mant >> 11, self.exp + 63);
+            let rest = self.mant & 0x7ff;
+            if rest > 0x400 || (rest == 0x400 && m & 1 == 1) {
+                m += 1;
+                if m == 1 << 53 {
+                    m >>= 1;
+                    top += 1;
+                }
+            }
             if top > 1023 {
                 return None;
             }
             let biased = (top + 1023) as u64;
             Some(f64::from_bits(
-                sign | (biased << 52) | (m as u64 & ((1u64 << 52) - 1)),
+                sign | (biased << 52) | (m & ((1u64 << 52) - 1)),
             ))
         } else {
             // Subnormal: round to a multiple of 2^-1074.
@@ -4625,6 +4629,90 @@ pub fn grant_access_to_multiple_files(args: &[Variant]) -> LibResult<Variant> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Round `mant * 2^exp` to `bits` significant bits (nearest, ties to even). Callers keep at
+    /// least two bits below the target and fold any discarded low bits into the last bit (sticky).
+    fn round_significand(mant: u128, exp: i32, bits: u32) -> (u128, i32) {
+        if mant == 0 {
+            return (0, 0);
+        }
+        let width = 128 - mant.leading_zeros();
+        if width <= bits {
+            let s = bits - width;
+            return (mant << s, exp - s as i32);
+        }
+        let shift = width - bits;
+        let mut m = mant >> shift;
+        let rem = mant & ((1u128 << shift) - 1);
+        let half = 1u128 << (shift - 1);
+        if rem > half || (rem == half && m & 1 == 1) {
+            m += 1;
+        }
+        let mut e = exp + shift as i32;
+        if m >> bits != 0 {
+            m >>= 1;
+            e += 1;
+        }
+        (m, e)
+    }
+
+    /// Extended arithmetic against wider integers rounded bit by bit.
+    #[test]
+    fn extended_arithmetic_is_rounded_exactly() {
+        let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        let wide = |neg: bool, mant: u128, exp: i32| {
+            let (m, e) = round_significand(mant, exp, 64);
+            (neg && m != 0, m as u64, e)
+        };
+        let parts = |x: X80| (x.neg, x.mant, x.exp);
+        for round in 0..400_000 {
+            let mut number = || {
+                // Few bits at either end make ties and carries.
+                let mant = match next() % 4 {
+                    0 => next(),
+                    1 => next() & !0 << (next() % 64),
+                    2 => next() | u64::MAX >> (next() % 64),
+                    _ => (1 << 63) | (next() % 5),
+                } | 1 << 63;
+                X80 {
+                    neg: next() & 1 == 1,
+                    mant,
+                    exp: (next() % 140) as i32 - 70,
+                }
+            };
+            let (a, b) = (number(), number());
+            let product = u128::from(a.mant) * u128::from(b.mant);
+            assert_eq!(
+                parts(a.mul(b)),
+                wide(a.neg != b.neg, product, a.exp + b.exp),
+                "{round}"
+            );
+            let (n, d) = (u128::from(a.mant) << 64, u128::from(b.mant));
+            let rest = (n % d) << 62;
+            let quotient = ((n / d) << 62) | (rest / d) | u128::from(rest % d != 0);
+            assert_eq!(
+                parts(a.div(b)),
+                wide(a.neg != b.neg, quotient, a.exp - b.exp - 126),
+                "{round}"
+            );
+            let (m, e) = round_significand(u128::from(a.mant), a.exp, 53);
+            let value = m as f64 * 2f64.powi(e);
+            assert_eq!(a.to_f64(), Some(if a.neg { -value } else { value }));
+            let double = f64::from_bits(next());
+            if double.is_finite() {
+                assert_eq!(
+                    X80::of(double).to_f64().map(f64::to_bits),
+                    Some(double.to_bits())
+                );
+            }
+        }
+    }
 
     /// `TypeName` documents "Nothing" for an "object variable that doesn't refer to an object".
     /// An object the runtime did not make is its interface pointer and has no identity number

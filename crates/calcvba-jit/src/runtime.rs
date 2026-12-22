@@ -189,7 +189,7 @@ impl<'p> CompiledImage<'p> {
             exec,
             initialized: false,
             initialization_failed: false,
-            as_new_slots: HashMap::new(),
+            as_new_slots: BySlot::default(),
             next_collection_instance_id: i32::MIN + 1,
             ended: false,
         })
@@ -349,6 +349,7 @@ impl<'p> CompiledImage<'p> {
             ];
             let temps: Vec<Variant> = args.to_vec();
             let frame = JitFrame {
+                template: std::ptr::null(),
                 stack_used: 0,
                 program_index,
                 local_types: std::rc::Rc::new([]),
@@ -453,9 +454,9 @@ impl<'p> CompiledImage<'p> {
             global_count: globals.len(),
             frames: Vec::new(),
             explicit_refs: Vec::new(),
-            for_each: HashMap::new(),
+            for_each: BySlot::default(),
             as_new_slots: std::mem::take(&mut session.as_new_slots),
-            param_array_aliases: HashMap::new(),
+            param_array_aliases: BySlot::default(),
             next_collection_instance_id: session.next_collection_instance_id,
             programs: program_images.as_ptr(),
             program_count: program_images.len(),
@@ -723,7 +724,7 @@ pub struct JitSession<'p> {
     exec: ExecState<'p>,
     initialized: bool,
     initialization_failed: bool,
-    as_new_slots: HashMap<SlotAlias, AsNewSlot>,
+    as_new_slots: BySlot<AsNewSlot>,
     next_collection_instance_id: i32,
     /// A run ended with `End` since the host last asked ([`JitSession::take_ended`]).
     ended: bool,
@@ -802,16 +803,19 @@ impl Drop for CompiledImage<'_> {
 pub(crate) struct JitRun {
     pub(crate) globals: *mut *mut Vec<Variant>,
     pub(crate) global_count: usize,
-    pub(crate) frames: Vec<JitFrame>,
+    /// Boxed: a call moves only their addresses.
+    #[allow(clippy::vec_box)]
+    pub(crate) frames: Vec<Box<JitFrame>>,
     pub(crate) explicit_refs: Vec<Variant>,
-    pub(crate) for_each: HashMap<SlotAlias, JitForEachState>,
-    pub(crate) as_new_slots: HashMap<SlotAlias, AsNewSlot>,
-    pub(crate) param_array_aliases: HashMap<SlotAlias, Vec<Option<SlotAlias>>>,
+    pub(crate) for_each: BySlot<JitForEachState>,
+    pub(crate) as_new_slots: BySlot<AsNewSlot>,
+    pub(crate) param_array_aliases: BySlot<Vec<Option<SlotAlias>>>,
     pub(crate) next_collection_instance_id: i32,
     pub(crate) programs: *const JitProgramImage,
     pub(crate) program_count: usize,
     pub(crate) current: CurrentSlots,
-    pub(crate) spare: Vec<crate::code::SpareSlots>,
+    #[allow(clippy::vec_box)]
+    pub(crate) spare: Vec<Box<JitFrame>>,
 }
 
 /// Addresses compiled procedures read as they start.
@@ -868,7 +872,8 @@ impl JitRun {
             || self.stack_used().saturating_add(cost) > calcvba_rt_abi::stack_budget::STACK_BUDGET
     }
 
-    pub(crate) fn push_frame(&mut self, mut frame: JitFrame) {
+    pub(crate) fn push_frame(&mut self, frame: impl Into<Box<JitFrame>>) {
+        let mut frame = frame.into();
         frame.stack_used = self.stack_used().saturating_add(frame.stack_used);
         self.current.stack_used = frame.stack_used;
         self.current.locals = frame.locals.as_mut_ptr();
@@ -883,7 +888,7 @@ impl JitRun {
         self.frames.push(frame);
     }
 
-    pub(crate) fn pop_frame(&mut self) -> Option<JitFrame> {
+    pub(crate) fn pop_frame(&mut self) -> Option<Box<JitFrame>> {
         let frame = self.frames.pop()?;
         self.current.site = frame.site;
         self.current.stack_used = self.stack_used();
@@ -1066,6 +1071,8 @@ pub(crate) struct JitForEachState {
 }
 
 pub(crate) struct JitFrame {
+    /// What made the frame, null for one made without.
+    pub(crate) template: *const crate::code::FrameTemplate,
     // Logical stack cost through this activation, or just its cost before push.
     pub(crate) stack_used: u64,
     pub(crate) program_index: usize,
@@ -1088,6 +1095,31 @@ pub(crate) struct JitFrame {
     /// The caller's [`CurrentSlots::site`] while this frame is on top.
     pub(crate) site: u64,
 }
+
+impl Default for JitFrame {
+    fn default() -> Self {
+        Self {
+            template: std::ptr::null(),
+            stack_used: 0,
+            program_index: 0,
+            local_types: std::rc::Rc::new([]),
+            temp_types: std::rc::Rc::new([]),
+            locals: Vec::new(),
+            temps: Vec::new(),
+            pointer_strings: Vec::new(),
+            ref_locks: Vec::new(),
+            loop_locks: Vec::new(),
+            aliases: Vec::new(),
+            gosub_stack: Vec::new(),
+            saved_err: RtSavedErrState::default(),
+            current_line: 0,
+            site: 0,
+        }
+    }
+}
+
+/// What is known of some variables; a loop over a collection looks its own up for every element.
+pub(crate) type BySlot<T> = HashMap<SlotAlias, T, foldhash::fast::FixedState>;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct SlotAlias {
@@ -1152,6 +1184,7 @@ pub(crate) fn new_jit_frame(
         .map(|ty| default_slot_value(program, ty))
         .collect::<Result<Vec<_>, _>>()?;
     Ok(JitFrame {
+        template: std::ptr::null(),
         stack_used: calcvba_rt_abi::stack_budget::frame_cost(func),
         program_index,
         local_types: func.locals.iter().map(|local| local.ty.clone()).collect(),

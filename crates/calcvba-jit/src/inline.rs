@@ -11,7 +11,9 @@
 
 use super::*;
 use crate::plain;
-use crate::plan::{CharTest, FieldAccess, Lane, Plan, Release, char_at, record_element};
+use crate::plan::{
+    CharTest, ElementKind, FieldAccess, Lane, Plan, Release, char_at, record_element,
+};
 use calcvba_rt_abi::{EXEC_STEPS_OFFSET, ST_ABORT, StepBudget};
 use cranelift_frontend::Variable;
 use std::cell::{Cell, RefCell};
@@ -79,8 +81,8 @@ pub(crate) struct Inline {
     headers: HashMap<CalcPlace, Variable>,
     /// The numbers in the object's own fields, by token.
     own_fields: HashMap<i32, OwnField>,
-    /// The cells of the arrays of numbers in its own fields, by token: null until first used.
-    own_arrays: HashMap<i32, (Variable, Lane)>,
+    /// The cells of the arrays in its own fields, by token: null until first used.
+    own_arrays: HashMap<i32, (Variable, ElementKind)>,
     /// The host's step budget, held in a register between helper calls.
     steps: Variable,
     /// The budget is currently in memory, where a helper can charge it.
@@ -281,11 +283,11 @@ impl<'a> LowerFunc<'a> {
             own_fields.insert(*token, field);
         }
         let mut own_arrays = HashMap::with_capacity(plan.own_arrays.len());
-        for (token, lane) in &plan.own_arrays {
+        for (token, kind) in &plan.own_arrays {
             let cell = builder.declare_var(pointer);
             let unknown = builder.ins().iconst(pointer, 0);
             builder.def_var(cell, unknown);
-            own_arrays.insert(*token, (cell, *lane));
+            own_arrays.insert(*token, (cell, *kind));
         }
         self.inline = Some(Inline {
             own_fields,
@@ -1348,8 +1350,9 @@ impl<'a> LowerFunc<'a> {
 
     // ── Array elements ──────────────────────────────────────────────────────────────────
 
-    /// The element lane of an array inline code may index, if `place` is one.
-    fn element_lane(&self, array: ArrayAt<'_>) -> Result<Option<Lane>, JitError> {
+    /// What an array inline code may index holds, if `array` is one. A Variant may hold an
+    /// array of Variants, or anything else.
+    fn element_kind(&self, array: ArrayAt<'_>) -> Result<Option<ElementKind>, JitError> {
         let place = match array {
             ArrayAt::Variable(place) => place,
             ArrayAt::OwnField(object, field) => {
@@ -1357,7 +1360,7 @@ impl<'a> LowerFunc<'a> {
                     crate::refine::own_field(self.program, self.func, object, field)?;
                     inline.own_arrays.get(&field)
                 });
-                return Ok(own.map(|(_, lane)| *lane));
+                return Ok(own.map(|(_, kind)| *kind));
             }
         };
         if self.inline.is_none()
@@ -1367,7 +1370,8 @@ impl<'a> LowerFunc<'a> {
             return Ok(None);
         }
         Ok(match self.place_ty(place)? {
-            CalcTy::Array(element, _) => Lane::of(element),
+            CalcTy::Variant if !self.is_reference(place) => Some(ElementKind::Variant),
+            CalcTy::Array(element, _) => ElementKind::of(element),
             _ => None,
         })
     }
@@ -1552,18 +1556,19 @@ impl<'a> LowerFunc<'a> {
         {
             return Ok(false);
         }
-        if self.holds_variants(array)? {
-            return self.emit_variant_element_get(
-                builder,
-                module,
-                dst,
-                array,
-                indices,
-                through_helper,
-            );
-        }
-        let Some(lane) = self.element_lane(array)? else {
-            return Ok(false);
+        let lane = match self.element_kind(array)? {
+            Some(ElementKind::Number(lane)) => lane,
+            Some(kind) => {
+                return self.emit_owning_element_get(
+                    builder,
+                    module,
+                    dst,
+                    (array, kind),
+                    indices,
+                    through_helper,
+                );
+            }
+            None => return Ok(false),
         };
         if self.place_lane(dst)? != Some(lane) || self.is_reference(dst) {
             return Ok(false);
@@ -1609,18 +1614,19 @@ impl<'a> LowerFunc<'a> {
         {
             return Ok(false);
         }
-        if self.holds_variants(array)? {
-            return self.emit_variant_element_set(
-                builder,
-                module,
-                array,
-                indices,
-                value,
-                through_helper,
-            );
-        }
-        let Some(lane) = self.element_lane(array)? else {
-            return Ok(false);
+        let lane = match self.element_kind(array)? {
+            Some(ElementKind::Number(lane)) => lane,
+            Some(kind) => {
+                return self.emit_owning_element_set(
+                    builder,
+                    module,
+                    (array, kind),
+                    indices,
+                    value,
+                    through_helper,
+                );
+            }
+            None => return Ok(false),
         };
         let CalcOperand::Use(source) = value else {
             return Ok(false);
@@ -1663,36 +1669,19 @@ impl<'a> LowerFunc<'a> {
             .collect()
     }
 
-    /// Whether the elements of `array` may be Variants: it is declared so, or a Variant holds it.
-    fn holds_variants(&self, array: ArrayAt<'_>) -> Result<bool, JitError> {
-        let ArrayAt::Variable(place) = array else {
-            return Ok(false);
-        };
-        if self.inline.is_none()
-            || matches!(place, CalcPlace::Temp(_))
-            || (self.is_reference(place) && self.reference(place).is_none())
-        {
-            return Ok(false);
-        }
-        Ok(match self.place_ty(place)? {
-            CalcTy::Variant => !self.is_reference(place),
-            CalcTy::Array(element, _) => **element == CalcTy::Variant,
-            _ => false,
-        })
-    }
-
-    /// Copy an element that is a Variant into a Variant.
-    fn emit_variant_element_get<M: Module>(
+    /// Copy an element that is a String or a Variant into a variable that can hold it.
+    fn emit_owning_element_get<M: Module>(
         &self,
         builder: &mut FunctionBuilder<'_>,
         module: &mut M,
         dst: CalcPlace,
-        array: ArrayAt<'_>,
+        (array, kind): (ArrayAt<'_>, ElementKind),
         indices: &[CalcOperand],
         through_helper: impl Fn(&mut FunctionBuilder<'_>, &mut M) -> Result<(), JitError>,
     ) -> Result<bool, JitError> {
-        if *self.place_ty(dst)? != CalcTy::Variant {
-            return Ok(false);
+        match (self.place_ty(dst)?, kind) {
+            (CalcTy::Variant, _) | (CalcTy::Str, ElementKind::Text) => {}
+            _ => return Ok(false),
         }
         let Some(out) = self.slot_cell(builder, dst)? else {
             return Ok(false);
@@ -1700,19 +1689,16 @@ impl<'a> LowerFunc<'a> {
         let subscripts = self.lower_subscripts(builder, module, indices)?;
         let in_memory = self.inline_state().steps_in_memory.get();
         let [other, next] = self.branches(builder);
-        let shape = (
-            calcvba_automation::safe_array::VT_VARIANT_VALUE,
-            SLOT_SIZE as u32,
-        );
+        let shape = owning_shape(kind);
         let element =
             self.emit_element_address(builder, module, array, shape, &subscripts, other)?;
-        self.emit_copy_cell(
-            builder,
-            module,
-            (element, out),
-            plain::COPY,
-            &through_helper,
-        )?;
+        if kind == ElementKind::Text {
+            let address = plain::rt_jit_plain_text_element_get as *const u8;
+            self.emit_plain(builder, module, address, &[element, out], &through_helper)?;
+        } else {
+            let cells = (element, out);
+            self.emit_copy_cell(builder, module, cells, plain::COPY, &through_helper)?;
+        }
         builder.ins().jump(next, &[]);
         self.enter_cold(builder, other);
         through_helper(builder, module)?;
@@ -1720,18 +1706,19 @@ impl<'a> LowerFunc<'a> {
         Ok(true)
     }
 
-    /// Store a value in an element that is a Variant.
-    fn emit_variant_element_set<M: Module>(
+    /// Store a value in an element that is a String or a Variant.
+    fn emit_owning_element_set<M: Module>(
         &self,
         builder: &mut FunctionBuilder<'_>,
         module: &mut M,
-        array: ArrayAt<'_>,
+        (array, kind): (ArrayAt<'_>, ElementKind),
         indices: &[CalcOperand],
         value: &CalcOperand,
         through_helper: impl Fn(&mut FunctionBuilder<'_>, &mut M) -> Result<(), JitError>,
     ) -> Result<bool, JitError> {
         // The helper also writes an element of a ParamArray to the caller's variable.
-        if let ArrayAt::Variable(CalcPlace::Local(id)) = array
+        if kind == ElementKind::Variant
+            && let ArrayAt::Variable(CalcPlace::Local(id)) = array
             && let Some(param) = &self.func.locals[id.0].param
             && (param.by_ref || param.variadic)
         {
@@ -1743,14 +1730,18 @@ impl<'a> LowerFunc<'a> {
         let subscripts = self.lower_subscripts(builder, module, indices)?;
         let in_memory = self.inline_state().steps_in_memory.get();
         let [other, next] = self.branches(builder);
-        let shape = (
-            calcvba_automation::safe_array::VT_VARIANT_VALUE,
-            SLOT_SIZE as u32,
-        );
+        let shape = owning_shape(kind);
         let element =
             self.emit_element_address(builder, module, array, shape, &subscripts, other)?;
         let how = self.takes(value);
-        self.emit_copy_cell(builder, module, (source, element), how, &through_helper)?;
+        if kind == ElementKind::Text {
+            let take = builder.ins().iconst(types::I32, i64::from(how));
+            let address = plain::rt_jit_plain_text_element_set as *const u8;
+            let args = [source, element, take];
+            self.emit_plain(builder, module, address, &args, &through_helper)?;
+        } else {
+            self.emit_copy_cell(builder, module, (source, element), how, &through_helper)?;
+        }
         builder.ins().jump(next, &[]);
         self.enter_cold(builder, other);
         through_helper(builder, module)?;
@@ -2331,7 +2322,22 @@ impl<'a> LowerFunc<'a> {
             self.emit_general(builder, module, plain::STORE)
         };
         let dst_ty = self.place_ty(dst)?;
-        if self.inline.is_none() || !matches!(dst_ty, CalcTy::Variant | CalcTy::Str) {
+        if self.inline.is_none() {
+            return general(builder, module);
+        }
+        // A temporary for a Variant that only ever holds one integer type.
+        if Lane::of(dst_ty).is_some_and(Lane::is_settled) {
+            let scalar = match value {
+                CalcOperand::Use(place) => self.load_scalar(builder, module, *place)?,
+                CalcOperand::Const(value) => constant_scalar(builder, value),
+            };
+            if let Some((value, lane)) = scalar
+                && self.store_scalar(builder, module, dst, lane, value)?
+            {
+                return Ok(());
+            }
+        }
+        if !matches!(dst_ty, CalcTy::Variant | CalcTy::Str) {
             return general(builder, module);
         }
         let Some(source) = self.operand_cell(builder, module, value, 0)? else {
@@ -2352,7 +2358,40 @@ impl<'a> LowerFunc<'a> {
             let address = plain::rt_jit_plain_copy as *const u8;
             return self.emit_plain(builder, module, address, &[source, out, take], general);
         }
-        self.emit_copy_cell(builder, module, (source, out), how, general)
+        let scalar = match value {
+            CalcOperand::Const(value) => constant_scalar(builder, value),
+            CalcOperand::Use(place) if self.header(builder, *place).is_none() => {
+                match self.register(*place) {
+                    Some(_) => self.load_scalar(builder, module, *place)?,
+                    None => None,
+                }
+            }
+            CalcOperand::Use(_) => None,
+        };
+        let Some((value, lane)) = scalar else {
+            return self.emit_copy_cell(builder, module, (source, out), how, general);
+        };
+        // A number over a value that owns nothing.
+        let in_memory = self.inline_state().steps_in_memory.get();
+        let old = builder.ins().load(types::I16, trusted(), out, 0);
+        let owns = builder.ins().icmp_imm(
+            ir::condcodes::IntCC::UnsignedGreaterThanOrEqual,
+            old,
+            i64::from(VarType::String as u16),
+        );
+        let [direct, other, next] = self.branches(builder);
+        builder.ins().brif(owns, other, &[], direct, &[]);
+        self.enter(builder, other);
+        let take = builder.ins().iconst(types::I32, i64::from(how));
+        let address = plain::rt_jit_plain_copy as *const u8;
+        self.emit_plain(builder, module, address, &[source, out, take], general)?;
+        builder.ins().jump(next, &[]);
+        self.enter(builder, direct);
+        self.store_cell(builder, out, 0, lane, value);
+        builder.ins().jump(next, &[]);
+        self.enter(builder, next);
+        self.inline_state().steps_in_memory.set(in_memory);
+        Ok(())
     }
 
     /// Copy a Variant from one cell to another.
@@ -4153,6 +4192,16 @@ fn collection_method(inputs: &ProjectMemberCallInputs<'_>) -> Option<CollectionM
     ]
     .into_iter()
     .find_map(|(name, method)| inputs.name.eq_ignore_ascii_case(name).then_some(method))
+}
+
+/// The `VARTYPE` and size of an element that may own what it holds.
+fn owning_shape(kind: ElementKind) -> (u16, u32) {
+    if kind == ElementKind::Text {
+        (VarType::String as u16, size_of::<*mut u16>() as u32)
+    } else {
+        let vartype = calcvba_automation::safe_array::VT_VARIANT_VALUE;
+        (vartype, SLOT_SIZE as u32)
+    }
 }
 
 fn element_size(lane: Lane) -> u32 {

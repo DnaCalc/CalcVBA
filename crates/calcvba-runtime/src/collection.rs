@@ -73,7 +73,7 @@ pub fn fold_key(key: &str) -> String {
 pub struct CollectionData {
     entries: Vec<Entry>,
     /// Case-folded key → 0-based index into `entries` for O(1) keyed lookup and duplicate check.
-    key_index: HashMap<String, usize>,
+    key_index: HashMap<String, usize, foldhash::fast::RandomState>,
     cursors: Vec<Weak<Cell<usize>>>,
 }
 

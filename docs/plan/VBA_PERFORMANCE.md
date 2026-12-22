@@ -1,5 +1,24 @@
 # VBA performance against Excel
 
+## Linux, December 22, evening: cheaper calls, text elements, `ReDim Preserve`, dates, files, Variants
+
+0ac89402d against the same code with the third batch, JIT, ms: the best of four rounds taken in
+turns in the same cloud container (differences under 10% mean nothing). Windows and Excel have not
+been timed again.
+
+| Workload | Before | After | Before / after |
+| --- | ---: | ---: | ---: |
+| Dict | 21.3 | 10.6 | 2.0× |
+| VariantMix | 10.6 | 5.3 | 2.0× |
+| FileLines | 1.78 | 1.21 | 1.5× |
+| Amort | 16.1 | 12.0 | 1.3× |
+| ArraySort | 1.17 | 0.91 | 1.3× |
+| Coll | 1.87 | 1.54 | 1.2× |
+
+The other programs are within about 10%. Dict is CalcVBA's own Dictionary class, which Windows does
+not use; its gain is that of any class that keeps texts and Variants in its own arrays and grows
+them.
+
 ## Linux, December 22: after the first parts of steps 1, 3, 4, 5 and 7
 
 [JIT_SPEED.md](JIT_SPEED.md) says what each step does. One cloud container (4 virtual CPUs), JIT

@@ -402,8 +402,17 @@ pub fn is_dbcs_lead_byte_for(codepage: u16, byte: u8) -> bool {
     windows_page(codepage).is_some_and(|page| page.is_lead(byte))
 }
 
+/// Whether the bytes below 128 stand for the same characters in the active code page: in
+/// Windows-1252 and in every code page Windows takes as its own. A configured one may differ.
+fn keeps_ascii() -> bool {
+    active_codepage().is_none_or(|page| page == DEFAULT_CODEPAGE)
+}
+
 /// Encode a Unicode string to ANSI bytes in the active code page. No terminator.
 pub fn ansi_encode(text: &str) -> Vec<u8> {
+    if text.is_ascii() && keeps_ascii() {
+        return text.as_bytes().to_vec();
+    }
     if let Some(cp) = active_codepage() {
         return if cp == DEFAULT_CODEPAGE {
             cp1252::encode(text)
@@ -423,6 +432,12 @@ pub fn ansi_encode(text: &str) -> Vec<u8> {
 
 /// Decode ANSI bytes in the active code page to a Unicode string.
 pub fn ansi_decode(bytes: &[u8]) -> String {
+    if keeps_ascii()
+        && bytes.is_ascii()
+        && let Ok(text) = std::str::from_utf8(bytes)
+    {
+        return text.to_owned();
+    }
     if let Some(cp) = active_codepage() {
         return if cp == DEFAULT_CODEPAGE {
             cp1252::decode(bytes)

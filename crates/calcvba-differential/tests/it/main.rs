@@ -121,6 +121,7 @@ mod rate_shape_excel;
 mod redim_implicit_vm3;
 mod redim_negative_lower_vm3;
 mod redim_oversized_udt_vm3;
+mod redim_preserve_in_place;
 mod regexp_objects;
 mod resume_zero_vm3;
 mod review_bind_surface_consts;

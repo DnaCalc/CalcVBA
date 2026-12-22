@@ -1822,10 +1822,29 @@ unsafe fn compat_field_default(owner: *mut CompatObjectBase, token: i32) -> Opti
         RuntimeValueType::Date => Variant::from_date_f64(0.0),
         RuntimeValueType::Boolean => Variant::from_bool(false),
         RuntimeValueType::String => Variant::from_string(""),
-        RuntimeValueType::Variant
-        | RuntimeValueType::Decimal
-        | RuntimeValueType::Record
-        | RuntimeValueType::Array => return None,
+        // An array field not allocated yet is an array of its type, as an array variable is.
+        RuntimeValueType::Array => Variant::unallocated_array(match field.array_element_type? {
+            RuntimeValueType::Byte => crate::VarType::Byte as u16,
+            RuntimeValueType::Integer => crate::VarType::Integer as u16,
+            RuntimeValueType::Long => crate::VarType::Long as u16,
+            RuntimeValueType::LongLong | RuntimeValueType::LongPtr => {
+                crate::VarType::LongLong as u16
+            }
+            RuntimeValueType::Single => crate::VarType::Single as u16,
+            RuntimeValueType::Double => crate::VarType::Double as u16,
+            RuntimeValueType::Currency => crate::VarType::Currency as u16,
+            RuntimeValueType::Date => crate::VarType::Date as u16,
+            RuntimeValueType::Boolean => crate::VarType::Boolean as u16,
+            RuntimeValueType::String => crate::VarType::String as u16,
+            RuntimeValueType::Object => crate::VarType::Object as u16,
+            RuntimeValueType::Variant => crate::safe_array::VT_VARIANT_VALUE,
+            RuntimeValueType::Decimal | RuntimeValueType::Record | RuntimeValueType::Array => {
+                return None;
+            }
+        }),
+        RuntimeValueType::Variant | RuntimeValueType::Decimal | RuntimeValueType::Record => {
+            return None;
+        }
     })
 }
 

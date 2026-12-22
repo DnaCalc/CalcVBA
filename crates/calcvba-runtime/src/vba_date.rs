@@ -16,42 +16,65 @@ pub fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
     days_from_civil_wide(y, m, d).clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64
 }
 
+/// Dates near enough for the day count to fit 64 bits need no 128-bit division.
+const NEAR: std::ops::RangeInclusive<i64> = -(1 << 40)..=1 << 40;
+
+macro_rules! days_from_civil_in {
+    ($int:ty, $y:expr, $m:expr, $d:expr) => {{
+        let (y, m, d) = (<$int>::from($y), <$int>::from($m), <$int>::from($d));
+        // A month outside 1-12 carries into the year (`DateSerial(2000, 15, 1)` is March 2001).
+        let y = y + (m - 1).div_euclid(12);
+        let m = (m - 1).rem_euclid(12) + 1;
+        let y = if m <= 2 { y - 1 } else { y };
+        let era = if y >= 0 { y } else { y - 399 } / 400;
+        let yoe = y - era * 400;
+        let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+        let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+        era * 146097 + doe - 719468
+    }};
+}
+
+macro_rules! civil_from_days_in {
+    ($int:ty, $z:expr) => {{
+        let z = <$int>::from($z) + 719468;
+        let era = if z >= 0 { z } else { z - 146096 } / 146097;
+        let doe = z - era * 146097;
+        let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+        let y = yoe + era * 400;
+        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+        let mp = (5 * doy + 2) / 153;
+        let d = doy - (153 * mp + 2) / 5 + 1;
+        let m = if mp < 10 { mp + 3 } else { mp - 9 };
+        // An i64 day count plus the epoch offset has a year well inside i64.
+        ((if m <= 2 { y + 1 } else { y }) as i64, m as i64, d as i64)
+    }};
+}
+
 fn days_from_civil_wide(y: i64, m: i64, d: i64) -> i128 {
-    let (y, m, d) = (i128::from(y), i128::from(m), i128::from(d));
-    // A month outside 1-12 carries into the year (`DateSerial(2000, 15, 1)` is March 2001).
-    let y = y + (m - 1).div_euclid(12);
-    let m = (m - 1).rem_euclid(12) + 1;
-    let y = if m <= 2 { y - 1 } else { y };
-    let era = if y >= 0 { y } else { y - 399 } / 400;
-    let yoe = y - era * 400;
-    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146097 + doe - 719468
+    if [y, m, d].iter().all(|part| NEAR.contains(part)) {
+        i128::from(days_from_civil_in!(i64, y, m, d))
+    } else {
+        days_from_civil_in!(i128, y, m, d)
+    }
 }
 
 /// Proleptic-Gregorian `(y, m, d)` for a days-since-1970-01-01 count (inverse of
 /// [`days_from_civil`]).
 pub fn civil_from_days(z: i64) -> (i64, i64, i64) {
-    civil_from_days_wide(i128::from(z))
-}
-
-fn civil_from_days_wide(z: i128) -> (i64, i64, i64) {
-    let z = z + 719468;
-    let era = if z >= 0 { z } else { z - 146096 } / 146097;
-    let doe = z - era * 146097;
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
-    let y = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    // An i64 day count plus the epoch offset has a year well inside i64.
-    ((if m <= 2 { y + 1 } else { y }) as i64, m as i64, d as i64)
+    if NEAR.contains(&z) {
+        civil_from_days_in!(i64, z)
+    } else {
+        civil_from_days_in!(i128, z)
+    }
 }
 
 /// The VBA `Date` serial for a `(y, m, d)`.
 pub fn ymd_to_serial(y: i64, m: i64, d: i64) -> f64 {
-    (days_from_civil_wide(y, m, d) - i128::from(VBA_EPOCH_DAYS_FROM_UNIX)) as f64
+    let days = days_from_civil_wide(y, m, d) - i128::from(VBA_EPOCH_DAYS_FROM_UNIX);
+    match i64::try_from(days) {
+        Ok(days) => days as f64,
+        Err(_) => days as f64,
+    }
 }
 
 /// Proleptic-Gregorian leap year (divisible by 4, except centuries not divisible by 400).
@@ -84,7 +107,10 @@ pub(crate) fn serial_day_and_seconds(serial: f64) -> (i64, i64) {
 /// The `(year, month, day)` of a VBA `Date` serial.
 pub fn serial_to_ymd(serial: f64) -> (i64, i64, i64) {
     let (day, _) = serial_day_and_seconds(serial);
-    civil_from_days_wide(i128::from(day) + i128::from(VBA_EPOCH_DAYS_FROM_UNIX))
+    match day.checked_add(VBA_EPOCH_DAYS_FROM_UNIX) {
+        Some(day) => civil_from_days(day),
+        None => civil_from_days_in!(i128, i128::from(day) + i128::from(VBA_EPOCH_DAYS_FROM_UNIX)),
+    }
 }
 
 /// The `(hour, minute, second)` of a VBA `Date` serial's time-of-day fraction.
@@ -154,6 +180,23 @@ pub fn format_write_date(serial: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn near_and_far_days_count_alike() {
+        for z in (-3_000_000..3_000_000).step_by(7) {
+            assert_eq!(civil_from_days_in!(i64, z), civil_from_days_in!(i128, z));
+            let (y, m, d) = civil_from_days(z);
+            assert_eq!(days_from_civil(y, m, d), z);
+            assert_eq!(
+                i128::from(days_from_civil_in!(i64, y, m - 40, d + 9)),
+                days_from_civil_in!(i128, y, m - 40, d + 9)
+            );
+        }
+        for z in [*NEAR.start(), NEAR.start() - 1, *NEAR.end(), NEAR.end() + 1] {
+            let (y, m, d) = civil_from_days(z);
+            assert_eq!(days_from_civil(y, m, d), z);
+        }
+    }
     use crate::regional::{RegionalSettings, with_settings};
 
     fn format_us_date(serial: f64) -> String {

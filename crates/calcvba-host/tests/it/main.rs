@@ -43,4 +43,5 @@ mod typed_native_com;
 mod typed_prebound_dispatch;
 mod typed_project_calls;
 mod typed_value_slots;
+mod waiting_calls;
 mod xlsm_projects;

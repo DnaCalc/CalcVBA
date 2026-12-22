@@ -15,6 +15,10 @@ pub(crate) struct AutomaticEvents {
     pub session: RefCell<Weak<SessionCell>>,
     pub state: RefCell<Rc<RefCell<AutomaticEventState>>>,
     pub documents: RefCell<HashMap<(usize, usize), api::HostObject>>,
+    /// The instances whose handlers run now, innermost last.
+    handling: RefCell<Vec<i32>>,
+    /// Unloaded forms that a handler of theirs still uses.
+    leaving: RefCell<Vec<(usize, calcvba_runtime::ObjectRef)>>,
 }
 impl AutomaticEvents {
     pub fn new(state: Rc<RefCell<AutomaticEventState>>) -> Rc<Self> {
@@ -24,6 +28,8 @@ impl AutomaticEvents {
             session: RefCell::new(Weak::new()),
             state: RefCell::new(state),
             documents: RefCell::default(),
+            handling: RefCell::default(),
+            leaving: RefCell::default(),
         })
     }
     pub fn clear(&self) {
@@ -84,6 +90,31 @@ impl AutomaticEvents {
             .get(&(unit, owner.raw(), binding))
             .map(|b| b.source.clone())
             .unwrap_or_else(Variant::nothing)
+    }
+    /// Take the host object and the subscriptions from an unloaded form. The code after `Unload Me`
+    /// still reaches the form's controls and raises their events, so a form keeps both until the
+    /// last of its handlers returns.
+    pub fn release_form(&self, unit: usize, owner: &calcvba_runtime::ObjectRef) {
+        if self.handling.borrow().contains(&owner.raw()) {
+            self.leaving.borrow_mut().push((unit, owner.clone()));
+            return;
+        }
+        owner.project_field_set(calcvba_bundle::HOST_DOCUMENT_FIELD, Variant::nothing());
+        self.clear_owner(unit, owner);
+    }
+    fn handled(&self) {
+        let returned = self.handling.borrow_mut().pop();
+        if returned.is_some_and(|owner| self.handling.borrow().contains(&owner)) {
+            return;
+        }
+        let left = self
+            .leaving
+            .borrow_mut()
+            .extract_if(.., |(_, form)| Some(form.raw()) == returned)
+            .collect::<Vec<_>>();
+        for (unit, form) in left {
+            self.release_form(unit, &form);
+        }
     }
     pub fn clear_owner(&self, unit: usize, owner: &calcvba_runtime::ObjectRef) {
         self.clear_owner_id(unit, owner.raw());
@@ -282,6 +313,7 @@ impl AutomaticEvents {
             .get(&(key.0, owner.route_key() as usize))
             .filter(|form| form.terminate == Some(handler))
             .cloned();
+        self.handling.borrow_mut().push(owner.raw());
         let called = Cell::new(false);
         let result = api::with_native_callback_context(|context| {
             called.set(true);
@@ -310,6 +342,7 @@ impl AutomaticEvents {
                 )
             }),
         };
+        self.handled();
         if let Some(form) = form {
             (form.retire)(&owner);
         }

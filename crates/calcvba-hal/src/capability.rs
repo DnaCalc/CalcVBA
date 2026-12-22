@@ -33,8 +33,8 @@ use crate::model::{CapabilityId, HalDescriptor, HalProfileId, HostPolicy};
 use crate::outside::{CallRecording, OutsideCall, SourceLocation};
 use crate::traits::{
     ComHal, ConsoleHal, DiagnosticsHal, DynLinkDescriptorView, DynamicLinkHal, EventPumpHal,
-    FileSystemHal, HostServices, ProcessEnvHal, ProjectCatalogHal, ProjectMutationHal,
-    ProjectReferenceHal, TimeLocaleHal, UiInteractionHal,
+    FileSystemHal, HostServices, InputBoxCall, MsgBoxCall, ProcessEnvHal, ProjectCatalogHal,
+    ProjectMutationHal, ProjectReferenceHal, TimeLocaleHal, UiInteractionHal,
 };
 
 /// The stable code carried by every policy denial.
@@ -1060,14 +1060,35 @@ impl ProcessEnvHal for PolicyHost {
     }
 }
 
+impl PolicyHost {
+    /// A dialog whose answer came later is asked for again; its first call was the one checked
+    /// and recorded.
+    fn check_dialog(&self, op: &'static str) -> HalResult<()> {
+        if crate::wait::repeated() {
+            return Ok(());
+        }
+        self.check(Capability::UiDialog, op, String::new())
+    }
+}
+
 impl UiInteractionHal for PolicyHost {
+    fn msg_box(&self, call: MsgBoxCall) -> HalResult<Variant> {
+        self.check_dialog("msg_box")?;
+        self.inner.ui().msg_box(call)
+    }
+
+    fn input_box(&self, call: InputBoxCall) -> HalResult<Variant> {
+        self.check_dialog("input_box")?;
+        self.inner.ui().input_box(call)
+    }
+
     fn msg_box_variant(&self, prompt: Variant, style: Variant) -> HalResult<Variant> {
-        self.check(Capability::UiDialog, "msg_box", String::new())?;
+        self.check_dialog("msg_box")?;
         self.inner.ui().msg_box_variant(prompt, style)
     }
 
     fn input_box_variant(&self, prompt: Variant, default_value: Variant) -> HalResult<Variant> {
-        self.check(Capability::UiDialog, "input_box", String::new())?;
+        self.check_dialog("input_box")?;
         self.inner.ui().input_box_variant(prompt, default_value)
     }
 

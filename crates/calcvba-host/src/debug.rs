@@ -352,6 +352,17 @@ impl<'a> Session<'a> {
         if asked { self.reset() } else { Ok(()) }
     }
 
+    /// [`Self::reset_if_the_debugger_asked`] after a resumable run stopped or finished; a parked
+    /// run is still running, so the ask waits for its end.
+    pub(crate) fn reset_after_progress(
+        &self,
+        progress: Result<calcvba_host_api::CallProgress, Error>,
+    ) -> Result<calcvba_host_api::CallProgress, Error> {
+        let reset = self.reset_if_the_debugger_asked();
+        let progress = progress?;
+        reset.map(|()| progress)
+    }
+
     pub(crate) fn debug_idle(&self) -> Result<(), Error> {
         let Executable::Interpreter(state) = &self.executable else {
             return Ok(());

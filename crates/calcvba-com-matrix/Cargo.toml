@@ -1,0 +1,12 @@
+[package]
+name = "calcvba-com-matrix"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Test data: the VBA of the COM call matrix, for CalcVBA's tests and for a host's."
+publish = false
+
+[lints]
+workspace = true

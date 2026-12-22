@@ -714,7 +714,7 @@ pub struct JitSession<'p> {
     exec: ExecState<'p>,
     initialized: bool,
     initialization_failed: bool,
-    as_new_slots: HashMap<SlotAlias, CalcAsNew>,
+    as_new_slots: HashMap<SlotAlias, AsNewSlot>,
     next_collection_instance_id: i32,
     /// A run ended with `End` since the host last asked ([`JitSession::take_ended`]).
     ended: bool,
@@ -796,7 +796,7 @@ pub(crate) struct JitRun {
     pub(crate) frames: Vec<JitFrame>,
     pub(crate) explicit_refs: Vec<Variant>,
     pub(crate) for_each: HashMap<SlotAlias, JitForEachState>,
-    pub(crate) as_new_slots: HashMap<SlotAlias, CalcAsNew>,
+    pub(crate) as_new_slots: HashMap<SlotAlias, AsNewSlot>,
     pub(crate) param_array_aliases: HashMap<SlotAlias, Vec<Option<SlotAlias>>>,
     pub(crate) next_collection_instance_id: i32,
     pub(crate) programs: *const JitProgramImage,
@@ -886,6 +886,14 @@ impl Drop for ProcInvokerRegistration {
         // SAFETY: registration and guard are confined to the same live run state.
         let _ = unsafe { rt_clear_proc_invoker(self.state) };
     }
+}
+
+/// What an `As New` slot makes when it is read while it holds Nothing, and the project that
+/// declared it.
+#[derive(Clone)]
+pub(crate) struct AsNewSlot {
+    pub(crate) program: i32,
+    pub(crate) binding: CalcAsNew,
 }
 
 #[derive(Clone, Copy)]
@@ -1749,7 +1757,7 @@ pub(crate) unsafe fn variant_operand_value_with_as_new(
     if operand.area < 0 || operand.index < 0 {
         return Err(ST_FAULT);
     }
-    let (alias, value, binding) = {
+    let (alias, value, as_new) = {
         // SAFETY: null was rejected and the read-only borrow ends before activation.
         let run = unsafe { &*run };
         let Some(alias) = current_frame_slot(run, operand.area as u32, operand.index as u32)
@@ -1762,7 +1770,7 @@ pub(crate) unsafe fn variant_operand_value_with_as_new(
         };
         (alias, value, run.as_new_slots.get(&alias).cloned())
     };
-    let Some(binding) = binding else {
+    let Some(slot) = as_new else {
         return Ok(value);
     };
     if !jit_is_nothing(&value) {
@@ -1770,7 +1778,7 @@ pub(crate) unsafe fn variant_operand_value_with_as_new(
     }
     // SAFETY: the current compiled-run boundary owns the live unique state handle;
     // typed references and owned values remain live and nonaliasing for this call.
-    let object = unsafe { instantiate_as_new_for_jit(run, state, 0, binding) }?;
+    let object = unsafe { instantiate_as_new_for_jit(run, state, slot.program, slot.binding) }?;
     {
         // SAFETY: activation returned and no typed run borrow is live.
         let run = unsafe { &mut *run };
@@ -1809,39 +1817,69 @@ pub(crate) unsafe fn instantiate_as_new_for_jit(
             }
         }
         CalcAsNew::ComClass { prog_id } => {
-            if !prog_id.starts_with("__jit_vba_collection:") {
-                let argument = Variant::from_string(prog_id.as_str());
-                let mut result = Variant::empty();
-                let native_id =
-                    native_impl_index(NativeImplId::NewComObject).map_err(|_| ST_FAULT)?;
-                // SAFETY: state remains uniquely owned; no run borrow spans host activation.
-                let status = unsafe {
-                    lib_invoke(
-                        run,
-                        state,
-                        native_id,
-                        std::slice::from_ref(&argument),
-                        0,
-                        &mut result,
-                    )
-                };
-                return if status == ST_OK {
-                    Ok(result)
-                } else {
-                    Err(status)
-                };
-            }
-            let Some(program_index) = prog_id
-                .strip_prefix("__jit_vba_collection:")
-                .and_then(|raw| raw.parse::<i32>().ok())
-            else {
-                return Err(ST_FAULT);
+            let argument = Variant::from_string(prog_id.as_str());
+            let mut result = Variant::empty();
+            let native_id = native_impl_index(NativeImplId::NewComObject).map_err(|_| ST_FAULT)?;
+            // SAFETY: state remains uniquely owned; no run borrow spans host activation.
+            let status = unsafe {
+                lib_invoke(
+                    run,
+                    state,
+                    native_id,
+                    std::slice::from_ref(&argument),
+                    0,
+                    &mut result,
+                )
             };
-            // SAFETY: collection construction cannot invoke the host or an entry;
-            // this short mutable borrow is confined to local ID allocation.
-            new_collection_variant_for_jit(unsafe { &mut *run }, program_index)
+            if status == ST_OK {
+                Ok(result)
+            } else {
+                Err(status)
+            }
         }
-        CalcAsNew::ExternClass { .. } => Err(ST_FAULT),
+        // The VBA library's Collection, or a referenced project's class.
+        CalcAsNew::ExternClass { import } => {
+            let resolved = {
+                // SAFETY: null was rejected; this read-only borrow ends before activation.
+                let run_ref = unsafe { &*run };
+                let programs: Option<Vec<&CalcProgram>> = (0..run_ref.program_count)
+                    .map(|index| {
+                        let image = program_image(run_ref, index)?;
+                        // SAFETY: installed from the owning CompiledImage for this run.
+                        unsafe { image.program.as_ref() }
+                    })
+                    .collect();
+                let Some(programs) = programs else {
+                    return Err(ST_FAULT);
+                };
+                let Some(&owner) = programs.get(program_index as usize) else {
+                    return Err(ST_FAULT);
+                };
+                match crate::lowering::is_vba_collection_import(owner, import) {
+                    Ok(true) => Ok(None),
+                    Ok(false) => {
+                        crate::lowering::resolve_cross_project_class(&programs, owner, import)
+                            .map(Some)
+                    }
+                    Err(error) => Err(error),
+                }
+            };
+            match resolved {
+                // SAFETY: collection construction cannot invoke the host or an entry.
+                Ok(None) => new_collection_variant_for_jit(unsafe { &mut *run }, program_index),
+                Ok(Some((program, class))) => {
+                    let mut value = Variant::empty();
+                    // SAFETY: the enclosing JIT boundary validated the live state; the output
+                    // is initialized, uniquely borrowed storage.
+                    match unsafe { rt_project_new_object(state, program, class, &mut value) } {
+                        ST_OK => Ok(value),
+                        status => Err(status),
+                    }
+                }
+                // SAFETY: as this function's contract.
+                Err(error) => Err(unsafe { frame_error_status(state, Some(error)) }),
+            }
+        }
     }
 }
 
@@ -2076,12 +2114,16 @@ pub(crate) unsafe fn order_project_member_call_args(
         .map(|name| unsafe { call_arg_name_preserved(*name) })
         .collect::<Result<Vec<_>, _>>()?;
     let actuals = args.iter().copied().zip(names.iter().map(Option::as_deref));
-    Ok(calcvba_rt_abi::order_project_arguments(func, actuals)
+    Ok(
+        calcvba_rt_abi::order_project_arguments(func, actuals, |arg| {
+            arg.kind == JIT_CALL_ARG_OMITTED
+        })
         // SAFETY: the enclosing call owns the live same-thread error state.
         .map_err(|fault| unsafe { calcvba_rt_abi::seat_fault(state, fault) })?
         .into_iter()
         .map(|arg| arg.unwrap_or_else(omitted_call_arg_desc))
-        .collect())
+        .collect(),
+    )
 }
 
 // SAFETY CONTRACT: `state` must be null or the exact live, uniquely borrowed,

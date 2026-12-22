@@ -376,7 +376,14 @@ impl Session<'_> {
         context: &mut api::TypedContext,
     ) -> Result<(), i32> {
         let owner_id = self.object_owner.borrow().id();
-        if self.handlers_on_run() || calcvba_runtime::events::has_project_executor(owner_id) {
+        if !matches!(self.executable, Executable::Interpreter(_)) {
+            let _ = calcvba_hal::wait::take_delivery();
+        }
+        // A typed stack cannot park.
+        if calcvba_hal::wait::delivery().is_some()
+            || self.handlers_on_run()
+            || calcvba_runtime::events::has_project_executor(owner_id)
+        {
             return self.call_event_on_run(unit, procedure, owner, args, context);
         }
         let _activation = self.enter_typed(context).map_err(number)?;
@@ -504,6 +511,8 @@ impl Session<'_> {
         // The handler's run is a native call of its own: an event the handler's own writes raise
         // finds this context (as the typed route's delivery gives it), and runs nested.
         let result = api::with_native_call(context, || {
+            // This delivery's outcome, not that of an event raised before it.
+            let _ = calcvba_hal::wait::take_paused();
             let me_nested = me.clone();
             match self.run_handler(unit, procedure, me, values_in) {
                 Some(ended) => ended,
@@ -524,6 +533,9 @@ impl Session<'_> {
                 },
             }
         });
+        if calcvba_hal::wait::paused() {
+            return Err(5);
+        }
         for (arg, value) in args.iter_mut().zip(&values) {
             match arg {
                 Value::Boolean(target) => *target = value.as_bool().unwrap_or(*target),
@@ -550,7 +562,9 @@ impl Session<'_> {
         me: Variant,
         values: &mut [Variant],
     ) -> Option<Result<bool, Error>> {
-        if self.suspended.get() != 0 {
+        let resumes = self.waiting_handler.get()
+            && calcvba_hal::wait::delivery() == Some(calcvba_hal::wait::Delivery::Resume);
+        if self.suspended.get() != 0 && !resumes {
             return None;
         }
         let _executing = self.executing.try_borrow_mut().ok()?;
@@ -566,6 +580,10 @@ impl Session<'_> {
                 let result = vm
                     .invoke_handler_values(unit, procedure, me, values)
                     .map_err(vm_error);
+                let waits = calcvba_hal::wait::paused();
+                self.waiting.set(waits);
+                self.waiting_handler.set(waits);
+                self.suspended.set(u32::from(waits));
                 if vm.debug_take_terminated() {
                     // The debugger's Reset: the debugging host resets the project.
                     return Some(Err(Error::Ended));

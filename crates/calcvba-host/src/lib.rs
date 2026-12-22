@@ -566,6 +566,9 @@ pub struct Session<'a> {
     /// The run is parked at a host call that waits for its answer; `suspended` keeps every other
     /// call out until it goes on.
     waiting: Cell<bool>,
+    /// What waits is an event handler that no procedure's call encloses: the host delivers its
+    /// event again to go on.
+    waiting_handler: Cell<bool>,
     object_owner: RefCell<calcvba_runtime::object_owner::RuntimeObjectOwner>,
     automatic: Rc<events::AutomaticEvents>,
     /// The debug agent's hooks while one is installed ([`OwnedSession::attach_debugger`]).
@@ -731,6 +734,7 @@ impl<'a> Session<'a> {
             typed_context: Cell::new(std::ptr::null_mut()),
             suspended: Cell::new(0),
             waiting: Cell::new(false),
+            waiting_handler: Cell::new(false),
             debugger: RefCell::new(None),
             general_only,
         })
@@ -1580,7 +1584,7 @@ impl<'a> Session<'a> {
         let Executable::Interpreter(state) = &self.executable else {
             return Err(Error::Reentry);
         };
-        if !self.waiting.get() {
+        if !self.waiting.get() || self.waiting_handler.get() {
             return Err(Error::Reentry);
         }
         self.run_waiting(|| {
@@ -1605,6 +1609,7 @@ impl<'a> Session<'a> {
         {
             state.cancel_function_values();
             self.waiting.set(false);
+            self.waiting_handler.set(false);
             self.suspended.set(0);
         }
     }

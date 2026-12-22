@@ -2,10 +2,12 @@
 //! running procedure can wait, and the engine parks the run at the call instead of raising its
 //! error. Resuming makes the same call again, and the host then answers it.
 //!
-//! Only a call made directly by the outermost procedures of a run that the host started as
-//! resumable can wait. Every nested entry (an event handler, a worksheet function, another
-//! project's macro, `Application.Run`) runs on the host's own stack, which cannot be parked, so
-//! it enters with waiting refused.
+//! A call made directly by the outermost procedures of a run that the host started as resumable can
+//! wait, and so can one in an event handler that the host delivers with [`deliver`]. When such a
+//! handler parks, the host call that raised the event parks its own run in turn, and delivers the
+//! handler again with [`Delivery::Resume`] when that call is made again. Every other nested entry
+//! (a worksheet function, another project's macro, `Application.Run`) runs on the host's own
+//! stack, which cannot be parked, so it enters with waiting refused.
 
 use std::cell::Cell;
 
@@ -13,6 +15,59 @@ thread_local! {
     static ALLOWED: Cell<bool> = const { Cell::new(false) };
     static REQUESTED: Cell<bool> = const { Cell::new(false) };
     static REPEATED: Cell<bool> = const { Cell::new(false) };
+    static DELIVERY: Cell<Option<Delivery>> = const { Cell::new(None) };
+    static PAUSED: Cell<bool> = const { Cell::new(false) };
+}
+
+/// An event handler that may park.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Delivery {
+    Start,
+    /// Go on with the outermost handler that is parked.
+    Resume,
+}
+
+/// Withdraws a delivery that reached no handler.
+#[must_use]
+pub struct DeliveryScope(());
+
+impl Drop for DeliveryScope {
+    fn drop(&mut self) {
+        DELIVERY.set(None);
+    }
+}
+
+/// Hosts: the event raised until the scope drops may park its handler, which [`take_paused`]
+/// then tells. From a host call of a running procedure, only where [`allowed`].
+pub fn deliver(delivery: Delivery) -> DeliveryScope {
+    PAUSED.set(false);
+    DELIVERY.set(Some(delivery));
+    DeliveryScope(())
+}
+
+/// Engines: how the handler being entered was delivered, if it may park.
+pub fn delivery() -> Option<Delivery> {
+    DELIVERY.get()
+}
+
+/// Engines: [`delivery`], by the handler that is entered. What it calls is not that delivery's.
+pub fn take_delivery() -> Option<Delivery> {
+    DELIVERY.take()
+}
+
+/// Engines: the handler that was delivered is parked, and the error it returns is no failure.
+pub fn pause() {
+    PAUSED.set(true);
+}
+
+/// Engines: whether the handler that just returned is parked.
+pub fn paused() -> bool {
+    PAUSED.get()
+}
+
+/// Hosts: whether the handler that just returned is parked.
+pub fn take_paused() -> bool {
+    PAUSED.take()
 }
 
 /// Restores what the enclosing entry allowed.

@@ -3,7 +3,8 @@
 //! An ordinary call fills a frame of cells, saves the error state and undoes both. A Function
 //! whose variables are all numbers or Booleans, that writes nothing its caller can see and calls
 //! only others like it needs none of that: its second form takes its arguments and gives its
-//! result in registers. It has no effect until it returns, so whatever it cannot finish - an
+//! result in registers. It reads the module-level variables and own fields it uses at the start
+//! and writes them at the end. So it has no effect until it returns, and whatever it cannot finish - an
 //! error, the end of the step budget or of the stack - it leaves undone. It then answers that it
 //! gave up, and the caller runs the ordinary form from the start, which raises the error or stops
 //! where it should. The calls that makes are ordinary too, so no work is done more than twice.
@@ -15,7 +16,7 @@
 
 use super::*;
 use crate::inline::{Inline, trusted};
-use crate::plan::Lane;
+use crate::plan::{Lane, Plan, used_globals};
 use calcvba_ir::analysis::written_places;
 use calcvba_rt_abi::stack_budget::{STACK_BUDGET, frame_cost};
 use std::cell::RefCell;
@@ -47,10 +48,38 @@ pub(crate) fn candidates(program: &CalcProgram) -> Vec<bool> {
         .iter()
         .map(|func| only_computes(program, func))
         .collect();
+    // Module-level variables read and written, by the procedure itself or one it calls.
+    let mut globals: Vec<(bool, bool)> = program
+        .funcs
+        .iter()
+        .zip(&found)
+        .map(|(func, found)| {
+            if !found {
+                return (false, false);
+            }
+            let used = used_globals(func, &Plan::new(program, func, true).refined);
+            (!used.is_empty(), used.values().any(|written| *written))
+        })
+        .collect();
     loop {
         let mut changed = false;
         for (index, func) in program.funcs.iter().enumerate() {
-            if found[index] && !callees(func).all(|callee| found.get(callee) == Some(&true)) {
+            if !found[index] {
+                continue;
+            }
+            // Until a procedure returns, the variables it writes are only in its registers: it
+            // cannot call one that uses any. And what a callee wrote could not be undone.
+            let own_writes = globals[index].1;
+            let mut fits = true;
+            for callee in callees(func) {
+                let (reads, writes) = globals.get(callee).copied().unwrap_or_default();
+                fits &= found.get(callee) == Some(&true) && !writes && !(own_writes && reads);
+                if reads && !globals[index].0 {
+                    globals[index].0 = true;
+                    changed = true;
+                }
+            }
+            if !fits {
                 found[index] = false;
                 changed = true;
             }
@@ -87,13 +116,19 @@ fn only_computes(program: &CalcProgram, func: &CalcFunc) -> bool {
             .as_ref()
             .is_some_and(|info| info.by_ref),
         CalcPlace::Temp(_) => true,
-        CalcPlace::Global(_) => false,
+        CalcPlace::Global(id) => Lane::of(&program.globals[id.0].ty).is_some(),
     };
     if !numbers {
         return false;
     }
     // A block no path reaches may hold anything, such as the default member of a number.
-    let plan = crate::plan::Plan::new(program, func, true);
+    let plan = Plan::new(program, func, true);
+    // A ByRef parameter may name one of the module-level variables.
+    let by_ref =
+        (func.locals.iter()).any(|local| local.param.as_ref().is_some_and(|info| info.by_ref));
+    if by_ref && plan.globals.values().any(|(_, written)| *written) {
+        return false;
+    }
     func.blocks
         .iter()
         .filter(|block| !plan.refined.is_dead(block.id))
@@ -140,12 +175,14 @@ fn only_computes(program: &CalcProgram, func: &CalcFunc) -> bool {
                     CalcInst::CallProc { dst, .. } => dst.iter().copied().collect(),
                     _ => written_places(inst),
                 };
-                let reads_global = calcvba_ir::analysis::operands(inst)
-                    .into_iter()
-                    .any(|operand| matches!(operand, CalcOperand::Use(CalcPlace::Global(_))));
-                let gives_global = matches!(inst, CalcInst::CallProc { args, .. }
-                    if args.iter().any(|arg| matches!(arg, CalcArg::ByRef(CalcPlace::Global(_)))));
-                computes && !reads_global && !gives_global && writes.iter().all(own)
+                let other_global = |place: &CalcPlace| matches!(place, CalcPlace::Global(id)
+                    if Lane::of(&program.globals[id.0].ty).is_none());
+                let reads_other = calcvba_ir::analysis::operands(inst).into_iter().any(
+                    |operand| matches!(operand, CalcOperand::Use(place) if other_global(place)),
+                );
+                let gives_other = matches!(inst, CalcInst::CallProc { args, .. }
+                    if args.iter().any(|arg| matches!(arg, CalcArg::ByRef(place) if other_global(place))));
+                computes && !reads_other && !gives_other && writes.iter().all(own)
             })
         })
 }
@@ -204,7 +241,7 @@ impl<'a> LowerFunc<'a> {
         let stack_left = builder.ins().iadd_imm(params[2], -cost);
         self.inline = Some(Inline::frameless(
             builder,
-            crate::plan::Plan::new(self.program, self.func, true),
+            Plan::new(self.program, self.func, true),
             [
                 placeholders[2],
                 placeholders[3],
@@ -241,6 +278,7 @@ impl<'a> LowerFunc<'a> {
         if me != 0 {
             self.take_own_fields(builder, params[3], pointer);
         }
+        self.take_globals(builder, params[0], pointer)?;
         Ok(())
     }
 

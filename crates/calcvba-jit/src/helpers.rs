@@ -7518,10 +7518,18 @@ pub(crate) unsafe extern "C" fn rt_jit_bound_to_slot(
         let operand = unsafe { *operand };
         // SAFETY: null was rejected and the operand is read before destination write.
         let run_ref = unsafe { &*run };
-        let Some(src) = variant_operand_value_from_compiled_desc!(run_ref, operand) else {
-            return ST_FAULT;
-        };
-        let Some((bounds, _len)) = src.safearray_bounds_len() else {
+        // Read the bounds where the array stands: a copy has every element.
+        let in_place =
+            (operand.kind == JIT_VARIANT_OPERAND_PLACE && operand.area >= 0 && operand.index >= 0)
+                .then(|| slot_ref(run_ref, operand.area as u32, operand.index as u32))
+                .flatten()
+                .and_then(Variant::array_bounds);
+        let bounds = if let Some(bounds) = in_place {
+            bounds
+        } else {
+            let Some(src) = variant_operand_value_from_compiled_desc!(run_ref, operand) else {
+                return ST_FAULT;
+            };
             return if src.holds_array() {
                 // SAFETY: the enclosing JIT boundary validated `state` as the live, uniquely owned execution state.
                 unsafe { rt_raise_array_has_no_bounds(state) }
@@ -8839,7 +8847,7 @@ pub(crate) unsafe extern "C" fn rt_jit_enter(
                 let Some(alias) = current_frame_slot(run, arg.area, arg.index) else {
                     return ST_FAULT;
                 };
-                frame.aliases[param] = Some(alias);
+                frame.aliases[param] = Some(root_alias(run, alias));
             }
         }
         // SAFETY: the live state, and storage in the frame for the caller's error state.
@@ -9111,7 +9119,7 @@ pub(crate) unsafe extern "C" fn rt_jit_direct_enter_proc_i32(
                     // `VT_BYREF` cell, as VBA binds it; a Variant is the caller's own cell.
                     match byref_variant_reference(run, alias, &param.ty) {
                         Some(reference) => frame.locals[index] = reference,
-                        None => frame.aliases[index] = Some(alias),
+                        None => frame.aliases[index] = Some(root_alias(run, alias)),
                     }
                 }
                 _ => return ST_FAULT,
@@ -9316,7 +9324,7 @@ pub(crate) unsafe extern "C" fn rt_jit_call_extern_proc_i32(
                         // `VT_BYREF` cell, as VBA binds it; a Variant is the caller's own cell.
                         match byref_variant_reference(run, alias, &param.ty) {
                             Some(reference) => frame.locals[index] = reference,
-                            None => frame.aliases[index] = Some(alias),
+                            None => frame.aliases[index] = Some(root_alias(run, alias)),
                         }
                     }
                     _ => return ST_FAULT,
@@ -9590,7 +9598,7 @@ pub(crate) unsafe extern "C" fn rt_jit_call_proc_i32(
                         // `VT_BYREF` cell, as VBA binds it; a Variant is the caller's own cell.
                         match byref_variant_reference(run, alias, &param.ty) {
                             Some(reference) => frame.locals[index] = reference,
-                            None => frame.aliases[index] = Some(alias),
+                            None => frame.aliases[index] = Some(root_alias(run, alias)),
                         }
                     }
                     _ => return ST_FAULT,

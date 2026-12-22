@@ -45,9 +45,9 @@ enum Operand {
     Double,
     /// Integer or Long: every Double can hold one, and the pair's result is a Double when the
     /// other operand is one.
-    Whole,
+    Whole(Lane),
     /// Another declared number.
-    Number,
+    Number(Lane),
     Text,
     False,
     /// A temporary nothing reached has written yet.
@@ -71,7 +71,7 @@ impl Refined {
             .enumerate()
             .map(|(index, ty)| {
                 let follows = match ty {
-                    CalcTy::Variant | CalcTy::Double => true,
+                    CalcTy::Variant | CalcTy::Double | CalcTy::Str => true,
                     // Only to follow a known test into the branch on it.
                     CalcTy::Bool => true,
                     _ => false,
@@ -148,7 +148,7 @@ impl Refined {
                         cond,
                         then_blk,
                         else_blk,
-                    } => match operand(func, &states, cond) {
+                    } => match operand(program, func, &states, cond) {
                         Operand::Unwritten => {}
                         Operand::False => next.push(*else_blk),
                         _ => next.extend([*then_blk, *else_blk]),
@@ -202,6 +202,11 @@ impl Refined {
             Known::False => Some(&CalcTy::Bool),
             Known::Text => None,
         })
+    }
+
+    /// Whether a temporary always holds a string.
+    pub(crate) fn is_text(&self, temp: usize) -> bool {
+        self.temps.get(&temp) == Some(&Known::Text)
     }
 
     /// The temporaries that are False wherever they are read.
@@ -259,22 +264,28 @@ pub(crate) fn holds_exactly(lane: Lane, given: Option<Lane>) -> bool {
     )
 }
 
-fn operand(func: &CalcFunc, states: &[State], operand: &CalcOperand) -> Operand {
-    let of_type = |ty: &CalcTy| match ty {
-        CalcTy::Double => Operand::Double,
-        CalcTy::Integer | CalcTy::Long => Operand::Whole,
-        ty if Lane::of(ty).is_some() => Operand::Number,
-        CalcTy::Str => Operand::Text,
+fn operand(
+    program: &CalcProgram,
+    func: &CalcFunc,
+    states: &[State],
+    operand: &CalcOperand,
+) -> Operand {
+    let of_type = |ty: &CalcTy| match (Lane::of(ty), ty) {
+        (Some(Lane::Double), _) => Operand::Double,
+        (Some(lane @ (Lane::Integer | Lane::Long)), _) => Operand::Whole(lane),
+        (Some(lane), _) => Operand::Number(lane),
+        (None, CalcTy::Str) => Operand::Text,
         _ => Operand::Anything,
     };
     match operand {
         CalcOperand::Const(CalcConst::F64(_)) => Operand::Double,
-        CalcOperand::Const(CalcConst::I16(_) | CalcConst::I32(_)) => Operand::Whole,
+        CalcOperand::Const(CalcConst::I16(_)) => Operand::Whole(Lane::Integer),
+        CalcOperand::Const(CalcConst::I32(_)) => Operand::Whole(Lane::Long),
         CalcOperand::Const(CalcConst::Bool(false)) => Operand::False,
         CalcOperand::Const(CalcConst::Str(_)) => Operand::Text,
         CalcOperand::Const(_) => Operand::Anything,
         CalcOperand::Use(CalcPlace::Local(id)) => of_type(&func.locals[id.0].ty),
-        CalcOperand::Use(CalcPlace::Global(_)) => Operand::Anything,
+        CalcOperand::Use(CalcPlace::Global(id)) => of_type(&program.globals[id.0].ty),
         CalcOperand::Use(CalcPlace::Temp(temp)) => match states[temp.0] {
             State::Unwritten => Operand::Unwritten,
             State::Known(Known::Number(lane)) => of_type(lane.ty()),
@@ -282,8 +293,8 @@ fn operand(func: &CalcFunc, states: &[State], operand: &CalcOperand) -> Operand 
             State::Known(Known::Text) => Operand::Text,
             // `/` leaves Null in a Double temporary when an operand is Null; the other
             // operators of this pass only look at temporaries it follows itself.
-            State::Anything => match func.temps[temp.0] {
-                CalcTy::Integer | CalcTy::Long => Operand::Whole,
+            State::Anything => match &func.temps[temp.0] {
+                ty @ (CalcTy::Integer | CalcTy::Long) => of_type(ty),
                 _ => Operand::Anything,
             },
         },
@@ -294,23 +305,34 @@ fn operand(func: &CalcFunc, states: &[State], operand: &CalcOperand) -> Operand 
 /// and where the IR asks for a Double (`whole_pair`).
 fn gives_double(lhs: Operand, rhs: Operand, whole_pair: bool) -> bool {
     match (lhs, rhs) {
-        (Operand::Double, Operand::Double | Operand::Whole) | (Operand::Whole, Operand::Double) => {
-            true
-        }
-        (Operand::Whole, Operand::Whole) => whole_pair,
+        (Operand::Double, Operand::Double | Operand::Whole(_))
+        | (Operand::Whole(_), Operand::Double) => true,
+        (Operand::Whole(_), Operand::Whole(_)) => whole_pair,
         _ => false,
+    }
+}
+
+/// The type of `\`, `Mod` and the logical operators on two numbers of these types, or their
+/// error.
+fn wider(lhs: Lane, rhs: Lane) -> Lane {
+    if lhs == Lane::Integer && rhs == Lane::Integer {
+        Lane::Integer
+    } else {
+        Lane::Long
     }
 }
 
 /// What an instruction leaves in the temporary it writes.
 fn result(program: &CalcProgram, func: &CalcFunc, states: &[State], inst: &CalcInst) -> State {
-    let of = |value: &CalcOperand| operand(func, states, value);
+    let of = |value: &CalcOperand| operand(program, func, states, value);
+    let number = |lane: Lane| State::Known(Known::Number(lane));
     let copied = |value: &CalcOperand| match of(value) {
         Operand::Unwritten => State::Unwritten,
         Operand::Double => DOUBLE,
+        Operand::Whole(lane) | Operand::Number(lane) => number(lane),
         Operand::False => State::Known(Known::False),
         Operand::Text => State::Known(Known::Text),
-        _ => State::Anything,
+        Operand::Anything => State::Anything,
     };
     let double_pair =
         |lhs: &CalcOperand, rhs: &CalcOperand, whole_pair: bool| match (of(lhs), of(rhs)) {
@@ -349,16 +371,18 @@ fn result(program: &CalcProgram, func: &CalcFunc, states: &[State], inst: &CalcI
         }
         CalcInst::CallProc { proc, .. } => {
             let callee = &program.funcs[proc.0];
-            match callee.return_local {
-                Some(id) if callee.locals[id.0].ty == CalcTy::Double => DOUBLE,
-                _ => State::Anything,
-            }
+            let returned = callee.return_local.map(|id| &callee.locals[id.0].ty);
+            returned.and_then(Lane::of).map_or(State::Anything, number)
         }
         CalcInst::Real {
             to: NumericCoerceTarget::Double,
             ..
         } => DOUBLE,
-        CalcInst::Neg { src, .. } if of(src) != Operand::Whole => copied(src),
+        CalcInst::Neg { src, .. } => match of(src) {
+            Operand::Unwritten => State::Unwritten,
+            Operand::Double => DOUBLE,
+            _ => State::Anything,
+        },
         CalcInst::Box { src, .. } => copied(src),
         CalcInst::Truthy { src, .. } => match of(src) {
             Operand::Unwritten => State::Unwritten,
@@ -380,6 +404,39 @@ fn result(program: &CalcProgram, func: &CalcFunc, states: &[State], inst: &CalcI
             ..
         } => double_pair(lhs, rhs, true),
         CalcInst::Div { lhs, rhs, .. } => double_pair(lhs, rhs, true),
+        CalcInst::Arith {
+            op: op @ (ArithOp::IntDiv | ArithOp::Mod),
+            lhs,
+            rhs,
+            mode: NumericMode::Widening,
+            ..
+        } => match (of(lhs), of(rhs)) {
+            (Operand::Unwritten, _) | (_, Operand::Unwritten) => State::Unwritten,
+            // -32768 \ -1 is the Long 32768.
+            (Operand::Whole(Lane::Integer), Operand::Whole(Lane::Integer))
+                if *op == ArithOp::IntDiv
+                    && !matches!(rhs, CalcOperand::Const(CalcConst::I16(value)) if *value != -1) =>
+            {
+                State::Anything
+            }
+            (Operand::Whole(lhs), Operand::Whole(rhs)) => number(wider(lhs, rhs)),
+            _ => State::Anything,
+        },
+        CalcInst::Logical { lhs, rhs, .. } => match (of(lhs), of(rhs)) {
+            (Operand::Unwritten, _) | (_, Operand::Unwritten) => State::Unwritten,
+            (Operand::Whole(lhs), Operand::Whole(rhs)) => number(wider(lhs, rhs)),
+            (
+                Operand::Number(Lane::Bool) | Operand::False,
+                Operand::Number(Lane::Bool) | Operand::False,
+            ) => number(Lane::Bool),
+            _ => State::Anything,
+        },
+        CalcInst::Not { src, .. } => match of(src) {
+            Operand::Unwritten => State::Unwritten,
+            Operand::Whole(lane) => number(lane),
+            Operand::Number(Lane::Bool) | Operand::False => number(Lane::Bool),
+            _ => State::Anything,
+        },
         // Of two values that are not Null and that no object can stand for, the answer is a
         // Boolean.
         CalcInst::Compare { lhs, rhs, .. } => match (of(lhs), of(rhs)) {
@@ -387,47 +444,29 @@ fn result(program: &CalcProgram, func: &CalcFunc, states: &[State], inst: &CalcI
             (Operand::Unwritten, _) | (_, Operand::Unwritten) => State::Unwritten,
             _ => State::Known(Known::Number(Lane::Bool)),
         },
-        CalcInst::CallExtern { import, args, .. } if args.len() == 3 => {
-            let function = resolve_vba_library_import(program, *import).map(|(_, id, _)| id);
-            match (function, &args[0]) {
-                (Ok(NativeImplId::Mid), CalcArg::ByVal(text)) => match of(text) {
-                    Operand::Unwritten => State::Unwritten,
-                    Operand::Text => State::Known(Known::Text),
-                    _ => State::Anything,
-                },
-                _ => State::Anything,
-            }
-        }
         CalcInst::CallExtern { import, args, .. } => {
-            let [CalcArg::ByVal(arg)] = &args[..] else {
+            let Ok((_, id, _)) = resolve_vba_library_import(program, *import) else {
                 return State::Anything;
             };
-            let function = resolve_vba_library_import(program, *import).map(|(_, id, _)| id);
-            // These refuse Null, so they leave a number.
-            if let Some(lane) = function.as_ref().ok().and_then(|id| conversion(*id)) {
-                return State::Known(Known::Number(lane));
-            }
-            match function {
-                Ok(NativeImplId::Asc | NativeImplId::AscW) => {
-                    return State::Known(Known::Number(Lane::Integer));
-                }
-                Ok(NativeImplId::Len) => {
-                    return match of(arg) {
-                        Operand::Unwritten => State::Unwritten,
-                        Operand::Text => State::Known(Known::Number(Lane::Long)),
-                        _ => State::Anything,
-                    };
-                }
-                _ => {}
-            }
-            let double = function.is_ok_and(|id| id == NativeImplId::Sqr);
-            match of(arg) {
-                _ if !double => State::Anything,
-                Operand::Unwritten => State::Unwritten,
-                Operand::Double | Operand::Whole => DOUBLE,
-                _ => State::Anything,
-            }
+            let given: Option<Vec<Operand>> = args
+                .iter()
+                .map(|arg| match arg {
+                    CalcArg::ByVal(arg) => Some(of(arg)),
+                    _ => None,
+                })
+                .collect();
+            given.map_or(State::Anything, |given| library_result(id, &given))
         }
+        CalcInst::Concat { lhs, rhs, .. } => match (of(lhs), of(rhs)) {
+            (Operand::Anything, _) | (_, Operand::Anything) => State::Anything,
+            (Operand::Unwritten, _) | (_, Operand::Unwritten) => State::Unwritten,
+            _ => State::Known(Known::Text),
+        },
+        // It refuses Null.
+        CalcInst::Coerce {
+            target: CalcCoerceTarget::Str,
+            ..
+        } => State::Known(Known::Text),
         CalcInst::CallNative {
             callee: CalcNativeCallee::Builtin(NativeImplId::IsObject),
             args,
@@ -442,6 +481,49 @@ fn result(program: &CalcProgram, func: &CalcFunc, states: &[State], inst: &CalcI
                 _ => State::Known(Known::False),
             }
         }
+        _ => State::Anything,
+    }
+}
+
+/// What a library function gives, if it raises no error, for arguments of these types.
+fn library_result(id: NativeImplId, args: &[Operand]) -> State {
+    use NativeImplId::*;
+    let number = |lane: Lane| State::Known(Known::Number(lane));
+    // These refuse Null and objects that give no value.
+    if args.len() == 1
+        && let Some(lane) = conversion(id)
+    {
+        return number(lane);
+    }
+    match id {
+        Asc | AscW => return number(Lane::Integer),
+        VarType => return number(Lane::Long),
+        IsEmpty | IsNull | IsNumeric | IsArray | IsError if args.len() == 1 => {
+            return number(Lane::Bool);
+        }
+        Chr | ChrW | CStr | Space | Replace => return State::Known(Known::Text),
+        _ => {}
+    }
+    if args.contains(&Operand::Anything) {
+        return State::Anything;
+    }
+    if args.contains(&Operand::Unwritten) {
+        return State::Unwritten;
+    }
+    let numbers = |args: &[Operand]| {
+        args.iter()
+            .all(|arg| matches!(arg, Operand::Double | Operand::Whole(_)))
+    };
+    match (id, args) {
+        (Left | Right | Mid | UCase | LCase | Trim | LTrim | RTrim | Hex | Oct, _) => {
+            State::Known(Known::Text)
+        }
+        (Len, [Operand::Text]) | (InStr | InStrRev, _) => number(Lane::Long),
+        (StrComp, _) => number(Lane::Integer),
+        (Sqr | Sin | Cos | Tan | Atn | Exp | Log, [arg]) if numbers(&[*arg]) => DOUBLE,
+        (Abs | Int | Fix, [Operand::Double]) => DOUBLE,
+        (Round, [Operand::Double, ..]) => DOUBLE,
+        (Pmt | IPmt | PPmt | Pv | Fv, _) if numbers(args) => DOUBLE,
         _ => State::Anything,
     }
 }
@@ -461,8 +543,11 @@ mod tests {
         for number in numbers {
             values.push((Operand::Double, Variant::from_f64(number)));
             if number.abs() < 40000.0 {
-                values.push((Operand::Whole, Variant::from_i32(number as i32)));
-                values.push((Operand::Whole, Variant::from_i16(number as i16)));
+                values.push((Operand::Whole(Lane::Long), Variant::from_i32(number as i32)));
+                values.push((
+                    Operand::Whole(Lane::Integer),
+                    Variant::from_i16(number as i16),
+                ));
             }
         }
         for (left, l) in &values {
@@ -472,6 +557,15 @@ mod tests {
                     results.push((whole_pair, arith::add(l, r, mode)));
                     results.push((whole_pair, arith::sub(l, r, mode)));
                     results.push((whole_pair, arith::mul(l, r, mode)));
+                }
+                if let (Operand::Whole(left), Operand::Whole(right)) = (left, right) {
+                    for result in [
+                        arith::int_div(l, r, widening),
+                        arith::modulo(l, r, widening),
+                    ] {
+                        let lane = wider(*left, *right).vartype();
+                        assert!(result.is_err() || result.is_ok_and(|it| it.raw_vt() == lane));
+                    }
                 }
                 for (whole_pair, result) in results {
                     if gives_double(*left, *right, whole_pair)
@@ -486,5 +580,80 @@ mod tests {
                 assert_eq!(negated.vtype(), VarType::Double);
             }
         }
+    }
+
+    /// Nor does any library function give another type than the rules say.
+    #[test]
+    fn library_functions_give_the_type_the_rules_say() {
+        let values = [
+            (Operand::Double, Variant::from_f64(2.5)),
+            (Operand::Double, Variant::from_f64(-0.5)),
+            (Operand::Double, Variant::from_f64(1e300)),
+            (Operand::Double, Variant::from_f64(0.0)),
+            (Operand::Whole(Lane::Long), Variant::from_i32(70000)),
+            (Operand::Whole(Lane::Long), Variant::from_i32(1)),
+            (Operand::Whole(Lane::Integer), Variant::from_i16(3)),
+            (Operand::Whole(Lane::Integer), Variant::from_i16(-3)),
+            (Operand::Number(Lane::Bool), Variant::from_bool(true)),
+            (
+                Operand::Number(Lane::Date),
+                Variant::from_date_f64(43831.25),
+            ),
+            (Operand::False, Variant::from_bool(false)),
+            (Operand::Text, Variant::from_string("")),
+            (Operand::Text, Variant::from_string("a B")),
+            (Operand::Text, Variant::from_string("12")),
+            (Operand::Anything, Variant::null()),
+            (Operand::Anything, Variant::empty()),
+            (Operand::Anything, Variant::from_error_code(5)),
+        ];
+        let mut arguments: Vec<Vec<usize>> = vec![Vec::new()];
+        let mut checked = 0;
+        for count in 1..=4 {
+            arguments = arguments
+                .iter()
+                .flat_map(|first| {
+                    (0..values.len()).map(|next| {
+                        let mut all = first.clone();
+                        all.push(next);
+                        all
+                    })
+                })
+                // Enough of the longer lists.
+                .enumerate()
+                .filter(|(index, _)| count < 4 || index % 7 == 0)
+                .map(|(_, all)| all)
+                .collect();
+            for id in NativeImplId::ALL {
+                let Some(body) = calcvba_lib::pure_body(*id) else {
+                    continue;
+                };
+                for chosen in &arguments {
+                    let types: Vec<_> = chosen.iter().map(|index| values[*index].0).collect();
+                    let State::Known(known) = library_result(*id, &types) else {
+                        continue;
+                    };
+                    let given: Vec<_> = chosen
+                        .iter()
+                        .map(|index| values[*index].1.clone())
+                        .collect();
+                    // The size of a string `Space` makes is the argument.
+                    if *id == NativeImplId::Space && chosen[0] < 5 {
+                        continue;
+                    }
+                    let Ok(value) = body(&given) else {
+                        continue;
+                    };
+                    checked += 1;
+                    let wanted = match known {
+                        Known::Number(lane) => lane.vartype(),
+                        Known::False => VarType::Boolean as u16,
+                        Known::Text => VarType::String as u16,
+                    };
+                    assert_eq!(value.raw_vt(), wanted, "{id:?} of {given:?}");
+                }
+            }
+        }
+        assert!(checked > 10_000, "{checked}");
     }
 }

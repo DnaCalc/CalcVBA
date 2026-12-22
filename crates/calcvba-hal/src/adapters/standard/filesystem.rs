@@ -2492,24 +2492,24 @@ impl FileSystemHal for StandardHostServices {
             return Ok(Variant::from_string(BStr::empty()));
         }
         let remaining = &entry.data[pos..];
-        let dos_eof = (entry.mode == 0)
-            .then(|| remaining.iter().position(|&b| b == 26))
-            .flatten();
-        let remaining = &remaining[..dos_eof.unwrap_or(remaining.len())];
-        let line_end = remaining
+        // Ctrl+Z ends a file open For Input. Look no further than the line.
+        let ends_text = |byte: u8| entry.mode == 0 && byte == 26;
+        let stop = remaining
             .iter()
-            .position(|&b| b == b'\n')
-            .map(|i| {
-                if i > 0 && remaining[i - 1] == b'\r' {
-                    (i - 1, i + 1)
-                } else {
-                    (i, i + 1)
-                }
-            })
-            .unwrap_or((remaining.len(), remaining.len()));
+            .position(|&byte| byte == b'\n' || ends_text(byte))
+            .unwrap_or(remaining.len());
+        let line_end = if remaining.get(stop) == Some(&b'\n') {
+            let carriage_return = stop > 0 && remaining[stop - 1] == b'\r';
+            (stop - usize::from(carriage_return), stop + 1)
+        } else {
+            (stop, stop)
+        };
+        let at_text_end = remaining
+            .get(line_end.1)
+            .is_some_and(|&byte| ends_text(byte));
         let line = ansi_decode(&remaining[..line_end.0]);
         entry.position += line_end.1 as i32;
-        if dos_eof == Some(line_end.1) {
+        if at_text_end {
             entry.input_text_eof = true;
         }
         Ok(Variant::from_string(line))

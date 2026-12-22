@@ -45,8 +45,27 @@ pub enum VarType {
 }
 
 impl VarType {
+    /// The type a raw `VARTYPE` stands for. Every read of a cell asks, so the types that are no
+    /// array and no reference come from a table.
     #[inline]
     pub const fn from_u16(value: u16) -> Option<Self> {
+        const PLAIN: [Option<VarType>; 0x25] = {
+            let mut table = [None; 0x25];
+            let mut value = 0;
+            while value < table.len() {
+                table[value] = VarType::decode(value as u16);
+                value += 1;
+            }
+            table
+        };
+        if (value as usize) < PLAIN.len() {
+            PLAIN[value as usize]
+        } else {
+            Self::decode(value)
+        }
+    }
+
+    const fn decode(value: u16) -> Option<Self> {
         match value {
             0x0000 => Some(Self::Empty),
             0x0001 => Some(Self::Null),
@@ -441,6 +460,7 @@ impl VariantCore {
     /// [`Variant`]. Use [`Self::from_wire_bytes`] for untrusted validation and
     /// unsafe [`Variant::from_trusted_wire_bytes`] only when its live-pointer
     /// preconditions hold.
+    #[inline]
     pub const fn from_parts(
         vtype: VarType,
         reserved1: u16,
@@ -448,7 +468,14 @@ impl VariantCore {
         reserved3: u16,
         bytes: [u8; 8],
     ) -> Self {
-        Self::from_raw_parts(vtype as u16, reserved1, reserved2, reserved3, bytes)
+        // A `VarType` is always a tag `VarType::from_u16` knows.
+        Self {
+            vt: vtype as u16,
+            reserved1,
+            reserved2,
+            reserved3,
+            data: VariantData::from_bytes(bytes),
+        }
     }
 
     /// As [`Self::from_parts`], with the raw `VARTYPE` (e.g. `VT_ARRAY | VT_I4`). The tag must
@@ -1473,6 +1500,7 @@ impl Variant {
         Some(i32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
     }
 
+    #[inline]
     pub fn from_string(value: impl Into<BStr>) -> Self {
         let text = value.into();
         let raw = text.into_raw_bstr();
@@ -2065,6 +2093,17 @@ impl Variant {
         // SAFETY: as in `safearray_element` — borrow the owned descriptor without
         // taking ownership.
         unsafe { SafeArray::raw_safearray_bounds_len(raw) }
+    }
+
+    /// [`Self::safearray_bounds_len`], also for a reference to a Variant that holds an array (a
+    /// ByRef parameter bound to an element of an array of arrays).
+    pub fn array_bounds(&self) -> Option<Vec<SafeArrayBound>> {
+        const VT_VARIANT: u16 = 0x000C;
+        if let Some((VT_VARIANT, target)) = self.byref_target() {
+            // SAFETY: a `VT_BYREF | VT_VARIANT` reference targets a live Variant.
+            return unsafe { &*target.cast::<Variant>() }.array_bounds();
+        }
+        self.safearray_bounds_len().map(|(bounds, _)| bounds)
     }
 
     /// Reads one element of a 1D array without allocating a bounds `Vec`.

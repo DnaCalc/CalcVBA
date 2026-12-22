@@ -1131,12 +1131,15 @@ pub(crate) fn new_jit_frame(
     program_index: usize,
     func: &CalcFunc,
 ) -> Result<JitFrame, JitError> {
+    let texts = crate::texts::Texts::find(func).variables.len();
     let locals = func
         .locals
         .iter()
         .map(|local| {
             default_slot_value_with_array_element(program, &local.ty, local.array_element.as_ref())
         })
+        // The buffers of appended texts.
+        .chain((0..texts).map(|_| Ok(Variant::empty())))
         .collect::<Result<Vec<_>, _>>()?;
     let temps = func
         .temps
@@ -1153,7 +1156,7 @@ pub(crate) fn new_jit_frame(
         pointer_strings: Vec::new(),
         ref_locks: Vec::new(),
         loop_locks: Vec::new(),
-        aliases: vec![None; func.locals.len()],
+        aliases: vec![None; func.locals.len() + texts],
         gosub_stack: Vec::new(),
         saved_err: RtSavedErrState::default(),
         current_line: 0,
@@ -1315,7 +1318,7 @@ pub(crate) fn snapshot_values(exec: &ExecState<'_>, run: &JitRun) -> Vec<Variant
         .map(|loaded| loaded.globals.clone())
         .unwrap_or_default();
     if let Some(frame) = run.frames.last() {
-        values.extend(frame.locals.iter().cloned());
+        values.extend(frame.locals.iter().take(frame.local_types.len()).cloned());
     }
     values
 }
@@ -1445,6 +1448,12 @@ pub(crate) fn resolve_slot_alias(run: &JitRun, mut alias: SlotAlias) -> Option<S
         }
     }
     None
+}
+
+/// The variable `alias` names in the end. A frame keeps that one, so a parameter passed on
+/// through many calls is as near as the first.
+pub(crate) fn root_alias(run: &JitRun, alias: SlotAlias) -> SlotAlias {
+    resolve_slot_alias(run, alias).unwrap_or(alias)
 }
 
 /// The `VT_BYREF` cell a ByRef `Variant` parameter gets for the caller slot `alias` when
@@ -2286,7 +2295,7 @@ pub(crate) unsafe fn seed_jit_member_frame_args(
                 // `VT_BYREF` cell, as VBA binds it; a Variant is the caller's own cell.
                 match byref_variant_reference(run, alias, &param.ty) {
                     Some(reference) => frame.locals[param_index] = reference,
-                    None => frame.aliases[param_index] = Some(alias),
+                    None => frame.aliases[param_index] = Some(root_alias(run, alias)),
                 }
             }
             _ => return ST_FAULT,

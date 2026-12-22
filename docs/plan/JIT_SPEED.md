@@ -92,17 +92,24 @@ the benchmark checksums. Each records its figures in [VBA_PERFORMANCE.md](VBA_PE
    and `Class_Terminate` keep their order. *Done when* Recursion, SampleLoads, SampleInvoices and
    ClassCalls are at least twice as fast as Excel.
    Done on 22 December for procedures that only compute with numbers and for class members that
-   only use numbers, in variables and in fields of their own object (`frameless.rs`). Still to do:
-   procedures with other variables, members that call other members, and inlining.
+   only use numbers, in variables, in fields of their own object and in module-level variables
+   (`frameless.rs`). Still to do: procedures with other variables, members that call other members, and inlining.
 4. **Real Variants.** Test the two type tags inline for the common pairs of numbers. Where a loop
    keeps a Variant at one type, compile the loop for that type behind one test. *Done when*
    VariantMix is at least three times as fast as Excel.
+   The first half is done on 22 December (`inline/variants.rs`): arithmetic, comparisons, conditions
+   and conversions of a Double, Long, Integer or Empty in a Variant. A loop compiled for one type is
+   still to do.
 5. **Library functions and strings.** Call `Len`, `Mid$`, `Asc`, `Chr$`, `InStr`, `Sqr` and the like
    with typed arguments. Append to a string in place when nothing else can see it, which turns
    StrBuild from quadratic to linear. Read and write files in blocks. *Done when* StrFuncs, StrBuild,
    Dict and FileLines are ahead of Excel.
    Done on 22 December: `CInt`, `CLng` and `CDbl` of a number, `Len` of a String, and
    `Mid$(text, index, 1)` that is only compared with one character or passed to `Asc` or `AscW`.
+   A String that a loop appends to has a buffer with room to grow (`texts.rs`), and `Line Input #`
+   reads no further than its line. Text, mathematical and financial functions are called
+   directly (`calcvba_lib::pure_body`), and `refine.rs` knows the type each gives. They still take
+   and return Variants; the date functions that need the calendar go through the general entry.
 6. **No wait for the first call** (dc-467vw, dc-17aqo.7). Translate only what runs. Then start in
    VM3 and compile on another thread the procedures and loops that prove hot. Both engines use the
    same cells for variables, so a loop can change engine at a statement boundary. *Done when* no
@@ -110,7 +117,10 @@ the benchmark checksums. Each records its figures in [VBA_PERFORMANCE.md](VBA_PE
 7. **Loops over arrays.** Check the bounds once before a loop whose index range is known, read the
    array's address and size once, and tell Cranelift that variables and array data never overlap.
    *Done when* ArrayScan and ArraySort are at least three times as fast as Excel.
-   Done on 22 December: a class reads and writes the elements of its own array fields in place.
+   Done on 22 December: elements of arrays with several dimensions, of arrays held in a Variant and
+   of a class's own array fields are read and written in place, and `UBound` no longer copies the
+   array. In a loop the array's address and bounds stay in registers (`views.rs`); each access still
+   compares its index with them.
 8. **Specialize procedures on their arguments.** A procedure called with the same constants, or a
    worksheet function called from thousands of cells, gets a version for that use. This meets the
    engine's own plan for partial evaluation: a formula and the VBA function it calls could become
@@ -123,10 +133,11 @@ separate and can run beside them.
 
 ## Before the figures can be trusted
 
-- **More kinds of program.** The 18 workloads have no module-level variables in a loop, no
+- **More kinds of program.** The first 18 workloads had no module-level variables in a loop, no
   two-dimensional or Variant arrays (what `Range.Value` returns), no `Select Case`, no `On Error
-  Resume Next` inside a loop and no search through a string by `Mid$`. Add them to `B_Work.bas`,
-  and time them in Excel, before the steps that would be tuned to the present set.
+  Resume Next` inside a loop and no search through a string by `Mid$`. `B_Work.bas` has six more
+  since 22 December: ModuleState, MatrixMultiply, VariantGrid, SelectCases, ErrorResume and
+  CharScan. Excel has not timed them yet.
 - **Counts as well as times.** Instruction counts repeat to within a small fraction on a busy
   machine. Use them to judge a change, and Windows times against Excel to judge a step.
 - **Cranelift 0.136** (we use 0.133) folds more overflow tests into the branch and makes alias

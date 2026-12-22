@@ -743,6 +743,7 @@ pub(crate) struct LoweredVariantOperand {
     pub(crate) index: Value,
 }
 
+#[derive(Clone, Copy)]
 pub(crate) struct BinaryVariantOperands<'a> {
     pub(crate) lhs: &'a CalcOperand,
     pub(crate) rhs: &'a CalcOperand,
@@ -899,7 +900,15 @@ impl<'a> LowerFunc<'a> {
                 let at = (position, index);
                 let rest = &block.instrs[index..];
                 let used = self
-                    .emit_record_element(builder, module, at, rest)
+                    .emit_text_step(builder, module, at, rest)
+                    .and_then(|used| match used {
+                        0 => {
+                            self.settle_texts(builder, module, rest)?;
+                            self.forget_written_views(builder, inst)?;
+                            self.emit_record_element(builder, module, at, rest)
+                        }
+                        _ => Ok(used),
+                    })
                     .and_then(|used| match used {
                         0 => self.emit_char_test(builder, module, at, rest),
                         _ => Ok(used),
@@ -1151,13 +1160,9 @@ impl<'a> LowerFunc<'a> {
                         builder, module, *dst, object, *field, indices,
                     )
                 };
-                if let [index] = &indices[..]
-                    && self.can_lower_direct_i32_operand(index)
-                {
-                    let array = ArrayAt::OwnField(object, *field);
-                    if self.emit_element_get(builder, module, *dst, array, index, helper)? {
-                        return Ok(());
-                    }
+                let array = ArrayAt::OwnField(object, *field);
+                if self.emit_element_get(builder, module, *dst, array, indices, helper)? {
+                    return Ok(());
                 }
                 helper(builder, module)
             }
@@ -1170,13 +1175,9 @@ impl<'a> LowerFunc<'a> {
                 let helper = |builder: &mut FunctionBuilder<'_>, module: &mut _| {
                     self.emit_field_array_set(builder, module, object, *field, indices, value)
                 };
-                if let [index] = &indices[..]
-                    && self.can_lower_direct_i32_operand(index)
-                {
-                    let array = ArrayAt::OwnField(object, *field);
-                    if self.emit_element_set(builder, module, array, index, value, helper)? {
-                        return Ok(());
-                    }
+                let array = ArrayAt::OwnField(object, *field);
+                if self.emit_element_set(builder, module, array, indices, value, helper)? {
+                    return Ok(());
                 }
                 helper(builder, module)
             }
@@ -1324,14 +1325,13 @@ impl<'a> LowerFunc<'a> {
                 array,
                 indices,
             } => {
-                if let (CalcOperand::Use(place), [index]) = (array, &indices[..])
-                    && self.can_lower_direct_i32_operand(index)
+                if let CalcOperand::Use(place) = array
                     && self.emit_element_get(
                         builder,
                         module,
                         *dst,
                         ArrayAt::Variable(*place),
-                        index,
+                        indices,
                         |builder, module| {
                             self.lower_array_get(builder, module, *dst, array, indices)
                         },
@@ -1346,19 +1346,14 @@ impl<'a> LowerFunc<'a> {
                 indices,
                 value,
             } => {
-                if let [index] = &indices[..]
-                    && self.can_lower_direct_i32_operand(index)
-                    && self.emit_element_set(
-                        builder,
-                        module,
-                        ArrayAt::Variable(*array),
-                        index,
-                        value,
-                        |builder, module| {
-                            self.lower_array_set(builder, module, *array, indices, value)
-                        },
-                    )?
-                {
+                if self.emit_element_set(
+                    builder,
+                    module,
+                    ArrayAt::Variable(*array),
+                    indices,
+                    value,
+                    |builder, module| self.lower_array_set(builder, module, *array, indices, value),
+                )? {
                     return Ok(());
                 }
                 self.lower_array_set(builder, module, *array, indices, value)
@@ -1977,8 +1972,16 @@ impl<'a> LowerFunc<'a> {
                     }
                     let lhs_float_lane = self.compare_float_lane(lhs)?;
                     let rhs_float_lane = self.compare_float_lane(rhs)?;
+                    // A Double holds every Integer and Long exactly.
+                    let double_and_whole = self.inline.is_some()
+                        && matches!(
+                            (self.operand_lane(lhs)?, self.operand_lane(rhs)?),
+                            (Some(Lane::Double), Some(Lane::Integer | Lane::Long))
+                                | (Some(Lane::Integer | Lane::Long), Some(Lane::Double))
+                        );
                     if lhs_float_lane != rhs_float_lane
                         && (lhs_float_lane.is_some() || rhs_float_lane.is_some())
+                        && !double_and_whole
                     {
                         return self.emit_variant_compare_slot_call(
                             builder,
@@ -2005,7 +2008,15 @@ impl<'a> LowerFunc<'a> {
                         );
                     }
                     let cmp = if lhs_float_lane.is_some() || rhs_float_lane.is_some() {
-                        match (lhs_float_lane, rhs_float_lane) {
+                        let lanes = if double_and_whole {
+                            (
+                                Some(FloatCompareLane::Double),
+                                Some(FloatCompareLane::Double),
+                            )
+                        } else {
+                            (lhs_float_lane, rhs_float_lane)
+                        };
+                        match lanes {
                             (Some(FloatCompareLane::Single), Some(FloatCompareLane::Single)) => {
                                 let lhs = self.lower_operand_f32(builder, module, lhs)?;
                                 let rhs = self.lower_operand_f32(builder, module, rhs)?;
@@ -4486,7 +4497,9 @@ impl<'a> LowerFunc<'a> {
             Lane::LongLong => NumericCoerceTarget::LongLong,
             _ => NumericCoerceTarget::Long,
         };
-        if mode != NumericMode::Checked(target) {
+        // `\` and `Mod` give the wider type of two whole numbers, which `refine` found.
+        let found = mode == NumericMode::Widening && matches!(op, ArithOp::IntDiv | ArithOp::Mod);
+        if mode != NumericMode::Checked(target) && !found {
             return Err(JitError::unsupported(format!(
                 "JIT lowers only checked {lane:?} arithmetic, got {op:?} {mode:?}"
             )));
@@ -4528,11 +4541,13 @@ impl<'a> LowerFunc<'a> {
             Lane::Byte => u8::try_from(value).is_ok(),
             _ => i16::try_from(value).is_ok(),
         };
-        if !narrow || !matches!(op, ArithOp::IntDiv | ArithOp::Mod) {
+        // Without a declared type the smallest Long Mod -1 is 0, not an error.
+        if !(narrow || found) || !matches!(op, ArithOp::IntDiv | ArithOp::Mod) {
             return self.emit_integer(builder, module, dst, lane, op, left, right, divisor);
         }
-        if self.known(lhs).is_some_and(|value| !in_range(value))
-            || divisor.is_some_and(|value| matches!(value, 0 | -1) || !in_range(value))
+        let out_of_range = |value: i64| narrow && !in_range(value);
+        if self.known(lhs).is_some_and(out_of_range)
+            || divisor.is_some_and(|value| matches!(value, 0 | -1) || out_of_range(value))
         {
             return through_helper(builder, module);
         }
@@ -6233,6 +6248,11 @@ impl<'a> LowerFunc<'a> {
             {
                 return Ok(());
             }
+            if let [operand] = plain[..]
+                && self.emit_type_question(builder, module, dst, native_impl, operand, general)?
+            {
+                return Ok(());
+            }
             // A conversion of a number does what an assignment to its type does.
             if self.inline.is_some()
                 && let [operand] = plain[..]
@@ -6486,6 +6506,11 @@ impl<'a> LowerFunc<'a> {
             let general = |builder: &mut FunctionBuilder<'_>, module: &mut _| {
                 self.emit_general_builtin(builder, module, Some(dst), native_impl, args)
             };
+            if let [operand] = plain[..]
+                && self.emit_type_question(builder, module, dst, native_impl, operand, general)?
+            {
+                return Ok(());
+            }
             if self.emit_library_call(builder, module, dst, native_impl, 0, &plain, general)? {
                 return Ok(());
             }
@@ -8041,8 +8066,8 @@ impl<'a> LowerFunc<'a> {
                 builder.ins().jump(self.clif_block(*target)?, &[]);
                 Ok(())
             }
-            CalcTerminator::Return => self.leave(builder, ST_OK),
-            CalcTerminator::Halt => self.leave(builder, ST_HALT),
+            CalcTerminator::Return => self.leave(builder, module, ST_OK),
+            CalcTerminator::Halt => self.leave(builder, module, ST_HALT),
             CalcTerminator::Branch {
                 cond,
                 then_blk,
@@ -8715,8 +8740,6 @@ impl<'a> LowerFunc<'a> {
         Ok(())
     }
 
-    /// Whether an operator on these operands can only give `dst` a Double: a temporary of that
-    /// type may hold the Null of an earlier operator.
     /// A typed floating expression: a plain call where everything is a Double or a whole number
     /// in a register or slot of its own, else the general helper.
     fn emit_real(
@@ -8778,6 +8801,8 @@ impl<'a> LowerFunc<'a> {
         self.emit_finite_or_general(builder, module, *dst, result)
     }
 
+    /// Whether an operator on these operands can only give `dst` a Double: a temporary of that
+    /// type may hold the Null of an earlier operator.
     fn is_plain_double_result(
         &self,
         dst: CalcPlace,

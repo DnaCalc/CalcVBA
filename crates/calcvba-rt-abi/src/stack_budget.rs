@@ -10,7 +10,9 @@ const SUB_COST: u64 = 1 << 20;
 const RECURSION_BUDGET: u64 = 2557 * SUB_COST;
 pub const STACK_BUDGET: u64 = RECURSION_BUDGET + SUB_COST;
 const FUNCTION_COST: u64 = RECURSION_BUDGET / 2555;
-const FIXED_ARRAY_COST_PER_512_BYTES: u64 = RECURSION_BUDGET / 1918 - FUNCTION_COST;
+// ww32 measured 1918 with 64 Doubles. wh1 saw 1919 for 16 through
+// 256 Doubles. Keep the ww32 calibration independent of the bounds.
+const FIXED_ARRAY_COST: u64 = RECURSION_BUDGET / 1918 - FUNCTION_COST;
 const OWNING_LOCAL_COST: u64 = (RECURSION_BUDGET / 959 - FUNCTION_COST) / 4;
 
 pub fn frame_cost(func: &CalcFunc) -> u64 {
@@ -26,6 +28,11 @@ pub fn frame_cost(func: &CalcFunc) -> u64 {
         }
         match &local.ty {
             CalcTy::Variant | CalcTy::Str => cost += OWNING_LOCAL_COST,
+            CalcTy::Array(element, ArrayShape::Fixed { rank: 1 })
+                if **element == CalcTy::Double =>
+            {
+                cost += FIXED_ARRAY_COST;
+            }
             CalcTy::Array(_, ArrayShape::Fixed { .. }) => has_fixed_array = true,
             _ => {}
         }
@@ -37,7 +44,7 @@ pub fn frame_cost(func: &CalcFunc) -> u64 {
             .flat_map(|block| &block.instrs)
             .filter_map(fixed_numeric_array_bytes)
             .fold(0, u64::saturating_add);
-        cost = cost.saturating_add(bytes.saturating_mul(FIXED_ARRAY_COST_PER_512_BYTES) / 512);
+        cost = cost.saturating_add(bytes.saturating_mul(FIXED_ARRAY_COST) / 512);
     }
     cost
 }
@@ -55,6 +62,8 @@ fn fixed_numeric_array_bytes(instruction: &CalcInst) -> Option<u64> {
         return None;
     };
     let width: u64 = match element {
+        // The local already carries the fixed one-dimensional Double cost.
+        ArrayElementType::Double if lower_bounds.len() == 1 => return None,
         ArrayElementType::Byte => 1,
         ArrayElementType::Integer | ArrayElementType::Boolean => 2,
         ArrayElementType::Long | ArrayElementType::Single => 4,

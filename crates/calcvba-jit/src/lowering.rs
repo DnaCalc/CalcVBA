@@ -569,7 +569,7 @@ impl<'a> LowerFunc<'a> {
                 let offset = std::mem::offset_of!(JitRun, current.site) as i32;
                 builder
                     .ins()
-                    .store(crate::inline::plain(), site, self.run, offset);
+                    .store(crate::inline::trusted(), site, self.run, offset);
             }
             for (index, inst) in block.instrs.iter().enumerate() {
                 self.lower_block_inst(builder, module, (position, index), inst)

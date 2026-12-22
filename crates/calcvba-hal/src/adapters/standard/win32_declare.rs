@@ -459,27 +459,23 @@ fn parse_guid_text(units: &[u16]) -> GuidText {
         return GuidText::Other;
     }
     let mut guid = [0u8; 16];
-    let mut at = 0;
-    let literal = |at: &mut usize, wanted: u8| {
-        let found = units[*at] == u16::from(wanted);
-        *at += usize::from(found);
-        found
-    };
-    if !literal(&mut at, b'{') {
+    // Keep consumption explicit. With rustc 1.95 -O the conditional cursor
+    // increment on matching '{' was lost and the first digit read it again.
+    let mut text = units.iter().copied();
+    if text.next() != Some(u16::from(b'{')) {
         return GuidText::Other;
     }
     for (first, count, little_endian, after) in GUID_FIELDS {
         let mut value = 0u64;
         let mut complete = true;
         for _ in 0..count * 2 {
-            match hex_digit(units[at]) {
+            match text.next().and_then(hex_digit) {
                 Some(digit) => value = value << 4 | u64::from(digit),
                 None => {
                     complete = false;
                     break;
                 }
             }
-            at += 1;
         }
         let bytes = value.to_le_bytes();
         for index in 0..count {
@@ -489,7 +485,7 @@ fn parse_guid_text(units: &[u16]) -> GuidText {
                 bytes[count - 1 - index]
             };
         }
-        if !complete || !literal(&mut at, after) {
+        if !complete || text.next() != Some(u16::from(after)) {
             return GuidText::Partial(guid);
         }
     }
@@ -2183,5 +2179,33 @@ fn random_bytes(buffer: &mut [u8]) -> bool {
         // SAFETY: the pointer and length describe `buffer`.
         unsafe { libc::arc4random_buf(buffer.as_mut_ptr().cast(), buffer.len()) };
         true
+    }
+}
+
+#[test]
+fn guid_fields_are_read_in_windows_byte_order() {
+    // Excel 16.0.20625 decl3 and Decl5Safe. The IID and known ProgID paths
+    // use parse_guid_text, while braced CLSIDs can return partial bytes.
+    for (text, expected) in [
+        (
+            "{00020400-0000-0000-C000-000000000046}",
+            0x0004020000000000c000000000000046_u128,
+        ),
+        (
+            "{0d452ee1-e08f-101a-852e-02608c4d0bb4}",
+            0xe12e450d8fe01a10852e02608c4d0bb4,
+        ),
+        (
+            "{0D43FE01-F093-11CF-8940-00A0C9054228}",
+            0x01fe430d93f0cf11894000a0c9054228,
+        ),
+    ] {
+        let units: Vec<_> = text.encode_utf16().collect();
+        let bytes = expected.to_be_bytes();
+        assert_eq!(parse_clsid(&units), (bytes.map(Some), true), "{text}");
+        let GuidText::Guid(guid) = parse_guid_text(&units) else {
+            panic!("valid GUID rejected: {text}");
+        };
+        assert_eq!(guid, bytes, "{text}");
     }
 }

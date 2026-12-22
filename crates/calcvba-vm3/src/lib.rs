@@ -6936,7 +6936,7 @@ impl<'h> Vm3<'h> {
                 .typed_class_context()
                 .ok_or_else(|| Vm3Error::Fault(Fault::standard(91)))?;
             let mut context = calcvba_rt_abi::host_entry::TypedContext {
-                remaining_blocks: self.exec.remaining_steps.unwrap_or(u64::MAX),
+                remaining_blocks: self.exec.steps.limit().unwrap_or(u64::MAX),
             };
             let result = {
                 let _events = self.event_scope();

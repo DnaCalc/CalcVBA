@@ -46,6 +46,8 @@ pub(crate) struct Inline {
     pending: Value,
     references: HashMap<usize, Reference>,
     variables: HashMap<CalcPlace, (Variable, Lane)>,
+    /// The slot headers of the Double variables in registers that may carry an observation.
+    headers: HashMap<CalcPlace, Variable>,
     /// The host's step budget, held in a register between helper calls.
     steps: Variable,
     /// The budget is currently in memory, where a helper can charge it.
@@ -111,7 +113,7 @@ impl Inline {
     }
 }
 
-impl LowerFunc<'_> {
+impl<'a> LowerFunc<'a> {
     /// Load the frame's addresses, the step budget and the parameters kept in registers.
     pub(crate) fn begin_inline(
         &mut self,
@@ -147,14 +149,21 @@ impl LowerFunc<'_> {
             .collect();
         places.sort_unstable_by_key(|(place, _)| place_addr(*place));
         let mut variables = HashMap::with_capacity(places.len());
+        let mut headers = HashMap::with_capacity(plan.observed.len());
         for (place, lane) in places {
             if matches!(place, CalcPlace::Temp(temp) if plan.constants.contains_key(&temp.0)) {
                 continue;
             }
             let variable = builder.declare_var(lane.register());
-            let zero = builder.ins().iconst(lane.register(), 0);
+            let zero = zero_of(builder, lane);
             builder.def_var(variable, zero);
             variables.insert(place, (variable, lane));
+            if plan.observed.contains(&place) {
+                let header = builder.declare_var(types::I64);
+                let double = header_of(builder, lane);
+                builder.def_var(header, double);
+                headers.insert(place, header);
+            }
         }
         self.inline = Some(Inline {
             plan,
@@ -164,6 +173,7 @@ impl LowerFunc<'_> {
             pending,
             references: HashMap::new(),
             variables,
+            headers,
             steps,
             steps_in_memory: Cell::new(false),
             current: Cell::new(std::ptr::null()),
@@ -218,13 +228,10 @@ impl LowerFunc<'_> {
                     .insert(index, Reference { payload, header });
                 continue;
             }
-            if let Some(lane) = scalar.filter(|lane| lane.in_registers()) {
+            if let Some(lane) = scalar.filter(|lane| self.is_settled(place, *lane)) {
                 self.settle_slot(builder, module, place, lane)?;
             }
-            if let Some((variable, lane)) = self.register(place) {
-                let value = self.load_slot(builder, place, lane)?;
-                builder.def_var(variable, value);
-            }
+            self.reload(builder, place)?;
         }
         Ok(())
     }
@@ -235,6 +242,106 @@ impl LowerFunc<'_> {
 
     fn register(&self, place: CalcPlace) -> Option<(Variable, Lane)> {
         self.inline.as_ref()?.variables.get(&place).copied()
+    }
+
+    /// The type compiled code gives a place: the declared one, or a narrower one for a
+    /// temporary that can hold nothing else.
+    pub(crate) fn place_ty(&self, place: CalcPlace) -> Result<&'a CalcTy, JitError> {
+        if let CalcPlace::Temp(temp) = place
+            && let Some(ty) = self.refined(temp.0)
+        {
+            return Ok(ty);
+        }
+        self.declared_ty(place)
+    }
+
+    /// The type the IR gives a place, for checks on the shape of an instruction.
+    pub(crate) fn declared_ty(&self, place: CalcPlace) -> Result<&'a CalcTy, JitError> {
+        place_ty(self.program, self.func, place)
+    }
+
+    fn refined(&self, temp: usize) -> Option<&'static CalcTy> {
+        self.inline.as_ref()?.plan.refined.ty(temp)
+    }
+
+    /// Whether no path reaches a block.
+    pub(crate) fn is_dead(&self, block: BlockId) -> bool {
+        self.inline
+            .as_ref()
+            .is_some_and(|inline| inline.plan.refined.is_dead(block))
+    }
+
+    /// Whether the slot of `place` holds its declared `VARTYPE` whenever compiled code reads it.
+    fn is_settled(&self, place: CalcPlace, lane: Lane) -> bool {
+        lane.is_settled() || self.register(place).is_some()
+    }
+
+    /// The slot header of a Double in a register, when it may carry a workbook observation.
+    fn header(&self, builder: &mut FunctionBuilder<'_>, place: CalcPlace) -> Option<Value> {
+        let header = self.inline.as_ref()?.headers.get(&place).copied()?;
+        Some(builder.use_var(header))
+    }
+
+    pub(crate) fn in_register(&self, place: CalcPlace) -> bool {
+        self.register(place).is_some()
+    }
+
+    /// Store the Double result of the current instruction. One that is not finite is left to
+    /// the general helper, which does the operation again and raises its error.
+    pub(crate) fn emit_finite_or_general(
+        &self,
+        builder: &mut FunctionBuilder<'_>,
+        module: &mut impl Module,
+        dst: CalcPlace,
+        value: Value,
+    ) -> Result<(), JitError> {
+        self.emit_finite_or(builder, module, dst, value, |builder, module| {
+            self.emit_general(builder, module, plain::OPERATE)
+        })
+    }
+
+    /// Store a Double result, or call `general` for one that is not finite.
+    pub(crate) fn emit_finite_or<M: Module>(
+        &self,
+        builder: &mut FunctionBuilder<'_>,
+        module: &mut M,
+        dst: CalcPlace,
+        value: Value,
+        general: impl FnOnce(&mut FunctionBuilder<'_>, &mut M) -> Result<(), JitError>,
+    ) -> Result<(), JitError> {
+        let magnitude = builder.ins().fabs(value);
+        let largest = builder.ins().f64const(f64::MAX);
+        // False for a NaN too.
+        let finite =
+            builder
+                .ins()
+                .fcmp(ir::condcodes::FloatCC::LessThanOrEqual, magnitude, largest);
+        let in_memory = self.inline_state().steps_in_memory.get();
+        let [direct, other, next] = self.branches(builder);
+        builder.ins().brif(finite, direct, &[], other, &[]);
+        self.enter(builder, direct);
+        self.store_scalar(builder, module, dst, Lane::Double, value)?;
+        builder.ins().jump(next, &[]);
+        self.enter_cold(builder, other);
+        general(builder, module)?;
+        self.settle_slot(builder, module, dst, Lane::Double)?;
+        self.reload(builder, dst)?;
+        self.rejoin(builder, in_memory, next);
+        Ok(())
+    }
+
+    /// Bring a register variable up to date from its slot.
+    fn reload(&self, builder: &mut FunctionBuilder<'_>, place: CalcPlace) -> Result<(), JitError> {
+        if let Some((variable, lane)) = self.register(place) {
+            let value = self.load_slot(builder, place, lane)?;
+            builder.def_var(variable, value);
+            if let Some(header) = self.inline_state().headers.get(&place) {
+                let (base, offset) = self.slot_address(place)?;
+                let value = builder.ins().load(types::I64, trusted(), base, offset);
+                builder.def_var(*header, value);
+            }
+        }
+        Ok(())
     }
 
     /// The constant an operand is known to hold, in the plan's terms (True is -1).
@@ -255,7 +362,7 @@ impl LowerFunc<'_> {
     fn place_lane(&self, place: CalcPlace) -> Result<Option<Lane>, JitError> {
         let reference = matches!(place, CalcPlace::Temp(temp)
             if self.inline_state().plan.references.contains(&temp.0));
-        let ty = place_ty(self.program, self.func, place)?;
+        let ty = self.place_ty(place)?;
         Ok(if reference { None } else { Lane::of(ty) })
     }
 
@@ -337,7 +444,11 @@ impl LowerFunc<'_> {
         value: Value,
     ) -> Result<(), JitError> {
         let (base, offset) = self.slot_address(place)?;
+        let header = self.header(builder, place);
         self.store_cell(builder, base, offset, lane, value);
+        if let Some(header) = header {
+            builder.ins().store(trusted(), header, base, offset);
+        }
         Ok(())
     }
 
@@ -350,7 +461,7 @@ impl LowerFunc<'_> {
         lane: Lane,
         value: Value,
     ) {
-        let header = builder.ins().iconst(types::I64, i64::from(lane.vartype()));
+        let header = header_of(builder, lane);
         builder.ins().store(trusted(), header, base, offset);
         let payload = match lane {
             Lane::Bool => {
@@ -411,7 +522,7 @@ impl LowerFunc<'_> {
             (reference.payload, 0, reference.payload)
         } else {
             let (base, offset) = self.slot_address(place)?;
-            if lane.in_registers() {
+            if lane.is_settled() {
                 let value = self.load_payload(builder, lane, base, offset + PAYLOAD);
                 return Ok(Some((value, lane)));
             }
@@ -474,6 +585,10 @@ impl LowerFunc<'_> {
         inline.stored.borrow_mut().push(place);
         if let Some((variable, _)) = self.register(place) {
             builder.def_var(variable, value);
+            if let Some(header) = inline.headers.get(&place) {
+                let double = header_of(builder, lane);
+                builder.def_var(*header, double);
+            }
             return Ok(true);
         }
         let Some(reference) = self.reference(place) else {
@@ -538,6 +653,25 @@ impl LowerFunc<'_> {
         if self.is_reference(dst) || self.is_reference(src) {
             return Ok(false);
         }
+        if let Some((from, _)) = self.register(src) {
+            let value = builder.use_var(from);
+            let header = self.header(builder, src);
+            self.store_scalar(builder, module, dst, Lane::Double, value)?;
+            if let Some(header) = header {
+                if let Some(to) = inline.headers.get(&dst) {
+                    builder.def_var(*to, header);
+                } else if self.register(dst).is_none() {
+                    let (to, offset) = self.slot_address(dst)?;
+                    builder.ins().store(trusted(), header, to, offset);
+                }
+            }
+            return Ok(true);
+        }
+        if self.register(dst).is_some() {
+            // The slot may hold anything a helper can convert.
+            self.emit_general(builder, module, plain::STORE)?;
+            return Ok(true);
+        }
         let (from, from_offset) = self.slot_address(src)?;
         let (to, to_offset) = self.slot_address(dst)?;
         let header = builder.ins().load(types::I64, trusted(), from, from_offset);
@@ -601,8 +735,8 @@ impl LowerFunc<'_> {
         } else {
             return Ok(None);
         };
-        if lane == Lane::Byte {
-            // There is no by-value Byte operand: read it from the slot.
+        if lane == Lane::Byte || !lane.is_settled() {
+            // There is no by-value operand of these types: read it from the slot.
             self.store_slot(builder, module_place, lane, value)?;
             return Ok(None);
         }
@@ -676,14 +810,14 @@ impl LowerFunc<'_> {
             if inline.stored.borrow().contains(&place) || self.is_reference(place) {
                 continue;
             }
-            let Some(lane) = self.place_lane(place)?.filter(|lane| lane.in_registers()) else {
+            let Some(lane) = self
+                .place_lane(place)?
+                .filter(|lane| self.is_settled(place, *lane))
+            else {
                 continue;
             };
             self.settle_slot(builder, module, place, lane)?;
-            if let Some((variable, lane)) = self.register(place) {
-                let value = self.load_slot(builder, place, lane)?;
-                builder.def_var(variable, value);
-            }
+            self.reload(builder, place)?;
         }
         Ok(())
     }
@@ -897,7 +1031,7 @@ impl LowerFunc<'_> {
         {
             return Ok(None);
         }
-        Ok(match place_ty(self.program, self.func, place)? {
+        Ok(match self.place_ty(place)? {
             CalcTy::Array(element, _) => Lane::of(element),
             _ => None,
         })
@@ -1005,13 +1139,10 @@ impl LowerFunc<'_> {
         builder.ins().jump(next, &[]);
         self.enter_cold(builder, other);
         through_helper(builder, module)?;
-        if lane.in_registers() {
+        if self.is_settled(dst, lane) {
             self.settle_slot(builder, module, dst, lane)?;
         }
-        if let Some((variable, lane)) = self.register(dst) {
-            let value = self.load_slot(builder, dst, lane)?;
-            builder.def_var(variable, value);
-        }
+        self.reload(builder, dst)?;
         self.rejoin(builder, in_memory, next);
         Ok(true)
     }
@@ -1076,7 +1207,7 @@ impl LowerFunc<'_> {
         builder: &mut FunctionBuilder<'_>,
         place: CalcPlace,
     ) -> Result<Option<Value>, JitError> {
-        let ty = place_ty(self.program, self.func, place)?;
+        let ty = self.place_ty(place)?;
         let takes =
             Lane::of(ty).is_some() || matches!(ty, CalcTy::Variant | CalcTy::Str | CalcTy::Decimal);
         let named = matches!(place, CalcPlace::Temp(temp)
@@ -1121,6 +1252,11 @@ impl LowerFunc<'_> {
         let cell = self.scratch_cell(builder, position);
         let cell = builder.ins().stack_addr(pointer, cell, 0);
         self.store_cell(builder, cell, 0, lane, value);
+        if let CalcOperand::Use(place) = operand
+            && let Some(header) = self.header(builder, *place)
+        {
+            builder.ins().store(trusted(), header, cell, 0);
+        }
         // The second pointer of a record's payload; clear in every other cell.
         let zero = builder.ins().iconst(types::I64, 0);
         builder.ins().store(trusted(), zero, cell, PAYLOAD + 8);
@@ -1153,7 +1289,7 @@ impl LowerFunc<'_> {
             let CalcOperand::Use(place) = operand else {
                 continue;
             };
-            let ty = place_ty(self.program, self.func, *place)?;
+            let ty = self.place_ty(*place)?;
             if !is_m4_4_variant_descriptor_operand_ty(ty) {
                 return Err(JitError::unsupported(format!(
                     "the general runtime path does not read {ty:?} at {place:?}"
@@ -1167,6 +1303,20 @@ impl LowerFunc<'_> {
                 self.store_slot(builder, *place, lane, value)?;
             }
         }
+        // A typed overflow stores its infinity and then raises error 6, so a variable in a
+        // register needs what the helper left in its slot on the way to the handler too.
+        let written = match current {
+            CalcInst::Arith { dst, .. } | CalcInst::Div { dst, .. } | CalcInst::Pow { dst, .. } => {
+                self.register(*dst)
+                    .filter(|(_, lane)| !lane.is_settled())
+                    .map(|(variable, lane)| (*dst, variable, lane))
+            }
+            _ => None,
+        };
+        if let Some((dst, variable, lane)) = written {
+            let value = builder.use_var(variable);
+            self.store_slot(builder, dst, lane, value)?;
+        }
         self.steps_to_memory(builder);
         let pointer = module.target_config().pointer_type();
         let inst = builder.ins().iconst(pointer, inst as i64);
@@ -1179,6 +1329,9 @@ impl LowerFunc<'_> {
             Some(types::I32),
         )
         .expect("general status");
+        if let Some((dst, ..)) = written {
+            self.reload(builder, dst)?;
+        }
         self.return_if_not_ok(builder, status);
         Ok(())
     }
@@ -1471,7 +1624,8 @@ impl LowerFunc<'_> {
         let CalcOperand::Use(CalcPlace::Temp(temp)) = operand else {
             return plain::COPY;
         };
-        let released = matches!(self.func.temps[temp.0], CalcTy::Variant | CalcTy::Str);
+        let released = matches!(self.func.temps[temp.0], CalcTy::Variant | CalcTy::Str)
+            && self.refined(temp.0).is_none();
         if released && self.inline_state().plan.movable.contains(&temp.0) {
             plain::TAKE
         } else {
@@ -1511,7 +1665,7 @@ impl LowerFunc<'_> {
         let general = |builder: &mut FunctionBuilder<'_>, module: &mut _| {
             self.emit_general(builder, module, plain::STORE)
         };
-        let dst_ty = place_ty(self.program, self.func, dst)?;
+        let dst_ty = self.place_ty(dst)?;
         if self.inline.is_none() || !matches!(dst_ty, CalcTy::Variant | CalcTy::Str) {
             return general(builder, module);
         }
@@ -1739,7 +1893,7 @@ impl LowerFunc<'_> {
         // A scalar field is read or written directly.
         let direct = match (field_lane, access.access) {
             (Some(lane), FieldAccess::Read(dst)) => {
-                let variant = *place_ty(self.program, self.func, dst)? == CalcTy::Variant
+                let variant = *self.place_ty(dst)? == CalcTy::Variant
                     && self.slot_cell(builder, dst)?.is_some();
                 (variant || self.place_lane(dst)? == Some(lane)).then_some((lane, None))
             }
@@ -1815,11 +1969,10 @@ impl LowerFunc<'_> {
             as_written,
         )?;
         if let FieldAccess::Read(dst) = access.access
-            && let Some((variable, lane)) = self.register(dst)
+            && let Some((_, lane)) = self.register(dst)
         {
             self.settle_slot(builder, module, dst, lane)?;
-            let value = self.load_slot(builder, dst, lane)?;
-            builder.def_var(variable, value);
+            self.reload(builder, dst)?;
         }
         Ok(used)
     }
@@ -1882,9 +2035,7 @@ impl LowerFunc<'_> {
             match arg {
                 CalcArg::ByVal(operand) if !info.variadic => {
                     let given = match operand {
-                        CalcOperand::Use(place) => {
-                            Lane::of(place_ty(self.program, self.func, *place)?)
-                        }
+                        CalcOperand::Use(place) => Lane::of(self.place_ty(*place)?),
                         CalcOperand::Const(_) => Lane::of(&param.ty),
                     };
                     if let Some(lane) = Lane::of(&param.ty)
@@ -1895,7 +2046,7 @@ impl LowerFunc<'_> {
                         continue;
                     }
                     let object = matches!(operand, CalcOperand::Use(place)
-                        if matches!(place_ty(self.program, self.func, *place)?,
+                        if matches!(self.place_ty(*place)?,
                             CalcTy::Object(_) | CalcTy::Array(..) | CalcTy::Record(_)));
                     let cell = if object {
                         self.any_cell(builder, operand)?
@@ -1910,7 +2061,7 @@ impl LowerFunc<'_> {
                     others.push((index, Some(cell), (0, 0)));
                 }
                 CalcArg::ByRef(place) if info.by_ref && !info.variadic => {
-                    let given = place_ty(self.program, self.func, *place)?;
+                    let given = self.place_ty(*place)?;
                     let same_array = matches!((given, &param.ty),
                         (CalcTy::Array(given, _), CalcTy::Array(wanted, _)) if given == wanted);
                     if *given != param.ty && !same_array {
@@ -2007,13 +2158,10 @@ impl LowerFunc<'_> {
         builder.ins().brif(typed, direct, &[], convert, &[]);
         self.enter_cold(builder, convert);
         self.emit_leave_with_result(builder, module, proc, status, dst)?;
-        if lane.in_registers() && !self.is_reference(dst) {
+        if self.is_settled(dst, lane) && !self.is_reference(dst) {
             self.settle_slot(builder, module, dst, lane)?;
         }
-        if let Some((variable, lane)) = self.register(dst) {
-            let value = self.load_slot(builder, dst, lane)?;
-            builder.def_var(variable, value);
-        }
+        self.reload(builder, dst)?;
         builder.ins().jump(next, &[]);
         self.enter(builder, direct);
         let value = self.load_payload(builder, lane, locals, offset + PAYLOAD);
@@ -2055,7 +2203,7 @@ impl LowerFunc<'_> {
                     _ => break,
                 };
                 let object = matches!(&operand, CalcOperand::Use(place)
-                    if matches!(place_ty(self.program, self.func, *place)?, CalcTy::Object(_)));
+                    if matches!(self.place_ty(*place)?, CalcTy::Object(_)));
                 let cell = if object {
                     self.any_cell(builder, &operand)?
                 } else {
@@ -2308,7 +2456,7 @@ impl LowerFunc<'_> {
                 && let Some((variable, lane)) =
                     self.register(CalcPlace::Temp(calcvba_ir::TempId(*temp)))
             {
-                let zero = builder.ins().iconst(lane.register(), 0);
+                let zero = zero_of(builder, lane);
                 builder.def_var(variable, zero);
             }
         }
@@ -2567,6 +2715,19 @@ impl LowerFunc<'_> {
 
 fn steps_offset() -> i32 {
     (EXEC_STEPS_OFFSET + StepBudget::REMAINING_OFFSET) as i32
+}
+
+/// The first word of a slot of this type: its `VARTYPE` and clear reserved words.
+fn header_of(builder: &mut FunctionBuilder<'_>, lane: Lane) -> Value {
+    builder.ins().iconst(types::I64, i64::from(lane.vartype()))
+}
+
+fn zero_of(builder: &mut FunctionBuilder<'_>, lane: Lane) -> Value {
+    match lane.register() {
+        types::F32 => builder.ins().f32const(0.0),
+        types::F64 => builder.ins().f64const(0.0),
+        ty => builder.ins().iconst(ty, 0),
+    }
 }
 
 /// A number, Boolean, Empty or Null constant in register form.

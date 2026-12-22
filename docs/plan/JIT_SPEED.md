@@ -82,6 +82,8 @@ the benchmark checksums. Each records its figures in [VBA_PERFORMANCE.md](VBA_PE
    tests that have one possible answer, and keep Double, Single, Date and Currency values in
    registers. The rules come from `calcvba-eval` and a test compares each with what it returns.
    *Done when* LoopDouble's loop calls no helper but the arithmetic Excel's precision needs.
+   Done for temporaries on 22 December (`refine.rs`); declared fields of classes and the other
+   mathematical functions are still to do.
 2. **Exact Double expressions inline** (dc-tey4.12, dc-3xpyp), in one of the two ways above.
    *Done when* the extended-precision cases match Excel and LoopDouble is at least twice as fast as
    Excel.

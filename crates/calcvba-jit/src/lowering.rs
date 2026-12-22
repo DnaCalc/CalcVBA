@@ -762,6 +762,9 @@ impl<'a> LowerFunc<'a> {
                 // Without a handler a fault leaves the procedure by its shared exit.
                 continue;
             }
+            if self.is_dead(block.id) {
+                continue;
+            }
             self.current_fault_target = block
                 .fault_target
                 .map(|target| self.clif_block(target))
@@ -901,7 +904,7 @@ impl<'a> LowerFunc<'a> {
             CalcInst::DrainTerminations => self.emit_drain_terminations(builder, module),
             CalcInst::AddRef { object } => self.emit_add_ref(builder, module, object),
             CalcInst::Release { object, .. } => self.emit_release(builder, module, object),
-            CalcInst::Assign { dst, value } => match place_ty(self.program, self.func, *dst)? {
+            CalcInst::Assign { dst, value } => match self.place_ty(*dst)? {
                 CalcTy::Long => {
                     let value = self.lower_operand_i32(builder, module, value)?;
                     self.emit_store_i32(builder, module, *dst, value)
@@ -1130,6 +1133,20 @@ impl<'a> LowerFunc<'a> {
                 },
             ),
             CalcInst::Box { dst, src, from } => {
+                if matches!(self.place_ty(*dst)?, CalcTy::Double) {
+                    return match src {
+                        CalcOperand::Use(place)
+                            if self.copy_double(builder, module, *dst, *place)? =>
+                        {
+                            Ok(())
+                        }
+                        CalcOperand::Use(_) => self.emit_store_variant(builder, module, *dst, src),
+                        CalcOperand::Const(_) => {
+                            let value = self.lower_operand_f64(builder, module, src)?;
+                            self.emit_store_f64(builder, module, *dst, value)
+                        }
+                    };
+                }
                 self.ensure_variant_place(*dst)?;
                 if !is_jit_supported_slot_ty(from) {
                     return Err(JitError::unsupported(format!(
@@ -1250,7 +1267,7 @@ impl<'a> LowerFunc<'a> {
             }
             CalcInst::Coerce { dst, src, target } => {
                 if let CalcCoerceTarget::Numeric(target_ty) = target {
-                    if matches!(place_ty(self.program, self.func, *dst)?, CalcTy::Variant) {
+                    if matches!(self.place_ty(*dst)?, CalcTy::Variant) {
                         return self.emit_variant_numeric_coerce_slot_call(
                             builder, module, *dst, *target_ty, src,
                         );
@@ -1280,7 +1297,14 @@ impl<'a> LowerFunc<'a> {
                     }
                     CalcCoerceTarget::Numeric(NumericCoerceTarget::Double) => {
                         self.ensure_double_place(*dst)?;
-                        if matches!(src, CalcOperand::Use(_)) {
+                        if let CalcOperand::Use(place) = src
+                            && !self.is_whole_number(*place)?
+                        {
+                            if self.in_register(*place)
+                                && self.copy_double(builder, module, *dst, *place)?
+                            {
+                                return Ok(());
+                            }
                             return self.emit_variant_numeric_coerce_slot_call(
                                 builder,
                                 module,
@@ -1364,7 +1388,7 @@ impl<'a> LowerFunc<'a> {
                 lhs,
                 rhs,
                 mode,
-            } => match place_ty(self.program, self.func, *dst)? {
+            } => match self.place_ty(*dst)? {
                 CalcTy::Variant => self.emit_variant_arith_slot_call(
                     builder,
                     module,
@@ -1480,9 +1504,11 @@ impl<'a> LowerFunc<'a> {
                     self.emit_store_f32(builder, module, *dst, value)
                 }
                 CalcTy::Double => {
-                    // A Double For counter steps in the widening regime; the runtime computes and
-                    // stores it as VM3 does.
-                    if *mode == NumericMode::Widening {
+                    // In the widening regime (an intermediate result, a For counter's step) the
+                    // runtime decides on the type, unless both operands already say Double.
+                    let widening = *mode == NumericMode::Widening;
+                    let doubles = widening && self.is_double_pair(*dst, [lhs, rhs])?;
+                    if widening && !doubles {
                         return self.emit_variant_arith_slot_call(
                             builder,
                             module,
@@ -1492,7 +1518,9 @@ impl<'a> LowerFunc<'a> {
                             BinaryVariantOperands { lhs, rhs },
                         );
                     }
-                    if !matches!(mode, NumericMode::Checked(NumericCoerceTarget::Double)) {
+                    if !doubles
+                        && !matches!(mode, NumericMode::Checked(NumericCoerceTarget::Double))
+                    {
                         return Err(JitError::unsupported(format!(
                             "M4-4 lowers only checked Double add/sub/mul, got {op:?} {mode:?}",
                         )));
@@ -1547,8 +1575,24 @@ impl<'a> LowerFunc<'a> {
                 ))),
             },
             CalcInst::Div { dst, lhs, rhs } => {
-                if !matches!(place_ty(self.program, self.func, *dst)?, CalcTy::Variant) {
+                if !matches!(self.place_ty(*dst)?, CalcTy::Variant) {
                     self.ensure_double_place(*dst)?;
+                    if self.inline.is_some()
+                        && !self.numeric_coerce_requires_variant_helper(
+                            lhs,
+                            NumericCoerceTarget::Double,
+                        )?
+                        && !self.numeric_coerce_requires_variant_helper(
+                            rhs,
+                            NumericCoerceTarget::Double,
+                        )?
+                        && self.is_plain_double_result(*dst, [lhs, rhs])?
+                    {
+                        let lhs = self.lower_operand_f64(builder, module, lhs)?;
+                        let rhs = self.lower_operand_f64(builder, module, rhs)?;
+                        let value = builder.ins().fdiv(lhs, rhs);
+                        return self.emit_finite_or_general(builder, module, *dst, value);
+                    }
                 }
                 self.emit_variant_arith_raw_slot_call(
                     builder,
@@ -1579,9 +1623,9 @@ impl<'a> LowerFunc<'a> {
             CalcInst::Neg { dst, src, mode }
                 if matches!(mode, NumericMode::Checked(_))
                     && matches!(src, CalcOperand::Use(place)
-                        if matches!(place_ty(self.program, self.func, *place)?, CalcTy::Variant))
+                        if matches!(self.place_ty(*place)?, CalcTy::Variant))
                     && matches!(
-                        place_ty(self.program, self.func, *dst)?,
+                        self.place_ty(*dst)?,
                         CalcTy::Long
                             | CalcTy::Integer
                             | CalcTy::Byte
@@ -1592,7 +1636,7 @@ impl<'a> LowerFunc<'a> {
             {
                 self.emit_variant_neg_slot_call(builder, module, *dst, *mode, src)
             }
-            CalcInst::Neg { dst, src, mode } => match place_ty(self.program, self.func, *dst)? {
+            CalcInst::Neg { dst, src, mode } => match self.place_ty(*dst)? {
                 CalcTy::Long => {
                     if !matches!(mode, NumericMode::Checked(NumericCoerceTarget::Long)) {
                         return Err(JitError::unsupported(format!(
@@ -1697,7 +1741,11 @@ impl<'a> LowerFunc<'a> {
                     self.emit_store_f32(builder, module, *dst, value)
                 }
                 CalcTy::Double => {
-                    if !matches!(mode, NumericMode::Checked(NumericCoerceTarget::Double)) {
+                    let double = NumericMode::Checked(NumericCoerceTarget::Double);
+                    if *mode == NumericMode::Widening && !self.is_double_pair(*dst, [src, src])? {
+                        return self.emit_variant_neg_slot_call(builder, module, *dst, *mode, src);
+                    }
+                    if *mode != NumericMode::Widening && *mode != double {
                         return Err(JitError::unsupported(format!(
                             "M4-4 lowers only checked Double negation, got {mode:?}",
                         )));
@@ -1759,7 +1807,7 @@ impl<'a> LowerFunc<'a> {
                 rhs,
                 mode,
                 coercion,
-            } => match place_ty(self.program, self.func, *dst)? {
+            } => match self.place_ty(*dst)? {
                 CalcTy::Variant => self.emit_variant_compare_slot_call(
                     builder,
                     module,
@@ -1871,41 +1919,39 @@ impl<'a> LowerFunc<'a> {
                     "M4-4 lowers only Variant/Bool Compare places, got {ty:?} at {dst:?}"
                 ))),
             },
-            CalcInst::Logical { dst, op, lhs, rhs } => {
-                match place_ty(self.program, self.func, *dst)? {
-                    CalcTy::Variant => {
-                        self.emit_variant_logical_slot_call(builder, module, *dst, *op, lhs, rhs)
-                    }
-                    CalcTy::Bool => {
-                        let lhs = self.lower_operand_bool_i32(builder, module, lhs)?;
-                        let rhs = self.lower_operand_bool_i32(builder, module, rhs)?;
-                        let value = self.emit_bool_logical(builder, *op, lhs, rhs);
-                        self.emit_store_bool(builder, module, *dst, value)
-                    }
-                    CalcTy::Long => {
-                        let lhs = self.lower_operand_i32(builder, module, lhs)?;
-                        let rhs = self.lower_operand_i32(builder, module, rhs)?;
-                        let value = self.emit_numeric_logical(builder, *op, lhs, rhs, types::I32);
-                        self.emit_store_i32(builder, module, *dst, value)
-                    }
-                    CalcTy::Integer => {
-                        let lhs = self.lower_operand_i16_i32(builder, module, lhs)?;
-                        let rhs = self.lower_operand_i16_i32(builder, module, rhs)?;
-                        let value = self.emit_numeric_logical(builder, *op, lhs, rhs, types::I32);
-                        self.emit_store_i16(builder, module, *dst, value)
-                    }
-                    CalcTy::LongLong => {
-                        let lhs = self.lower_operand_i64(builder, module, lhs)?;
-                        let rhs = self.lower_operand_i64(builder, module, rhs)?;
-                        let value = self.emit_numeric_logical(builder, *op, lhs, rhs, types::I64);
-                        self.emit_store_i64(builder, module, *dst, value)
-                    }
-                    ty => Err(JitError::unsupported(format!(
-                        "M4-4 lowers only Variant/Bool/Long/Integer/LongLong Logical places, got {ty:?} at {dst:?}"
-                    ))),
+            CalcInst::Logical { dst, op, lhs, rhs } => match self.place_ty(*dst)? {
+                CalcTy::Variant => {
+                    self.emit_variant_logical_slot_call(builder, module, *dst, *op, lhs, rhs)
                 }
-            }
-            CalcInst::Not { dst, src } => match place_ty(self.program, self.func, *dst)? {
+                CalcTy::Bool => {
+                    let lhs = self.lower_operand_bool_i32(builder, module, lhs)?;
+                    let rhs = self.lower_operand_bool_i32(builder, module, rhs)?;
+                    let value = self.emit_bool_logical(builder, *op, lhs, rhs);
+                    self.emit_store_bool(builder, module, *dst, value)
+                }
+                CalcTy::Long => {
+                    let lhs = self.lower_operand_i32(builder, module, lhs)?;
+                    let rhs = self.lower_operand_i32(builder, module, rhs)?;
+                    let value = self.emit_numeric_logical(builder, *op, lhs, rhs, types::I32);
+                    self.emit_store_i32(builder, module, *dst, value)
+                }
+                CalcTy::Integer => {
+                    let lhs = self.lower_operand_i16_i32(builder, module, lhs)?;
+                    let rhs = self.lower_operand_i16_i32(builder, module, rhs)?;
+                    let value = self.emit_numeric_logical(builder, *op, lhs, rhs, types::I32);
+                    self.emit_store_i16(builder, module, *dst, value)
+                }
+                CalcTy::LongLong => {
+                    let lhs = self.lower_operand_i64(builder, module, lhs)?;
+                    let rhs = self.lower_operand_i64(builder, module, rhs)?;
+                    let value = self.emit_numeric_logical(builder, *op, lhs, rhs, types::I64);
+                    self.emit_store_i64(builder, module, *dst, value)
+                }
+                ty => Err(JitError::unsupported(format!(
+                    "M4-4 lowers only Variant/Bool/Long/Integer/LongLong Logical places, got {ty:?} at {dst:?}"
+                ))),
+            },
+            CalcInst::Not { dst, src } => match self.place_ty(*dst)? {
                 CalcTy::Variant => self.emit_variant_not_slot_call(builder, module, *dst, src),
                 CalcTy::Bool => {
                     let value = self.lower_operand_bool_i32(builder, module, src)?;
@@ -1923,7 +1969,7 @@ impl<'a> LowerFunc<'a> {
                         // a Double, Single, Currency, Date or String operand is Let to Long
                         // (half to even, 6 past Long) as the Variant Not does.
                         CalcOperand::Use(place) => !matches!(
-                            place_ty(self.program, self.func, *place)?,
+                            self.place_ty(*place)?,
                             CalcTy::Long | CalcTy::Byte | CalcTy::Integer | CalcTy::Bool
                         ),
                         _ => false,
@@ -1955,7 +2001,7 @@ impl<'a> LowerFunc<'a> {
                     // `If s Then` converts a String's text as a Variant String does, and `If o Then`
                     // reads the object's default member.
                     CalcOperand::Use(place) => matches!(
-                        place_ty(self.program, self.func, *place)?,
+                        self.place_ty(*place)?,
                         CalcTy::Variant | CalcTy::Str | CalcTy::FixedStr(_) | CalcTy::Object(_)
                     ),
                     CalcOperand::Const(CalcConst::Empty | CalcConst::Null) => true,
@@ -1965,16 +2011,11 @@ impl<'a> LowerFunc<'a> {
                     return self.emit_variant_truthy_slot_call(builder, module, *dst, src);
                 }
                 let raw = match src {
-                    CalcOperand::Use(place)
-                        if matches!(place_ty(self.program, self.func, *place)?, CalcTy::Bool) =>
-                    {
+                    CalcOperand::Use(place) if matches!(self.place_ty(*place)?, CalcTy::Bool) => {
                         self.lower_operand_bool_i32(builder, module, src)?
                     }
                     CalcOperand::Use(place)
-                        if matches!(
-                            place_ty(self.program, self.func, *place)?,
-                            CalcTy::LongLong
-                        ) =>
+                        if matches!(self.place_ty(*place)?, CalcTy::LongLong) =>
                     {
                         let value = self.lower_operand_i64(builder, module, src)?;
                         let zero = builder.ins().iconst(types::I64, 0);
@@ -1985,10 +2026,7 @@ impl<'a> LowerFunc<'a> {
                         builder.ins().uextend(types::I32, truthy)
                     }
                     CalcOperand::Use(place)
-                        if matches!(
-                            place_ty(self.program, self.func, *place)?,
-                            CalcTy::Currency
-                        ) =>
+                        if matches!(self.place_ty(*place)?, CalcTy::Currency) =>
                     {
                         let value = self.lower_operand_currency_i64(builder, module, src)?;
                         let zero = builder.ins().iconst(types::I64, 0);
@@ -1998,9 +2036,7 @@ impl<'a> LowerFunc<'a> {
                                 .icmp(ir::condcodes::IntCC::NotEqual, value, zero);
                         builder.ins().uextend(types::I32, truthy)
                     }
-                    CalcOperand::Use(place)
-                        if matches!(place_ty(self.program, self.func, *place)?, CalcTy::Single) =>
-                    {
+                    CalcOperand::Use(place) if matches!(self.place_ty(*place)?, CalcTy::Single) => {
                         let value = self.lower_operand_f32(builder, module, src)?;
                         let zero = builder.ins().f32const(Ieee32::with_float(0.0));
                         let truthy =
@@ -2009,9 +2045,7 @@ impl<'a> LowerFunc<'a> {
                                 .fcmp(ir::condcodes::FloatCC::NotEqual, value, zero);
                         builder.ins().uextend(types::I32, truthy)
                     }
-                    CalcOperand::Use(place)
-                        if matches!(place_ty(self.program, self.func, *place)?, CalcTy::Double) =>
-                    {
+                    CalcOperand::Use(place) if matches!(self.place_ty(*place)?, CalcTy::Double) => {
                         let value = self.lower_operand_f64(builder, module, src)?;
                         let zero = builder.ins().f64const(Ieee64::with_float(0.0));
                         let truthy =
@@ -2020,9 +2054,7 @@ impl<'a> LowerFunc<'a> {
                                 .fcmp(ir::condcodes::FloatCC::NotEqual, value, zero);
                         builder.ins().uextend(types::I32, truthy)
                     }
-                    CalcOperand::Use(place)
-                        if matches!(place_ty(self.program, self.func, *place)?, CalcTy::Date) =>
-                    {
+                    CalcOperand::Use(place) if matches!(self.place_ty(*place)?, CalcTy::Date) => {
                         let value = self.lower_operand_date_f64(builder, module, src)?;
                         let zero = builder.ins().f64const(Ieee64::with_float(0.0));
                         let truthy =
@@ -2196,7 +2228,7 @@ impl<'a> LowerFunc<'a> {
                 let status = builder.inst_results(call)[0];
                 self.return_if_not_ok(builder, status);
                 let value = builder.ins().stack_load(types::I32, slot, 0);
-                match place_ty(self.program, self.func, dst)? {
+                match self.place_ty(dst)? {
                     CalcTy::Long => self.emit_store_i32(builder, module, dst, value),
                     CalcTy::Variant => {
                         self.emit_store_i32_variant_value(builder, module, dst, value)
@@ -2228,7 +2260,7 @@ impl<'a> LowerFunc<'a> {
                 self.return_if_not_ok(builder, status);
                 let ptr = builder.ins().stack_load(ptr_ty, ptr_slot, 0);
                 let len = builder.ins().stack_load(types::I32, len_slot, 0);
-                match place_ty(self.program, self.func, dst)? {
+                match self.place_ty(dst)? {
                     CalcTy::Str | CalcTy::Variant => {
                         self.emit_store_utf16_variant_value(builder, module, dst, ptr, len)
                     }
@@ -2269,7 +2301,7 @@ impl<'a> LowerFunc<'a> {
         let status = builder.inst_results(call)[0];
         self.return_if_not_ok(builder, status);
         let value = builder.ins().stack_load(types::I32, slot, 0);
-        match place_ty(self.program, self.func, dst)? {
+        match self.place_ty(dst)? {
             CalcTy::Long => self.emit_store_i32(builder, module, dst, value),
             CalcTy::Variant => self.emit_store_i32_variant_value(builder, module, dst, value),
             ty => Err(JitError::unsupported(format!(
@@ -2435,7 +2467,7 @@ impl<'a> LowerFunc<'a> {
         match operand {
             CalcOperand::Const(CalcConst::I64(_)) => Ok(Some(I64CompareLane::Plain)),
             CalcOperand::Const(CalcConst::Currency(_)) => Ok(Some(I64CompareLane::Currency)),
-            CalcOperand::Use(place) => match place_ty(self.program, self.func, *place)? {
+            CalcOperand::Use(place) => match self.place_ty(*place)? {
                 CalcTy::LongLong => Ok(Some(I64CompareLane::Plain)),
                 CalcTy::Currency => Ok(Some(I64CompareLane::Currency)),
                 _ => Ok(None),
@@ -2452,7 +2484,7 @@ impl<'a> LowerFunc<'a> {
             CalcOperand::Const(CalcConst::F32(_)) => Ok(Some(FloatCompareLane::Single)),
             CalcOperand::Const(CalcConst::F64(_)) => Ok(Some(FloatCompareLane::Double)),
             CalcOperand::Const(CalcConst::Date(_)) => Ok(Some(FloatCompareLane::Date)),
-            CalcOperand::Use(place) => match place_ty(self.program, self.func, *place)? {
+            CalcOperand::Use(place) => match self.place_ty(*place)? {
                 CalcTy::Single => Ok(Some(FloatCompareLane::Single)),
                 CalcTy::Double => Ok(Some(FloatCompareLane::Double)),
                 CalcTy::Date => Ok(Some(FloatCompareLane::Date)),
@@ -2473,7 +2505,7 @@ impl<'a> LowerFunc<'a> {
                 | CalcOperand::Const(CalcConst::I16(_))
                 | CalcOperand::Const(CalcConst::Bool(_)) => true,
                 CalcOperand::Use(place) => matches!(
-                    place_ty(self.program, self.func, *place)?,
+                    self.place_ty(*place)?,
                     CalcTy::Long | CalcTy::Byte | CalcTy::Integer
                 ),
                 _ => false,
@@ -2484,7 +2516,7 @@ impl<'a> LowerFunc<'a> {
                 | CalcOperand::Const(CalcConst::I16(_))
                 | CalcOperand::Const(CalcConst::Bool(_)) => true,
                 CalcOperand::Use(place) => matches!(
-                    place_ty(self.program, self.func, *place)?,
+                    self.place_ty(*place)?,
                     CalcTy::LongLong | CalcTy::Long | CalcTy::Byte | CalcTy::Integer
                 ),
                 _ => false,
@@ -2494,7 +2526,7 @@ impl<'a> LowerFunc<'a> {
                 | CalcOperand::Const(CalcConst::I32(_))
                 | CalcOperand::Const(CalcConst::I16(_)) => true,
                 CalcOperand::Use(place) => {
-                    matches!(place_ty(self.program, self.func, *place)?, CalcTy::Currency)
+                    matches!(self.place_ty(*place)?, CalcTy::Currency)
                 }
                 _ => false,
             },
@@ -2502,9 +2534,10 @@ impl<'a> LowerFunc<'a> {
                 CalcOperand::Const(CalcConst::F64(_))
                 | CalcOperand::Const(CalcConst::I32(_))
                 | CalcOperand::Const(CalcConst::I16(_)) => true,
-                CalcOperand::Use(place) => {
-                    matches!(place_ty(self.program, self.func, *place)?, CalcTy::Double)
-                }
+                CalcOperand::Use(place) => matches!(
+                    self.place_ty(*place)?,
+                    CalcTy::Double | CalcTy::Long | CalcTy::Integer | CalcTy::Byte
+                ),
                 _ => false,
             },
             // An integer constant stores directly only inside the Date range; the helper raises
@@ -2517,7 +2550,7 @@ impl<'a> LowerFunc<'a> {
                     calcvba_runtime::coerce::is_date_serial(f64::from(*value))
                 }
                 CalcOperand::Use(place) => {
-                    matches!(place_ty(self.program, self.func, *place)?, CalcTy::Date)
+                    matches!(self.place_ty(*place)?, CalcTy::Date)
                 }
                 _ => false,
             },
@@ -2527,7 +2560,7 @@ impl<'a> LowerFunc<'a> {
                 | CalcOperand::Const(CalcConst::I32(_))
                 | CalcOperand::Const(CalcConst::I16(_)) => true,
                 CalcOperand::Use(place) => {
-                    matches!(place_ty(self.program, self.func, *place)?, CalcTy::Single)
+                    matches!(self.place_ty(*place)?, CalcTy::Single)
                 }
                 _ => false,
             },
@@ -2538,7 +2571,7 @@ impl<'a> LowerFunc<'a> {
                 // `True` is the Byte 255 (the helper converts it), but the Integer -1.
                 CalcOperand::Const(CalcConst::Bool(_)) => target == NumericCoerceTarget::Integer,
                 CalcOperand::Use(place) => matches!(
-                    place_ty(self.program, self.func, *place)?,
+                    self.place_ty(*place)?,
                     CalcTy::Long | CalcTy::Byte | CalcTy::Integer
                 ),
                 _ => false,
@@ -2548,7 +2581,7 @@ impl<'a> LowerFunc<'a> {
                 | CalcOperand::Const(CalcConst::I32(_))
                 | CalcOperand::Const(CalcConst::I16(_)) => true,
                 CalcOperand::Use(place) => {
-                    matches!(place_ty(self.program, self.func, *place)?, CalcTy::Bool)
+                    matches!(self.place_ty(*place)?, CalcTy::Bool)
                 }
                 _ => false,
             },
@@ -2560,7 +2593,7 @@ impl<'a> LowerFunc<'a> {
         match operand {
             CalcOperand::Const(CalcConst::Str(_) | CalcConst::NullStr) => Ok(true),
             CalcOperand::Use(place) => Ok(matches!(
-                place_ty(self.program, self.func, *place)?,
+                self.place_ty(*place)?,
                 CalcTy::Str | CalcTy::FixedStr(_)
             )),
             CalcOperand::Const(_) => Ok(false),
@@ -2569,20 +2602,14 @@ impl<'a> LowerFunc<'a> {
 
     fn operand_is_object_source(&self, operand: &CalcOperand) -> Result<bool, JitError> {
         match operand {
-            CalcOperand::Use(place) => Ok(matches!(
-                place_ty(self.program, self.func, *place)?,
-                CalcTy::Object(_)
-            )),
+            CalcOperand::Use(place) => Ok(matches!(self.place_ty(*place)?, CalcTy::Object(_))),
             CalcOperand::Const(_) => Ok(false),
         }
     }
 
     fn operand_is_variant_source(&self, operand: &CalcOperand) -> Result<bool, JitError> {
         match operand {
-            CalcOperand::Use(place) => Ok(matches!(
-                place_ty(self.program, self.func, *place)?,
-                CalcTy::Variant
-            )),
+            CalcOperand::Use(place) => Ok(matches!(self.place_ty(*place)?, CalcTy::Variant)),
             CalcOperand::Const(_) => Ok(false),
         }
     }
@@ -2624,7 +2651,7 @@ impl<'a> LowerFunc<'a> {
             | CalcTy::Object(_)
             | CalcTy::Record(_)
             | CalcTy::Array(_, _) => {
-                let actual = place_ty(self.program, self.func, place)?;
+                let actual = self.place_ty(place)?;
                 if actual == target {
                     Ok(())
                 } else {
@@ -2652,7 +2679,7 @@ impl<'a> LowerFunc<'a> {
             };
         match operand {
             CalcOperand::Use(place) => {
-                let ty = place_ty(self.program, self.func, *place)?;
+                let ty = self.place_ty(*place)?;
                 if !is_m4_4_variant_descriptor_operand_ty(ty) {
                     return Err(JitError::unsupported(format!(
                         "M4-4 Variant arithmetic operand does not support {ty:?} at {place:?}"
@@ -3044,7 +3071,7 @@ impl<'a> LowerFunc<'a> {
     }
 
     fn ensure_concat_destination_place(&self, place: CalcPlace) -> Result<(), JitError> {
-        let ty = place_ty(self.program, self.func, place)?;
+        let ty = self.place_ty(place)?;
         if !matches!(ty, CalcTy::Str | CalcTy::FixedStr(_) | CalcTy::Variant) {
             return Err(JitError::unsupported(format!(
                 "M4-4 Concat lowering supports only String/FixedString/Variant destinations, got {ty:?} at {place:?}"
@@ -3957,7 +3984,7 @@ impl<'a> LowerFunc<'a> {
         dst: CalcPlace,
         fields: &[ArrayElementType],
     ) -> Result<(), JitError> {
-        let dst_ty = place_ty(self.program, self.func, dst)?;
+        let dst_ty = self.place_ty(dst)?;
         if !matches!(dst_ty, CalcTy::Variant | CalcTy::Record(_)) {
             return Err(JitError::unsupported(format!(
                 "M4-4 NewRecord lowers only Variant/Record destinations, got {dst_ty:?} at {dst:?}"
@@ -4326,8 +4353,8 @@ impl<'a> LowerFunc<'a> {
             if lane == Lane::Byte
                 && let CalcOperand::Use(place) = operand
             {
-                converts |= *place_ty(self.program, self.func, *place)? != CalcTy::Byte
-                    && self.known(operand).is_none();
+                converts |=
+                    *self.place_ty(*place)? != CalcTy::Byte && self.known(operand).is_none();
             }
         }
         let through_helper = |builder: &mut FunctionBuilder<'_>, module: &mut _| {
@@ -4728,7 +4755,7 @@ impl<'a> LowerFunc<'a> {
                         }
                     }
                     CalcArg::ByRef(place) => {
-                        if !matches!(place_ty(self.program, self.func, *place)?, CalcTy::Str) {
+                        if !matches!(self.place_ty(*place)?, CalcTy::Str) {
                             string_candidate = false;
                             break;
                         }
@@ -4767,7 +4794,7 @@ impl<'a> LowerFunc<'a> {
                 values.len()
             )));
         }
-        let dst_ty = place_ty(self.program, self.func, dst)?;
+        let dst_ty = self.place_ty(dst)?;
         if !is_m4_4_variant_array_carrier_ty(dst_ty) {
             return Err(JitError::unsupported(format!(
                 "M4-4 ArrayLiteral lowers only Variant or dynamic Variant-array destinations, got {dst_ty:?} at {dst:?}"
@@ -4819,7 +4846,7 @@ impl<'a> LowerFunc<'a> {
             fixed,
             explicit_element,
         } = inputs;
-        let dst_ty = place_ty(self.program, self.func, dst)?;
+        let dst_ty = self.place_ty(dst)?;
         let supported_dst = if matches!(dst_ty, CalcTy::Variant) {
             true
         } else {
@@ -4913,13 +4940,13 @@ impl<'a> LowerFunc<'a> {
                 "M4-4 ArrayGet lowering requires a place-resident array operand, got {array:?}"
             )));
         };
-        let array_ty = place_ty(self.program, self.func, *array_place)?;
+        let array_ty = self.place_ty(*array_place)?;
         if !is_m4_4_array_index_carrier_ty(array_ty) {
             return Err(JitError::unsupported(format!(
                 "M4-4 ArrayGet lowers only Variant or Variant-array receivers, got {array_ty:?} at {array_place:?}"
             )));
         }
-        let dst_ty = place_ty(self.program, self.func, dst)?;
+        let dst_ty = self.place_ty(dst)?;
         if !is_m4_4_array_get_dst_ty_for_array(dst_ty, array_ty) {
             return Err(JitError::unsupported(format!(
                 "M4-4 ArrayGet lowers only matching scalar/String/Variant destinations, got destination {dst_ty:?} for array {array_ty:?} at {dst:?}"
@@ -5013,7 +5040,7 @@ impl<'a> LowerFunc<'a> {
         array: CalcPlace,
         element: &ArrayElementType,
     ) -> Result<(), JitError> {
-        let array_ty = place_ty(self.program, self.func, array)?;
+        let array_ty = self.place_ty(array)?;
         if !matches!(array_ty, CalcTy::Variant) && !is_m4_4_array_ty_for_element(array_ty, element)
         {
             return Err(JitError::unsupported(format!(
@@ -5055,7 +5082,7 @@ impl<'a> LowerFunc<'a> {
         indices: &[CalcOperand],
         value: &CalcOperand,
     ) -> Result<(), JitError> {
-        let array_ty = place_ty(self.program, self.func, array)?;
+        let array_ty = self.place_ty(array)?;
         if !is_m4_4_array_index_carrier_ty(array_ty) {
             return Err(JitError::unsupported(format!(
                 "M4-4 ArraySet lowers only Variant or Variant-array receivers, got {array_ty:?} at {array:?}"
@@ -5154,7 +5181,7 @@ impl<'a> LowerFunc<'a> {
                 "M4-4 Bound lowering requires a Variant array carrier place operand, got {array:?}"
             )));
         };
-        let ty = place_ty(self.program, self.func, *place)?;
+        let ty = self.place_ty(*place)?;
         if !is_m4_4_array_index_carrier_ty(ty) {
             return Err(JitError::unsupported(format!(
                 "M4-4 Bound lowering requires a Variant array carrier place operand, got {ty:?}"
@@ -5215,7 +5242,7 @@ impl<'a> LowerFunc<'a> {
                 "M4-4 ForEachInit lowers only place-resident array sources, got {source:?}"
             )));
         };
-        let source_ty = place_ty(self.program, self.func, *source_place)?;
+        let source_ty = self.place_ty(*source_place)?;
         if !is_m4_4_for_each_source_ty(source_ty) {
             return Err(JitError::unsupported(format!(
                 "M4-4 ForEachInit lowers only descriptor-supported scalar, Variant, or Variant-array sources, got {source_ty:?} at {source_place:?}"
@@ -5304,7 +5331,7 @@ impl<'a> LowerFunc<'a> {
                             param.name
                         )));
                     };
-                    let actual = place_ty(self.program, self.func, *place)?;
+                    let actual = self.place_ty(*place)?;
                     if !is_m4_4_dynamic_variant_array_ty(actual) {
                         return Err(JitError::unsupported(format!(
                             "M4-4 ParamArray support requires a packed dynamic Variant-array carrier for {}, got {actual:?}",
@@ -5325,7 +5352,7 @@ impl<'a> LowerFunc<'a> {
                 }
                 if is_jit_variant_carrier_ty(param_ty)
                     || (numeric_call_target(param_ty).is_some()
-                        && matches!(arg, CalcOperand::Use(place) if place_ty(self.program, self.func, *place)? == &CalcTy::Variant))
+                        && matches!(arg, CalcOperand::Use(place) if self.place_ty(*place)? == &CalcTy::Variant))
                 {
                     let operand = self.lower_variant_operand(builder, arg)?;
                     let kind = builder
@@ -5353,7 +5380,7 @@ impl<'a> LowerFunc<'a> {
                 })
             }
             CalcArg::ByRef(place) => {
-                let actual = place_ty(self.program, self.func, *place)?;
+                let actual = self.place_ty(*place)?;
                 // A fixed array passed to an array parameter is the same SAFEARRAY* cell; VBA
                 // accepts it, and the callee cannot ReDim it (the descriptor is fixed-size).
                 let same_array_element = matches!(
@@ -5585,7 +5612,7 @@ impl<'a> LowerFunc<'a> {
             )
         } else {
             let (dst_area, dst_index, ret_kind) = if let Some(dst) = dst {
-                let dst_ty = place_ty(self.program, self.func, dst)?;
+                let dst_ty = self.place_ty(dst)?;
                 let ret_kind = match dst_ty {
                     CalcTy::Long => {
                         self.ensure_long_place(dst)?;
@@ -5751,7 +5778,7 @@ impl<'a> LowerFunc<'a> {
                     callee.name
                 )));
             }
-            let dst_ty = place_ty(self.program, self.func, dst)?;
+            let dst_ty = self.declared_ty(dst)?;
             if !is_m4_4_call_return_destination_ty(dst_ty, ret_ty) {
                 return Err(JitError::unsupported(format!(
                     "M4-4 CallProcRef signature-known subset requires exact return destination type match or a Variant destination, got {dst_ty:?} for {ret_ty:?}"
@@ -5881,7 +5908,7 @@ impl<'a> LowerFunc<'a> {
         places: impl IntoIterator<Item = CalcPlace>,
     ) -> Result<(), JitError> {
         for place in places {
-            if !matches!(place_ty(self.program, self.func, place)?, CalcTy::Object(_)) {
+            if !matches!(self.place_ty(place)?, CalcTy::Object(_)) {
                 continue;
             }
             // Only As New storage and possible caller aliases need activation
@@ -5949,7 +5976,7 @@ impl<'a> LowerFunc<'a> {
                     callee.name
                 )));
             }
-            let dst_ty = place_ty(self.program, self.func, dst)?;
+            let dst_ty = self.place_ty(dst)?;
             if !is_m4_4_call_return_destination_ty(dst_ty, ret_ty) {
                 return Err(JitError::unsupported(format!(
                     "M4-4 static call subset requires exact return destination type match or a Variant destination, got {dst_ty:?} for {ret_ty:?}"
@@ -6007,7 +6034,7 @@ impl<'a> LowerFunc<'a> {
         }
         self.validate_call_extern_library_shape(dst, args, native_impl)?;
         if let Some(dst) = dst {
-            let dst_ty = place_ty(self.program, self.func, dst)?;
+            let dst_ty = self.place_ty(dst)?;
             if !is_m4_4_call_extern_destination_ty(dst_ty) {
                 return Err(JitError::unsupported(format!(
                     "M4-4 CallExtern library subset lowers only scalar/Variant destinations, got {dst_ty:?}"
@@ -6030,6 +6057,19 @@ impl<'a> LowerFunc<'a> {
             let general = |builder: &mut FunctionBuilder<'_>, module: &mut _| {
                 self.emit_general_extern(builder, module, Some(dst), import, args)
             };
+            if native_impl == NativeImplId::Sqr
+                && let [operand] = plain[..]
+                && matches!(self.place_ty(dst)?, CalcTy::Double)
+                && !self
+                    .numeric_coerce_requires_variant_helper(operand, NumericCoerceTarget::Double)?
+                && self.is_plain_double_result(dst, [operand, operand])?
+                && self.inline.is_some()
+            {
+                // The root of a negative number is a NaN here; the library raises its error.
+                let value = self.lower_operand_f64(builder, module, operand)?;
+                let root = builder.ins().sqrt(value);
+                return self.emit_finite_or(builder, module, dst, root, general);
+            }
             if self.emit_library_call(builder, module, dst, native_impl, flags, &plain, general)? {
                 return Ok(());
             }
@@ -6131,7 +6171,7 @@ impl<'a> LowerFunc<'a> {
                     callee.name
                 )));
             }
-            let dst_ty = place_ty(self.program, self.func, dst)?;
+            let dst_ty = self.place_ty(dst)?;
             if !is_m4_4_call_return_destination_ty(dst_ty, ret_ty) {
                 return Err(JitError::unsupported(format!(
                     "M4-4 cross-project CallExtern requires exact return destination type match or a Variant destination, got {dst_ty:?} for {ret_ty:?}"
@@ -6234,7 +6274,7 @@ impl<'a> LowerFunc<'a> {
         }
         self.validate_call_native_builtin_shape(dst, args, native_impl)?;
         if let Some(dst) = dst {
-            let dst_ty = place_ty(self.program, self.func, dst)?;
+            let dst_ty = self.place_ty(dst)?;
             if !is_m4_4_call_extern_destination_ty(dst_ty) {
                 return Err(JitError::unsupported(format!(
                     "M4-4 CallNative built-in subset lowers only scalar/String/Variant destinations, got {dst_ty:?}"
@@ -6381,17 +6421,16 @@ impl<'a> LowerFunc<'a> {
                 let variant_destination = match dst {
                     None => true,
                     Some(dst) => {
-                        matches!(place_ty(self.program, self.func, dst), Ok(CalcTy::Variant))
+                        matches!(self.declared_ty(dst), Ok(CalcTy::Variant))
                     }
                 };
                 // A record argument has no Variant form the native library ABI can carry (the
                 // typed checks name the record shapes they lower); keep their refusal.
                 let record_argument = args.iter().any(|arg| match arg {
                     calcvba_ir::CalcArg::ByRef(place)
-                    | calcvba_ir::CalcArg::ByVal(CalcOperand::Use(place)) => matches!(
-                        place_ty(self.program, self.func, *place),
-                        Ok(CalcTy::Record(_))
-                    ),
+                    | calcvba_ir::CalcArg::ByVal(CalcOperand::Use(place)) => {
+                        matches!(self.declared_ty(*place), Ok(CalcTy::Record(_)))
+                    }
                     _ => false,
                 });
                 if pure_module && variant_destination && !record_argument {
@@ -6580,7 +6619,7 @@ impl<'a> LowerFunc<'a> {
                     // type, which matches its text (`l Like "3*"`), as on VM3.
                     let typed_scalar = match operand {
                         CalcOperand::Use(place) => matches!(
-                            place_ty(self.program, self.func, *place)?,
+                            self.declared_ty(*place)?,
                             CalcTy::Long
                                 | CalcTy::LongLong
                                 | CalcTy::Currency
@@ -6687,7 +6726,7 @@ impl<'a> LowerFunc<'a> {
                 "M4-4 CallNative {shape} subset requires a destination"
             )));
         };
-        let dst_ty = place_ty(self.program, self.func, dst)?;
+        let dst_ty = self.declared_ty(dst)?;
         if !matches!(dst_ty, CalcTy::Str | CalcTy::FixedStr(_) | CalcTy::Variant) {
             return Err(JitError::unsupported(format!(
                 "M4-4 CallNative {shape} subset requires a String/FixedString/Variant destination, got {dst_ty:?}"
@@ -6715,11 +6754,9 @@ impl<'a> LowerFunc<'a> {
             ) => Ok(true),
             CalcOperand::Const(CalcConst::NullStr) => Ok(true),
             CalcOperand::Const(CalcConst::Str(value)) => Ok(i32::try_from(value.len()).is_ok()),
-            CalcOperand::Use(place) => Ok(is_m4_4_variant_descriptor_operand_ty(place_ty(
-                self.program,
-                self.func,
-                *place,
-            )?)),
+            CalcOperand::Use(place) => Ok(is_m4_4_variant_descriptor_operand_ty(
+                self.declared_ty(*place)?,
+            )),
             _ => Ok(false),
         }
     }
@@ -6734,7 +6771,7 @@ impl<'a> LowerFunc<'a> {
                 "M4-4 CallExtern {shape} subset requires a Variant destination"
             )));
         };
-        let dst_ty = place_ty(self.program, self.func, dst)?;
+        let dst_ty = self.declared_ty(dst)?;
         if !matches!(dst_ty, CalcTy::Variant) {
             return Err(JitError::unsupported(format!(
                 "M4-4 CallExtern {shape} subset requires a Variant destination, got {dst_ty:?}"
@@ -6952,7 +6989,7 @@ impl<'a> LowerFunc<'a> {
             let join_array = native_impl == NativeImplId::Join
                 && std::ptr::eq(arg, &args[0])
                 && matches!(operand, CalcOperand::Use(place)
-                    if matches!(place_ty(self.program, self.func, *place)?, CalcTy::Array(_, _)));
+                    if matches!(self.declared_ty(*place)?, CalcTy::Array(_, _)));
             if !join_array && !self.is_supported_variant_extern_operand(operand)? {
                 return Err(JitError::unsupported(format!(
                     "M4-4 CallExtern {shape} subset lowers only supported ByVal Variant arguments, got {operand:?}"
@@ -7393,7 +7430,7 @@ impl<'a> LowerFunc<'a> {
             NativeImplId::Hex | NativeImplId::Oct | NativeImplId::Str => {
                 // A Byte (an element of a Byte array) takes the same runtime path as Integer.
                 if let CalcOperand::Use(place) = operand
-                    && matches!(place_ty(self.program, self.func, *place)?, CalcTy::Byte)
+                    && matches!(self.declared_ty(*place)?, CalcTy::Byte)
                 {
                     return Ok(true);
                 }
@@ -7443,7 +7480,7 @@ impl<'a> LowerFunc<'a> {
                 Ok(self.is_supported_variant_extern_operand(operand)?
                     || matches!(operand, CalcOperand::Use(place)
                     if matches!(
-                        place_ty(self.program, self.func, *place)?,
+                        self.declared_ty(*place)?,
                         CalcTy::Record(_)
                             | CalcTy::Long
                             | CalcTy::LongLong
@@ -7516,10 +7553,7 @@ impl<'a> LowerFunc<'a> {
     fn is_supported_bool_extern_operand(&self, operand: &CalcOperand) -> Result<bool, JitError> {
         match operand {
             CalcOperand::Const(CalcConst::Bool(_)) => Ok(true),
-            CalcOperand::Use(place) => Ok(matches!(
-                place_ty(self.program, self.func, *place)?,
-                CalcTy::Bool
-            )),
+            CalcOperand::Use(place) => Ok(matches!(self.declared_ty(*place)?, CalcTy::Bool)),
             _ => Ok(false),
         }
     }
@@ -7589,7 +7623,7 @@ impl<'a> LowerFunc<'a> {
                 .is_supported_non_null_numeric_unary_extern_operand(operand)?
                 || self.is_supported_variant_extern_operand(operand)?
                 || matches!(operand, CalcOperand::Use(place) if matches!(
-                    place_ty(self.program, self.func, *place)?,
+                    self.declared_ty(*place)?,
                     CalcTy::Byte | CalcTy::Date | CalcTy::Bool
                 ))),
             _ => Ok(false),
@@ -7621,7 +7655,7 @@ impl<'a> LowerFunc<'a> {
                 | CalcConst::Date(_),
             ) => Ok(true),
             CalcOperand::Use(place) => {
-                let ty = place_ty(self.program, self.func, *place)?;
+                let ty = self.declared_ty(*place)?;
                 Ok(is_m4_4_variant_operand_ty(ty)
                     || matches!(ty, CalcTy::Object(_))
                     || (native_impl != NativeImplId::CVar && matches!(ty, CalcTy::Str)))
@@ -7649,7 +7683,7 @@ impl<'a> LowerFunc<'a> {
             ) => Ok(true),
             CalcOperand::Const(CalcConst::Date(_)) => Ok(allow_date),
             CalcOperand::Use(place) => {
-                let ty = place_ty(self.program, self.func, *place)?;
+                let ty = self.declared_ty(*place)?;
                 Ok(matches!(
                     ty,
                     CalcTy::Bool
@@ -7679,7 +7713,7 @@ impl<'a> LowerFunc<'a> {
                 | CalcConst::Currency(_),
             ) => Ok(true),
             CalcOperand::Use(place) => {
-                let ty = place_ty(self.program, self.func, *place)?;
+                let ty = self.declared_ty(*place)?;
                 Ok(matches!(
                     ty,
                     CalcTy::Integer
@@ -7706,10 +7740,7 @@ impl<'a> LowerFunc<'a> {
             return Ok(true);
         }
         match operand {
-            CalcOperand::Use(place) => Ok(matches!(
-                place_ty(self.program, self.func, *place)?,
-                CalcTy::Variant
-            )),
+            CalcOperand::Use(place) => Ok(matches!(self.declared_ty(*place)?, CalcTy::Variant)),
             _ => Ok(false),
         }
     }
@@ -7721,7 +7752,7 @@ impl<'a> LowerFunc<'a> {
         match operand {
             CalcOperand::Const(CalcConst::Date(_)) => Ok(true),
             CalcOperand::Use(place) => Ok(matches!(
-                place_ty(self.program, self.func, *place)?,
+                self.declared_ty(*place)?,
                 CalcTy::Date | CalcTy::Variant
             )),
             _ => Ok(false),
@@ -7749,7 +7780,7 @@ impl<'a> LowerFunc<'a> {
             }
             // A Variant temp (Len(x) - 1, CInt(..)) is coerced by the runtime library as in VM3.
             CalcOperand::Use(place) => Ok(matches!(
-                place_ty(self.program, self.func, *place)?,
+                self.declared_ty(*place)?,
                 CalcTy::Byte | CalcTy::Integer | CalcTy::Long | CalcTy::LongLong | CalcTy::Variant
             )),
             _ => Ok(false),
@@ -7773,7 +7804,7 @@ impl<'a> LowerFunc<'a> {
             CalcOperand::Const(CalcConst::NullStr) => Ok(true),
             CalcOperand::Const(CalcConst::Str(value)) => Ok(i32::try_from(value.len()).is_ok()),
             CalcOperand::Use(place) => Ok(matches!(
-                place_ty(self.program, self.func, *place)?,
+                self.declared_ty(*place)?,
                 CalcTy::Variant | CalcTy::Str | CalcTy::FixedStr(_)
             )),
             _ => Ok(false),
@@ -7792,7 +7823,7 @@ impl<'a> LowerFunc<'a> {
             CalcOperand::Const(CalcConst::NullStr) => Ok(true),
             CalcOperand::Const(CalcConst::Str(value)) => Ok(i32::try_from(value.len()).is_ok()),
             CalcOperand::Use(place) => {
-                let ty = place_ty(self.program, self.func, *place)?;
+                let ty = self.declared_ty(*place)?;
                 Ok((matches!(ty, CalcTy::Object(_))
                     && matches!(
                         native_impl,
@@ -7825,6 +7856,16 @@ impl<'a> LowerFunc<'a> {
             } => {
                 if let Some(known) = self.known(cond) {
                     let target = if known != 0 { then_blk } else { else_blk };
+                    self.steps_to_register(builder);
+                    builder.ins().jump(self.clif_block(*target)?, &[]);
+                    return Ok(());
+                }
+                if self.is_dead(*then_blk) || self.is_dead(*else_blk) {
+                    let target = if self.is_dead(*then_blk) {
+                        else_blk
+                    } else {
+                        then_blk
+                    };
                     self.steps_to_register(builder);
                     builder.ins().jump(self.clif_block(*target)?, &[]);
                     return Ok(());
@@ -8232,6 +8273,10 @@ impl<'a> LowerFunc<'a> {
             CalcOperand::Const(CalcConst::I16(value)) => Ok(builder
                 .ins()
                 .f64const(Ieee64::with_float(f64::from(*value)))),
+            CalcOperand::Use(place) if self.is_whole_number(*place)? => {
+                let value = self.lower_operand_i32(builder, module, operand)?;
+                Ok(builder.ins().fcvt_from_sint(types::F64, value))
+            }
             CalcOperand::Use(place) => {
                 self.ensure_double_place(*place)?;
                 if let Some((value, lane)) = self.load_scalar(builder, module, *place)? {
@@ -8342,7 +8387,7 @@ impl<'a> LowerFunc<'a> {
                 Ok(builder.ins().iconst(types::I32, -i64::from(*value)))
             }
             CalcOperand::Use(place) => {
-                match place_ty(self.program, self.func, *place)? {
+                match self.place_ty(*place)? {
                     CalcTy::Byte | CalcTy::Integer | CalcTy::Bool => {}
                     ty => {
                         return Err(JitError::unsupported(format!(
@@ -8474,6 +8519,52 @@ impl<'a> LowerFunc<'a> {
         let status = builder.inst_results(call)[0];
         self.return_if_not_ok(builder, status);
         Ok(())
+    }
+
+    /// Whether an operator on these operands can only give `dst` a Double: a temporary of that
+    /// type may hold the Null of an earlier operator.
+    fn is_plain_double_result(
+        &self,
+        dst: CalcPlace,
+        operands: [&CalcOperand; 2],
+    ) -> Result<bool, JitError> {
+        for operand in operands {
+            if let CalcOperand::Use(place @ CalcPlace::Temp(_)) = operand
+                && !self.is_whole_number(*place)?
+                && !self.in_register(*place)
+            {
+                return Ok(false);
+            }
+        }
+        Ok(!self.is_reference(dst))
+    }
+
+    /// Whether arithmetic in the widening regime gives a Double: both operands are plain
+    /// numbers a Double holds exactly, and one of them is a Double.
+    fn is_double_pair(
+        &self,
+        dst: CalcPlace,
+        operands: [&CalcOperand; 2],
+    ) -> Result<bool, JitError> {
+        let mut double = false;
+        for operand in operands {
+            if self.numeric_coerce_requires_variant_helper(operand, NumericCoerceTarget::Double)? {
+                return Ok(false);
+            }
+            double |= match operand {
+                CalcOperand::Const(value) => matches!(value, CalcConst::F64(_)),
+                CalcOperand::Use(place) => matches!(self.place_ty(*place)?, CalcTy::Double),
+            };
+        }
+        Ok(double && self.inline.is_some() && self.is_plain_double_result(dst, operands)?)
+    }
+
+    /// Whether a place is a Byte, Integer or Long, which every Double can hold exactly.
+    fn is_whole_number(&self, place: CalcPlace) -> Result<bool, JitError> {
+        Ok(matches!(
+            self.place_ty(place)?,
+            CalcTy::Byte | CalcTy::Integer | CalcTy::Long
+        ))
     }
 
     fn emit_store_f64(
@@ -8710,7 +8801,7 @@ impl<'a> LowerFunc<'a> {
     }
 
     fn ensure_long_place(&self, place: CalcPlace) -> Result<(), JitError> {
-        let ty = place_ty(self.program, self.func, place)?;
+        let ty = self.place_ty(place)?;
         if matches!(ty, CalcTy::Long) {
             Ok(())
         } else {
@@ -8721,7 +8812,7 @@ impl<'a> LowerFunc<'a> {
     }
 
     fn ensure_longlong_place(&self, place: CalcPlace) -> Result<(), JitError> {
-        let ty = place_ty(self.program, self.func, place)?;
+        let ty = self.place_ty(place)?;
         if matches!(ty, CalcTy::LongLong) {
             Ok(())
         } else {
@@ -8732,7 +8823,7 @@ impl<'a> LowerFunc<'a> {
     }
 
     fn ensure_currency_place(&self, place: CalcPlace) -> Result<(), JitError> {
-        let ty = place_ty(self.program, self.func, place)?;
+        let ty = self.place_ty(place)?;
         if matches!(ty, CalcTy::Currency) {
             Ok(())
         } else {
@@ -8743,7 +8834,7 @@ impl<'a> LowerFunc<'a> {
     }
 
     fn ensure_double_place(&self, place: CalcPlace) -> Result<(), JitError> {
-        let ty = place_ty(self.program, self.func, place)?;
+        let ty = self.place_ty(place)?;
         if matches!(ty, CalcTy::Double) {
             Ok(())
         } else {
@@ -8754,7 +8845,7 @@ impl<'a> LowerFunc<'a> {
     }
 
     fn ensure_date_place(&self, place: CalcPlace) -> Result<(), JitError> {
-        let ty = place_ty(self.program, self.func, place)?;
+        let ty = self.place_ty(place)?;
         if matches!(ty, CalcTy::Date) {
             Ok(())
         } else {
@@ -8765,7 +8856,7 @@ impl<'a> LowerFunc<'a> {
     }
 
     fn ensure_single_place(&self, place: CalcPlace) -> Result<(), JitError> {
-        let ty = place_ty(self.program, self.func, place)?;
+        let ty = self.place_ty(place)?;
         if matches!(ty, CalcTy::Single) {
             Ok(())
         } else {
@@ -8776,7 +8867,7 @@ impl<'a> LowerFunc<'a> {
     }
 
     fn ensure_integer_place(&self, place: CalcPlace) -> Result<(), JitError> {
-        let ty = place_ty(self.program, self.func, place)?;
+        let ty = self.place_ty(place)?;
         if matches!(ty, CalcTy::Integer) {
             Ok(())
         } else {
@@ -8787,7 +8878,7 @@ impl<'a> LowerFunc<'a> {
     }
 
     fn ensure_byte_place(&self, place: CalcPlace) -> Result<(), JitError> {
-        let ty = place_ty(self.program, self.func, place)?;
+        let ty = self.place_ty(place)?;
         if matches!(ty, CalcTy::Byte) {
             Ok(())
         } else {
@@ -8798,7 +8889,7 @@ impl<'a> LowerFunc<'a> {
     }
 
     fn ensure_i32_numeric_place(&self, place: CalcPlace) -> Result<(), JitError> {
-        let ty = place_ty(self.program, self.func, place)?;
+        let ty = self.place_ty(place)?;
         if matches!(
             ty,
             CalcTy::Long | CalcTy::Byte | CalcTy::Integer | CalcTy::Bool
@@ -8812,7 +8903,7 @@ impl<'a> LowerFunc<'a> {
     }
 
     fn ensure_i64_numeric_place(&self, place: CalcPlace) -> Result<(), JitError> {
-        let ty = place_ty(self.program, self.func, place)?;
+        let ty = self.place_ty(place)?;
         if matches!(
             ty,
             CalcTy::LongLong | CalcTy::Long | CalcTy::Byte | CalcTy::Integer
@@ -8826,7 +8917,7 @@ impl<'a> LowerFunc<'a> {
     }
 
     fn ensure_bool_place(&self, place: CalcPlace) -> Result<(), JitError> {
-        let ty = place_ty(self.program, self.func, place)?;
+        let ty = self.place_ty(place)?;
         if matches!(ty, CalcTy::Bool) {
             Ok(())
         } else {
@@ -8837,7 +8928,7 @@ impl<'a> LowerFunc<'a> {
     }
 
     fn ensure_variant_place(&self, place: CalcPlace) -> Result<(), JitError> {
-        let ty = place_ty(self.program, self.func, place)?;
+        let ty = self.declared_ty(place)?;
         if matches!(ty, CalcTy::Variant) {
             Ok(())
         } else {
@@ -8848,7 +8939,7 @@ impl<'a> LowerFunc<'a> {
     }
 
     pub(crate) fn ensure_variant_carrier_place(&self, place: CalcPlace) -> Result<(), JitError> {
-        let ty = place_ty(self.program, self.func, place)?;
+        let ty = self.declared_ty(place)?;
         if is_jit_variant_carrier_ty(ty) {
             Ok(())
         } else {
@@ -8859,7 +8950,7 @@ impl<'a> LowerFunc<'a> {
     }
 
     fn ensure_string_place(&self, place: CalcPlace) -> Result<(), JitError> {
-        let ty = place_ty(self.program, self.func, place)?;
+        let ty = self.place_ty(place)?;
         if matches!(ty, CalcTy::Str) {
             Ok(())
         } else {
@@ -8870,7 +8961,7 @@ impl<'a> LowerFunc<'a> {
     }
 
     fn ensure_fixed_string_place(&self, place: CalcPlace, len: u32) -> Result<(), JitError> {
-        let ty = place_ty(self.program, self.func, place)?;
+        let ty = self.place_ty(place)?;
         if matches!(ty, CalcTy::FixedStr(actual) if *actual == len) {
             Ok(())
         } else {
@@ -8881,7 +8972,7 @@ impl<'a> LowerFunc<'a> {
     }
 
     fn ensure_proc_ref_place(&self, place: CalcPlace) -> Result<(), JitError> {
-        let ty = place_ty(self.program, self.func, place)?;
+        let ty = self.place_ty(place)?;
         if matches!(ty, CalcTy::ProcRef) {
             Ok(())
         } else {

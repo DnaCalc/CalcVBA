@@ -1,0 +1,376 @@
+//! What is known about a procedure's temporaries before it runs.
+//!
+//! The IR gives the intermediate results of an expression the type Variant, even where every
+//! operand is a declared number: `width * width` on two Doubles, or the result of `Sqr`. This
+//! pass runs the procedure on types instead of values. It finds the temporaries that can only
+//! hold a Double, the tests that have one possible answer (`IsObject` of a number) and the
+//! blocks that control then never reaches. Compiled code treats such a temporary as a declared
+//! Double; the helpers still see its Variant slot.
+
+use super::*;
+use crate::plan::Lane;
+use calcvba_ir::analysis::{escape_facts, written_places};
+use std::collections::HashSet;
+
+#[derive(Default)]
+pub(crate) struct Refined {
+    /// Temporaries that only ever hold a Double, or a known False.
+    temps: HashMap<usize, Known>,
+    /// Blocks no path reaches.
+    dead: HashSet<BlockId>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Known {
+    Double,
+    False,
+}
+
+/// What a temporary may hold, as far as the reached instructions say.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum State {
+    Unwritten,
+    Known(Known),
+    Anything,
+}
+
+/// An operand's part in arithmetic.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Operand {
+    Double,
+    /// Integer or Long: every Double can hold one, and the pair's result is a Double when the
+    /// other operand is one.
+    Whole,
+    /// Another declared number.
+    Number,
+    False,
+    /// A temporary nothing reached has written yet.
+    Unwritten,
+    Anything,
+}
+
+impl Refined {
+    /// `undefined` names the temporaries some path reads after a statement boundary cleared
+    /// them; those can be Empty.
+    pub(crate) fn new(
+        program: &CalcProgram,
+        func: &CalcFunc,
+        runtime_targets: &[BlockId],
+        undefined: &HashSet<usize>,
+    ) -> Self {
+        let escaped = escape_facts(func).temps;
+        let mut states: Vec<State> = func
+            .temps
+            .iter()
+            .enumerate()
+            .map(|(index, ty)| {
+                let follows = match ty {
+                    CalcTy::Variant | CalcTy::Double => true,
+                    // Only to follow a known test into the branch on it.
+                    CalcTy::Bool => true,
+                    _ => false,
+                };
+                if follows && !escaped[index] && !undefined.contains(&index) {
+                    State::Unwritten
+                } else {
+                    State::Anything
+                }
+            })
+            .collect();
+        if !states.contains(&State::Unwritten) {
+            return Self::default();
+        }
+        let position: HashMap<BlockId, usize> = func
+            .blocks
+            .iter()
+            .enumerate()
+            .map(|(index, block)| (block.id, index))
+            .collect();
+        let mut reached = vec![false; func.blocks.len()];
+        let reach = |reached: &mut Vec<bool>, id: BlockId| {
+            position
+                .get(&id)
+                .is_some_and(|index| !std::mem::replace(&mut reached[*index], true))
+        };
+        reach(&mut reached, func.entry);
+        for id in runtime_targets {
+            reach(&mut reached, *id);
+        }
+        // States only rise and blocks are only added, so this ends.
+        loop {
+            let mut changed = false;
+            for (index, block) in func.blocks.iter().enumerate() {
+                if !reached[index] {
+                    continue;
+                }
+                for inst in &block.instrs {
+                    let written = written_places(inst);
+                    for place in &written {
+                        let CalcPlace::Temp(temp) = place else {
+                            continue;
+                        };
+                        let old = states[temp.0];
+                        let given = match written.len() {
+                            1 => result(program, func, &states, inst),
+                            _ => State::Anything,
+                        };
+                        let new = match (old, given) {
+                            (State::Anything, _) | (_, State::Unwritten) => old,
+                            (State::Unwritten, given) => given,
+                            (old, given) if old == given => old,
+                            _ => State::Anything,
+                        };
+                        if new != old {
+                            states[temp.0] = new;
+                            changed = true;
+                        }
+                    }
+                }
+                let mut next = Vec::new();
+                match &block.terminator {
+                    CalcTerminator::Jump(to) => next.push(*to),
+                    CalcTerminator::Branch {
+                        cond,
+                        then_blk,
+                        else_blk,
+                    } => match operand(func, &states, cond) {
+                        Operand::Unwritten => {}
+                        Operand::False => next.push(*else_blk),
+                        _ => next.extend([*then_blk, *else_blk]),
+                    },
+                    CalcTerminator::GoSub { target, ret } => next.extend([*target, *ret]),
+                    CalcTerminator::FaultDispatch {
+                        resume,
+                        resume_next,
+                    } => next.extend([*resume, *resume_next]),
+                    CalcTerminator::ResumeLabel(label) => next.push(*label),
+                    CalcTerminator::Resume
+                    | CalcTerminator::ResumeNext
+                    | CalcTerminator::GoSubReturn
+                    | CalcTerminator::Return
+                    | CalcTerminator::Halt
+                    | CalcTerminator::Raise { .. }
+                    | CalcTerminator::Unreachable => {}
+                }
+                next.extend(block.fault_target);
+                for id in next {
+                    changed |= reach(&mut reached, id);
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        Self {
+            temps: states
+                .iter()
+                .enumerate()
+                .filter_map(|(index, state)| match state {
+                    State::Known(known) => Some((index, *known)),
+                    _ => None,
+                })
+                .collect(),
+            dead: func
+                .blocks
+                .iter()
+                .zip(&reached)
+                .filter(|(_, reached)| !**reached)
+                .map(|(block, _)| block.id)
+                .collect(),
+        }
+    }
+
+    /// The type compiled code gives a temporary, when it is narrower than the declared one.
+    pub(crate) fn ty(&self, temp: usize) -> Option<&'static CalcTy> {
+        self.temps.get(&temp).map(|known| match known {
+            Known::Double => &CalcTy::Double,
+            Known::False => &CalcTy::Bool,
+        })
+    }
+
+    /// The temporaries that are False wherever they are read.
+    pub(crate) fn known_false(&self) -> impl Iterator<Item = usize> + '_ {
+        self.temps
+            .iter()
+            .filter(|(_, known)| **known == Known::False)
+            .map(|(temp, _)| *temp)
+    }
+
+    pub(crate) fn is_dead(&self, block: BlockId) -> bool {
+        self.dead.contains(&block)
+    }
+}
+
+fn operand(func: &CalcFunc, states: &[State], operand: &CalcOperand) -> Operand {
+    let of_type = |ty: &CalcTy| match ty {
+        CalcTy::Double => Operand::Double,
+        CalcTy::Integer | CalcTy::Long => Operand::Whole,
+        ty if Lane::of(ty).is_some() => Operand::Number,
+        _ => Operand::Anything,
+    };
+    match operand {
+        CalcOperand::Const(CalcConst::F64(_)) => Operand::Double,
+        CalcOperand::Const(CalcConst::I16(_) | CalcConst::I32(_)) => Operand::Whole,
+        CalcOperand::Const(CalcConst::Bool(false)) => Operand::False,
+        CalcOperand::Const(_) => Operand::Anything,
+        CalcOperand::Use(CalcPlace::Local(id)) => of_type(&func.locals[id.0].ty),
+        CalcOperand::Use(CalcPlace::Global(_)) => Operand::Anything,
+        CalcOperand::Use(CalcPlace::Temp(temp)) => match states[temp.0] {
+            State::Unwritten => Operand::Unwritten,
+            State::Known(Known::Double) => Operand::Double,
+            State::Known(Known::False) => Operand::False,
+            // `/` leaves Null in a Double temporary when an operand is Null; the other
+            // operators of this pass only look at temporaries it follows itself.
+            State::Anything => match func.temps[temp.0] {
+                CalcTy::Integer | CalcTy::Long => Operand::Whole,
+                _ => Operand::Anything,
+            },
+        },
+    }
+}
+
+/// Whether arithmetic on two operands gives a Double or fails. Two whole numbers do so for `/`
+/// and where the IR asks for a Double (`whole_pair`).
+fn gives_double(lhs: Operand, rhs: Operand, whole_pair: bool) -> bool {
+    match (lhs, rhs) {
+        (Operand::Double, Operand::Double | Operand::Whole) | (Operand::Whole, Operand::Double) => {
+            true
+        }
+        (Operand::Whole, Operand::Whole) => whole_pair,
+        _ => false,
+    }
+}
+
+/// What an instruction leaves in the temporary it writes.
+fn result(program: &CalcProgram, func: &CalcFunc, states: &[State], inst: &CalcInst) -> State {
+    let of = |value: &CalcOperand| operand(func, states, value);
+    let copied = |value: &CalcOperand| match of(value) {
+        Operand::Unwritten => State::Unwritten,
+        Operand::Double => State::Known(Known::Double),
+        Operand::False => State::Known(Known::False),
+        _ => State::Anything,
+    };
+    let double_pair =
+        |lhs: &CalcOperand, rhs: &CalcOperand, whole_pair: bool| match (of(lhs), of(rhs)) {
+            (Operand::Unwritten, _) | (_, Operand::Unwritten) => State::Unwritten,
+            (lhs, rhs) if gives_double(lhs, rhs, whole_pair) => State::Known(Known::Double),
+            _ => State::Anything,
+        };
+    match inst {
+        CalcInst::Assign { value, .. } => copied(value),
+        // Refuses Null, so it leaves a number.
+        CalcInst::Coerce {
+            target: CalcCoerceTarget::Numeric(NumericCoerceTarget::Double),
+            ..
+        } => State::Known(Known::Double),
+        CalcInst::ArrayGet {
+            array: CalcOperand::Use(array),
+            ..
+        } => match place_ty(program, func, *array) {
+            Ok(CalcTy::Array(element, _)) if **element == CalcTy::Double => {
+                State::Known(Known::Double)
+            }
+            _ => State::Anything,
+        },
+        CalcInst::CallProc { proc, .. } => {
+            let callee = &program.funcs[proc.0];
+            match callee.return_local {
+                Some(id) if callee.locals[id.0].ty == CalcTy::Double => State::Known(Known::Double),
+                _ => State::Anything,
+            }
+        }
+        CalcInst::Neg { src, .. } if of(src) != Operand::Whole => copied(src),
+        CalcInst::Box { src, .. } => copied(src),
+        CalcInst::Truthy { src, .. } => match of(src) {
+            Operand::Unwritten => State::Unwritten,
+            Operand::False => State::Known(Known::False),
+            _ => State::Anything,
+        },
+        CalcInst::Arith {
+            op: ArithOp::Add | ArithOp::Sub | ArithOp::Mul,
+            lhs,
+            rhs,
+            mode: NumericMode::Widening,
+            ..
+        } => double_pair(lhs, rhs, false),
+        CalcInst::Arith {
+            op: ArithOp::Add | ArithOp::Sub | ArithOp::Mul,
+            lhs,
+            rhs,
+            mode: NumericMode::Checked(NumericCoerceTarget::Double),
+            ..
+        } => double_pair(lhs, rhs, true),
+        CalcInst::Div { lhs, rhs, .. } => double_pair(lhs, rhs, true),
+        CalcInst::CallExtern { import, args, .. } => {
+            let [CalcArg::ByVal(arg)] = &args[..] else {
+                return State::Anything;
+            };
+            let double = resolve_vba_library_import(program, *import)
+                .is_ok_and(|(_, id, _)| id == NativeImplId::Sqr);
+            match of(arg) {
+                _ if !double => State::Anything,
+                Operand::Unwritten => State::Unwritten,
+                Operand::Double | Operand::Whole => State::Known(Known::Double),
+                _ => State::Anything,
+            }
+        }
+        CalcInst::CallNative {
+            callee: CalcNativeCallee::Builtin(NativeImplId::IsObject),
+            args,
+            ..
+        } => {
+            let [CalcCallArg::Operand(arg)] = &args[..] else {
+                return State::Anything;
+            };
+            match of(arg) {
+                Operand::Unwritten => State::Unwritten,
+                Operand::Anything => State::Anything,
+                _ => State::Known(Known::False),
+            }
+        }
+        _ => State::Anything,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use calcvba_eval::arith;
+
+    /// The shared evaluator decides on the type of a result. It agrees with every rule here.
+    #[test]
+    fn arithmetic_gives_the_type_the_rules_say() {
+        let double = NumericMode::Checked(NumericCoerceTarget::Double);
+        let widening = NumericMode::Widening;
+        let numbers = [0.0, 1.0, -3.0, 0.1, 32767.0, 1e308, -1e308, 5e-324];
+        let mut values: Vec<(Operand, Variant)> = Vec::new();
+        for number in numbers {
+            values.push((Operand::Double, Variant::from_f64(number)));
+            if number.abs() < 40000.0 {
+                values.push((Operand::Whole, Variant::from_i32(number as i32)));
+                values.push((Operand::Whole, Variant::from_i16(number as i16)));
+            }
+        }
+        for (left, l) in &values {
+            for (right, r) in &values {
+                let mut results = vec![(true, arith::div(l, r))];
+                for (mode, whole_pair) in [(widening, false), (double, true)] {
+                    results.push((whole_pair, arith::add(l, r, mode)));
+                    results.push((whole_pair, arith::sub(l, r, mode)));
+                    results.push((whole_pair, arith::mul(l, r, mode)));
+                }
+                for (whole_pair, result) in results {
+                    if gives_double(*left, *right, whole_pair)
+                        && let Ok(value) = result
+                    {
+                        assert_eq!(value.vtype(), VarType::Double, "{l:?} and {r:?}");
+                    }
+                }
+            }
+            if *left == Operand::Double {
+                let negated = arith::neg(l, widening).expect("a Double has a negative");
+                assert_eq!(negated.vtype(), VarType::Double);
+            }
+        }
+    }
+}

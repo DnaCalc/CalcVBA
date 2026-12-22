@@ -3392,9 +3392,21 @@ impl<'a> LowerFunc<'a> {
                 self.return_if_not_ok(builder, status);
                 Ok(())
             }
-            CalcAsNew::ExternClass { .. } => Err(JitError::unsupported(
-                "JIT AsNew external project class requires a linked constructor",
-            )),
+            CalcAsNew::ExternClass { import } => {
+                // The class must be linked; its instance is made at the first use.
+                self.resolve_cross_project_class(*import)?;
+                let import = i32::try_from(import.0)
+                    .map_err(|_| JitError::unsupported("JIT AsNew import index is too large"))?;
+                let (area, index) = place_addr(place);
+                let area = builder.ins().iconst(types::I32, i64::from(area));
+                let index = builder.ins().iconst(types::I32, index as i64);
+                let import = builder.ins().iconst(types::I32, i64::from(import));
+                let callee = self.import(builder, module, self.imports.as_new_extern_class_slot);
+                let call = builder.ins().call(callee, &[self.run, area, index, import]);
+                let status = builder.inst_results(call)[0];
+                self.return_if_not_ok(builder, status);
+                Ok(())
+            }
         }
     }
 
@@ -5578,16 +5590,11 @@ impl<'a> LowerFunc<'a> {
                 // reference when the frame is seeded (`byref_variant_reference`).
                 let variant_reference =
                     *param_ty == CalcTy::Variant && actual.is_byref_variant_reference();
-                // A record field passed ByRef to a UDT parameter is copied into a Variant-carried
-                // temp holding the record (written back after the call); the slot is the same.
-                let record_field_copy = matches!(place, CalcPlace::Temp(_))
-                    && *actual == CalcTy::Variant
-                    && matches!(param_ty, CalcTy::Record(_));
-                if actual != param_ty
-                    && !same_array_element
-                    && !variant_reference
-                    && !record_field_copy
-                {
+                // A class field or an element of an array it holds, and a record field, is passed
+                // ByRef through a Variant-carried temp holding the value (written back after the
+                // call). The binder has checked its declared type, and the slot is the same.
+                let field_copy = matches!(place, CalcPlace::Temp(_)) && *actual == CalcTy::Variant;
+                if actual != param_ty && !same_array_element && !variant_reference && !field_copy {
                     return Err(JitError::unsupported(format!(
                         "M4-4 static call subset requires exact ByRef type match, got {actual:?} for {param_ty:?} at {place:?}"
                     )));

@@ -33,6 +33,7 @@ pub(crate) struct Imports {
     pub(crate) release: ClifFuncId,
     pub(crate) as_new_project_class_slot: ClifFuncId,
     pub(crate) as_new_collection_slot: ClifFuncId,
+    pub(crate) as_new_extern_class_slot: ClifFuncId,
     pub(crate) as_new_com_class_slot: ClifFuncId,
     pub(crate) new_collection_slot: ClifFuncId,
     pub(crate) new_object_slot: ClifFuncId,
@@ -210,6 +211,10 @@ pub(crate) fn register_symbols(builder: &mut JITBuilder) {
     builder.symbol(
         "rt_jit_as_new_collection_slot",
         rt_jit_as_new_collection_slot as *const u8,
+    );
+    builder.symbol(
+        "rt_jit_as_new_extern_class_slot",
+        rt_jit_as_new_extern_class_slot as *const u8,
     );
     builder.symbol(
         "rt_jit_new_collection_to_slot",
@@ -781,6 +786,13 @@ pub(crate) fn declare_imports(module: &mut impl Module) -> Result<Imports, JitEr
     let as_new_collection_slot = module
         .declare_function(
             "rt_jit_as_new_collection_slot",
+            Linkage::Import,
+            &as_new_project_class_slot_sig,
+        )
+        .map_err(module_err)?;
+    let as_new_extern_class_slot = module
+        .declare_function(
+            "rt_jit_as_new_extern_class_slot",
             Linkage::Import,
             &as_new_project_class_slot_sig,
         )
@@ -2301,6 +2313,7 @@ pub(crate) fn declare_imports(module: &mut impl Module) -> Result<Imports, JitEr
         release,
         as_new_project_class_slot,
         as_new_collection_slot,
+        as_new_extern_class_slot,
         as_new_com_class_slot,
         new_collection_slot,
         new_object_slot,
@@ -2994,6 +3007,33 @@ pub(crate) unsafe extern "C" fn rt_jit_as_new_project_class_slot(
             alias,
             CalcAsNew::ProjectClass {
                 class: ClassId(class_index as usize),
+            },
+        );
+        ST_OK
+    })
+}
+
+pub(crate) unsafe extern "C" fn rt_jit_as_new_extern_class_slot(
+    run: *mut JitRun,
+    area: u32,
+    index: u32,
+    import: i32,
+) -> i32 {
+    status_guard(|| {
+        if run.is_null() || import < 0 {
+            return ST_FAULT;
+        }
+        // SAFETY: null was rejected and compiled code gives unique run ownership.
+        let run = unsafe { &mut *run };
+        let Some(alias) =
+            current_frame_slot(run, area, index).and_then(|alias| resolve_slot_alias(run, alias))
+        else {
+            return ST_FAULT;
+        };
+        run.as_new_slots.insert(
+            alias,
+            CalcAsNew::ExternClass {
+                import: calcvba_ir::ImportId(import as usize),
             },
         );
         ST_OK
@@ -6610,7 +6650,8 @@ pub(crate) unsafe extern "C" fn rt_jit_validate_assignment(
         let Some(value) = variant_operand_value_from_compiled_desc!(run_ref, operand) else {
             return ST_FAULT;
         };
-        let is_object = matches!(value.vtype(), VarType::Object) || jit_is_nothing(&value);
+        // `Nothing` is an Object value; Empty and Null are no objects (VM3 the same).
+        let is_object = value.vtype() == VarType::Object;
         let variant_source = intent & 0x100 != 0;
         let intent = intent & 0xff;
         match intent {
@@ -8490,7 +8531,8 @@ pub(crate) unsafe extern "C" fn rt_jit_concat_v_to_slot(
                 let Some(exec) = (unsafe { jit_exec_state_mut(state) }) else {
                     return ST_FAULT;
                 };
-                exec.err_engine.raise(Fault::from_arith(err), "OxVba");
+                exec.err_engine
+                    .raise(Fault::from_arith(err), current_unit_source(run));
                 return ST_FAULT;
             }
         };
@@ -8720,7 +8762,7 @@ pub(crate) unsafe extern "C" fn rt_jit_type_of_is_to_bool_slot(
             ) {
                 Ok(value) => value,
                 Err(fault) => {
-                    exec.err_engine.raise(fault, "OxVba");
+                    exec.err_engine.raise(fault, current_unit_source(run));
                     return ST_FAULT;
                 }
             }

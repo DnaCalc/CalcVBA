@@ -1680,8 +1680,82 @@ pub(crate) unsafe fn instantiate_as_new_for_jit(
             // this short mutable borrow is confined to local ID allocation.
             new_collection_variant_for_jit(unsafe { &mut *run }, program_index)
         }
-        CalcAsNew::ExternClass { .. } => Err(ST_FAULT),
+        CalcAsNew::ExternClass { import } => {
+            // SAFETY: the read-only run borrow ends before the class can run its initializer.
+            let target = unsafe { extern_class_for_jit(&*run, program_index, import) };
+            match target {
+                Some(ExternClass::Collection) => {
+                    // SAFETY: collection construction runs no VBA; the borrow ends with it.
+                    new_collection_variant_for_jit(unsafe { &mut *run }, program_index)
+                }
+                Some(ExternClass::Project { program, class }) => {
+                    let mut value = Variant::empty();
+                    // SAFETY: the enclosing JIT boundary validated the live state; the output is
+                    // initialized, uniquely borrowed storage.
+                    let status =
+                        unsafe { rt_project_new_object(state, program, class, &mut value) };
+                    if status == ST_OK {
+                        Ok(value)
+                    } else {
+                        Err(status)
+                    }
+                }
+                // SAFETY: the enclosing JIT boundary validated the live, uniquely owned state.
+                None => Err(unsafe { rt_raise_runtime_error_number(state, 429) }),
+            }
+        }
     }
+}
+
+enum ExternClass {
+    Collection,
+    Project { program: usize, class: usize },
+}
+
+/// The class import `import` of linked program `program_index` names: the VBA library's
+/// `Collection`, or a class of another linked project.
+fn extern_class_for_jit(
+    run: &JitRun,
+    program_index: i32,
+    import: calcvba_ir::ImportId,
+) -> Option<ExternClass> {
+    let program = |index: usize| {
+        let image = program_image(run, index)?;
+        // SAFETY: installed from the owning CompiledImage, which outlives this run.
+        unsafe { image.program.as_ref() }
+    };
+    let import = program(usize::try_from(program_index).ok()?)?
+        .imports
+        .get(import.0)?;
+    let class_of = |exports: &[calcvba_bundle::BundleExport]| {
+        let export = exports
+            .iter()
+            .find(|export| export.token.matches(&import.token))?;
+        match export.target {
+            calcvba_bundle::ExportTarget::Class(class) => Some(class),
+            _ => None,
+        }
+    };
+    if import.unit.eq_ignore_ascii_case("VBA") {
+        let library = calcvba_bundle::vba_library_bundle();
+        let class = library.classes.get(class_of(&library.exports)?)?;
+        return class
+            .name
+            .eq_ignore_ascii_case("Collection")
+            .then_some(ExternClass::Collection);
+    }
+    (0..run.program_count).find_map(|index| {
+        let program = program(index)?;
+        program
+            .unit_name
+            .eq_ignore_ascii_case(&import.unit)
+            .then(|| class_of(&program.exports))
+            .flatten()
+            .map(|class| ExternClass::Project {
+                program: index,
+                class,
+            })
+    })
 }
 
 pub(crate) fn new_collection_variant_for_jit(

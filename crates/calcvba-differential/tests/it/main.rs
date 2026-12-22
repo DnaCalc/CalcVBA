@@ -132,6 +132,7 @@ mod spec_pass_lib_vm3;
 mod stop_statement_vm3;
 mod str_leading_zero_vm3;
 mod string_repeat_charcode_vm3;
+mod survey_differences;
 mod trim_space_only_vm3;
 mod typed_integer_division_excel;
 mod val_incomplete_parse_vm3;

@@ -8014,7 +8014,16 @@ impl<'h> Vm3<'h> {
             ));
         }
         let Some(obj) = src.as_object_ref() else {
-            return Err(Vm3Error::Fault(Fault::new(13, "Type mismatch")));
+            // `Nothing` is an object variable not set; any other value cannot be enumerated.
+            let number = if src.vtype() == VarType::Object {
+                91
+            } else {
+                13
+            };
+            return Err(Vm3Error::Fault(Fault::new(
+                number,
+                default_error_message(number),
+            )));
         };
         if depth == 0
             && obj.is_compat_object()

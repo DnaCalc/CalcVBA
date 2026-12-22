@@ -628,8 +628,15 @@ impl ComHal for StandardHostServices {
                     )
                 });
         }
-        let _ = module;
-        Ok(None)
+        let Some(dispatch) = self
+            .portable_objects
+            .as_ref()
+            .and_then(|projection| projection.create_document(module))
+        else {
+            return Ok(None);
+        };
+        let object = allocate_projection_object_instance_ref(self, module, Some(dispatch))?;
+        Ok(Some(Variant::from_object_ref(object)))
     }
 
     unsafe fn register_document_object(
@@ -1103,6 +1110,22 @@ impl ComHal for StandardHostServices {
         }
         if !self.policy.allow_com_activation {
             return Err(self.denied(capability, "enumerate_object"));
+        }
+        if let Some(items) =
+            portable_dispatch_for_object(self, &object)?.and_then(|dispatch| dispatch.enumerate())
+        {
+            return items
+                .map_err(|message| portable_dispatch_failure(self, message))?
+                .into_iter()
+                .map(|item| match item {
+                    PortableTypedCallResult::Value(result) => {
+                        Ok(result.value.unwrap_or_else(Variant::empty))
+                    }
+                    PortableTypedCallResult::Object(object) => {
+                        portable_object_result_variant(self, object)
+                    }
+                })
+                .collect();
         }
         if !self.native_com_enabled() {
             // No real COM transport: surface a normal host/COM enumeration fault.

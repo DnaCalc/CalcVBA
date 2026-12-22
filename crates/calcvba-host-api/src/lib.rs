@@ -331,6 +331,19 @@ pub trait Session {
             "automatic documents are unavailable".into(),
         ))
     }
+    /// Register an unloaded default UserForm. The runtime calls the host's
+    /// Load on first use. Unload returns Boolean False if QueryClose vetoes it.
+    fn register_user_form(&self, _module: &str, _source: &HostObject) -> Result<(), Error> {
+        Err(Error::UnsupportedSignature(
+            "UserForms are unavailable".into(),
+        ))
+    }
+    /// Report a host-initiated close after any Terminate callback.
+    fn user_form_closed(&self, _module: &str, _source: &HostObject) -> Result<(), Error> {
+        Err(Error::UnsupportedSignature(
+            "UserForms are unavailable".into(),
+        ))
+    }
     fn reload_graph(&mut self, _graph: &ProjectGraph) -> Result<(), Error> {
         Err(Error::UnsupportedSignature(
             "provider has no source-project graph API".into(),

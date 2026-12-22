@@ -2715,11 +2715,18 @@ impl<'h> Vm3<'h> {
             Ok(locals) => locals,
             Err(why) => return refuse(why),
         };
-        if !held_before.is_empty() {
+        // Excel 20625 keeps a running loop's original bounds or enumerator and
+        // executes the edited Next. Only With requires the same receiver expression.
+        let mut receivers = held_before
+            .iter()
+            .zip(&held_after)
+            .filter(|(old, _)| old.kind == calcvba_ir::source_map::HeldKind::With)
+            .peekable();
+        if receivers.peek().is_some() {
             let globals = (old.globals != program.globals)
                 .then(|| global_mapping(old, program))
                 .flatten();
-            let headers = held_before.iter().zip(&held_after).map(|(old, new)| {
+            let headers = receivers.map(|(old, new)| {
                 (
                     held_header(
                         before,

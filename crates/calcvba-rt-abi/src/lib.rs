@@ -65,6 +65,7 @@ pub fn ox_const_variant(c: &CalcConst) -> Variant {
 }
 
 pub mod automatic_events;
+mod forms;
 pub mod library;
 pub mod native_callback;
 pub mod native_export;
@@ -506,6 +507,7 @@ pub struct LoadedProgram<'h> {
 /// Raw class-allocation fields share the same same-thread session lease as the
 /// typed global/Err pointers. No complete ExecState borrow spans a callback.
 pub struct TypedClassContext {
+    automatic: Rc<std::cell::RefCell<automatic_events::AutomaticEventState>>,
     default_lease: std::rc::Weak<()>,
     next: *mut i32,
     pub draining: *mut bool,
@@ -819,6 +821,7 @@ impl<'h> ExecState<'h> {
             return None;
         }
         Some(TypedClassContext {
+            automatic: self.events.automatic.clone(),
             default_lease: Rc::downgrade(&self.default_instance_lease),
             next: &raw mut self.next_instance_id,
             draining: &raw mut self.draining,
@@ -2229,7 +2232,18 @@ pub unsafe extern "C" fn rt_lib_invoke_with_policy(
         let mut context = host_entry::TypedContext {
             remaining_blocks: u64::MAX,
         };
-        let result = match host_entry::host_form_lifecycle(id, argv, &mut context) {
+        let lifecycle = if matches!(id, NativeImplId::Load | NativeImplId::Unload) {
+            // SAFETY: clone the event state before dispatch so no borrow spans the host call.
+            let Some(events) =
+                (unsafe { state_from_raw(state) }).map(|exec| exec.events.automatic.clone())
+            else {
+                return ST_FAULT;
+            };
+            host_entry::form_statement(&events, id, argv, &mut context)
+        } else {
+            None
+        };
+        let result = match lifecycle {
             Some(result) => result.map_err(|fault| {
                 calcvba_lib::ContextFreeInvokeError::Library(calcvba_lib::LibError::new(
                     fault.number,
@@ -2475,17 +2489,46 @@ pub unsafe extern "C" fn rt_project_predeclared_instance(
             let Some(exec) = (unsafe { state_from_raw(state) }) else {
                 return ST_FAULT;
             };
+            if let Some(value) = exec
+                .programs
+                .get(program_index)
+                .and_then(|loaded| loaded.predeclared_singletons.get(&class_index))
+                .cloned()
+            {
+                // SAFETY: the map borrow has ended and the output cell is leased by the caller.
+                return unsafe { write_out(state, out, value) };
+            }
+            if exec
+                .events
+                .automatic
+                .borrow()
+                .forms
+                .contains_key(&(program_index, class_index))
+            {
+                let Some(classes) = exec.typed_class_context() else {
+                    return ST_FAULT;
+                };
+                let mut context = host_entry::TypedContext {
+                    remaining_blocks: u64::MAX,
+                };
+                // SAFETY: the state borrow ended. Load may re-enter through Initialize.
+                let result =
+                    unsafe { classes.load_user_form(program_index, class_index, &mut context) };
+                // SAFETY: callbacks have returned and the helper still owns the output cell.
+                return unsafe {
+                    if let Some(abort) =
+                        state_from_raw(state).and_then(|exec| exec.events.pending_abort.as_ref())
+                    {
+                        abort.status()
+                    } else {
+                        match result {
+                            Ok(value) => write_out(state, out, value),
+                            Err(fault) => seat_fault(state, fault),
+                        }
+                    }
+                };
+            }
             (|| -> Result<PredeclaredInitPlan, Fault> {
-                if let Some(existing) = exec
-                    .programs
-                    .get(program_index)
-                    .and_then(|loaded| loaded.predeclared_singletons.get(&class_index))
-                {
-                    return Ok(PredeclaredInitPlan {
-                        value: existing.clone(),
-                        callback: None,
-                    });
-                }
                 let Some(loaded) = exec.programs.get(program_index) else {
                     return Err(Fault::internal(format!("unknown program {program_index}")));
                 };

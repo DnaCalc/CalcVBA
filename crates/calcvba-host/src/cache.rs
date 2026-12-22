@@ -239,10 +239,13 @@ impl OwnedSession {
                 s.module
                     .documents
                     .iter()
-                    .any(|d| d.name.eq_ignore_ascii_case(&name))
+                    .find(|d| d.name.eq_ignore_ascii_case(&name))
+                    .map(|d| d.is_user_form())
             });
-            if retained {
-                next.attach_document(&name, &source)?;
+            match retained {
+                Some(true) => next.register_user_form(&name, &source)?,
+                Some(false) => next.attach_document(&name, &source)?,
+                None => {}
             }
         }
         self.cell.with_dependent(|_, s| s.automatic.clear());

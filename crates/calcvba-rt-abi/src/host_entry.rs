@@ -2262,6 +2262,11 @@ impl ScalarLayout {
             for operand in operands {
                 self.operand_type(operand)?;
             }
+            if !self.owning && !self.native_numbers && !value::is_plain_real(inst, self) {
+                return Err(
+                    "a typed expression on other types requires the dynamic runtime".into(),
+                );
+            }
             return Ok(());
         }
         if self.native_numbers {

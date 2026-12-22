@@ -3,21 +3,12 @@
 //!
 //! Office rejects every implicit LongLong -> Byte/Integer/Long/Currency store and argument as a
 //! compile-time type mismatch, and ByRef arguments of a different numeric type as a ByRef
-//! argument type mismatch. Cases the engines still decide differently are listed in `KNOWN`.
+//! argument type mismatch.
 
 use calcvba_differential::{Executor, run};
 
 const EXCEL: &str =
     include_str!("../../../../conformance/excel-measurements/numeric-mode-compile.excel.txt");
-
-/// Case ids the engine still decides differently from Excel.
-const KNOWN: &[&str] = &[
-    // CLngLng(..) is typed LongLong in Office; the engine still types it Variant.
-    "asgq.Byte.clnglng",
-    "asgq.Currency.clnglng",
-    "asgq.Integer.clnglng",
-    "asgq.Long.clnglng",
-];
 
 struct Case {
     id: String,
@@ -72,12 +63,9 @@ fn check(executor: Executor) {
         }
     }
     assert!(checked > 80, "{executor:?} decided only {checked} cases");
-    let mut known: Vec<String> = KNOWN.iter().map(|s| s.to_string()).collect();
-    known.sort();
-    wrong.sort();
-    assert_eq!(
-        wrong, known,
-        "{executor:?}: cases decided differently from Excel (left) versus the listed ones (right)"
+    assert!(
+        wrong.is_empty(),
+        "{executor:?}: cases decided differently from Excel: {wrong:?}"
     );
 }
 

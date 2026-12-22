@@ -307,6 +307,14 @@ more("bool.three", f"z = CBool({a}) + CBool({b}) * CBool({c})")
 more("round", f"z = Round({a}, 1) + {b}")
 more("max.function", f"z = Exp({a}) + Log({b}) + Sin({c})")
 
+# Arithmetic on an infinity a caught overflow left in a variable: the error, and what z then holds.
+# Minus, Abs, Int and Fix of one raise nothing (atlas typed-shape).
+for name, expr in (("add", "x + kOne"), ("sub", "x - x"), ("mul", "x * kTwo"), ("mul.zero", "x * kZero"), ("div", "x / kTwo"),
+                   ("div.into", "kOne / x"), ("div.self", "x / x"), ("neg.add", "-x + kOne"), ("abs.add", "Abs(x + kOne)"),
+                   ("compare", "CDbl(x + kOne > kOne)")):
+    q("More", "infinity." + name, "Dim x As Double\nOn Error Resume Next\nx = kBig * kBig\nErr.Clear\nz = 7\nz = " + expr
+      + "\ns = Err.Number & \" \" & Bits(z)")
+
 for name, kind in (("long", "L"), ("integer", "I"), ("currency", "C"), ("boolean", "B"), ("date", "T"), ("single", "F")):
     number(f"read.{name}", f"Var{kind} = 1", f"z = Var{kind} + Up{kind}()")
 number("read.long.compare", "VarL = 1", "z = CLng(VarL = UpL() - 9) * 100 + VarL")

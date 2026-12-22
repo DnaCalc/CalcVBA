@@ -151,6 +151,88 @@ pub(super) unsafe fn operand_value(
     Ok(to_variant(unsafe { value::retain_bits(ty, bits) }?))
 }
 
+/// The most operands [`evaluate_plain_real`] takes.
+pub const PLAIN_REAL_OPERANDS: usize = 4 * calcvba_bundle::REAL_DEPTH;
+
+/// Whether `inst` is a typed floating expression whose operands and result are Long, Double or
+/// Boolean slots, so that [`evaluate_plain_real`] runs it without a frame or a value of its own.
+pub fn is_plain_real(inst: &CalcInst, layout: &ScalarLayout) -> bool {
+    use calcvba_bundle::{NumericCoerceTarget as To, RealStep};
+    let CalcInst::Real {
+        dst,
+        to,
+        steps,
+        operands,
+        ..
+    } = inst
+    else {
+        return false;
+    };
+    let slot = layout.slot(*dst).ok().map(|i| layout.slots[i]);
+    matches!(
+        (to, slot),
+        (To::Double, Some(ScalarType::Double))
+            | (To::Long, Some(ScalarType::Long))
+            | (To::Boolean, Some(ScalarType::Boolean))
+    ) && operands.len() <= PLAIN_REAL_OPERANDS
+        && calcvba_eval::real::loads(steps)
+            .zip(operands)
+            .all(|(step, operand)| {
+                matches!(
+                    (step, layout.operand_type(operand)),
+                    (
+                        RealStep::LoadDouble,
+                        Ok(ScalarType::Double | ScalarType::Long)
+                    ) | (
+                        RealStep::LoadLong | RealStep::LoadLongLong,
+                        Ok(ScalarType::Long | ScalarType::Boolean)
+                    )
+                )
+            })
+}
+
+/// Evaluate a [`is_plain_real`] instruction over its operands: a Double's bits for `LoadDouble`,
+/// otherwise a sign-extended integer. A stored result may still raise Overflow.
+pub fn evaluate_plain_real(
+    inst: &CalcInst,
+    operands: &[u64],
+) -> Result<calcvba_eval::real::Stored, i32> {
+    let CalcInst::Real {
+        to, quiet, steps, ..
+    } = inst
+    else {
+        return Err(5);
+    };
+    calcvba_eval::real::evaluate(steps, operands, *to, *quiet).map_err(|e| e.code)
+}
+
+/// [`evaluate_plain_real`] for compiled code: writes the result to `out`, if there is one, and
+/// answers the error number or 0.
+///
+/// # Safety
+/// `inst` is a retained [`is_plain_real`] instruction, `operands` has a value for each of its
+/// operands and `out` is writable.
+pub unsafe extern "C" fn plain_real(
+    inst: *const CalcInst,
+    operands: *const u64,
+    out: *mut u64,
+) -> i32 {
+    // SAFETY: the caller's contract.
+    unsafe {
+        let CalcInst::Real { operands: list, .. } = &*inst else {
+            return 5;
+        };
+        let operands = std::slice::from_raw_parts(operands, list.len());
+        match evaluate_plain_real(&*inst, operands) {
+            Ok(stored) => {
+                *out = stored.raw;
+                if stored.overflow { 6 } else { 0 }
+            }
+            Err(code) => code,
+        }
+    }
+}
+
 pub fn needs_helper(inst: &CalcInst, layout: &ScalarLayout) -> bool {
     if super::iteration::is_iteration(inst) || super::aggregate::is_aggregate(inst) {
         return true;
@@ -190,8 +272,8 @@ pub fn needs_helper(inst: &CalcInst, layout: &ScalarLayout) -> bool {
             .host_calls
             .get(method)
             .is_some_and(|p| p.native.is_some()),
+        CalcInst::Real { .. } => !is_plain_real(inst, layout),
         CalcInst::Box { .. }
-        | CalcInst::Real { .. }
         | CalcInst::CompareObjectIs { .. }
         | CalcInst::TypeOfIs { .. }
         | CalcInst::Unbox { .. }

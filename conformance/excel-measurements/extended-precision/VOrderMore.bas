@@ -136,6 +136,16 @@ Public Function VOrderMoreAnswers() As String
     Ask104
     Ask105
     Ask106
+    Ask107
+    Ask108
+    Ask109
+    Ask110
+    Ask111
+    Ask112
+    Ask113
+    Ask114
+    Ask115
+    Ask116
     VOrderMoreAnswers = gOut
 End Function
 
@@ -667,6 +677,186 @@ Private Sub Ask41()
     Dim z As Double
     On Error GoTo Failed
     gLog = ""
+    Dim x As Double
+    On Error Resume Next
+    x = kBig * kBig
+    Err.Clear
+    z = 7
+    z = x + kOne
+    s = Err.Number & " " & Bits(z)
+    Reply "More.infinity.add", s
+    Exit Sub
+Failed:
+    Reply "More.infinity.add", "err " & Err.Number
+End Sub
+
+Private Sub Ask42()
+    Dim s As String
+    Dim z As Double
+    On Error GoTo Failed
+    gLog = ""
+    Dim x As Double
+    On Error Resume Next
+    x = kBig * kBig
+    Err.Clear
+    z = 7
+    z = x - x
+    s = Err.Number & " " & Bits(z)
+    Reply "More.infinity.sub", s
+    Exit Sub
+Failed:
+    Reply "More.infinity.sub", "err " & Err.Number
+End Sub
+
+Private Sub Ask43()
+    Dim s As String
+    Dim z As Double
+    On Error GoTo Failed
+    gLog = ""
+    Dim x As Double
+    On Error Resume Next
+    x = kBig * kBig
+    Err.Clear
+    z = 7
+    z = x * kTwo
+    s = Err.Number & " " & Bits(z)
+    Reply "More.infinity.mul", s
+    Exit Sub
+Failed:
+    Reply "More.infinity.mul", "err " & Err.Number
+End Sub
+
+Private Sub Ask44()
+    Dim s As String
+    Dim z As Double
+    On Error GoTo Failed
+    gLog = ""
+    Dim x As Double
+    On Error Resume Next
+    x = kBig * kBig
+    Err.Clear
+    z = 7
+    z = x * kZero
+    s = Err.Number & " " & Bits(z)
+    Reply "More.infinity.mul.zero", s
+    Exit Sub
+Failed:
+    Reply "More.infinity.mul.zero", "err " & Err.Number
+End Sub
+
+Private Sub Ask45()
+    Dim s As String
+    Dim z As Double
+    On Error GoTo Failed
+    gLog = ""
+    Dim x As Double
+    On Error Resume Next
+    x = kBig * kBig
+    Err.Clear
+    z = 7
+    z = x / kTwo
+    s = Err.Number & " " & Bits(z)
+    Reply "More.infinity.div", s
+    Exit Sub
+Failed:
+    Reply "More.infinity.div", "err " & Err.Number
+End Sub
+
+Private Sub Ask46()
+    Dim s As String
+    Dim z As Double
+    On Error GoTo Failed
+    gLog = ""
+    Dim x As Double
+    On Error Resume Next
+    x = kBig * kBig
+    Err.Clear
+    z = 7
+    z = kOne / x
+    s = Err.Number & " " & Bits(z)
+    Reply "More.infinity.div.into", s
+    Exit Sub
+Failed:
+    Reply "More.infinity.div.into", "err " & Err.Number
+End Sub
+
+Private Sub Ask47()
+    Dim s As String
+    Dim z As Double
+    On Error GoTo Failed
+    gLog = ""
+    Dim x As Double
+    On Error Resume Next
+    x = kBig * kBig
+    Err.Clear
+    z = 7
+    z = x / x
+    s = Err.Number & " " & Bits(z)
+    Reply "More.infinity.div.self", s
+    Exit Sub
+Failed:
+    Reply "More.infinity.div.self", "err " & Err.Number
+End Sub
+
+Private Sub Ask48()
+    Dim s As String
+    Dim z As Double
+    On Error GoTo Failed
+    gLog = ""
+    Dim x As Double
+    On Error Resume Next
+    x = kBig * kBig
+    Err.Clear
+    z = 7
+    z = -x + kOne
+    s = Err.Number & " " & Bits(z)
+    Reply "More.infinity.neg.add", s
+    Exit Sub
+Failed:
+    Reply "More.infinity.neg.add", "err " & Err.Number
+End Sub
+
+Private Sub Ask49()
+    Dim s As String
+    Dim z As Double
+    On Error GoTo Failed
+    gLog = ""
+    Dim x As Double
+    On Error Resume Next
+    x = kBig * kBig
+    Err.Clear
+    z = 7
+    z = Abs(x + kOne)
+    s = Err.Number & " " & Bits(z)
+    Reply "More.infinity.abs.add", s
+    Exit Sub
+Failed:
+    Reply "More.infinity.abs.add", "err " & Err.Number
+End Sub
+
+Private Sub Ask50()
+    Dim s As String
+    Dim z As Double
+    On Error GoTo Failed
+    gLog = ""
+    Dim x As Double
+    On Error Resume Next
+    x = kBig * kBig
+    Err.Clear
+    z = 7
+    z = CDbl(x + kOne > kOne)
+    s = Err.Number & " " & Bits(z)
+    Reply "More.infinity.compare", s
+    Exit Sub
+Failed:
+    Reply "More.infinity.compare", "err " & Err.Number
+End Sub
+
+Private Sub Ask51()
+    Dim s As String
+    Dim z As Double
+    On Error GoTo Failed
+    gLog = ""
     VarL = 1
     z = VarL + UpL()
     s = Dot(CStr(z))
@@ -676,7 +866,7 @@ Failed:
     Reply "More.read.long", "err " & Err.Number
 End Sub
 
-Private Sub Ask42()
+Private Sub Ask52()
     Dim s As String
     Dim z As Double
     On Error GoTo Failed
@@ -690,7 +880,7 @@ Failed:
     Reply "More.read.integer", "err " & Err.Number
 End Sub
 
-Private Sub Ask43()
+Private Sub Ask53()
     Dim s As String
     Dim z As Double
     On Error GoTo Failed
@@ -704,7 +894,7 @@ Failed:
     Reply "More.read.currency", "err " & Err.Number
 End Sub
 
-Private Sub Ask44()
+Private Sub Ask54()
     Dim s As String
     Dim z As Double
     On Error GoTo Failed
@@ -718,7 +908,7 @@ Failed:
     Reply "More.read.boolean", "err " & Err.Number
 End Sub
 
-Private Sub Ask45()
+Private Sub Ask55()
     Dim s As String
     Dim z As Double
     On Error GoTo Failed
@@ -732,7 +922,7 @@ Failed:
     Reply "More.read.date", "err " & Err.Number
 End Sub
 
-Private Sub Ask46()
+Private Sub Ask56()
     Dim s As String
     Dim z As Double
     On Error GoTo Failed
@@ -746,7 +936,7 @@ Failed:
     Reply "More.read.single", "err " & Err.Number
 End Sub
 
-Private Sub Ask47()
+Private Sub Ask57()
     Dim s As String
     Dim z As Double
     On Error GoTo Failed
@@ -760,7 +950,7 @@ Failed:
     Reply "More.read.long.compare", "err " & Err.Number
 End Sub
 
-Private Sub Ask48()
+Private Sub Ask58()
     Dim s As String
     Dim z As Double
     On Error GoTo Failed
@@ -774,7 +964,7 @@ Failed:
     Reply "More.read.long.intdiv", "err " & Err.Number
 End Sub
 
-Private Sub Ask49()
+Private Sub Ask59()
     Dim s As String
     Dim z As Double
     On Error GoTo Failed
@@ -788,7 +978,7 @@ Failed:
     Reply "More.read.long.negated", "err " & Err.Number
 End Sub
 
-Private Sub Ask50()
+Private Sub Ask60()
     Dim s As String
     Dim z As Double
     On Error GoTo Failed
@@ -802,7 +992,7 @@ Failed:
     Reply "More.read.long.array", "err " & Err.Number
 End Sub
 
-Private Sub Ask51()
+Private Sub Ask61()
     Dim s As String
     Dim z As Double
     On Error GoTo Failed
@@ -816,7 +1006,7 @@ Failed:
     Reply "More.read.long.right", "err " & Err.Number
 End Sub
 
-Private Sub Ask52()
+Private Sub Ask62()
     Dim s As String
     Dim z As Double
     On Error GoTo Failed
@@ -830,7 +1020,7 @@ Failed:
     Reply "More.read.variant.compare", "err " & Err.Number
 End Sub
 
-Private Sub Ask53()
+Private Sub Ask63()
     Dim s As String
     Dim z As Double
     On Error GoTo Failed
@@ -845,7 +1035,7 @@ Failed:
     Reply "More.read.variant.local", "err " & Err.Number
 End Sub
 
-Private Sub Ask54()
+Private Sub Ask64()
     Dim s As String
     Dim z As Double
     On Error GoTo Failed
@@ -859,7 +1049,7 @@ Failed:
     Reply "More.read.variant.number", "err " & Err.Number
 End Sub
 
-Private Sub Ask55()
+Private Sub Ask65()
     Dim s As String
     Dim z As Double
     On Error GoTo Failed
@@ -873,7 +1063,7 @@ Failed:
     Reply "More.read.variant.array", "err " & Err.Number
 End Sub
 
-Private Sub Ask56()
+Private Sub Ask66()
     Dim s As String
     Dim z As Double
     On Error GoTo Failed
@@ -888,7 +1078,7 @@ Failed:
     Reply "More.read.variant.double", "err " & Err.Number
 End Sub
 
-Private Sub Ask57()
+Private Sub Ask67()
     Dim s As String
     Dim z As Double
     On Error GoTo Failed
@@ -902,7 +1092,7 @@ Failed:
     Reply "More.arg.long", "err " & Err.Number
 End Sub
 
-Private Sub Ask58()
+Private Sub Ask68()
     Dim s As String
     Dim z As Double
     On Error GoTo Failed
@@ -916,7 +1106,7 @@ Failed:
     Reply "More.arg.long.expression", "err " & Err.Number
 End Sub
 
-Private Sub Ask59()
+Private Sub Ask69()
     Dim s As String
     Dim z As Double
     On Error GoTo Failed
@@ -930,7 +1120,7 @@ Failed:
     Reply "More.arg.double.right", "err " & Err.Number
 End Sub
 
-Private Sub Ask60()
+Private Sub Ask70()
     Dim s As String
     Dim z As Double
     On Error GoTo Failed
@@ -944,7 +1134,7 @@ Failed:
     Reply "More.arg.double.right.expression", "err " & Err.Number
 End Sub
 
-Private Sub Ask61()
+Private Sub Ask71()
     Dim s As String
     Dim z As Double
     On Error GoTo Failed
@@ -958,7 +1148,7 @@ Failed:
     Reply "More.arg.variant", "err " & Err.Number
 End Sub
 
-Private Sub Ask62()
+Private Sub Ask72()
     Dim s As String
     Dim z As Double
     On Error GoTo Failed
@@ -972,7 +1162,7 @@ Failed:
     Reply "More.arg.variant.expression", "err " & Err.Number
 End Sub
 
-Private Sub Ask63()
+Private Sub Ask73()
     Dim s As String
     Dim z As Double
     On Error GoTo Failed
@@ -986,7 +1176,7 @@ Failed:
     Reply "More.arg.byref", "err " & Err.Number
 End Sub
 
-Private Sub Ask64()
+Private Sub Ask74()
     Dim s As String
     Dim z As Double
     On Error GoTo Failed
@@ -1000,7 +1190,7 @@ Failed:
     Reply "More.arg.byref.expression", "err " & Err.Number
 End Sub
 
-Private Sub Ask65()
+Private Sub Ask75()
     Dim s As String
     Dim z As Double
     On Error GoTo Failed
@@ -1016,7 +1206,7 @@ Failed:
     Reply "More.arg.late", "err " & Err.Number
 End Sub
 
-Private Sub Ask66()
+Private Sub Ask76()
     Dim s As String
     Dim z As Double
     On Error GoTo Failed
@@ -1031,7 +1221,7 @@ Failed:
     Reply "More.arg.index", "err " & Err.Number
 End Sub
 
-Private Sub Ask67()
+Private Sub Ask77()
     Dim s As String
     Dim z As Double
     On Error GoTo Failed
@@ -1045,7 +1235,7 @@ Failed:
     Reply "More.invalid.then.zero", "err " & Err.Number
 End Sub
 
-Private Sub Ask68()
+Private Sub Ask78()
     Dim s As String
     Dim z As Double
     On Error GoTo Failed
@@ -1059,7 +1249,7 @@ Failed:
     Reply "More.zero.then.invalid", "err " & Err.Number
 End Sub
 
-Private Sub Ask69()
+Private Sub Ask79()
     Dim s As String
     Dim z As Double
     On Error GoTo Failed
@@ -1073,7 +1263,7 @@ Failed:
     Reply "More.wide.then.zero", "err " & Err.Number
 End Sub
 
-Private Sub Ask70()
+Private Sub Ask80()
     Dim s As String
     Dim z As Double
     On Error GoTo Failed
@@ -1087,7 +1277,7 @@ Failed:
     Reply "More.zero.then.wide", "err " & Err.Number
 End Sub
 
-Private Sub Ask71()
+Private Sub Ask81()
     Dim s As String
     On Error GoTo Failed
     gLog = ""
@@ -1100,7 +1290,7 @@ Failed:
     Reply "More.wide.store.index", "err " & Err.Number
 End Sub
 
-Private Sub Ask72()
+Private Sub Ask82()
     Dim s As String
     On Error GoTo Failed
     gLog = ""
@@ -1113,7 +1303,7 @@ Failed:
     Reply "More.zero.store.index", "err " & Err.Number
 End Sub
 
-Private Sub Ask73()
+Private Sub Ask83()
     Dim s As String
     Dim z As Double
     On Error GoTo Failed
@@ -1127,7 +1317,7 @@ Failed:
     Reply "More.zero.compare", "err " & Err.Number
 End Sub
 
-Private Sub Ask74()
+Private Sub Ask84()
     Dim s As String
     Dim z As Double
     On Error GoTo Failed
@@ -1141,7 +1331,7 @@ Failed:
     Reply "More.zero.cdbl", "err " & Err.Number
 End Sub
 
-Private Sub Ask75()
+Private Sub Ask85()
     Dim s As String
     Dim n As Long
     On Error GoTo Failed
@@ -1155,7 +1345,7 @@ Failed:
     Reply "More.zero.clng", "err " & Err.Number
 End Sub
 
-Private Sub Ask76()
+Private Sub Ask86()
     Dim s As String
     Dim n As Long
     On Error GoTo Failed
@@ -1169,7 +1359,7 @@ Failed:
     Reply "More.zero.clng.wide", "err " & Err.Number
 End Sub
 
-Private Sub Ask77()
+Private Sub Ask87()
     Dim s As String
     Dim n As Long
     On Error GoTo Failed
@@ -1183,7 +1373,7 @@ Failed:
     Reply "More.zero.intdiv", "err " & Err.Number
 End Sub
 
-Private Sub Ask78()
+Private Sub Ask88()
     Dim s As String
     Dim z As Double
     On Error GoTo Failed
@@ -1197,7 +1387,7 @@ Failed:
     Reply "More.zero.abs", "err " & Err.Number
 End Sub
 
-Private Sub Ask79()
+Private Sub Ask89()
     Dim s As String
     Dim z As Double
     On Error GoTo Failed
@@ -1211,7 +1401,7 @@ Failed:
     Reply "More.zero.neg", "err " & Err.Number
 End Sub
 
-Private Sub Ask80()
+Private Sub Ask90()
     Dim s As String
     Dim z As Double
     On Error GoTo Failed
@@ -1225,7 +1415,7 @@ Failed:
     Reply "More.zero.pow", "err " & Err.Number
 End Sub
 
-Private Sub Ask81()
+Private Sub Ask91()
     Dim s As String
     Dim z As Double
     On Error GoTo Failed
@@ -1239,7 +1429,7 @@ Failed:
     Reply "More.zero.sqr", "err " & Err.Number
 End Sub
 
-Private Sub Ask82()
+Private Sub Ask92()
     Dim s As String
     Dim z As Double
     On Error GoTo Failed
@@ -1253,7 +1443,7 @@ Failed:
     Reply "More.zero.under", "err " & Err.Number
 End Sub
 
-Private Sub Ask83()
+Private Sub Ask93()
     Dim s As String
     Dim z As Double
     On Error GoTo Failed
@@ -1267,7 +1457,7 @@ Failed:
     Reply "More.zero.call", "err " & Err.Number
 End Sub
 
-Private Sub Ask84()
+Private Sub Ask94()
     Dim s As String
     Dim z As Double
     On Error GoTo Failed
@@ -1281,7 +1471,7 @@ Failed:
     Reply "More.zero.arg", "err " & Err.Number
 End Sub
 
-Private Sub Ask85()
+Private Sub Ask95()
     Dim s As String
     Dim z As Double
     On Error GoTo Failed
@@ -1295,7 +1485,7 @@ Failed:
     Reply "More.zero.arg.right", "err " & Err.Number
 End Sub
 
-Private Sub Ask86()
+Private Sub Ask96()
     Dim s As String
     Dim z As Double
     On Error GoTo Failed
@@ -1309,7 +1499,7 @@ Failed:
     Reply "More.zero.index", "err " & Err.Number
 End Sub
 
-Private Sub Ask87()
+Private Sub Ask97()
     Dim s As String
     Dim z As Double
     On Error GoTo Failed
@@ -1325,7 +1515,7 @@ Failed:
     Reply "More.zero.text", "err " & Err.Number
 End Sub
 
-Private Sub Ask88()
+Private Sub Ask98()
     Dim s As String
     Dim z As Double
     On Error GoTo Failed
@@ -1341,7 +1531,7 @@ Failed:
     Reply "More.zero.variant", "err " & Err.Number
 End Sub
 
-Private Sub Ask89()
+Private Sub Ask99()
     Dim s As String
     Dim z As Double
     On Error GoTo Failed
@@ -1355,7 +1545,7 @@ Failed:
     Reply "More.zero.long", "err " & Err.Number
 End Sub
 
-Private Sub Ask90()
+Private Sub Ask100()
     Dim s As String
     Dim z As Double
     On Error GoTo Failed
@@ -1369,7 +1559,7 @@ Failed:
     Reply "More.sqr.right", "err " & Err.Number
 End Sub
 
-Private Sub Ask91()
+Private Sub Ask101()
     Dim s As String
     Dim z As Double
     On Error GoTo Failed
@@ -1383,7 +1573,7 @@ Failed:
     Reply "More.log.right", "err " & Err.Number
 End Sub
 
-Private Sub Ask92()
+Private Sub Ask102()
     Dim s As String
     Dim z As Double
     On Error GoTo Failed
@@ -1397,7 +1587,7 @@ Failed:
     Reply "More.deep.index", "err " & Err.Number
 End Sub
 
-Private Sub Ask93()
+Private Sub Ask103()
     Dim s As String
     Dim z As Double
     On Error GoTo Failed
@@ -1411,7 +1601,7 @@ Failed:
     Reply "More.deep.zero.right", "err " & Err.Number
 End Sub
 
-Private Sub Ask94()
+Private Sub Ask104()
     Dim s As String
     Dim z As Double
     On Error GoTo Failed
@@ -1425,7 +1615,7 @@ Failed:
     Reply "More.deep.invalid", "err " & Err.Number
 End Sub
 
-Private Sub Ask95()
+Private Sub Ask105()
     Dim s As String
     Dim z As Double
     On Error GoTo Failed
@@ -1439,7 +1629,7 @@ Failed:
     Reply "More.deep.pow.base", "err " & Err.Number
 End Sub
 
-Private Sub Ask96()
+Private Sub Ask106()
     Dim s As String
     Dim z As Double
     On Error GoTo Failed
@@ -1453,7 +1643,7 @@ Failed:
     Reply "More.deep.pow.right", "err " & Err.Number
 End Sub
 
-Private Sub Ask97()
+Private Sub Ask107()
     Dim s As String
     Dim z As Double
     On Error GoTo Failed
@@ -1467,7 +1657,7 @@ Failed:
     Reply "More.deep.cstr", "err " & Err.Number
 End Sub
 
-Private Sub Ask98()
+Private Sub Ask108()
     Dim s As String
     Dim z As Double
     On Error GoTo Failed
@@ -1481,7 +1671,7 @@ Failed:
     Reply "More.deep.sin", "err " & Err.Number
 End Sub
 
-Private Sub Ask99()
+Private Sub Ask109()
     Dim s As String
     Dim z As Double
     On Error GoTo Failed
@@ -1495,7 +1685,7 @@ Failed:
     Reply "More.deep.int", "err " & Err.Number
 End Sub
 
-Private Sub Ask100()
+Private Sub Ask110()
     Dim s As String
     Dim z As Double
     On Error GoTo Failed
@@ -1509,7 +1699,7 @@ Failed:
     Reply "More.deep.intdiv", "err " & Err.Number
 End Sub
 
-Private Sub Ask101()
+Private Sub Ask111()
     Dim s As String
     Dim z As Double
     On Error GoTo Failed
@@ -1523,7 +1713,7 @@ Failed:
     Reply "More.deep.long", "err " & Err.Number
 End Sub
 
-Private Sub Ask102()
+Private Sub Ask112()
     Dim s As String
     Dim z As Double
     On Error GoTo Failed
@@ -1537,7 +1727,7 @@ Failed:
     Reply "More.deep.literal", "err " & Err.Number
 End Sub
 
-Private Sub Ask103()
+Private Sub Ask113()
     Dim s As String
     Dim z As Double
     On Error GoTo Failed
@@ -1551,7 +1741,7 @@ Failed:
     Reply "More.deep.compare", "err " & Err.Number
 End Sub
 
-Private Sub Ask104()
+Private Sub Ask114()
     Dim s As String
     Dim z As Double
     On Error GoTo Failed
@@ -1565,7 +1755,7 @@ Failed:
     Reply "More.deep.two", "err " & Err.Number
 End Sub
 
-Private Sub Ask105()
+Private Sub Ask115()
     Dim s As String
     Dim z As Double
     On Error GoTo Failed
@@ -1579,7 +1769,7 @@ Failed:
     Reply "More.deep.iif", "err " & Err.Number
 End Sub
 
-Private Sub Ask106()
+Private Sub Ask116()
     Dim s As String
     Dim z As Double
     On Error GoTo Failed

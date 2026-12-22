@@ -34,7 +34,18 @@ pub fn evaluate(
     {
         return pair(*op, f64::from_bits(*a), f64::from_bits(*b));
     }
-    store(value(steps, operands)?, to, quiet)
+    let value = value(steps, operands)?;
+    // Minus, Abs, Int and Fix hand on an infinity or NaN held in a variable (atlas typed-shape).
+    let handed_on = !value.is_finite()
+        && matches!(
+            to,
+            NumericCoerceTarget::Double | NumericCoerceTarget::Single
+        )
+        && matches!(
+            steps.last(),
+            Some(RealStep::Neg | RealStep::Abs | RealStep::Int | RealStep::Fix)
+        );
+    store(value, to, quiet || handed_on)
 }
 
 impl Stored {
@@ -290,6 +301,20 @@ mod tests {
             run(&sum, &[1.0, bit], To::Boolean).expect("a value").raw,
             u64::MAX
         );
+    }
+
+    #[test]
+    fn an_infinity_in_a_variable_passes_minus_abs_int_and_fix() {
+        for step in [Neg, Abs, Int, Fix] {
+            for x in [f64::INFINITY, f64::NEG_INFINITY, f64::NAN] {
+                let stored = run(&[LoadDouble, step], &[x], To::Double).expect("a value");
+                assert!(!stored.overflow, "{step:?} of {x}");
+                assert_eq!(f64::from_bits(stored.raw).is_nan(), x.is_nan());
+            }
+        }
+        // A finite value past the range still overflows.
+        let steps = [LoadDouble, LoadDouble, Mul, Abs];
+        assert!(run(&steps, &[1e300, -1e300], To::Double).unwrap().overflow);
     }
 
     #[test]

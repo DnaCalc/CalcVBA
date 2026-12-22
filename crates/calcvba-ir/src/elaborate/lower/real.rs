@@ -465,7 +465,7 @@ impl Lowerer<'_> {
         if self.waiting + 2 <= REAL_DEPTH {
             return None;
         }
-        let (steps, operands) = if self.waiting + 1 <= REAL_DEPTH {
+        let (steps, operands) = if self.waiting < REAL_DEPTH {
             (vec![RealStep::TooComplex], Vec::new())
         } else {
             let zero = CalcOperand::Const(CalcConst::I16(0));

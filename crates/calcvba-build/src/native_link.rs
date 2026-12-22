@@ -327,6 +327,12 @@ fn relocate_places(inst: &mut CalcInst, base: usize) {
             operand(lhs, base);
             operand(rhs, base);
         }
+        Real { dst, operands, .. } => {
+            place(dst, base);
+            for op in operands {
+                operand(op, base);
+            }
+        }
         ValidateAssignment { src, .. } | ErrFieldSet { src, .. } => operand(src, base),
         LoadProcRef { dst, .. }
         | NewObject { dst, .. }

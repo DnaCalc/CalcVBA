@@ -1,8 +1,10 @@
 //! Typed execution of the original OxFunc with unboxed owning physical slots.
+use calcvba_bundle::RealStep;
 use calcvba_ir::{ArithOp, CalcFunc, CalcInst, CalcOperand, CalcTerminator, CmpOp};
 use calcvba_rt_abi::host_entry::{
     ScalarBits, ScalarLayout, ScalarType, TypedContext,
     activation::{Activation, CONTROL, FINISHED_PC, SUSPENDED},
+    value::{PLAIN_REAL_OPERANDS, evaluate_plain_real},
 };
 
 pub struct TypedInterpreter<'p> {
@@ -326,6 +328,36 @@ impl<'p> TypedInterpreter<'p> {
                     ScalarBits::long(result)
                 };
                 (*dst, value)
+            }
+            CalcInst::Real {
+                dst,
+                steps,
+                operands,
+                ..
+            } => {
+                let mut raw = [0; PLAIN_REAL_OPERANDS];
+                let loads = steps.iter().filter(|step| step.is_load());
+                for ((raw, step), operand) in raw.iter_mut().zip(loads).zip(operands) {
+                    *raw = if *step == RealStep::LoadDouble {
+                        frame
+                            .read(operand, ScalarType::Double)?
+                            .as_double()
+                            .to_bits()
+                    } else {
+                        let ty = self.layout.operand_type(operand).expect("admitted operand");
+                        i64::from(frame.read(operand, ty)?.as_long()) as u64
+                    };
+                }
+                let stored = evaluate_plain_real(inst, &raw[..operands.len()])?;
+                let ty = self.layout.slots[self.layout.slot(*dst).expect("admitted place")];
+                let bits = if ty == ScalarType::Double {
+                    ScalarBits::double(f64::from_bits(stored.raw))
+                } else {
+                    ScalarBits::long(stored.raw as i32)
+                };
+                // SAFETY: `frame` owns all admitted slots for this procedure.
+                unsafe { frame.write(*dst, bits)? };
+                return if stored.overflow { Err(6) } else { Ok(()) };
             }
             CalcInst::Div { dst, lhs, rhs } => {
                 let a = frame.read(lhs, ScalarType::Double)?.as_double();

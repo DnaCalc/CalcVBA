@@ -543,7 +543,7 @@ pub(crate) fn library_result(member: &str) -> Option<BuiltinType> {
         "cbool" => BuiltinType::Boolean,
         "cbyte" => BuiltinType::Byte,
         "cint" => BuiltinType::Integer,
-        "clng" | "len" | "lenb" => BuiltinType::Long,
+        "clng" => BuiltinType::Long,
         "clnglng" => BuiltinType::LongLong,
         "clngptr" => BuiltinType::LongPtr,
         "ccur" => BuiltinType::Currency,

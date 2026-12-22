@@ -612,7 +612,7 @@ impl<'a> ProcLower<'a> {
     /// size of that type (Excel: `Len(longVar)` is the Integer 4, `LenB(fixedStr5)` the Integer
     /// 10), not the length of its text; a Variant holding the same value is measured as text.
     /// The static type decides, so the call folds to a constant here. `String`, `Variant`,
-    /// objects, arrays and UDTs stay with the library.
+    /// objects, arrays and UDTs stay with the library; the length of a `String` is a Long.
     fn fold_len_of_typed_operand(
         &mut self,
         bound: &Bound,
@@ -652,6 +652,12 @@ impl<'a> ProcLower<'a> {
                 Ok(size) => size,
                 Err(_) => return Ok(None),
             },
+            // The length of a String is a Long; of a Variant, Null if that is Null.
+            VarTypeRef::Builtin(BuiltinType::String) => {
+                let long = builtin(BuiltinType::Long);
+                let length = self.g.coerce_store(bound.value.clone(), &long);
+                return Ok(Some(value_bound(length, long)));
+            }
             _ => return Ok(None),
         };
         Ok(Some(value_bound(

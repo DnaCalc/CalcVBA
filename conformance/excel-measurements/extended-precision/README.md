@@ -56,13 +56,18 @@ or a comparison.
 **Depth.** Up to seven waiting values are kept; eight or more nested to the right raise error 16
 (Expression too complex) at run time.
 
-**Order.** Procedure calls in an expression run before its other operands are read: `x + f()` sees
-the x that f changed. With several calls the leftmost runs last and the others left to right:
-`A * B + C` and `A - B * C` both call B, C, A. This is inferred from ten cases; how longer
-expressions and nested calls behave has not been asked.
+**Order** (`order-excel.tsv`). While a floating value waits for the rest of its expression, a later
+procedure call may not run, so those calls run first, left to right, and only then is the expression
+evaluated: `A * B + C` calls B, C, A, and `x + f()` sees the x that f changed. The first call runs in
+its place, last. An argument's own calls run just before the call that takes it. A procedure's
+arguments are evaluated from the last to the first. An expression on whole numbers, Strings or
+Variants runs its calls in the order written; a typed whole number on the left is read before a call
+on its right, a Variant variable after it.
 
-Not answered: the worksheet-cell repeat. Excel refused the formula `=Run()` (0x800A03EC), so whether
-a UDF called by calculation has the same precision setting is open.
+An infinity held in a variable passes minus, Abs, Int and Fix without an error (atlas `typed-shape`).
+
+A function called from a worksheet cell gives the same answers in all 202 cases of the second set, so
+calculation has the same precision and order as a macro.
 
 ## What was known before the run
 
@@ -93,9 +98,9 @@ modules on VM3 and the JIT; `known-differences.txt` names the cases that differ.
 
 ## The second question set
 
-`order.py` writes four modules, `VOrder*.bas`, with 202 questions the first run left open: the order of
-longer and nested calls and what they change, which shapes of expression raise error 16, and a few
-precision cases (String, Boolean and Date operands, comparisons, `Const`). `run-order-windows.ps1`
-submits them, and `python3 -I order.py save <run>/order/results.json` writes `order-excel.tsv`
-(Excel 16.0.20625, 64-bit; a cell gets the same answers as a macro in every case). Its cells call
-`VOrderCallsAnswers` and the like; the first run's `Run` is a name Excel keeps for itself.
+`order.py` writes `VOrder*.bas` with the questions the first run left open: the order of longer and
+nested calls and what they change, which shapes of expression raise error 16, and a few precision
+cases (String, Boolean and Date operands, comparisons, `Const`). `run-order-windows.ps1` submits
+them, and `python3 -I order.py save <run>/order/results.json` writes `order-excel.tsv` (Excel
+16.0.20625, 64-bit). `VOrderMore.bas` was written after that run and has no answers yet. The run's
+cells call `VOrderCallsAnswers` and the like; the first run's `Run` is a name Excel keeps for itself.

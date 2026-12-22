@@ -39,11 +39,6 @@ Vm3	cmp.LongLong0.lt.Currency0
 Vm3	cmp.LongLong2.lt.Currency0
 Vm3	cmp.LongLong2.lt.Currency1
 Vm3	cmp.LongLong2.lt.Currency2
-Vm3	store.Currency.add1.Single1
-Vm3	store.Double.add1.Single1
-Vm3	store.Double.mul2.Single2
-Vm3	store.Long.add1.Single1
-Vm3	store.LongLong.add1.Single1
 # Jit: the same cases. Until the JIT lowered Currency compared with an integer operand it declined
 # the whole matrix and this test skipped it; it now answers every case as VM3 does.
 Jit	bin.Currency0.add.LongLong0
@@ -86,8 +81,3 @@ Jit	cmp.LongLong0.lt.Currency0
 Jit	cmp.LongLong2.lt.Currency0
 Jit	cmp.LongLong2.lt.Currency1
 Jit	cmp.LongLong2.lt.Currency2
-Jit	store.Currency.add1.Single1
-Jit	store.Double.add1.Single1
-Jit	store.Double.mul2.Single2
-Jit	store.Long.add1.Single1
-Jit	store.LongLong.add1.Single1

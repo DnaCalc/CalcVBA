@@ -10,7 +10,8 @@
 //!
 //! The body goes through the same lowering as the ordinary one. That has no frame to use here:
 //! the addresses it would start from are placeholders, and a body that still names one, or calls
-//! anything but another frameless procedure, has no frameless form ([`LowerFunc::uses_frame`]).
+//! anything but another frameless procedure or the arithmetic of a floating expression
+//! ([`LowerFunc::allow_call`]), has no frameless form ([`LowerFunc::uses_frame`]).
 
 use super::*;
 use crate::inline::{Inline, trusted};
@@ -112,6 +113,7 @@ fn only_computes(program: &CalcProgram, func: &CalcFunc) -> bool {
                     | CalcInst::Truthy { .. }
                     | CalcInst::Arith { .. }
                     | CalcInst::Div { .. }
+                    | CalcInst::Real { .. }
                     | CalcInst::Neg { .. }
                     | CalcInst::Compare { .. }
                     | CalcInst::Logical { .. }
@@ -257,6 +259,15 @@ impl<'a> LowerFunc<'a> {
                     })
             })
         })
+    }
+
+    /// Allow a call of a helper that only computes with what it is given in a frameless body.
+    pub(crate) fn allow_call(&self, builder: &FunctionBuilder<'_>, result: Value) {
+        if let Some(frameless) = self.frameless()
+            && let Some(call) = builder.func.dfg.value_def(result).inst()
+        {
+            frameless.calls.borrow_mut().insert(call);
+        }
     }
 
     fn stack_used(&self, builder: &mut FunctionBuilder<'_>) -> Value {

@@ -526,6 +526,45 @@ fn long_overflow_and_division_faults_match() {
     }
 }
 
+/// dc-tey4.12: a typed expression keeps 64 bits until it is stored, here as elsewhere.
+#[test]
+fn typed_expressions_keep_64_bits_until_they_are_stored() {
+    let module = Module::load(
+        "Math",
+        "Public Function Rest(ByVal a As Double, ByVal b As Double) As Double\n\
+         Dim s As Double\n    s = a * b\n    Rest = a * b - s\nEnd Function\n\
+         Public Function Whole(ByVal n As Long, ByVal b As Double) As Long\n\
+         Whole = n * b + 0.25\nEnd Function\n\
+         Public Function Quotient(ByVal a As Double, ByVal b As Double) As Double\n\
+         Quotient = a / b\nEnd Function\n",
+    )
+    .unwrap();
+    for backend in backends() {
+        let session = module.prepare(backend).unwrap();
+        let bind = |name| session.bind_typed::<(f64, f64), f64>("Math", name).unwrap();
+        // Excel's base.mul (extended-precision/excel.tsv).
+        let (a, b) = (0x3FFD_2231_571A_0B95, 0x3FF9_B05B_FD7C_52AB);
+        let rest = session
+            .call_typed(&bind("Rest"), (f64::from_bits(a), f64::from_bits(b)), 1000)
+            .unwrap();
+        assert_eq!(rest.to_bits(), 0x3CA4_4000_0000_0000, "{backend:?}");
+        let whole = session
+            .bind_typed::<(i32, f64), i32>("Math", "Whole")
+            .unwrap();
+        assert_eq!(session.call_typed(&whole, (-7, 1.5), 1000).unwrap(), -10);
+        assert!(matches!(
+            session.call_typed(&whole, (i32::MAX, 2.0), 1000),
+            Err(Error::Runtime { number: 6, .. })
+        ));
+        for (a, b, error) in [(1.0, 0.0, 11), (0.0, 0.0, 6), (1e300, 1e-300, 6)] {
+            assert!(matches!(
+                session.call_typed(&bind("Quotient"), (a, b), 1000),
+                Err(Error::Runtime { number, .. }) if number == error
+            ));
+        }
+    }
+}
+
 #[test]
 fn typed_binding_refuses_byref_variant_and_wrong_signature() {
     let module = Module::load(

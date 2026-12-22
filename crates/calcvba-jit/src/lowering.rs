@@ -8774,6 +8774,7 @@ impl<'a> LowerFunc<'a> {
             crate::inline::call_address(builder, module, address, &[inst, cells], Some(types::F64))
         };
         let result = result.expect("a floating result");
+        self.allow_call(builder, result);
         self.emit_finite_or_general(builder, module, *dst, result)
     }
 

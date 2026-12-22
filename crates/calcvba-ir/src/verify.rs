@@ -1715,7 +1715,7 @@ fn verify_inst_places(
                 errors.push(VerifyError::BadRealExpression {
                     func: fi,
                     block: bi,
-                    inst: site.unwrap_or_default(),
+                    inst: ii,
                 });
             }
         }

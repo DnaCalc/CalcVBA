@@ -4,6 +4,7 @@ use super::*;
 use calcvba_rt_abi::host_entry::activation::{
     self, Activation, CONTROL, FINISHED_PC, RawActivation, SUSPENDED,
 };
+use calcvba_rt_abi::host_entry::value;
 use calcvba_rt_abi::host_entry::{Arguments, Scalar, ScalarLayout, ScalarType, TypedContext};
 use std::marker::PhantomData;
 
@@ -1338,6 +1339,50 @@ impl ScalarLower<'_> {
                     narrow
                 };
                 (*dst, value)
+            }
+            CalcInst::Real {
+                dst,
+                steps,
+                operands,
+                ..
+            } => {
+                let size = 8 * operands.len().max(1) as u32;
+                let kind = StackSlotKind::ExplicitSlot;
+                let cells = b.create_sized_stack_slot(StackSlotData::new(kind, size, 3));
+                let loads = steps.iter().filter(|step| step.is_load());
+                for (i, (step, operand)) in loads.zip(operands).enumerate() {
+                    let value = if *step == calcvba_bundle::RealStep::LoadDouble {
+                        self.operand(b, operand, ScalarType::Double)
+                    } else {
+                        let ty = self.layout.operand_type(operand).expect("admitted operand");
+                        let value = self.operand(b, operand, ty);
+                        b.ins().sextend(types::I64, value)
+                    };
+                    b.ins().stack_store(value, cells, (i * 8) as i32);
+                }
+                let slot = self.layout.slot(*dst).expect("admitted destination");
+                let ty = self.layout.slots[slot];
+                // An error before the store leaves the destination as it was.
+                let result = b.create_sized_stack_slot(StackSlotData::new(kind, 8, 3));
+                let before = self.load_slot(b, slot, ty);
+                b.ins().stack_store(before, result, 0);
+                let pointer = value::plain_real as *const u8;
+                let mut signature = ir::Signature::new(self.call_conv);
+                signature.params = vec![AbiParam::new(types::I64); 3];
+                signature.returns.push(AbiParam::new(types::I32));
+                let signature = b.import_signature(signature);
+                let pointer = b.ins().iconst(types::I64, pointer as i64);
+                let inst = b.ins().iconst(types::I64, inst as *const CalcInst as i64);
+                let cells = b.ins().stack_addr(types::I64, cells, 0);
+                let out = b.ins().stack_addr(types::I64, result, 0);
+                let call = b
+                    .ins()
+                    .call_indirect(signature, pointer, &[inst, cells, out]);
+                let status = b.inst_results(call)[0];
+                let value = b.ins().stack_load(machine_type(ty), result, 0);
+                self.store_slot(b, slot, ty, value);
+                self.check_status(b, status);
+                return;
             }
             CalcInst::Div { dst, lhs, rhs } => {
                 let a = self.operand(b, lhs, ScalarType::Double);

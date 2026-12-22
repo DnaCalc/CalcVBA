@@ -5732,6 +5732,12 @@ fn collect_value_callees<'a>(value: &'a CoreValue, out: &mut Vec<&'a CoreCallee>
             collect_value_callees(lhs, out);
             collect_value_callees(rhs, out);
         }
+        CoreValue::Real { lhs, rhs, .. } => {
+            collect_value_callees(lhs, out);
+            if let Some(rhs) = rhs {
+                collect_value_callees(rhs, out);
+            }
+        }
         CoreValue::Call { callee, args } => {
             out.push(callee);
             for arg in args {

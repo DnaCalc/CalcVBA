@@ -448,7 +448,8 @@ End Sub
         f64_canon(64.0),
         f64_canon(64.0),
         f64_canon(64.0),
-        Canon::StringBytes("abc".encode_utf16().flat_map(u16::to_le_bytes).collect()),
+        // Excel's Calls.pow.3 (extended-precision/order-excel.tsv).
+        Canon::StringBytes("bca".encode_utf16().flat_map(u16::to_le_bytes).collect()),
         Canon::Raw {
             tag: 11,
             bytes: [255, 255, 0, 0, 0, 0, 0, 0],

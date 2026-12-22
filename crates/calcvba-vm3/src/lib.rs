@@ -123,6 +123,23 @@ pub enum Vm3Error {
     /// A debugger stop parked the invocation at a statement entry. Only the debug entries
     /// ([`Vm3::debug_call`], [`Vm3::debug_resume`]) see it; they keep the frames for a resume.
     DebugBreak,
+    /// A host call waits for its answer ([`calcvba_hal::wait`]): the frames stay parked at that
+    /// call. Only [`Vm3::begin_function_values`] and [`Vm3::resume_function_values`] see it.
+    Waiting,
+}
+
+/// How far a resumable call got ([`Vm3::begin_function_values`]).
+#[derive(Debug)]
+pub enum CallProgress {
+    Finished(Variant),
+    /// Parked at a host call that waits for its answer.
+    Waiting,
+}
+
+/// A resumable call: its first frame and the error state it interrupted.
+struct ResumableCall {
+    base: usize,
+    saved: calcvba_rt_abi::SavedErrState,
 }
 
 impl std::fmt::Display for Vm3Error {
@@ -140,6 +157,7 @@ impl std::fmt::Display for Vm3Error {
             ),
             Vm3Error::Halted => write!(f, "the run ended with End"),
             Vm3Error::DebugBreak => write!(f, "stopped by the debugger"),
+            Vm3Error::Waiting => write!(f, "waiting for a host answer"),
         }
     }
 }
@@ -419,6 +437,11 @@ pub struct Vm3<'h> {
     /// `End` ended the current run: until the next run starts, the objects it destroys run no
     /// `Class_Terminate` (the End statement page).
     halting: bool,
+    /// The resumable call that is running or parked. Its own procedures may wait for a host
+    /// answer; anything nested in it may not.
+    resumable: Option<ResumableCall>,
+    /// The resumable call is parked at a host call, which it makes again first.
+    repeat_host_call: bool,
 }
 
 impl<'h> Vm3<'h> {
@@ -443,6 +466,8 @@ impl<'h> Vm3<'h> {
             debug_programs: Vec::new(),
             ended: false,
             halting: false,
+            resumable: None,
+            repeat_host_call: false,
         }
     }
 
@@ -687,6 +712,8 @@ impl<'h> Vm3<'h> {
             debug_programs: Vec::new(),
             ended: false,
             halting: false,
+            resumable: None,
+            repeat_host_call: false,
         };
         // Every cross-project reference must resolve before any code runs.
         vm.validate_links()?;
@@ -1042,6 +1069,70 @@ impl<'h> Vm3<'h> {
         if let Some(result) = self.invoke_scalar_values(self.cur, func, &args) {
             return result;
         }
+        let (base, saved) = self.enter_function(func, args)?;
+        let outcome = self.run_loop(base);
+        self.finish_function(base, saved, outcome)
+    }
+
+    /// [`Self::invoke_function_values`] for a call that may wait for a host answer: such a call
+    /// parks the run at `Waiting`, and [`Self::resume_function_values`] continues it.
+    pub fn begin_function_values(
+        &mut self,
+        func: FuncId,
+        args: Vec<Variant>,
+    ) -> Result<CallProgress, Vm3Error> {
+        if self.resumable.is_some() || self.run_depth != 0 {
+            return Err(Vm3Error::Malformed("a call is already running".into()));
+        }
+        let target = self
+            .cur_program()
+            .funcs
+            .get(func.0)
+            .ok_or_else(|| Vm3Error::Malformed("function index out of range".into()))?;
+        if target.param_count != args.len() {
+            return Err(Vm3Error::Malformed(
+                "function invocation signature mismatch".into(),
+            ));
+        }
+        let (base, saved) = self.enter_function(func, args)?;
+        self.resumable = Some(ResumableCall { base, saved });
+        self.resume_function_values()
+    }
+
+    /// Continue the parked call: the host call it waits on is made again.
+    pub fn resume_function_values(&mut self) -> Result<CallProgress, Vm3Error> {
+        let base = self
+            .resumable
+            .as_ref()
+            .map(|call| call.base)
+            .ok_or_else(|| Vm3Error::Malformed("no call is waiting".into()))?;
+        let outcome = self.run_loop(base);
+        if let Err(Vm3Error::Waiting) = outcome {
+            self.repeat_host_call = true;
+            return Ok(CallProgress::Waiting);
+        }
+        let call = self.resumable.take().expect("the call outlives its run");
+        self.finish_function(call.base, call.saved, outcome)
+            .map(CallProgress::Finished)
+    }
+
+    /// Give up the parked call, if any: no more of its code runs, not even an error handler or
+    /// `Class_Terminate`.
+    pub fn cancel_function_values(&mut self) {
+        let Some(call) = self.resumable.take() else {
+            return;
+        };
+        self.halting = true;
+        self.repeat_host_call = false;
+        self.cur = self.frames[call.base].prog;
+        let _ = self.finish_function(call.base, call.saved, Ok(()));
+    }
+
+    fn enter_function(
+        &mut self,
+        func: FuncId,
+        args: Vec<Variant>,
+    ) -> Result<(usize, calcvba_rt_abi::SavedErrState), Vm3Error> {
         let base = self.frames.len();
         let mut frame = self.new_frame(func)?;
         for (i, value) in args.into_iter().enumerate() {
@@ -1053,7 +1144,15 @@ impl<'h> Vm3<'h> {
         frame.saved_error_mode = saved.error_mode;
         frame.saved_active_error = saved.active_error;
         self.frames.push(frame);
-        let outcome = self.run_loop(base);
+        Ok((base, saved))
+    }
+
+    fn finish_function(
+        &mut self,
+        base: usize,
+        saved: calcvba_rt_abi::SavedErrState,
+        outcome: Result<(), Vm3Error>,
+    ) -> Result<Variant, Vm3Error> {
         let value = self
             .frames
             .get(base)
@@ -1159,6 +1258,10 @@ impl<'h> Vm3<'h> {
         args: &[Variant],
     ) -> Option<Result<Variant, Vm3Error>> {
         use calcvba_rt_abi::host_entry::{MAX_TYPED_ARGS, ScalarBits, ScalarType, TypedContext};
+        // A typed entry runs on the host's stack and cannot be parked.
+        if self.resumable.is_some() {
+            return None;
+        }
         let entry = self
             .cache
             .typed_entries
@@ -1425,7 +1528,18 @@ impl<'h> Vm3<'h> {
         if let Some(debugger) = self.debugger.as_mut() {
             debugger.loop_bases.push(base);
         }
-        let result = self.run_loop_body(base);
+        let waits = self.run_depth == 1
+            && self
+                .resumable
+                .as_ref()
+                .is_some_and(|call| call.base == base);
+        let result = {
+            let _wait = calcvba_hal::wait::scope(waits);
+            if waits && std::mem::take(&mut self.repeat_host_call) {
+                calcvba_hal::wait::repeat();
+            }
+            self.run_loop_body(base)
+        };
         if let Some(debugger) = self.debugger.as_mut() {
             debugger.loop_bases.pop();
         }
@@ -1433,6 +1547,10 @@ impl<'h> Vm3<'h> {
         match result {
             // `End` in a nested activation (a handler, a callback, a called method) reached the
             // outermost loop: end the run here as `End` at this level would.
+            // Nobody parked in this loop can be resumed from outside it.
+            Err(Vm3Error::Waiting) if !waits => {
+                Err(Vm3Error::Malformed("a nested run asked to wait".into()))
+            }
             Err(Vm3Error::Halted) if self.run_depth == 0 => {
                 self.exec.events.pending_abort = None;
                 self.halt_to(base);
@@ -1498,8 +1616,15 @@ impl<'h> Vm3<'h> {
                     match $expr {
                         Ok(val) => val,
                         Err(Vm3Error::Fault(fault)) => {
+                            let waiting = calcvba_hal::wait::take_request();
                             let fr = &mut self.frames[top];
                             fr.block = BlockId(cur_block as usize);
+                            if waiting {
+                                // The call itself runs again when the answer is there.
+                                fr.pc = pc - 1;
+                                fr.at_block_start = false;
+                                return Err(Vm3Error::Waiting);
+                            }
                             fr.pc = pc;
                             fr.at_block_start = false;
                             self.route_fault(fault)?;

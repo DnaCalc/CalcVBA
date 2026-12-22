@@ -148,6 +148,29 @@ impl OwnedSession {
             reset.map(|()| value)
         })
     }
+    /// [`Session::call_bound_waiting`].
+    pub fn call_bound_waiting(
+        &self,
+        handle: &BoundProcedure,
+        args: &[Variant],
+        max_steps: u64,
+    ) -> Result<calcvba_host_api::CallProgress, Error> {
+        self.cell.with_dependent(|_, s| {
+            let progress = s.call_bound_waiting(handle, args, max_steps);
+            s.reset_after_progress(progress)
+        })
+    }
+    /// [`Session::resume_waiting`].
+    pub fn resume_waiting(&self) -> Result<calcvba_host_api::CallProgress, Error> {
+        self.cell.with_dependent(|_, s| {
+            let progress = s.resume_waiting();
+            s.reset_after_progress(progress)
+        })
+    }
+    /// [`Session::cancel_waiting`].
+    pub fn cancel_waiting(&self) {
+        self.cell.with_dependent(|_, s| s.cancel_waiting());
+    }
     pub fn call_bound_reentrant(
         &self,
         handle: &BoundProcedure,

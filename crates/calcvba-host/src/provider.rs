@@ -650,6 +650,23 @@ impl api::Session for Session {
             .call_bound(handle, args, max_steps)
             .map_err(error)
     }
+    fn call_bound_waiting(
+        &self,
+        handle: &api::BoundProcedure,
+        args: &[api::Variant],
+        max_steps: u64,
+    ) -> Result<api::CallProgress, api::Error> {
+        let handle = dynamic_bound(handle)?;
+        self.session
+            .call_bound_waiting(handle, args, max_steps)
+            .map_err(error)
+    }
+    fn resume_waiting(&self) -> Result<api::CallProgress, api::Error> {
+        self.session.resume_waiting().map_err(error)
+    }
+    fn cancel_waiting(&self) {
+        self.session.cancel_waiting();
+    }
     fn call_bound_reentrant(
         &self,
         handle: &api::BoundProcedure,

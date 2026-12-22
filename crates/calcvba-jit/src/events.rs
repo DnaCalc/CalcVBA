@@ -69,6 +69,7 @@ impl EventExecutor for JitEventExecutor {
         ];
         let temps = call.args;
         let frame = JitFrame {
+            template: std::ptr::null(),
             stack_used: 0,
             program_index: call.program,
             local_types: std::rc::Rc::new([]),
@@ -251,6 +252,7 @@ impl EventExecutor for JitEventExecutor {
         ];
         let temps = args.to_vec();
         let frame = JitFrame {
+            template: std::ptr::null(),
             stack_used: 0,
             program_index: unit,
             local_types: std::rc::Rc::new([]),
@@ -419,6 +421,7 @@ impl EventExecutor for JitEventExecutor {
                 ];
                 let temps = args.to_vec();
                 let frame = JitFrame {
+                    template: std::ptr::null(),
                     stack_used: 0,
                     program_index,
                     local_types: std::rc::Rc::new([]),

@@ -323,6 +323,7 @@ impl<'p> NativeCode<'p> {
 /// What a new activation of one procedure starts with.
 pub(crate) struct FrameTemplate {
     cost: u64,
+    params: usize,
     local_types: std::rc::Rc<[CalcTy]>,
     temp_types: std::rc::Rc<[CalcTy]>,
     locals: InitialSlots,
@@ -333,33 +334,78 @@ pub(crate) struct FrameTemplate {
 /// so a method's implicit Me parameter need not force per-cell cloning.
 struct InitialSlots {
     cells: Vec<Variant>,
-    plain: bool,
+    /// The slots that start with something of their own; the others are copied as bits.
+    owned: Vec<u32>,
+    /// The slots that may own something when the activation ends: not those of a number's type.
+    owners: Vec<u32>,
 }
 
 impl InitialSlots {
-    fn new(cells: Vec<Variant>) -> Self {
-        let plain = cells.iter().all(|cell| {
+    fn new<'t>(cells: Vec<Variant>, types: impl Iterator<Item = &'t CalcTy>) -> Self {
+        let mut numbers = types.map(|ty| crate::plan::Lane::of(ty).is_some());
+        let owners = (0..cells.len() as u32)
+            .filter(|_| numbers.next() != Some(true))
+            .collect();
+        let is_bits = |cell: &Variant| {
             Variant::raw_vt_is_trivial_copy(cell.raw_vt())
                 || (cell.raw_vt() == VarType::Object as u16 && cell.as_object_ref().is_none())
-        });
-        Self { cells, plain }
+                || (cell.raw_vt() == VarType::String as u16 && cell.raw_bstr_ptr().is_null())
+        };
+        let owned = (0..cells.len() as u32)
+            .filter(|index| !is_bits(&cells[*index as usize]))
+            .collect();
+        Self {
+            cells,
+            owned,
+            owners,
+        }
     }
 
     #[inline]
     fn initialize(&self, slots: &mut Vec<Variant>) {
         debug_assert!(slots.is_empty());
-        if !self.plain {
-            slots.extend_from_slice(&self.cells);
-            return;
-        }
         let len = self.cells.len();
         slots.reserve(len);
-        // SAFETY: the immutable template contains only bitwise-copyable scalars
-        // and null object pointers, so neither copy owns a resource. The spare
-        // vector is distinct, cleared on return and has room for all len cells.
+        // SAFETY: the spare vector is distinct, cleared on return and has room for all len cells.
+        // The copies of cells that own something are overwritten with clones before the length
+        // makes any of them live.
         unsafe {
-            std::ptr::copy_nonoverlapping(self.cells.as_ptr(), slots.as_mut_ptr(), len);
+            let first = slots.as_mut_ptr();
+            std::ptr::copy_nonoverlapping(self.cells.as_ptr(), first, len);
+            for index in &self.owned {
+                let index = *index as usize;
+                first.add(index).write(self.cells[index].clone());
+            }
             slots.set_len(len);
+        }
+    }
+
+    /// Empty the slots an activation of this procedure leaves.
+    #[inline]
+    fn clear(&self, slots: &mut Vec<Variant>) {
+        if slots.len() != self.cells.len() {
+            slots.clear();
+            return;
+        }
+        // SAFETY: the slots are initialized and, with the length at 0, dropped here alone.
+        unsafe {
+            slots.set_len(0);
+            let first = slots.as_mut_ptr();
+            #[cfg(debug_assertions)]
+            for index in (0..self.cells.len()).filter(|i| !self.owners.contains(&(*i as u32))) {
+                let vt = (*first.add(index)).raw_vt();
+                assert!(
+                    !Variant::raw_vt_needs_drop(vt),
+                    "slot {index} holds {vt:#x}"
+                );
+            }
+            for index in &self.owners {
+                let cell = first.add(*index as usize);
+                // A type below String owns nothing.
+                if (*cell).raw_vt() >= VarType::String as u16 {
+                    std::ptr::drop_in_place(cell);
+                }
+            }
         }
     }
 }
@@ -367,7 +413,9 @@ impl InitialSlots {
 impl FrameTemplate {
     fn new(program: &CalcProgram, func: &CalcFunc) -> Result<Self, JitError> {
         let texts = crate::texts::Texts::find(func).variables.len();
+        let types = func.locals.iter().map(|local| &local.ty);
         Ok(Self {
+            params: func.param_count,
             cost: calcvba_rt_abi::stack_budget::frame_cost(func),
             local_types: func.locals.iter().map(|local| local.ty.clone()).collect(),
             temp_types: func.temps.iter().cloned().collect(),
@@ -390,44 +438,27 @@ impl FrameTemplate {
                     // The buffers of appended texts.
                     .chain((0..texts).map(|_| Ok(Variant::empty())))
                     .collect::<Result<_, _>>()?,
+                types,
             ),
             temps: InitialSlots::new(
                 func.temps
                     .iter()
-                    .map(|ty| default_slot_value(program, ty))
+                    .map(|ty| match ty {
+                        // No statement sees a temporary before it is written.
+                        CalcTy::Str => Ok(Variant::null_string()),
+                        ty => default_slot_value(program, ty),
+                    })
                     .collect::<Result<_, _>>()?,
+                func.temps.iter(),
             ),
         })
     }
 }
 
-/// The slot vectors of a finished activation, kept for the next one.
-#[derive(Default)]
-pub(crate) struct SpareSlots {
-    locals: Vec<Variant>,
-    temps: Vec<Variant>,
-    aliases: Vec<Option<SlotAlias>>,
-}
-
-/// Spare vectors kept at most; deeper recursion allocates.
+/// The finished activations kept for the next ones.
 const MAX_SPARE: usize = 64;
-
-/// Empty a vector of cells. Most hold numbers, which need no drop.
-fn forget_cells(cells: &mut Vec<Variant>) {
-    let count = cells.len();
-    // SAFETY: the cells are initialized and, with the length at 0, dropped here alone.
-    unsafe {
-        cells.set_len(0);
-        let first = cells.as_mut_ptr();
-        for index in 0..count {
-            let cell = first.add(index);
-            // A type below String owns nothing.
-            if (*cell).raw_vt() >= VarType::String as u16 {
-                std::ptr::drop_in_place(cell);
-            }
-        }
-    }
-}
+/// How many of them, the last first, are searched for one of the same procedure.
+const SEARCHED: usize = 4;
 
 impl JitRun {
     /// A frame for `proc` with every variable at its initial value. `Err(None)`: the call
@@ -436,7 +467,7 @@ impl JitRun {
         &mut self,
         program_index: usize,
         proc: usize,
-    ) -> Result<JitFrame, Option<JitError>> {
+    ) -> Result<Box<JitFrame>, Option<JitError>> {
         let missing = || Some(JitError::Runtime("procedure not found".into()));
         let image = program_image(self, program_index).ok_or_else(missing)?;
         // SAFETY: the linked image retains its metadata for the live run.
@@ -448,52 +479,58 @@ impl JitRun {
             return if self.stack_limit_reached(frame.stack_used) {
                 Err(None)
             } else {
-                Ok(frame)
+                Ok(Box::new(frame))
             };
         };
         let template = code.template(program_index, proc, program).map_err(Some)?;
         if self.stack_limit_reached(template.cost) {
             return Err(None);
         }
-        let mut spare = self.spare.pop().unwrap_or_default();
-        template.locals.initialize(&mut spare.locals);
-        template.temps.initialize(&mut spare.temps);
-        spare.aliases.resize(template.locals.cells.len(), None);
-        Ok(JitFrame {
-            stack_used: template.cost,
-            program_index,
-            local_types: template.local_types.clone(),
-            temp_types: template.temp_types.clone(),
-            locals: spare.locals,
-            temps: spare.temps,
-            pointer_strings: Vec::new(),
-            ref_locks: Vec::new(),
-            loop_locks: Vec::new(),
-            aliases: spare.aliases,
-            gosub_stack: Vec::new(),
-            saved_err: RtSavedErrState::default(),
-            current_line: 0,
-            site: 0,
-        })
+        let known = std::ptr::from_ref(template);
+        let recent = self.spare.len().saturating_sub(SEARCHED);
+        let same = self.spare[recent..]
+            .iter()
+            .rposition(|spare| spare.template == known);
+        let mut frame = match same {
+            Some(at) => self.spare.swap_remove(recent + at),
+            None => {
+                let mut frame = self.spare.pop().unwrap_or_default();
+                frame.template = known;
+                frame.program_index = program_index;
+                frame.local_types = template.local_types.clone();
+                frame.temp_types = template.temp_types.clone();
+                frame.aliases.clear();
+                frame.aliases.resize(template.locals.cells.len(), None);
+                frame
+            }
+        };
+        template.locals.initialize(&mut frame.locals);
+        template.temps.initialize(&mut frame.temps);
+        frame.stack_used = template.cost;
+        frame.saved_err = RtSavedErrState::default();
+        frame.current_line = 0;
+        frame.site = 0;
+        Ok(frame)
     }
 
-    /// Release a popped frame's values and keep its vectors.
-    pub(crate) fn recycle(&mut self, frame: JitFrame) {
-        let JitFrame {
-            mut locals,
-            mut temps,
-            mut aliases,
-            ..
-        } = frame;
-        forget_cells(&mut locals);
-        forget_cells(&mut temps);
-        aliases.clear();
+    /// Release a popped frame's values and keep it.
+    pub(crate) fn recycle(&mut self, mut frame: Box<JitFrame>) {
+        // SAFETY: the image that owns the template outlives its runs.
+        let Some(template) = (unsafe { frame.template.as_ref() }) else {
+            return;
+        };
+        template.locals.clear(&mut frame.locals);
+        template.temps.clear(&mut frame.temps);
+        frame.pointer_strings.clear();
+        frame.ref_locks.clear();
+        frame.loop_locks.clear();
+        frame.gosub_stack.clear();
+        // Only parameters name other variables.
+        let params = template.params.min(frame.aliases.len());
+        frame.aliases[..params].fill(None);
+        debug_assert!(frame.aliases.iter().all(Option::is_none));
         if self.spare.len() < MAX_SPARE {
-            self.spare.push(SpareSlots {
-                locals,
-                temps,
-                aliases,
-            });
+            self.spare.push(frame);
         }
     }
 }
@@ -519,18 +556,22 @@ mod tests {
 
     #[test]
     fn reused_slots_start_with_the_callees_defaults_and_own_their_strings() {
-        let method = InitialSlots::new(vec![Variant::nothing(), Variant::from_i32(0)]);
-        let strings = InitialSlots::new(vec![Variant::from_string("initial")]);
-        assert!(method.plain);
-        assert!(!strings.plain);
+        let types = [CalcTy::Variant, CalcTy::Long];
+        let method =
+            InitialSlots::new(vec![Variant::nothing(), Variant::from_i32(0)], types.iter());
+        let types = [CalcTy::Str];
+        let strings = InitialSlots::new(vec![Variant::from_string("initial")], types.iter());
+        assert_eq!(method.owners, [0]);
+        assert!(method.owned.is_empty());
+        assert_eq!(strings.owned, [0]);
         let mut slots = Vec::new();
         method.initialize(&mut slots);
         slots[1].set_i32(42);
-        slots.clear();
+        method.clear(&mut slots);
         strings.initialize(&mut slots);
         assert_ne!(slots[0].raw_bstr_ptr(), strings.cells[0].raw_bstr_ptr());
         assert_eq!(slots[0].as_bstr().unwrap().to_string(), "initial");
-        slots.clear();
+        strings.clear(&mut slots);
         method.initialize(&mut slots);
         assert!(slots[0].as_object_ref().is_none());
         assert_eq!(slots[0].raw_vt(), VarType::Object as u16);

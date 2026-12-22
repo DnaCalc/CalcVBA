@@ -15247,7 +15247,7 @@ fn jit_call_proc_ref_out_of_range_target_seats_error_490() {
     let mut run = JitRun {
         globals: globals_table.as_mut_ptr(),
         global_count: globals_table.len(),
-        frames: vec![frame],
+        frames: vec![Box::new(frame)],
         explicit_refs: Vec::new(),
         for_each: HashMap::new(),
         as_new_slots: HashMap::new(),
@@ -15310,7 +15310,7 @@ fn jit_expect_proc_ref_helper_seats_error_490_for_out_of_range_target() {
     let mut run = JitRun {
         globals: globals_table.as_mut_ptr(),
         global_count: globals_table.len(),
-        frames: vec![frame],
+        frames: vec![Box::new(frame)],
         explicit_refs: Vec::new(),
         for_each: HashMap::new(),
         as_new_slots: HashMap::new(),
@@ -15401,7 +15401,9 @@ fn jit_call_helper_installs_missing_for_omitted_variant_arg() {
     let mut run = JitRun {
         globals: globals_table.as_mut_ptr(),
         global_count: globals_table.len(),
-        frames: vec![new_jit_frame(&program, 0, &program.funcs[0]).expect("frame")],
+        frames: vec![Box::new(
+            new_jit_frame(&program, 0, &program.funcs[0]).expect("frame"),
+        )],
         explicit_refs: Vec::new(),
         for_each: HashMap::new(),
         as_new_slots: HashMap::new(),
@@ -15495,7 +15497,9 @@ fn jit_call_helper_copies_variant_return() {
     let mut run = JitRun {
         globals: globals_table.as_mut_ptr(),
         global_count: globals_table.len(),
-        frames: vec![new_jit_frame(&program, 0, &program.funcs[0]).expect("frame")],
+        frames: vec![Box::new(
+            new_jit_frame(&program, 0, &program.funcs[0]).expect("frame"),
+        )],
         explicit_refs: Vec::new(),
         for_each: HashMap::new(),
         as_new_slots: HashMap::new(),
@@ -15735,7 +15739,7 @@ fn failing_local_and_extern_calls_restore_err_frames_and_real_paramarray_aliases
     let mut run = JitRun {
         globals: globals_table.as_mut_ptr(),
         global_count: globals_table.len(),
-        frames: vec![caller_frame],
+        frames: vec![Box::new(caller_frame)],
         explicit_refs: Vec::new(),
         for_each: HashMap::new(),
         as_new_slots: HashMap::new(),

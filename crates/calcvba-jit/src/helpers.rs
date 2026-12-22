@@ -3880,6 +3880,7 @@ unsafe fn invoke_member_values(
     let mut temps = values.to_vec();
     temps.push(Variant::empty());
     let frame = JitFrame {
+        template: std::ptr::null(),
         stack_used: 0,
         program_index,
         local_types: std::rc::Rc::new([]),

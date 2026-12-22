@@ -349,6 +349,7 @@ impl<'p> CompiledImage<'p> {
             ];
             let temps: Vec<Variant> = args.to_vec();
             let frame = JitFrame {
+                template: std::ptr::null(),
                 stack_used: 0,
                 program_index,
                 local_types: std::rc::Rc::new([]),
@@ -800,7 +801,9 @@ impl Drop for CompiledImage<'_> {
 pub(crate) struct JitRun {
     pub(crate) globals: *mut *mut Vec<Variant>,
     pub(crate) global_count: usize,
-    pub(crate) frames: Vec<JitFrame>,
+    /// Boxed: a call moves only their addresses.
+    #[allow(clippy::vec_box)]
+    pub(crate) frames: Vec<Box<JitFrame>>,
     pub(crate) explicit_refs: Vec<Variant>,
     pub(crate) for_each: HashMap<SlotAlias, JitForEachState>,
     pub(crate) as_new_slots: HashMap<SlotAlias, AsNewSlot>,
@@ -809,7 +812,8 @@ pub(crate) struct JitRun {
     pub(crate) programs: *const JitProgramImage,
     pub(crate) program_count: usize,
     pub(crate) current: CurrentSlots,
-    pub(crate) spare: Vec<crate::code::SpareSlots>,
+    #[allow(clippy::vec_box)]
+    pub(crate) spare: Vec<Box<JitFrame>>,
 }
 
 /// Addresses compiled procedures read as they start.
@@ -866,7 +870,8 @@ impl JitRun {
             || self.stack_used().saturating_add(cost) > calcvba_rt_abi::stack_budget::STACK_BUDGET
     }
 
-    pub(crate) fn push_frame(&mut self, mut frame: JitFrame) {
+    pub(crate) fn push_frame(&mut self, frame: impl Into<Box<JitFrame>>) {
+        let mut frame = frame.into();
         frame.stack_used = self.stack_used().saturating_add(frame.stack_used);
         self.current.stack_used = frame.stack_used;
         self.current.locals = frame.locals.as_mut_ptr();
@@ -881,7 +886,7 @@ impl JitRun {
         self.frames.push(frame);
     }
 
-    pub(crate) fn pop_frame(&mut self) -> Option<JitFrame> {
+    pub(crate) fn pop_frame(&mut self) -> Option<Box<JitFrame>> {
         let frame = self.frames.pop()?;
         self.current.site = frame.site;
         self.current.stack_used = self.stack_used();
@@ -1064,6 +1069,8 @@ pub(crate) struct JitForEachState {
 }
 
 pub(crate) struct JitFrame {
+    /// What made the frame, null for one made without.
+    pub(crate) template: *const crate::code::FrameTemplate,
     // Logical stack cost through this activation, or just its cost before push.
     pub(crate) stack_used: u64,
     pub(crate) program_index: usize,
@@ -1085,6 +1092,28 @@ pub(crate) struct JitFrame {
     pub(crate) current_line: i32,
     /// The caller's [`CurrentSlots::site`] while this frame is on top.
     pub(crate) site: u64,
+}
+
+impl Default for JitFrame {
+    fn default() -> Self {
+        Self {
+            template: std::ptr::null(),
+            stack_used: 0,
+            program_index: 0,
+            local_types: std::rc::Rc::new([]),
+            temp_types: std::rc::Rc::new([]),
+            locals: Vec::new(),
+            temps: Vec::new(),
+            pointer_strings: Vec::new(),
+            ref_locks: Vec::new(),
+            loop_locks: Vec::new(),
+            aliases: Vec::new(),
+            gosub_stack: Vec::new(),
+            saved_err: RtSavedErrState::default(),
+            current_line: 0,
+            site: 0,
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -1150,6 +1179,7 @@ pub(crate) fn new_jit_frame(
         .map(|ty| default_slot_value(program, ty))
         .collect::<Result<Vec<_>, _>>()?;
     Ok(JitFrame {
+        template: std::ptr::null(),
         stack_used: calcvba_rt_abi::stack_budget::frame_cost(func),
         program_index,
         local_types: func.locals.iter().map(|local| local.ty.clone()).collect(),

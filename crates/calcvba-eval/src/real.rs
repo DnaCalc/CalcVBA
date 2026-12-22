@@ -2,13 +2,17 @@
 //!
 //! Excel VBA keeps 64 significant bits between these operations and converts the result once, to
 //! the type of the place it is stored in (conformance/excel-measurements/extended-precision).
-//! VM3 and the JIT evaluate the same step list here.
+//! VM3 and the JIT evaluate the same step list here: on x64 with the processor's 64-bit registers,
+//! elsewhere with [`Extended`]. The two give the same bits.
 
 use crate::arith::ArithError;
 use calcvba_bundle::{NumericCoerceTarget, REAL_DEPTH, RealStep};
 use calcvba_runtime::coerce::is_date_serial;
 use calcvba_runtime::extended::{Extended, add_stored, div_stored, mul_stored};
 use calcvba_runtime::{VarType, Variant};
+
+#[cfg(all(target_arch = "x86_64", not(miri)))]
+mod x87;
 
 /// What a stored result is: the bits of a Double, Date or Single, an integer (a Boolean is 0 or
 /// -1), or a scaled Currency.
@@ -33,6 +37,18 @@ pub fn evaluate(
         && let ([RealStep::LoadDouble, RealStep::LoadDouble, op], [a, b]) = (steps, operands)
     {
         return pair(*op, f64::from_bits(*a), f64::from_bits(*b));
+    }
+    // An infinity or NaN goes the long way, which knows where it came from.
+    #[cfg(all(target_arch = "x86_64", not(miri)))]
+    if to == NumericCoerceTarget::Double {
+        if let Some(result) = x87::double(steps, operands).filter(|x| x.is_finite()) {
+            return Ok(Stored {
+                raw: result.to_bits(),
+                overflow: false,
+            });
+        }
+    } else if let Some(value) = x87::wide(steps, operands).filter(|x| x.is_finite()) {
+        return store(value, to, quiet);
     }
     let value = value(steps, operands)?;
     // Minus, Abs, Int and Fix hand on an infinity or NaN held in a variable (atlas typed-shape).
@@ -129,8 +145,8 @@ pub fn pair(op: RealStep, a: f64, b: f64) -> Result<Stored, ArithError> {
     let result = match op {
         RealStep::Add => add_stored(a, b),
         RealStep::Sub => add_stored(a, -b),
-        RealStep::Mul => mul_stored(a, b),
-        _ if b != 0.0 => div_stored(a, b),
+        RealStep::Mul => on_registers(op, a, b).unwrap_or_else(|| mul_stored(a, b)),
+        _ if b != 0.0 => on_registers(op, a, b).unwrap_or_else(|| div_stored(a, b)),
         _ if a == 0.0 => return Err(ArithError::overflow()),
         _ => return Err(ArithError::div_by_zero()),
     };
@@ -138,6 +154,21 @@ pub fn pair(op: RealStep, a: f64, b: f64) -> Result<Stored, ArithError> {
         raw: result.to_bits(),
         overflow: !result.is_finite(),
     })
+}
+
+/// The operation on the processor's 64-bit registers, where it has them.
+#[inline]
+fn on_registers(op: RealStep, a: f64, b: f64) -> Option<f64> {
+    #[cfg(all(target_arch = "x86_64", not(miri)))]
+    {
+        let steps = [RealStep::LoadDouble, RealStep::LoadDouble, op];
+        x87::double(&steps, &[a.to_bits(), b.to_bits()])
+    }
+    #[cfg(not(all(target_arch = "x86_64", not(miri))))]
+    {
+        let _ = (op, a, b);
+        None
+    }
 }
 
 fn value(steps: &[RealStep], operands: &[u64]) -> Result<Extended, ArithError> {

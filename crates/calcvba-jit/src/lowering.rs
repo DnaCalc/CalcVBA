@@ -8759,7 +8759,6 @@ impl<'a> LowerFunc<'a> {
             unreachable!("emit_real is given a Real");
         };
         let mut plain = *to == NumericCoerceTarget::Double
-            && operands.len() <= calcvba_bundle::REAL_DEPTH * 4
             && calcvba_eval::real::loads(steps)
                 .all(|step| matches!(step, RealStep::LoadDouble | RealStep::LoadLong));
         for operand in operands {
@@ -8786,7 +8785,13 @@ impl<'a> LowerFunc<'a> {
                 (values.len() * 8) as u32,
                 3,
             ));
-            for (i, value) in values.into_iter().enumerate() {
+            let loads = calcvba_eval::real::loads(steps);
+            for (i, (value, step)) in values.into_iter().zip(loads).enumerate() {
+                let value = if step == RealStep::LoadDouble {
+                    value
+                } else {
+                    builder.ins().fcvt_to_sint_sat(types::I64, value)
+                };
                 builder.ins().stack_store(value, cells, (i * 8) as i32);
             }
             let cells = builder.ins().stack_addr(pointer, cells, 0);

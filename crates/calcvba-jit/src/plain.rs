@@ -435,28 +435,23 @@ pub(crate) extern "C" fn rt_jit_real_pair(op: u32, a: f64, b: f64) -> f64 {
         .map_or(f64::NAN, |stored| f64::from_bits(stored.raw))
 }
 
-/// A [`CalcInst::Real`] on Doubles and whole numbers, given as Doubles; the answer as for
-/// [`rt_jit_real_pair`].
-pub(crate) unsafe extern "C" fn rt_jit_real(inst: *const CalcInst, operands: *const f64) -> f64 {
+/// A [`CalcInst::Real`] on Doubles and whole numbers, given as a Double's bits or a sign-extended
+/// integer; the answer as for [`rt_jit_real_pair`].
+pub(crate) unsafe extern "C" fn rt_jit_real(inst: *const CalcInst, operands: *const u64) -> f64 {
     // SAFETY: an instruction of a program the image retains.
     let CalcInst::Real {
-        to, quiet, steps, ..
+        to,
+        quiet,
+        steps,
+        operands: list,
+        ..
     } = (unsafe { &*inst })
     else {
         return f64::NAN;
     };
-    let mut raw = [0; calcvba_bundle::REAL_DEPTH * 4];
-    let mut count = 0;
-    for step in calcvba_eval::real::loads(steps) {
-        // SAFETY: the caller stores one Double for each operand.
-        let value = unsafe { *operands.add(count) };
-        raw[count] = match step {
-            RealStep::LoadDouble => value.to_bits(),
-            _ => value as i64 as u64,
-        };
-        count += 1;
-    }
-    calcvba_eval::real::evaluate(steps, &raw[..count], *to, *quiet)
+    // SAFETY: the caller stores the bits of each operand.
+    let operands = unsafe { std::slice::from_raw_parts(operands, list.len()) };
+    calcvba_eval::real::evaluate(steps, operands, *to, *quiet)
         .map_or(f64::NAN, |stored| f64::from_bits(stored.raw))
 }
 

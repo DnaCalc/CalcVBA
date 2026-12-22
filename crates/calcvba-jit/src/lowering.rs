@@ -4148,12 +4148,8 @@ impl<'a> LowerFunc<'a> {
         }
         let object = self.lower_variant_operand(builder, object)?;
         let object_ptr = self.emit_variant_operand_descriptors(builder, module, &[object])?;
-        let indices_ptr =
-            self.emit_lowered_i32_indices(builder, module, indices, "FieldArrayGet subscript")?;
-        let dimensions = i32::try_from(indices.len()).map_err(|_| {
-            JitError::unsupported("M4-8 FieldArrayGet subscript count is too large")
-        })?;
-        let dimensions = builder.ins().iconst(types::I32, i64::from(dimensions));
+        let (indices_ptr, dimensions) =
+            self.emit_subscripts(builder, module, indices, "FieldArrayGet subscript")?;
         let field = builder.ins().iconst(types::I32, i64::from(field));
         let (dst_area, dst_slot) = place_addr(dst);
         let dst_area = builder.ins().iconst(types::I32, i64::from(dst_area));
@@ -4193,12 +4189,8 @@ impl<'a> LowerFunc<'a> {
         }
         let object = self.lower_variant_operand(builder, object)?;
         let object_ptr = self.emit_variant_operand_descriptors(builder, module, &[object])?;
-        let indices_ptr =
-            self.emit_lowered_i32_indices(builder, module, indices, "FieldArraySet subscript")?;
-        let dimensions = i32::try_from(indices.len()).map_err(|_| {
-            JitError::unsupported("M4-8 FieldArraySet subscript count is too large")
-        })?;
-        let dimensions = builder.ins().iconst(types::I32, i64::from(dimensions));
+        let (indices_ptr, dimensions) =
+            self.emit_subscripts(builder, module, indices, "FieldArraySet subscript")?;
         let value = self.lower_variant_operand(builder, value)?;
         let value_ptr = self.emit_variant_operand_descriptors(builder, module, &[value])?;
         let field = builder.ins().iconst(types::I32, i64::from(field));
@@ -4218,6 +4210,34 @@ impl<'a> LowerFunc<'a> {
         let status = builder.inst_results(call)[0];
         self.return_if_not_ok(builder, status);
         Ok(())
+    }
+
+    /// Subscripts for a runtime helper, and their count: Longs, or with a negative count Variant
+    /// operands the helper converts (or passes to an object's default member as they are).
+    fn emit_subscripts(
+        &self,
+        builder: &mut FunctionBuilder<'_>,
+        module: &mut impl Module,
+        indices: &[CalcOperand],
+        label: &'static str,
+    ) -> Result<(Value, Value), JitError> {
+        let count = i64::try_from(indices.len())
+            .ok()
+            .filter(|count| *count < i64::from(i32::MAX))
+            .ok_or_else(|| JitError::unsupported(format!("{label} count is too large")))?;
+        if indices
+            .iter()
+            .all(|index| self.can_lower_direct_i32_operand(index))
+        {
+            let pointer = self.emit_lowered_i32_indices(builder, module, indices, label)?;
+            return Ok((pointer, builder.ins().iconst(types::I32, count)));
+        }
+        let operands = indices
+            .iter()
+            .map(|index| self.lower_variant_operand(builder, index))
+            .collect::<Result<Vec<_>, _>>()?;
+        let pointer = self.emit_variant_operand_descriptors(builder, module, &operands)?;
+        Ok((pointer, builder.ins().iconst(types::I32, -count)))
     }
 
     fn emit_lowered_i32_indices(
@@ -5343,16 +5363,11 @@ impl<'a> LowerFunc<'a> {
                 // reference when the frame is seeded (`byref_variant_reference`).
                 let variant_reference =
                     *param_ty == CalcTy::Variant && actual.is_byref_variant_reference();
-                // A record field passed ByRef to a UDT parameter is copied into a Variant-carried
-                // temp holding the record (written back after the call); the slot is the same.
-                let record_field_copy = matches!(place, CalcPlace::Temp(_))
-                    && *actual == CalcTy::Variant
-                    && matches!(param_ty, CalcTy::Record(_));
-                if actual != param_ty
-                    && !same_array_element
-                    && !variant_reference
-                    && !record_field_copy
-                {
+                // A class field or an element of an array it holds, and a record field, is passed
+                // ByRef through a Variant-carried temp holding the value (written back after the
+                // call). The binder has checked its declared type, and the slot is the same.
+                let field_copy = matches!(place, CalcPlace::Temp(_)) && *actual == CalcTy::Variant;
+                if actual != param_ty && !same_array_element && !variant_reference && !field_copy {
                     return Err(JitError::unsupported(format!(
                         "M4-4 static call subset requires exact ByRef type match, got {actual:?} for {param_ty:?} at {place:?}"
                     )));
@@ -8322,12 +8337,15 @@ impl<'a> LowerFunc<'a> {
             CalcOperand::Const(CalcConst::I32(value)) => {
                 Ok(builder.ins().iconst(types::I32, i64::from(*value)))
             }
+            CalcOperand::Const(CalcConst::Bool(value)) => {
+                Ok(builder.ins().iconst(types::I32, -i64::from(*value)))
+            }
             CalcOperand::Use(place) => {
                 match place_ty(self.program, self.func, *place)? {
-                    CalcTy::Byte | CalcTy::Integer => {}
+                    CalcTy::Byte | CalcTy::Integer | CalcTy::Bool => {}
                     ty => {
                         return Err(JitError::unsupported(format!(
-                            "M4-4 Integer operand lowering accepts only Byte/Integer places, got {ty:?} at {place:?}"
+                            "M4-4 Integer operand lowering accepts only Byte/Integer/Boolean places, got {ty:?} at {place:?}"
                         )));
                     }
                 }

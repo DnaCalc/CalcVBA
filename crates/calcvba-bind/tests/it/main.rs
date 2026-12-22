@@ -9,6 +9,7 @@ mod debug_runtime;
 mod error_site;
 mod excel_foreign_names;
 mod feature_coverage;
+mod outside_report;
 mod reserved_names;
 mod semantic_errors;
 mod semantic_links;

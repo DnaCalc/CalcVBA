@@ -446,6 +446,9 @@ pub struct Report {
     pub references: Vec<TypeLibraryFinding>,
     pub effects_complete: bool,
     pub procedures: Vec<ProcedureEffects>,
+    /// What the project asks of objects outside it, from the compiled code; empty when
+    /// `effects_complete` is false.
+    pub outside: Vec<OutsideUse>,
 }
 
 impl Report {
@@ -460,6 +463,7 @@ impl Report {
             references: Vec::new(),
             effects_complete: false,
             procedures: Vec::new(),
+            outside: Vec::new(),
         }
     }
 }
@@ -488,6 +492,90 @@ pub struct ProcedureEffects {
     pub may: Vec<PortabilityEffect>,
     pub must: Vec<PortabilityEffect>,
     pub unknown: bool,
+}
+
+/// What a request about an outside object asks, as the record of a run names it
+/// (`calcvba_hal::outside::OutsideRequest`).
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OutsideRequest {
+    /// `New`, `As New` or `CreateObject`.
+    Create,
+    /// `GetObject`.
+    Get,
+    /// A library's application object, behind an unqualified member.
+    ApplicationObject,
+    /// A method or property.
+    Call,
+    /// `For Each` over the object.
+    Enumerate,
+    /// `WithEvents`.
+    Subscribe,
+}
+
+/// The route a request will take.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OutsideRoute {
+    /// The declared interface's vtable slot. An object in another process whose proxy is not
+    /// the type library's is called through `IDispatch` instead.
+    Vtable,
+    /// `IDispatch::Invoke`.
+    Dispatch,
+    /// The platform's COM: a registered class, a running object or a moniker.
+    SystemCom,
+    /// A portable class CalcVBA implements.
+    PortableClass,
+}
+
+/// One argument of a call, as the source passes it.
+#[derive(Clone, Debug, Eq, Hash, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OutsideArgument {
+    Value,
+    ByRef,
+    Omitted,
+    Named(String),
+}
+
+/// A place in the source that makes a request.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct OutsideSite {
+    pub module: String,
+    /// `None` for an `As New` field of a class.
+    pub procedure: Option<String>,
+    pub line: Option<u32>,
+    /// Whether the procedure has an `On Error` statement.
+    pub handles_errors: bool,
+}
+
+/// One request a project makes of an object outside it: how the compiler bound it, the route it
+/// will take on the report's host, and the error to expect when the host cannot answer it. An
+/// embedding host that serves some of these interfaces itself removes them by `iid`.
+#[derive(Clone, Debug, Serialize)]
+pub struct OutsideUse {
+    pub project: String,
+    pub request: OutsideRequest,
+    /// The interface or source interface of an early-bound request; the ProgID of the object of
+    /// a late-bound one, where the code shows it. `None` when only a run can tell, also for a
+    /// late-bound call that may turn out to reach a class of the project.
+    pub class: Option<String>,
+    pub iid: Option<String>,
+    pub member: Option<String>,
+    /// `method`, `get`, `let` or `set`.
+    pub kind: Option<&'static str>,
+    /// Whether a type library binds the request. `None` for `For Each`, which has one form.
+    pub early: Option<bool>,
+    pub arguments: Vec<OutsideArgument>,
+    /// `None` when the request is refused before any route, or when only a run can tell.
+    pub route: Option<OutsideRoute>,
+    /// `None` when only a run can tell.
+    pub support: Option<Support>,
+    /// The number of the error to expect.
+    pub error: Option<i32>,
+    /// Why, when it is not plain.
+    pub reason: Option<String>,
+    pub sites: Vec<OutsideSite>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]

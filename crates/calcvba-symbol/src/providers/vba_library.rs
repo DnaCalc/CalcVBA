@@ -347,6 +347,12 @@ pub struct RegExpLibraryProvider {
 /// The library id `VBProject.References` stores for VBScript_RegExp_55.
 pub const VBSCRIPT_REGEXP_LIBRARY: &str = "3F4DACA7-160D-11D2-A8E9-00104B365C9F";
 
+fn regexp_class(name: &str) -> Option<&'static str> {
+    ["RegExp", "Match", "MatchCollection", "SubMatches"]
+        .into_iter()
+        .find(|known| known.eq_ignore_ascii_case(name))
+}
+
 impl RegExpLibraryProvider {
     pub fn new(qualifier: impl Into<String>) -> Self {
         Self {
@@ -357,9 +363,7 @@ impl RegExpLibraryProvider {
     /// `VBScript_RegExp_55.Match` as the VBA library names it (`VBA.Match`).
     fn vba_type(&self, type_name: &str) -> Option<String> {
         let (library, class) = type_name.split_once('.')?;
-        let class = ["RegExp", "Match", "MatchCollection", "SubMatches"]
-            .into_iter()
-            .find(|known| known.eq_ignore_ascii_case(class))?;
+        let class = regexp_class(class)?;
         library
             .eq_ignore_ascii_case(&self.qualifier)
             .then(|| format!("VBA.{class}"))
@@ -395,8 +399,9 @@ impl Provider for RegExpLibraryProvider {
         VbaLibraryProvider.resolve_coclass(&self.vba_type(name)?)
     }
 
+    /// Also without the library's name (`As RegExp`).
     fn is_known_object_type(&self, type_name: &str) -> bool {
-        self.vba_type(type_name).is_some()
+        self.vba_type(type_name).is_some() || regexp_class(type_name).is_some()
     }
 }
 

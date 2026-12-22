@@ -1219,6 +1219,13 @@ pub fn compare_declared(
     }
     match coercion {
         C::Strict => compare(l, r, mode, op),
+        // Excel 20625 (dc-nr1p6): a String and a string-valued Variant
+        // compare directly. Two Variants leave the effect of a string copy.
+        C::String if cmp_is_string(l) && cmp_is_string(r) => compare(l, r, mode, op),
+        C::Variant if cmp_is_string(l) && cmp_is_string(r) => {
+            calcvba_runtime::bstr::record_string_build();
+            compare(l, r, mode, op)
+        }
         C::String => compare(&coerce_string(l)?, &coerce_string(r)?, mode, op),
         C::Numeric => {
             let numeric = |value: &Variant| {

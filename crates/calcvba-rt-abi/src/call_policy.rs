@@ -79,6 +79,27 @@ pub fn validate_project_argument(value: &Variant, formal: &CalcLocal) -> Result<
     {
         return Err(ArithError::type_mismatch());
     }
+    if formal.param.as_ref().is_some_and(|p| !p.variadic) {
+        require_object(value, &formal.ty)?;
+    }
+    Ok(())
+}
+
+/// A parameter declared as an object takes an object or `Nothing` (424 otherwise). An omitted
+/// argument is not a value.
+pub fn require_object(value: &Variant, declared: &CalcTy) -> Result<(), ArithError> {
+    let missing =
+        value.vtype() == VarType::Error && value.as_error_code() == Some(0x8002_0004_u32 as i32);
+    if matches!(declared, CalcTy::Object(_))
+        && value.vtype() != VarType::Object
+        && value.byref_target().is_none()
+        && !missing
+    {
+        return Err(ArithError {
+            code: 424,
+            message: crate::default_error_message(424),
+        });
+    }
     Ok(())
 }
 

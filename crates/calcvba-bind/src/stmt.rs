@@ -786,11 +786,17 @@ impl<'a> ProcLower<'a> {
                 let Some(sym) = binding.symbol else {
                     return Ok(None);
                 };
+                if kind == ProjectMemberKind::PropertyLet
+                    && self.is_get_only_object_property(sym, name)
+                {
+                    return self.bind_call_result_default_let(target, kind, &rhs);
+                }
                 let signature = self.project_property_accessor_signature(sym, kind, name)?;
                 let mut args = self.bind_property_put_proc_args(None, &signature, sym)?;
+                let put = CoreArg::ByVal(property_put_value(&signature, val, &rhs));
                 match args.last_mut() {
-                    Some(slot) => *slot = CoreArg::ByVal(rhs.clone()),
-                    None => args.push(CoreArg::ByVal(rhs.clone())),
+                    Some(slot) => *slot = put,
+                    None => args.push(put),
                 }
                 let Some(proc_id) = self.g.ids.prop_accessor_of.get(&(sym, kind)).copied() else {
                     return Ok(None);
@@ -829,11 +835,17 @@ impl<'a> ProcLower<'a> {
                     let Some(sym) = binding.symbol else {
                         return Ok(None);
                     };
+                    if kind == ProjectMemberKind::PropertyLet
+                        && self.is_get_only_object_property(sym, member)
+                    {
+                        return self.bind_call_result_default_let(target, kind, &rhs);
+                    }
                     let signature = self.project_property_accessor_signature(sym, kind, member)?;
                     let mut args = self.bind_property_put_proc_args(None, &signature, sym)?;
+                    let put = CoreArg::ByVal(property_put_value(&signature, val, &rhs));
                     match args.last_mut() {
-                        Some(slot) => *slot = CoreArg::ByVal(rhs.clone()),
-                        None => args.push(CoreArg::ByVal(rhs.clone())),
+                        Some(slot) => *slot = put,
+                        None => args.push(put),
                     }
                     let Some(proc_id) = self.g.ids.prop_accessor_of.get(&(sym, kind)).copied()
                     else {
@@ -870,9 +882,10 @@ impl<'a> ProcLower<'a> {
                         let signature =
                             self.project_property_accessor_signature(sym, kind, member)?;
                         let mut args = self.bind_property_put_proc_args(None, &signature, sym)?;
+                        let put = CoreArg::ByVal(property_put_value(&signature, val, &rhs));
                         match args.last_mut() {
-                            Some(slot) => *slot = CoreArg::ByVal(rhs.clone()),
-                            None => args.push(CoreArg::ByVal(rhs.clone())),
+                            Some(slot) => *slot = put,
+                            None => args.push(put),
                         }
                         let call = self.late_member_call(&dispatch, kind, recv.value, args);
                         Ok(Some(vec![CoreStmt::Eval(call)]))
@@ -960,17 +973,10 @@ impl<'a> ProcLower<'a> {
                                     },
                                 symbol: Some(property),
                                 ..
-                            }) if kind == ProjectMemberKind::PropertyLet => {
-                                let signature = self.project_property_accessor_signature(
-                                    property,
-                                    ProjectMemberKind::PropertyGet,
-                                    member,
-                                )?;
-                                if matches!(signature.return_type, Some(VarTypeRef::Object(_))) {
-                                    // Let on a get-only object property writes the returned
-                                    // object's default member, as for a read-only COM getter.
-                                    return self.bind_call_result_default_let(target, kind, &rhs);
-                                }
+                            }) if kind == ProjectMemberKind::PropertyLet
+                                && self.is_get_only_object_property(property, member) =>
+                            {
+                                return self.bind_call_result_default_let(target, kind, &rhs);
                             }
                             _ => {}
                         }
@@ -986,6 +992,16 @@ impl<'a> ProcLower<'a> {
             }
             _ => Ok(None),
         }
+    }
+
+    /// Whether `property` has a Property Get that returns an object and no Property Let. A Let on
+    /// it writes the returned object's default member, as for a read-only COM getter.
+    fn is_get_only_object_property(&self, property: SymbolId, name: &str) -> bool {
+        self.project_property_accessor_signature(property, ProjectMemberKind::PropertyLet, name)
+            .is_err()
+            && self
+                .project_property_accessor_signature(property, ProjectMemberKind::PropertyGet, name)
+                .is_ok_and(|get| matches!(get.return_type, Some(VarTypeRef::Object(_))))
     }
 
     fn bind_com_property_assignment(
@@ -2155,6 +2171,45 @@ impl<'a> ProcLower<'a> {
         self.bind_dim_filtered(node, true)
     }
 
+    /// The allocations of the fixed-size arrays one `Dim` declares.
+    pub(crate) fn fixed_array_inits(
+        &mut self,
+        node: SyntaxNode<'_>,
+    ) -> Result<Vec<CoreStmt>, BindError> {
+        let mut out = Vec::new();
+        for declarator in node.declarators() {
+            if let Some(name) = declarator.declarator_name() {
+                out.extend(self.fixed_array_init(declarator, name.text)?);
+            }
+        }
+        Ok(out)
+    }
+
+    /// `Dim a(1 To 3)`: the allocation of `a`. None for a dynamic array or no array.
+    fn fixed_array_init(
+        &mut self,
+        declarator: SyntaxNode<'_>,
+        name: &str,
+    ) -> Result<Option<CoreStmt>, BindError> {
+        let Some(bounds_node) = declarator
+            .array_bounds()
+            .filter(|bounds| !bounds.children_of(SyntaxKind::Bound).is_empty())
+        else {
+            return Ok(None);
+        };
+        let (array, element_type, _) = self.redim_target(&[name], &[None], false)?;
+        let bounds = self.bind_array_bounds(bounds_node)?;
+        Ok(Some(CoreStmt::ReDim {
+            explicit_element: false,
+            array,
+            bounds,
+            element_type,
+            preserve: false,
+            // `Erase` resets a fixed-size array.
+            fixed: true,
+        }))
+    }
+
     fn bind_dim_filtered(
         &mut self,
         node: SyntaxNode<'_>,
@@ -2189,21 +2244,8 @@ impl<'a> ProcLower<'a> {
                 continue; // an As-New object is neither an array nor a UDT value.
             }
             // A fixed-size array allocates via ReDim.
-            if let Some(bounds_node) = declarator.array_bounds() {
-                if !bounds_node.children_of(SyntaxKind::Bound).is_empty() {
-                    let (array, element_type, _) =
-                        self.redim_target(&[name.text], &[None], false)?;
-                    let bounds = self.bind_array_bounds(bounds_node)?;
-                    out.push(CoreStmt::ReDim {
-                        explicit_element: false,
-                        array,
-                        bounds,
-                        element_type,
-                        preserve: false,
-                        // A fixed-size `Dim a(1 To 3)` array: `Erase` resets it.
-                        fixed: true,
-                    });
-                }
+            if declarator.array_bounds().is_some() {
+                out.extend(self.fixed_array_init(declarator, name.text)?);
                 continue; // a dynamic `Dim a()` stays unallocated.
             }
             // A UDT value allocates a default record (recursively, so nested
@@ -3298,5 +3340,24 @@ fn let_value(val: crate::Bound) -> crate::Bound {
         value: CoreValue::LetValue(Box::new(val.value)),
         ty: VarTypeRef::Variant,
         place: None,
+    }
+}
+
+/// The value a property assignment passes to a project property: an object itself when the
+/// parameter can hold one, also without `Set` (Excel 16.0.20625), else `value`, its default
+/// member's value.
+fn property_put_value(
+    signature: &Signature,
+    object: &crate::Bound,
+    value: &CoreValue,
+) -> CoreValue {
+    let holds_object = signature
+        .params
+        .last()
+        .is_some_and(|param| matches!(param.ty, VarTypeRef::Object(_) | VarTypeRef::Variant));
+    if holds_object {
+        object.value.clone()
+    } else {
+        value.clone()
     }
 }

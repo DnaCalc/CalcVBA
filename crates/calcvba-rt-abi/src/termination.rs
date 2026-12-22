@@ -1,9 +1,18 @@
 use crate::{ExecState, Fault, ProcInvokeBridge, RawExecState};
 use calcvba_ir::FuncId;
-use calcvba_runtime::Variant;
+use calcvba_runtime::{ObjectRefExt, Variant};
 use std::ptr::NonNull;
 
 type StateAccess<'h, T> = for<'a> fn(&'a mut T) -> &'a mut ExecState<'h>;
+
+impl ExecState<'_> {
+    /// A hidden form can lose its last VBA reference even though the
+    /// UserForms collection and event subscription still hold it.
+    #[inline]
+    pub fn needs_termination_check(&self) -> bool {
+        self.object_owner.has_pending() || !self.events.automatic.borrow().forms.is_empty()
+    }
+}
 
 /// Drain queued Class_Terminate procedures and their releases on this session's
 /// owning thread. The engine supplies its procedure entry (true when the procedure ended in an
@@ -14,14 +23,39 @@ pub fn drain_terminations<'h, T>(
     mut invoke: impl FnMut(&mut T, usize, FuncId, Variant) -> bool,
 ) {
     let exec = state(context);
-    if exec.draining || !exec.object_owner.has_pending() {
+    if exec.draining || !exec.needs_termination_check() {
         return;
     }
     let _owner = exec.object_owner.enter();
     exec.draining = true;
     let guard = DrainGuard { context, state };
 
-    while calcvba_runtime::has_pending_terminations() {
+    loop {
+        let form = state(guard.context)
+            .events
+            .automatic
+            .borrow()
+            .unreferenced_form();
+        if let Some((owner, form)) = form {
+            // Last release bypasses QueryClose. Keep Me and the controls
+            // available for Terminate, then disconnect just this instance.
+            if let Some(handler) = form.terminate {
+                let saved = (*state(guard.context).err_engine).clone();
+                if invoke(
+                    guard.context,
+                    owner.bundle_id() as usize,
+                    FuncId(handler),
+                    Variant::from_object_ref(owner.clone()),
+                ) {
+                    *state(guard.context).err_engine = saved;
+                }
+            }
+            (form.retire)(&owner);
+            continue;
+        }
+        if !calcvba_runtime::has_pending_terminations() {
+            break;
+        }
         // Deferred owner-thread drops may call host code before giving us the batch.
         let pending = calcvba_runtime::take_pending_terminations();
         for work in resolve_termination_batch(state(guard.context), pending) {
@@ -125,7 +159,7 @@ pub(super) unsafe fn maybe_drain_with_bridge(state: *mut RawExecState) -> Result
             .ok_or_else(|| Fault::internal("runtime ABI state pointer is null"))?,
     );
     let exec = state.exec();
-    if exec.draining || !exec.object_owner.has_pending() {
+    if exec.draining || !exec.needs_termination_check() {
         return Ok(());
     }
     let Some(ProcInvokeBridge { ctx, invoke }) = exec.proc_invoker else {

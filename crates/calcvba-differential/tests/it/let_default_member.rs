@@ -153,3 +153,70 @@ fn let_takes_the_default_member_as_vba_does_on_vm3() {
 fn let_takes_the_default_member_as_vba_does_on_the_jit() {
     check(Executor::Jit);
 }
+
+/// A get-only property that returns an object takes a `Let` through that object's default member,
+/// named bare in its own module, through `Me`, or from outside. A UserForm's code writes its
+/// controls so (`TextBox1 = "x"`).
+fn a_get_only_object_property_takes_a_let(executor: Executor) {
+    let cell = "Private held As Variant\n\
+Public Property Get Value() As Variant\n\
+Attribute Value.VB_UserMemId = 0\n\
+    Value = held\n\
+End Property\n\
+Public Property Let Value(ByVal v As Variant)\n\
+Attribute Value.VB_UserMemId = 0\n\
+    held = v\n\
+End Property\n";
+    let panel = "Private one As New Cell\n\
+Public Property Get Box() As Object\n\
+    Set Box = one\n\
+End Property\n\
+Public Function Own() As String\n\
+    Box = \"a\"\n\
+    Own = Box.Value\n\
+    Let Box = Box & \"b\"\n\
+    Own = Own & Box\n\
+    Me.Box = \"c\"\n\
+    Own = Own & Box\n\
+End Function\n";
+    let main = "Public result As String\n\
+Private shared As New Cell\n\
+Public Property Get Bin() As Object\n\
+    Set Bin = shared\n\
+End Property\n\
+Sub Main()\n\
+    Dim p As New Panel\n\
+    result = p.Own()\n\
+    p.Box = \"d\"\n\
+    result = result & \"|\" & p.Box\n\
+    Bin = 5\n\
+    result = result & \"|\" & Bin\n\
+    Mod1.Bin = Bin + 1\n\
+    result = result & \"|\" & Bin\n\
+End Sub\n";
+    let outcome = run_modules(
+        executor,
+        &[
+            ("Mod1", Procedural, main),
+            ("Cell", Class, cell),
+            ("Panel", Class, panel),
+        ],
+        "VBAProject",
+    );
+    assert!(outcome.unsupported.is_none(), "{:?}", outcome.unsupported);
+    let values = outcome.result.unwrap();
+    assert!(
+        values.contains(&Canon::Str("aabc|d|5|6".into())),
+        "{executor:?}: {values:?}"
+    );
+}
+
+#[test]
+fn a_get_only_object_property_takes_a_let_on_vm3() {
+    a_get_only_object_property_takes_a_let(Executor::Vm3);
+}
+
+#[test]
+fn a_get_only_object_property_takes_a_let_on_the_jit() {
+    a_get_only_object_property_takes_a_let(Executor::Jit);
+}

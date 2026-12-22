@@ -29,9 +29,10 @@ use crate::early_args::{
     DISP_E_PARAMNOTFOUND, VT_ARRAY, VT_DECIMAL, VT_DISPATCH, VT_RECORD, VT_VARIANT, arrange,
     coerce_argument, omitted_argument, param_vt, raw_vt, rules, wire_type, write_back,
 };
+use crate::route::{EarlyRoute, early_route};
 use crate::typelib::{
-    OptionalParamDefault, SourceTypeKind, TypeLibMemberInvokeKind, TypeLibMemberMetadata,
-    TypeLibParamType, TypeLibWireType,
+    OptionalParamDefault, TypeLibMemberInvokeKind, TypeLibMemberMetadata, TypeLibParamType,
+    TypeLibWireType,
 };
 use crate::windows_client::{IID_IDISPATCH, OwnedComInterface, query_interface_pointer};
 use calcvba_runtime::ObjectRefExt;
@@ -151,54 +152,25 @@ fn call_kind(kind: TypeLibMemberInvokeKind) -> CallKind {
 }
 
 /// The declared interface when the member is called through its vtable slot, `None` when it is
-/// called through `IDispatch::Invoke` instead:
-/// - A pure dispinterface member has no slot; VBA calls it by DISPID too.
-/// - A parameter or result shape this marshaller does not build yet goes through `Invoke`, which
-///   every dual member also answers.
-/// - A proxy whose vtable is not the type library's (anything but `PSOAInterface`) has no slots
-///   to call.
-///
-/// A dual member whose descriptor cannot be trusted (a reserved or out-of-bounds slot, no bound,
-/// no interface IID, not `stdcall`) is refused with error 430 rather than called another way, so
-/// a wrong descriptor is never hidden.
+/// called through `IDispatch::Invoke` instead: by its description ([`early_route`]), or because
+/// the object is a proxy whose vtable is not the type library's (anything but `PSOAInterface`).
 fn vtable_interface(
     object: &ObjectRef,
     member: &TypeLibMemberMetadata,
 ) -> Result<Option<OwnedComInterface>, Fault> {
-    if !member.is_dual
-        || member.source_typekind != Some(SourceTypeKind::Interface)
-        || member.vtable_slot.is_none()
-    {
+    match early_route(member) {
+        EarlyRoute::Vtable => {}
+        EarlyRoute::Dispatch(_) => return Ok(None),
+        EarlyRoute::Refused(reason) => {
+            return Err(Fault {
+                description: Some(format!("COM-E-EARLY-UNSUPPORTED: {reason}").into()),
+                ..Fault::number(430)
+            });
+        }
+    }
+    let Some(iid) = member.interface_iid else {
         return Ok(None);
-    }
-    let refuse = |reason: &str| {
-        Err(Fault {
-            description: Some(format!("COM-E-EARLY-UNSUPPORTED: {reason}").into()),
-            ..Fault::number(430)
-        })
     };
-    let slot = member.vtable_slot.unwrap_or_default();
-    match member.vtable_slot_bound {
-        _ if slot < 7 => return refuse("ReservedComSlot"),
-        None => return refuse("MissingSlotBound"),
-        Some(bound) if slot >= bound => return refuse("SlotOutOfBounds"),
-        Some(_) => {}
-    }
-    let Some(iid) = member.interface_iid.filter(|iid| !iid.is_null()) else {
-        return refuse("MissingInterfaceIid");
-    };
-    if !member.callconv_is_stdcall {
-        return refuse("NonStdcall");
-    }
-    let shapes_supported = (0..member.parameter_types.len())
-        .all(|index| wire_is_supported(&wire_type(member, index)))
-        && member
-            .return_wire_type
-            .as_ref()
-            .is_none_or(|wire| return_is_supported(wire, member.return_type));
-    if !shapes_supported {
-        return Ok(None);
-    }
     let receiver = object.raw_iunknown().cast::<core::ffi::c_void>();
     // SAFETY: the ObjectRef retains a live IUnknown for the call.
     if unsafe { is_proxy(receiver) } && !proxy_vtable_is_typelib(&iid) {
@@ -250,25 +222,6 @@ fn proxy_vtable_is_typelib(iid: &crate::ComInterfaceIid) -> bool {
         cache.borrow_mut().insert(key, known);
         known
     })
-}
-
-fn wire_is_supported(wire: &TypeLibWireType) -> bool {
-    match wire {
-        TypeLibWireType::Automation(_) | TypeLibWireType::InterfacePointer { .. } => true,
-        TypeLibWireType::SafeArray { .. } | TypeLibWireType::ByRefSafeArray { .. } => true,
-        TypeLibWireType::SafeArrayVariant | TypeLibWireType::ByRefSafeArrayVariant => true,
-        TypeLibWireType::ByRefRecord { .. } => true,
-        TypeLibWireType::Record { .. } => false,
-    }
-}
-
-fn return_is_supported(wire: &TypeLibWireType, return_type: Option<TypeLibParamType>) -> bool {
-    match wire {
-        TypeLibWireType::Automation(_) | TypeLibWireType::InterfacePointer { .. } => true,
-        TypeLibWireType::SafeArray { .. } => true,
-        TypeLibWireType::SafeArrayVariant => true,
-        _ => return_type.is_none(),
-    }
 }
 
 struct OwnedRecordInfo(*mut core::ffi::c_void);

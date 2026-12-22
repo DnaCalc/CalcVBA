@@ -25,8 +25,31 @@ struct Frame {
     line: i32,
     finished: bool,
     initialized: Option<(CalcPlace, Value)>,
-    termination: Option<i32>,
+    termination: Option<Termination>,
 }
+
+enum Termination {
+    Class(i32),
+    Form(
+        calcvba_runtime::ObjectRef,
+        std::rc::Rc<calcvba_rt_abi::automatic_events::FormRegistration>,
+    ),
+}
+
+impl Frame {
+    fn finish_termination(mut self) {
+        let termination = self.termination.take();
+        drop(self);
+        match termination {
+            Some(Termination::Class(id)) => {
+                calcvba_runtime::finish_pending_termination(id);
+            }
+            Some(Termination::Form(owner, form)) => (form.retire)(&owner),
+            None => {}
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 struct DefaultRead {
     destination: Option<CalcPlace>,
@@ -94,6 +117,41 @@ impl TypedStack {
             return Ok(false);
         };
         let reference = self.operand(recv)?;
+        if name.eq_ignore_ascii_case("Add")
+            && reference
+                .as_object_ref()
+                .as_ref()
+                .is_some_and(calcvba_lib::objects::is_user_forms)
+        {
+            use calcvba_ir::CalcCallArg;
+            let arg = match args.as_slice() {
+                [
+                    CalcCallArg::Operand(op)
+                    | CalcCallArg::ByValOverride(op)
+                    | CalcCallArg::Named { value: op, .. },
+                ] => self.operand(op)?,
+                [CalcCallArg::ByRef(p)] => self.operand(&CalcOperand::Use(*p))?,
+                _ => return Err(450),
+            };
+            let classes = self.classes.as_ref().ok_or(424)?;
+            let (unit, class) = classes.user_form_class(&[arg]).map_err(|e| e.code)?;
+            // SAFETY: this stack retains the session, outside any map borrow.
+            let value = unsafe { classes.load_user_form(unit, class, false, context) }
+                .map_err(|e| e.code)?;
+            let frame = &mut self.frames.last_mut().ok_or(5)?.activation;
+            if let Some(dst) = dst {
+                let ty = frame
+                    .layout()
+                    .operand_type(&CalcOperand::Use(*dst))
+                    .map_err(|_| 5)?;
+                frame.write_owned_value(
+                    *dst,
+                    calcvba_rt_abi::host_entry::value::from_variant(ty, value)?,
+                )?;
+            }
+            frame.set_pc(frame.pc() + 1);
+            return Ok(true);
+        }
         // A VBA library object (UserForms) answers its own members on the general route.
         let Some(object) = reference
             .as_object_ref()
@@ -360,7 +418,7 @@ impl TypedStack {
     }
     fn pop(&mut self) -> Frame {
         let frame = self.frames.pop().expect("retained frame");
-        if let Some(id) = frame.termination {
+        if let Some(Termination::Class(id)) = frame.termination {
             self.automatic.clear_owner_id(frame.program, id);
         }
         self.err().restore(frame.saved_error);
@@ -608,6 +666,17 @@ impl TypedStack {
             self.owns_drain = true;
         }
         loop {
+            let form = self.automatic.state.borrow().borrow().unreferenced_form();
+            if let Some((owner, form)) = form {
+                if let Some(handler) = form.terminate {
+                    self.push_me(entries, owner.bundle_id() as usize, FuncId(handler), &owner)?;
+                    self.frames.last_mut().ok_or(5)?.termination =
+                        Some(Termination::Form(owner, form));
+                    return Ok(true);
+                }
+                (form.retire)(&owner);
+                continue;
+            }
             if self.terminations.is_empty() {
                 self.terminations
                     .extend(calcvba_runtime::take_pending_terminations());
@@ -628,7 +697,7 @@ impl TypedStack {
                     calcvba_runtime::finish_pending_termination(id);
                     return Err(code);
                 }
-                self.frames.last_mut().ok_or(5)?.termination = Some(id);
+                self.frames.last_mut().ok_or(5)?.termination = Some(Termination::Class(id));
                 return Ok(true);
             }
             self.automatic.clear_owner_id(unit as usize, id);
@@ -686,9 +755,8 @@ impl TypedStack {
                         return Ok(0);
                     }
                     let mut callee = self.pop();
-                    if let Some(id) = callee.termination {
-                        drop(callee);
-                        calcvba_runtime::finish_pending_termination(id);
+                    if callee.termination.is_some() {
+                        callee.finish_termination();
                         continue;
                     }
                     if let Some(read) = callee.default_read {
@@ -945,7 +1013,7 @@ impl TypedStack {
                     let value = match unsafe { classes.predeclared(current, class.0) } {
                         Some(value) => value,
                         // SAFETY: the stack retains the session, with no live map borrows.
-                        None => unsafe { classes.load_user_form(current, class.0, context) }
+                        None => unsafe { classes.load_user_form(current, class.0, true, context) }
                             .map_err(|e| e.code)?,
                     };
                     self.frames
@@ -1214,6 +1282,19 @@ impl TypedStack {
                 CalcInst::NewObject { dst, class } => {
                     let plan = program.classes.get(class.0).ok_or(5)?;
                     let classes = self.classes.as_ref().ok_or(5)?;
+                    if classes.is_user_form(current, class.0) {
+                        // SAFETY: this stack retains the session, outside any map borrow.
+                        let value =
+                            unsafe { classes.load_user_form(current, class.0, false, context) }
+                                .map_err(|e| e.code)?;
+                        let frame = &mut self.frames.last_mut().ok_or(5)?.activation;
+                        frame.write_owned_value(
+                            *dst,
+                            Value::RuntimeObject(value.as_object_ref().ok_or(91)?),
+                        )?;
+                        frame.set_pc(frame.pc() + 1);
+                        return Ok(());
+                    }
                     // SAFETY: the typed stack holds the originating session execution lease.
                     let object =
                         unsafe { classes.allocate(current, class.0, plan.terminate.is_some()) }?;
@@ -1410,9 +1491,8 @@ impl TypedStack {
                         if let Some((_, Value::RuntimeObject(object))) = &frame.initialized {
                             object.mark_initialization_failed();
                         }
-                        if let Some(id) = frame.termination {
-                            drop(frame);
-                            calcvba_runtime::finish_pending_termination(id);
+                        if frame.termination.is_some() {
+                            frame.finish_termination();
                             return Ok(());
                         }
                         drop(frame);
@@ -1485,12 +1565,7 @@ impl Drop for TypedStack {
         let _owner_scope = self.classes.as_ref().map(|classes| classes.owner.enter());
         // Descendants release all borrowed aliases before their ancestors.
         while !self.frames.is_empty() {
-            let frame = self.pop();
-            let termination = frame.termination;
-            drop(frame);
-            if let Some(id) = termination {
-                calcvba_runtime::finish_pending_termination(id);
-            }
+            self.pop().finish_termination();
         }
         for (id, unit, _) in self.terminations.drain(..) {
             self.automatic.clear_owner_id(unit as usize, id);

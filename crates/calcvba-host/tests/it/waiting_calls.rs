@@ -6,17 +6,19 @@ use calcvba_hal::adapters::builder::HostBuilder;
 use calcvba_hal::error::{HalError, HalResult};
 use calcvba_hal::model::{CapabilityId, HalDescriptor, HalProfileId, HostPolicy};
 use calcvba_hal::traits::*;
+use calcvba_hal::wait;
 use calcvba_host::{
     Backend, DebugInstall, DebugInstaller, DebugTarget, Error, Module, OwnedSession, ProcedureKind,
     portability,
 };
-use calcvba_host_api::CallProgress;
+use calcvba_host_api::object::EventCallback;
+use calcvba_host_api::{self as api, CallProgress};
 use calcvba_ir::source_map::SourceResolution;
 use calcvba_runtime::Variant;
 use calcvba_symbol::manifest as sym;
 use calcvba_vm3::Vm3;
 use calcvba_vm3::debug::{CodeLocation, DebugHost, DebugResume, DebugStep, DebugStop};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
@@ -89,24 +91,67 @@ impl UiInteractionHal for PromptHost {
             title if title.is_empty() => text(&call.prompt),
             title => format!("{title}: {}", text(&call.prompt)),
         };
-        let again = calcvba_hal::wait::take_repeated();
+        if prompt == "raise" {
+            return raise()
+                .map(Variant::from_i32)
+                .ok_or_else(|| self.unanswered());
+        }
+        let again = wait::take_repeated();
         assert_eq!(again, !self.answers.lock().unwrap().is_empty(), "{prompt}");
         if let Some(answer) = self.answers.lock().unwrap().pop_front() {
             return Ok(Variant::from_i32(answer));
         }
-        let what = if calcvba_hal::wait::request() {
-            "asked"
-        } else {
-            "refused"
-        };
+        let what = if wait::request() { "asked" } else { "refused" };
         self.log.lock().unwrap().push(format!("{what} {prompt}"));
-        Err(HalError::adapter_fault(
+        Err(self.unanswered())
+    }
+}
+
+impl PromptHost {
+    fn unanswered(&self) -> HalError {
+        HalError::adapter_fault(
             self.profile(),
             CapabilityId::UiInteraction,
             "msg_box",
             "no answer yet",
-        ))
+        )
     }
+}
+
+thread_local! {
+    /// The handler of the document's event, which `MsgBox "raise"` raises.
+    static HANDLER: RefCell<Option<EventCallback>> = const { RefCell::new(None) };
+    /// How many of the raises further out are parked.
+    static PARKED: Cell<usize> = const { Cell::new(0) };
+}
+
+/// Raise the document's event as a host does from a call of a running procedure: 1 when the handler
+/// ended, 2 when it failed, `None` when it is parked and the run with it.
+fn raise() -> Option<i32> {
+    let resumes = wait::take_repeated() && PARKED.get() > 0;
+    let _delivery = if resumes {
+        PARKED.set(PARKED.get() - 1);
+        Some(wait::deliver(wait::Delivery::Resume))
+    } else {
+        wait::allowed().then(|| wait::deliver(wait::Delivery::Start))
+    };
+    let result = deliver();
+    if wait::take_paused() {
+        PARKED.set(PARKED.get() + 1);
+        assert!(wait::request());
+        return None;
+    }
+    Some(if result.is_ok() { 1 } else { 2 })
+}
+
+fn deliver() -> Result<(), i32> {
+    let handler = HANDLER.with_borrow(|handler| handler.clone().unwrap());
+    let mut context = api::TypedContext {
+        remaining_blocks: 100_000,
+    };
+    let result = api::with_native_call(&mut context, || handler(&mut [api::Value::Object(None)]));
+    api::take_unhandled_event_fault(&context);
+    result
 }
 
 struct Run {
@@ -430,4 +475,206 @@ fn the_audit_has_one_record_for_each_prompt() {
         session.resume_waiting().unwrap();
     }
     assert_eq!(policy.audit().drain().total, 2);
+}
+
+/// A module with `main` and the document `Doc1`, whose `Changed` event runs `handler`.
+fn with_document(main: &str, handler: &str, backend: Backend) -> Run {
+    use crate::service_early_binding::{NodeKind, TwoLibResolver, World, make_object};
+    let unit = |name: &str, kind, attributes, source: &str| sym::ModuleUnit {
+        module_name: name.into(),
+        module_kind: kind,
+        attributes,
+        source: source.into(),
+    };
+    let mut document = sym::ModuleAttributes::named("Doc1");
+    document.host_document_type = Some("AlphaLib.SheetDoc".into());
+    document.vb_predeclared_id = true;
+    let library = |name: &str| sym::ProjectReference::TypeLibrary {
+        name: name.into(),
+        guid: None,
+        version_major: Some(1),
+        version_minor: Some(0),
+        lcid: None,
+        import_lib: None,
+    };
+    let project = sym::SymbolProjectManifest {
+        project_name: "VBAProject".into(),
+        project_kind: sym::ProjectKind::Library,
+        modules: vec![
+            unit(
+                "Main",
+                sym::ModuleKind::Procedural,
+                sym::ModuleAttributes::named("Main"),
+                main,
+            ),
+            unit("Doc1", sym::ModuleKind::Document, document, handler),
+        ],
+        references: vec![library("AlphaLib"), library("BetaLib")],
+        reference_projects: vec![],
+        conditional_constants: Default::default(),
+        conditional_compilation_target: Default::default(),
+        codepage: None,
+    };
+    let module = Module::load_project_with_portability(
+        &project,
+        &TwoLibResolver,
+        portability::Mode::WindowsFaithful,
+    )
+    .unwrap();
+    let run = Run::load(module, backend);
+    let world = Rc::new(World::default());
+    let sheet = make_object(world.clone(), NodeKind::Sheet("Main".into()));
+    run.session.attach_document("Doc1", &sheet).unwrap();
+    HANDLER.set(world.callbacks.borrow().last().cloned());
+    PARKED.set(0);
+    run
+}
+
+const RAISES: &str = r#"
+Public Level As Long
+Public Function Write() As Long
+    Dim i As Long
+    On Error GoTo Failed
+    For i = 1 To 2
+        Debug.Print "write " & i
+        Write = Write * 10 + MsgBox("raise")
+    Next
+    Write = Write * 10 + MsgBox("own")
+    Exit Function
+Failed:
+    Write = -Err.Number
+End Function
+Public Function Levels() As Long
+    Levels = Level
+End Function
+"#;
+
+/// Asks, and raises its own event once while it runs.
+const NESTS: &str = r#"
+Private Sub SheetDoc_Changed(ByVal Target As AlphaLib.Item)
+    Dim depth As Long, i As Long
+    Level = Level + 1
+    depth = Level
+    For i = 1 To 1
+        Debug.Print "in " & depth
+        If depth = 1 Then Debug.Print "nested " & MsgBox("raise")
+        Debug.Print depth & " got " & MsgBox("handler " & depth)
+    Next
+End Sub
+"#;
+
+#[test]
+fn a_handler_a_statement_raised_waits_with_its_run() {
+    let run = with_document(RAISES, NESTS, Backend::Interpreter);
+    waits(run.start("Write"));
+    assert_eq!(run.log(), ["write 1", "in 1", "in 2", "asked handler 2"]);
+    assert!(matches!(run.call("Levels"), Err(Error::Reentry)));
+    // The handler of the nested raise ends, and the one that raised it asks its own question.
+    waits(run.answer(6));
+    assert_eq!(run.log(), ["2 got 6", "nested 1", "asked handler 1"]);
+    // The statement that raised the event goes on once, and raises the next one.
+    waits(run.answer(7));
+    assert_eq!(run.log(), ["1 got 7", "write 2", "in 3", "asked handler 3"]);
+    waits(run.answer(1));
+    assert_eq!(run.log(), ["3 got 1", "asked own"]);
+    assert_eq!(returned(run.answer(4)), 114);
+    assert_eq!(run.call("Levels").unwrap().as_i32(), Some(3));
+}
+
+#[test]
+fn a_run_given_up_in_a_handler_runs_nothing_more() {
+    let run = with_document(RAISES, NESTS, Backend::Interpreter);
+    waits(run.start("Write"));
+    run.session.cancel_waiting();
+    PARKED.set(0);
+    assert_eq!(run.log(), ["write 1", "in 1", "in 2", "asked handler 2"]);
+    assert_eq!(run.call("Levels").unwrap().as_i32(), Some(2));
+    waits(run.start("Write"));
+    assert_eq!(run.log(), ["write 1", "in 3", "asked handler 3"]);
+}
+
+#[test]
+fn a_handler_keeps_its_own_error_state_while_it_waits() {
+    let run = with_document(
+        RAISES,
+        r#"
+Private Sub SheetDoc_Changed(ByVal Target As AlphaLib.Item)
+    On Error Resume Next
+    Err.Raise 11
+    Debug.Print "error " & Err.Number & " " & MsgBox("ask") & " " & Err.Number
+    Err.Raise 13
+    Debug.Print "error " & Err.Number
+End Sub
+"#,
+        Backend::Interpreter,
+    );
+    waits(run.start("Write"));
+    waits(run.answer(3));
+    waits(run.answer(3));
+    assert_eq!(returned(run.answer(4)), 114);
+    let once = ["error 11 3 11", "error 13"];
+    assert_eq!(
+        run.log(),
+        [
+            &["write 1", "asked ask"][..],
+            &once,
+            &["write 2", "asked ask"],
+            &once,
+            &["asked own"]
+        ]
+        .concat()
+    );
+}
+
+#[test]
+fn end_in_a_handler_that_waited_ends_the_run() {
+    let run = with_document(
+        RAISES,
+        "Private Sub SheetDoc_Changed(ByVal Target As AlphaLib.Item)\n    MsgBox \"ask\"\n    End\nEnd Sub\n",
+        Backend::Interpreter,
+    );
+    waits(run.start("Write"));
+    assert!(matches!(run.answer(1), Err(Error::Ended)));
+    assert_eq!(run.log(), ["write 1", "asked ask"]);
+}
+
+/// A person's edit raises the event: no procedure encloses the handler.
+#[test]
+fn a_handler_the_host_raised_waits_by_itself() {
+    let run = with_document(RAISES, NESTS, Backend::Interpreter);
+    let raise = |delivery| {
+        let _delivery = wait::deliver(delivery);
+        let result = deliver();
+        (wait::take_paused(), result)
+    };
+    assert!(raise(wait::Delivery::Start).0);
+    assert_eq!(run.log(), ["in 1", "in 2", "asked handler 2"]);
+    assert!(matches!(run.call("Levels"), Err(Error::Reentry)));
+    assert!(matches!(run.session.resume_waiting(), Err(Error::Reentry)));
+    // Another event finds the project busy, and leaves the parked one alone.
+    let (paused, result) = raise(wait::Delivery::Start);
+    assert!(!paused && result.is_err());
+    run.host.answers.lock().unwrap().push_back(6);
+    assert!(raise(wait::Delivery::Resume).0);
+    run.host.answers.lock().unwrap().push_back(7);
+    assert_eq!(raise(wait::Delivery::Resume), (false, Ok(())));
+    assert_eq!(
+        run.log(),
+        ["2 got 6", "nested 1", "asked handler 1", "1 got 7"]
+    );
+    assert_eq!(run.call("Levels").unwrap().as_i32(), Some(2));
+    // Given up, it leaves the project usable.
+    assert!(raise(wait::Delivery::Start).0);
+    run.session.cancel_waiting();
+    assert_eq!(run.call("Levels").unwrap().as_i32(), Some(3));
+    assert_eq!(run.log(), ["in 3", "asked handler 3"]);
+}
+
+#[test]
+#[cfg(feature = "jit")]
+fn a_handler_in_a_jit_run_does_not_wait() {
+    let _run = with_document(RAISES, NESTS, Backend::Jit);
+    let _delivery = wait::deliver(wait::Delivery::Start);
+    assert!(deliver().is_err());
+    assert!(!wait::take_paused());
 }

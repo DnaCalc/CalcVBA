@@ -1068,6 +1068,7 @@ impl<'a> ProcLower<'a> {
             && !self.is_object_default_member_index_expr(expr)
             && let Ok((place, place_ty)) = self.bind_place(expr)
             && !self.byref_variant_takes_temporary(param, &place, &place_ty)
+            && !self.is_default_instance_of_another_type(param, &place, &place_ty)
             // `obj.field` reaches the field through the object's interface: passed ByRef it
             // is a copy the callee's writes never reach (Excel: `IncL kk.n` leaves `kk.n`).
             && !(expr.kind() == SyntaxKind::MemberExpr
@@ -1175,6 +1176,24 @@ impl<'a> ProcLower<'a> {
             || (generic_object(&expected)
                 && matches!(&actual, VarTypeRef::Object(_))
                 && !generic_object(&actual))
+    }
+
+    /// Whether the argument is a class's default instance (`ThisWorkbook`, `UserForm1`) and the
+    /// parameter an object of another type. Such a name is no variable, so its reference is
+    /// converted and copied; a variable of the class would be a type mismatch.
+    fn is_default_instance_of_another_type(
+        &self,
+        param: Option<&Param>,
+        place: &CorePlace,
+        actual: &VarTypeRef,
+    ) -> bool {
+        matches!(
+            place,
+            CorePlace::Predeclared { .. } | CorePlace::PredeclaredExtern { .. }
+        ) && param.is_some_and(|param| {
+            let expected = self.g.resolve_udt_type(param.ty.clone());
+            matches!(expected, VarTypeRef::Object(_)) && expected != *actual
+        })
     }
 
     fn ensure_byref_type_compatible(
@@ -3203,6 +3222,13 @@ impl<'a> ProcLower<'a> {
             self.note_library_member(member, "ErrObject");
             return Ok(value_bound(CoreValue::ErrField(field), ty));
         }
+        if let Some(parts) = self.qualified_namespace_member_parts(node, member)
+            && self.is_own_default_instance(&parts)
+            && let Some(instance) =
+                self.bind_predeclared_instance(crate::unbracket_identifier(member))?
+        {
+            return Ok(instance);
+        }
         // `Module.Member` / `Enum.Member` where the receiver is a namespace
         // qualifier, not a value.
         if let Some(bound) = self.try_module_qualified(node, member, None)? {
@@ -3634,7 +3660,21 @@ impl<'a> ProcLower<'a> {
         Some(parts)
     }
 
+    /// `Project.Class` naming a default instance of the project being compiled, as the bare
+    /// class name does.
+    fn is_own_default_instance(&self, parts: &[&str]) -> bool {
+        let [project, class] = parts else {
+            return false;
+        };
+        let folded = |name: &str| fold_identifier(crate::unbracket_identifier(name));
+        folded(project) == fold_identifier(&self.g.manifest.project_name)
+            && self.g.ids.predeclared_class_of.contains_key(&folded(class))
+    }
+
     fn qualified_receiver_is_value(&self, parts: &[&str]) -> bool {
+        if self.is_own_default_instance(parts) {
+            return true;
+        }
         let Some(binding) = self.g.env.resolve_qualified(parts) else {
             return false;
         };

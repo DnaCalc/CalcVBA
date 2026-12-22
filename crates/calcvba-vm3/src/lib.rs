@@ -2133,11 +2133,7 @@ impl<'h> Vm3<'h> {
                                     .and_then(|rv| {
                                         (rv.raw_vt() == 3).then(|| rv.as_i32()).flatten()
                                     })
-                                    .map(|n| {
-                                        let mut buf = [0u16; 12];
-                                        let digits = format_i32_utf16(n, &mut buf);
-                                        Variant::from_utf16_concat(a, digits)
-                                    }),
+                                    .map(|n| arith::concat_long(a, n)),
                                 _ => None,
                             }
                         };
@@ -10008,26 +10004,6 @@ fn is_possibly_nothing_for_as_new(v: &Variant) -> bool {
         3 => v.as_i32() == Some(0),
         _ => false,
     }
-}
-
-#[inline]
-fn format_i32_utf16(n: i32, buf: &mut [u16; 12]) -> &[u16] {
-    let neg = n < 0;
-    let mut mag = n.unsigned_abs();
-    let mut pos = buf.len();
-    loop {
-        pos -= 1;
-        buf[pos] = u16::from(b'0' + (mag % 10) as u8);
-        mag /= 10;
-        if mag == 0 {
-            break;
-        }
-    }
-    if neg {
-        pos -= 1;
-        buf[pos] = u16::from(b'-');
-    }
-    &buf[pos..]
 }
 
 enum FastArrScalar {

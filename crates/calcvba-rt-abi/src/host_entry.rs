@@ -1923,12 +1923,26 @@ impl ScalarLayout {
             .filter(|ty| **ty == ScalarType::Variant)
             .count();
         let layout = Self {
-            library_news: program.map(|p| p.imports.iter().enumerate().filter_map(|(i, import)| {
-                let library = calcvba_bundle::vba_library_bundle();
-                (import.unit.eq_ignore_ascii_case("VBA") && library.exports.iter().any(|export| export.token.matches(&import.token)
-                    && matches!(export.target, calcvba_bundle::ExportTarget::Class(id) if library.classes.get(id).is_some_and(|c| c.name.eq_ignore_ascii_case("Collection")))))
-                    .then_some(calcvba_ir::ImportId(i))
-            }).collect()).unwrap_or_default(),
+            // Only class imports can construct a Collection. Looking up every
+            // imported function in the VBA library repeats a full export scan
+            // for every procedure in the project.
+            library_news: program
+                .into_iter()
+                .flat_map(|p| p.imports.iter().enumerate())
+                .filter_map(|(i, import)| {
+                    if !matches!(import.token, calcvba_bundle::ExportToken::Class { .. })
+                        || !import.unit.eq_ignore_ascii_case("VBA")
+                    {
+                        return None;
+                    }
+                    let library = calcvba_bundle::vba_library_bundle();
+                    library.exports.iter().any(|export| {
+                        export.token.matches(&import.token)
+                            && matches!(export.target, calcvba_bundle::ExportTarget::Class(id)
+                                if library.classes.get(id).is_some_and(|c| c.name.eq_ignore_ascii_case("Collection")))
+                    }).then_some(calcvba_ir::ImportId(i))
+                })
+                .collect(),
             parameter_classes: func.locals[..func.param_count]
                 .iter()
                 .map(|l| {

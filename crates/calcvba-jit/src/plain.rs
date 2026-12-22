@@ -94,7 +94,11 @@ pub(crate) unsafe extern "C" fn rt_jit_plain_concat(
     })
 }
 
-/// Copy a value, or with `take` move it out of a temporary nothing reads again.
+/// `take` for a literal that goes to a temporary, which gives it an address for calls like
+/// `StrPtr`: its copy is no string VBA built.
+pub(crate) const COPY_LITERAL: i64 = 2;
+
+/// Copy a value, or with `take` 1 move it out of a temporary nothing reads again.
 pub(crate) unsafe extern "C" fn rt_jit_plain_copy(
     src: *mut Variant,
     out: *mut Variant,
@@ -109,10 +113,10 @@ pub(crate) unsafe extern "C" fn rt_jit_plain_copy(
         if !(is_plain(src) && is_plain(out)) {
             return None;
         }
-        if take != 0 {
-            std::mem::swap(src, out);
-        } else {
-            *out = src.clone();
+        match i64::from(take) {
+            0 => *out = src.clone(),
+            COPY_LITERAL => *out = calcvba_runtime::bstr::copying_arguments(|| src.clone()),
+            _ => std::mem::swap(src, out),
         }
         Some(())
     })

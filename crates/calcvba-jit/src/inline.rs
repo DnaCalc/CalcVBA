@@ -1512,7 +1512,14 @@ impl LowerFunc<'_> {
         let Some(out) = self.slot_cell(builder, dst)? else {
             return general(builder, module);
         };
-        let take = builder.ins().iconst(types::I32, self.takes(value));
+        let literal = matches!(value, CalcOperand::Const(CalcConst::Str(_)))
+            && matches!(dst, CalcPlace::Temp(_));
+        let take = if literal {
+            plain::COPY_LITERAL
+        } else {
+            self.takes(value)
+        };
+        let take = builder.ins().iconst(types::I32, take);
         let args = [source, out, take];
         let address = plain::rt_jit_plain_copy as *const u8;
         if *dst_ty == CalcTy::Str {

@@ -430,6 +430,8 @@ impl<'p> CompiledImage<'p> {
         let entry_program = self.programs[entry_program_index];
         let exec = &mut session.exec;
         exec.steps = calcvba_rt_abi::StepBudget::new(steps);
+        // What ended an earlier run does not end this one.
+        exec.events.pending_abort = None;
         let mut globals = exec
             .programs
             .iter_mut()
@@ -2159,6 +2161,7 @@ pub(crate) unsafe fn call_arg_name_preserved(
 pub(crate) unsafe fn order_project_member_call_args(
     state: *mut RawExecState,
     func: &CalcFunc,
+    com_class: bool,
     args: &[JitCallArgDesc],
     names: &[JitCallArgNameDesc],
 ) -> Result<Vec<JitCallArgDesc>, i32> {
@@ -2176,7 +2179,7 @@ pub(crate) unsafe fn order_project_member_call_args(
         .collect::<Result<Vec<_>, _>>()?;
     let actuals = args.iter().copied().zip(names.iter().map(Option::as_deref));
     Ok(
-        calcvba_rt_abi::order_project_arguments(func, actuals, |arg| {
+        calcvba_rt_abi::order_project_arguments(func, com_class, actuals, |arg| {
             arg.kind == JIT_CALL_ARG_OMITTED
         })
         // SAFETY: the enclosing call owns the live same-thread error state.
@@ -2371,7 +2374,8 @@ pub(crate) unsafe fn seed_omitted_argument(
     let Some(info) = param
         .param
         .as_ref()
-        .filter(|info| info.optional && !info.variadic)
+        // A late call may leave a required Variant argument empty.
+        .filter(|info| (info.optional || param.ty == CalcTy::Variant) && !info.variadic)
     else {
         return ST_FAULT;
     };

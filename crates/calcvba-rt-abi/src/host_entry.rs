@@ -2928,7 +2928,7 @@ impl ScalarLayout {
                 dst,
                 current,
                 original,
-            } if self.native_numbers => {
+            } if self.native_numbers || self.owning => {
                 if self.slots[self.slot(*dst)?] != ScalarType::Boolean {
                     return Err("VariantChanged requires Boolean output".into());
                 }

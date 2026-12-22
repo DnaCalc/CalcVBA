@@ -5,7 +5,9 @@ use calcvba_host_api::{
     self as api, Value,
     object::{EventDescriptor, EventParameter},
 };
-use calcvba_rt_abi::automatic_events::{AutomaticBinding, AutomaticEventState, BindingKey};
+use calcvba_rt_abi::automatic_events::{
+    AutomaticBinding, AutomaticEventState, BindingKey, EventHold,
+};
 use calcvba_runtime::ObjectRefExt;
 use std::{collections::HashMap, rc::Weak};
 
@@ -41,7 +43,7 @@ impl AutomaticEvents {
         drop(old);
     }
     /// Adopt the canonical state of a new executable, and serve its `Set` of a WithEvents
-    /// variable in VM3 frames.
+    /// variable on the general route.
     pub fn adopt(self: &Rc<Self>, state: Rc<RefCell<AutomaticEventState>>) {
         let events = Rc::downgrade(self);
         state.borrow_mut().bind = Some(Rc::new(move |unit, owner, binding, source, program| {
@@ -99,18 +101,7 @@ impl AutomaticEvents {
     }
     pub fn clear_owner_id(&self, unit: usize, owner: i32) {
         let state = self.state.borrow().clone();
-        let keys = state
-            .borrow()
-            .bindings
-            .keys()
-            .filter(|key| key.0 == unit && key.1 == owner)
-            .copied()
-            .collect::<Vec<_>>();
-        let old = keys
-            .into_iter()
-            .filter_map(|key| state.borrow_mut().bindings.remove(&key))
-            .collect::<Vec<_>>();
-        drop(old);
+        AutomaticEventState::unsubscribe_owner(&state, unit, owner);
     }
     pub fn set(
         self: &Rc<Self>,
@@ -119,7 +110,7 @@ impl AutomaticEvents {
         binding: i32,
         source: Variant,
         program: &CalcProgram,
-        // `None`: the session runs its handlers in VM3 frames.
+        // `None`: the handlers run on the session's run.
         entries: Option<&[Result<calcvba_vm3::typed::TypedInterpreter<'_>, String>]>,
     ) -> Result<(), i32> {
         let key = (unit, owner.raw(), binding);
@@ -188,11 +179,11 @@ impl AutomaticEvents {
         if !plans.is_empty() && self.session.borrow().upgrade().is_none() {
             return Err(5);
         }
-        let host = if reference.is_project_instance() {
-            None
-        } else {
-            Some(api::HostObject::from_object_ref(&reference).ok_or(13)?)
-        };
+        // `ThisWorkbook` and `Sheet1` stand for their documents.
+        let host = calcvba_rt_abi::outside::host_object(&reference);
+        if host.is_none() && !reference.is_project_instance() {
+            return Err(13);
+        }
         let generation = {
             // Session reset replaces the canonical VM state. This counter must
             // survive that replacement so a queued old callback cannot match a
@@ -204,10 +195,14 @@ impl AutomaticEvents {
         };
         let old = state.borrow_mut().bindings.remove(&key);
         drop(old);
+        // The binding of a document or form is numbered below zero.
+        if binding >= 0 {
+            state.borrow_mut().variables = true;
+        }
         state.borrow_mut().bindings.insert(
             key,
             AutomaticBinding {
-                owner: Some(owner),
+                owner: Some(EventHold::new(owner)),
                 source,
                 subscriptions: vec![],
                 generation,
@@ -276,7 +271,8 @@ impl AutomaticEvents {
             };
             binding
                 .owner
-                .clone()
+                .as_deref()
+                .cloned()
                 .or_else(|| calcvba_runtime::retained_parked_termination_object(key.1))
                 .ok_or(5)?
         };

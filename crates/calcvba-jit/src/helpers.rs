@@ -1,6 +1,7 @@
 //! Helper registration, Cranelift imports, and compiled-entry shims.
 
 use super::*;
+use calcvba_rt_abi::automatic_events::AutomaticEventState;
 use calcvba_rt_abi::{outside, seat_fault};
 use calcvba_runtime::ObjectRefExt;
 use calcvba_runtime::collection::CollectionCursor;
@@ -2960,6 +2961,28 @@ pub(crate) unsafe fn after_jit_frame_pop(
     ST_OK
 }
 
+/// The linked program whose code runs.
+///
+/// # Safety
+/// `run` is the live run, and no unique borrow of it is held.
+unsafe fn current_program(run: *const JitRun) -> usize {
+    // SAFETY: the caller's contract.
+    let frame = unsafe { &*run }.frames.last();
+    frame.map_or(0, |frame| frame.program_index)
+}
+
+/// Raises the failure of a host call that returned.
+///
+/// # Safety
+/// `state` and `run` are the live run's, and no borrow of either is held.
+unsafe fn raise_host_fault(state: *mut RawExecState, run: *mut JitRun, fault: Fault) -> i32 {
+    // SAFETY: the caller's contract.
+    if let Some(exec) = unsafe { jit_exec_state_mut(state) } {
+        exec.err_engine.raise(fault, current_unit_source(run));
+    }
+    ST_FAULT
+}
+
 pub(crate) unsafe extern "C" fn rt_jit_withevents_get_to_slot(
     state: *mut RawExecState,
     run: *mut JitRun,
@@ -2993,11 +3016,11 @@ pub(crate) unsafe extern "C" fn rt_jit_withevents_get_to_slot(
         let Some(exec) = (unsafe { jit_exec_state_mut(state) }) else {
             return ST_FAULT;
         };
-        let value = exec
-            .events
-            .withevents
-            .get(&key)
-            .map(|binding| binding.source.clone())
+        // SAFETY: a short read of the run's current program index.
+        let unit = unsafe { current_program(run) };
+        let value = (exec.events.withevents.get(&key))
+            .map(|held| held.source.clone())
+            .or_else(|| (exec.events.automatic.borrow()).source(unit, &owner_ref, binding))
             .unwrap_or_else(Variant::nothing);
         let _ = exec;
         // SAFETY: callback-capable lookup returned and no typed run borrow is live.
@@ -3047,14 +3070,8 @@ pub(crate) unsafe extern "C" fn rt_jit_withevents_set_to_slot(
             Err(status) => return status,
         };
         let key = jit_withevents_key(&owner_ref, binding as i64);
-        let program = {
-            // SAFETY: a short read of the run's current program index.
-            unsafe { &*run }
-                .frames
-                .last()
-                .map(|frame| frame.program_index)
-                .unwrap_or(0)
-        };
+        // SAFETY: a short read of the run's current program index.
+        let program = unsafe { current_program(run) };
         // SAFETY: this helper inherits the exact live, uniquely borrowed, same-thread
         // execution-state handle contract from its checked compiled-run caller.
         let Some(exec) = (unsafe { jit_exec_state_mut(state) }) else {
@@ -3066,9 +3083,18 @@ pub(crate) unsafe extern "C" fn rt_jit_withevents_set_to_slot(
         let interface = exec.com_event_interface(program, binding);
         let host = exec.host;
         let old = exec.take_com_connections(|held| held == key);
+        let automatic = exec.events.automatic.clone();
+        let code = exec.programs[program].program;
         let _ = exec;
         drop(old);
-        if !jit_is_nothing(&value)
+        let variable = (program, &owner_ref, binding);
+        let subscribed = match AutomaticEventState::subscribe(&automatic, variable, &value, code) {
+            Ok(subscribed) => subscribed,
+            // SAFETY: the host call returned; the state may be borrowed again.
+            Err(fault) => return unsafe { raise_host_fault(state, run, fault) },
+        };
+        if !subscribed
+            && !jit_is_nothing(&value)
             && let Some(source) = value.as_object_ref()
             && !source.is_project_instance()
             && let Some(interface) = interface
@@ -3093,12 +3119,7 @@ pub(crate) unsafe extern "C" fn rt_jit_withevents_set_to_slot(
                 }
                 Err(error) => {
                     // SAFETY: the host call returned; the state may be borrowed again.
-                    let Some(exec) = (unsafe { jit_exec_state_mut(state) }) else {
-                        return ST_FAULT;
-                    };
-                    exec.err_engine
-                        .raise(Fault::from_hal(error), current_unit_source(run));
-                    return ST_FAULT;
+                    return unsafe { raise_host_fault(state, run, Fault::from_hal(error)) };
                 }
             }
         }
@@ -3106,7 +3127,7 @@ pub(crate) unsafe extern "C" fn rt_jit_withevents_set_to_slot(
         let Some(exec) = (unsafe { jit_exec_state_mut(state) }) else {
             return ST_FAULT;
         };
-        if jit_is_nothing(&value) {
+        if subscribed || jit_is_nothing(&value) {
             exec.events.withevents.remove(&key);
         } else {
             let order = exec.events.next_withevents_order;
@@ -3171,9 +3192,13 @@ pub(crate) unsafe extern "C" fn rt_jit_withevents_clear_owner_to_slot(
             .retain(|key, _| jit_withevents_owner_raw(*key) != owner_raw);
         let connections =
             exec.take_com_connections(|key| jit_withevents_owner_raw(key) == owner_raw);
+        let automatic = exec.events.automatic.clone();
         let _ = exec;
         // Unadvised with no borrow of the state held (Unadvise may deliver events).
         drop(connections);
+        // SAFETY: a short read of the run's current program index.
+        let program = unsafe { current_program(run) };
+        AutomaticEventState::unsubscribe_owner(&automatic, program, owner_raw);
         // SAFETY: callback-capable lookup returned and no typed run borrow is live.
         let run = unsafe { &mut *run };
         let Some(slot) = slot_mut(run, dst_area as u32, dst_index as u32) else {
@@ -3608,8 +3633,12 @@ pub(crate) unsafe fn invoke_project_member_with_me(
         } else {
             None
         };
+        let com_class = me
+            .as_object_ref()
+            .is_some_and(|object| object.class_descriptor().is_com_class());
         // SAFETY: descriptors and function metadata remain live for preparation.
-        let ordered_args = unsafe { order_project_member_call_args(state, func, args, names) }?;
+        let ordered_args =
+            unsafe { order_project_member_call_args(state, func, com_class, args, names) }?;
         let Some(caller_frame) = run_ref.frames.len().checked_sub(1) else {
             return Err(ST_FAULT);
         };
@@ -4650,14 +4679,16 @@ unsafe fn call_host_member<T>(
         let exec = unsafe { jit_exec_state_mut(state) }.ok_or(ST_FAULT)?;
         (exec.steps, exec.host)
     };
-    let (result, spent) = steps.with_callbacks(|| call(host));
+    let (result, end) = steps.with_callbacks(|| call(host));
     // SAFETY: the call returned and the state is no longer borrowed.
+    let paid = unsafe { jit_exec_state_mut(state) }
+        .ok_or(ST_FAULT)?
+        .settle_callbacks(end);
+    // SAFETY: the state borrow above has ended.
     if let Some(status) = unsafe { crate::events::event_abort_status(state) } {
         return Err(status);
     }
-    // SAFETY: the abort check returned and left no state borrow.
-    let exec = unsafe { jit_exec_state_mut(state) }.ok_or(ST_FAULT)?;
-    if !exec.consume_execution_steps(spent) {
+    if !paid {
         return Err(calcvba_rt_abi::ST_ABORT);
     }
     Ok(result)
@@ -7755,24 +7786,18 @@ pub(crate) unsafe extern "C" fn rt_jit_for_each_init_variant_array(
                     Err(status) => return status,
                 }
             } else {
-                // SAFETY: the host outlives this invocation; no execution-state
-                // or frame reference spans its synchronous COM enumeration.
-                let host = {
-                    // SAFETY: the active entry uniquely owns the live state.
-                    let Some(exec) = (unsafe { jit_exec_state_mut(state) }) else {
-                        return ST_FAULT;
-                    };
-                    exec.host
-                };
                 // A COM object's enumerator, asked for one item at a time (VM3 the same).
                 // SAFETY: the run is live and no borrow of it is held.
                 let site = unsafe { code_site(run) };
-                let enumerator_result = outside::enumerate(host, site, &object);
-                // SAFETY: the host call returned; the state is not borrowed.
-                if let Some(status) = unsafe { crate::events::event_abort_status(state) } {
-                    return status;
-                }
-                match enumerator_result {
+                // SAFETY: no borrow of the state or the run is held across the host call.
+                let made = unsafe {
+                    call_host_member(state, |host| outside::enumerate(host, site, &object))
+                };
+                let made = match made {
+                    Ok(made) => made,
+                    Err(status) => return status,
+                };
+                match made {
                     Ok(source) => {
                         enumerator = Some(source);
                         Vec::new()
@@ -7853,16 +7878,17 @@ pub(crate) unsafe extern "C" fn rt_jit_for_each_next_variant_array(
             .get_mut(&iter_alias)
             .and_then(|iterator| iterator.enumerator.take());
         let next = if let Some(mut enumerator) = enumerator {
-            let next = enumerator.next_item();
+            // SAFETY: no borrow of the state or the run is held across the host call.
+            let next = unsafe { call_host_member(state, |_| enumerator.next_item()) };
             // SAFETY: the host call returned; the run is re-borrowed from its root.
             let run = unsafe { &mut *raw_run };
             if let Some(iterator) = run.for_each.get_mut(&iter_alias) {
                 iterator.enumerator = Some(enumerator);
             }
-            // SAFETY: the host call returned; the state is not borrowed.
-            if let Some(status) = unsafe { crate::events::event_abort_status(state) } {
-                return status;
-            }
+            let next = match next {
+                Ok(next) => next,
+                Err(status) => return status,
+            };
             match next {
                 Ok(next) => next,
                 // SAFETY: the compiled caller passes the live, uniquely owned state.
@@ -9988,12 +10014,16 @@ pub(crate) unsafe extern "C" fn rt_jit_lib_invoke_to_slot(
             .get(native_id as usize)
             .copied()
         {
+            // SAFETY: the enclosing JIT boundary owns the live state; the borrow ends here.
+            let Some(host) = (unsafe { jit_exec_state_mut(state) }).map(|exec| exec.host) else {
+                return ST_FAULT;
+            };
             // SAFETY: the compiled caller owns the live run; only immutable metadata is read.
             let builtin =
                 current_program_image(unsafe { &*run }).and_then(|(program_index, image)| {
                     // SAFETY: each program image remains live and immutable throughout the run.
                     let program = unsafe { &*image.program };
-                    calcvba_rt_abi::object_types::builtin_dictionary_class(program, id, &argv)
+                    calcvba_rt_abi::object_types::builtin_dictionary_class(program, host, id, &argv)
                         .map(|class| (program_index, class))
                 });
             if let Some((program_index, class)) = builtin {

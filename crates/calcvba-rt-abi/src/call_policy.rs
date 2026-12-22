@@ -5,10 +5,14 @@ use calcvba_runtime::{VarType, Variant};
 
 /// Bind late-bound actuals by name or position while preserving the engine's argument modes.
 /// Empty slots become omitted arguments at the engine's call boundary. `omitted` tells an
-/// actual that the call itself left empty. More arguments than parameters is error 450; a
-/// required parameter without its argument is error 449.
+/// actual that the call itself left empty: a required Variant parameter then receives Missing.
+/// Excel's error numbers for a wrong count (16.0.20625, dc-jp0gj): 450 for more arguments than
+/// parameters, 451 for an index on a function or property that takes none, and 449 for a
+/// required parameter without its argument, which a COM server answers with 450
+/// (`com_class`: the engine's own implementation of one).
 pub fn order_project_arguments<'a, A>(
     callee: &CalcFunc,
+    com_class: bool,
     actuals: impl IntoIterator<Item = (A, Option<&'a str>)>,
     omitted: impl Fn(&A) -> bool,
 ) -> Result<Vec<Option<A>>, Fault> {
@@ -46,16 +50,17 @@ pub fn order_project_arguments<'a, A>(
             .map_or((false, false), |param| (param.optional, param.variadic))
     };
     if ordered.len() > parameters.len() && !parameters.iter().any(|local| info(local).1) {
-        return Err(Fault::standard(450));
+        let indexed_result = parameters.is_empty() && callee.return_local.is_some();
+        return Err(Fault::standard(if indexed_result { 451 } else { 450 }));
     }
     for (index, parameter) in parameters.iter().enumerate() {
         let (optional, variadic) = info(parameter);
         let given = ordered
             .get(index)
             .and_then(Option::as_ref)
-            .is_some_and(|arg| !omitted(arg));
+            .is_some_and(|arg| !omitted(arg) || parameter.ty == CalcTy::Variant);
         if !given && !optional && !variadic {
-            return Err(Fault::standard(449));
+            return Err(Fault::standard(if com_class { 450 } else { 449 }));
         }
     }
     Ok(ordered)

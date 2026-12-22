@@ -9,8 +9,9 @@
 use crate::{LibError, LibResult, as_f64, as_i32, as_str, need, opt, vunit};
 use calcvba_com::route::{Route, note_route};
 use calcvba_com::{ComCallbackToken, ComMemberToken, ComSubscriptionToken};
+use calcvba_hal::error::{HalError, HostErrorInfo};
 use calcvba_hal::outside::{self, Asked, OutsideRequest, SourceBinding};
-use calcvba_hal::{HalResult, HostServices};
+use calcvba_hal::{CapabilityId, HalResult, HostServices, host_objects};
 use calcvba_runtime::ObjectRefExt;
 use calcvba_runtime::Variant;
 use calcvba_runtime::coerce::coerce_to;
@@ -649,20 +650,64 @@ fn activation_target(value: &Variant) -> String {
 
 pub fn create_object(args: &[Variant], host: &dyn HostServices) -> LibResult<Variant> {
     let prog_id = string_value(need(args, 0)?)?;
-    if let Some(server) = opt(args, 1) {
-        // The current COM host interface has no ServerName parameter (dc-q6brh.26).
-        let _ = as_str(server)?;
+    let server = opt(args, 1);
+    if let Some(server) = server {
+        as_str(server)?; // Null raises 94.
     }
-    activate(prog_id, SourceBinding::Late, host)
+    activate(prog_id, server, SourceBinding::Late, host)
+}
+
+/// Whether `CreateObject`'s ServerName is this computer: left out, empty or its name. Another
+/// value, also one that is no text, is the library call's to answer.
+pub fn server_is_this_computer(server: Option<&Variant>, host: &dyn HostServices) -> bool {
+    let Some(server) = server else { return true };
+    let Ok(server) = as_str(server) else {
+        return false;
+    };
+    server.is_empty()
+        || host
+            .process()
+            .environ_variant(Variant::from_string("COMPUTERNAME"))
+            .ok()
+            .and_then(|name| as_str(&name).ok())
+            .is_some_and(|name| name.eq_ignore_ascii_case(&server))
+}
+
+/// What `CreateObject` answers for another computer. Objects are created only here, so it fails
+/// as in Excel when that computer does not answer (16.0.20625, dc-8bgdx).
+fn elsewhere(server: &Variant, host: &dyn HostServices) -> HalError {
+    let local = as_str(server).is_ok_and(|name| name.eq_ignore_ascii_case("localhost"));
+    let (number, text) = if local {
+        (-2147221164, "Class not registered\r\n")
+    } else {
+        (-2147023174, "The RPC server is unavailable.\r\n")
+    };
+    HalError::adapter_fault(
+        host.profile(),
+        CapabilityId::ComActivationDispatch,
+        "create_object",
+        text,
+    )
+    .with_host_error_code(number)
+    .with_host_error_info(HostErrorInfo {
+        description: Some(text.into()),
+        ..HostErrorInfo::default()
+    })
 }
 
 /// `New Lib.Class` of an imported COM class: the activation `CreateObject` makes.
 pub fn new_com_object(args: &[Variant], host: &dyn HostServices) -> LibResult<Variant> {
-    activate(string_value(need(args, 0)?)?, SourceBinding::Early, host)
+    activate(
+        string_value(need(args, 0)?)?,
+        None,
+        SourceBinding::Early,
+        host,
+    )
 }
 
 fn activate(
     prog_id: Variant,
+    server: Option<&Variant>,
     binding: SourceBinding,
     host: &dyn HostServices,
 ) -> LibResult<Variant> {
@@ -676,6 +721,11 @@ fn activate(
             ..Asked::default()
         },
         || {
+            if let Some(server) = server.filter(|_| !server_is_this_computer(server, host)) {
+                // A policy that refuses the activation refuses it first.
+                host.authorize_com_activation("create_object", &target)?;
+                return Err(elsewhere(server, host));
+            }
             if host.portable_automation_enabled() && target.eq_ignore_ascii_case("VBScript.RegExp")
             {
                 note_route(Route::PortableClass);
@@ -863,6 +913,12 @@ pub fn evaluate_foreign(args: &[Variant], host: &dyn HostServices) -> LibResult<
         object = document;
     }
     let text = req(args, 1)?;
+    if args.len() > 2 {
+        return Err(LibError::new(
+            450,
+            calcvba_runtime::default_error_message(450),
+        ));
+    }
     let value = outside::request_on(
         host,
         OutsideRequest::Call,
@@ -874,10 +930,7 @@ pub fn evaluate_foreign(args: &[Variant], host: &dyn HostServices) -> LibResult<
             arguments: vec![outside::argument(Some(&text), None, values)],
             ..Asked::default()
         },
-        || {
-            host.com()
-                .evaluate_foreign_variant(object.clone(), text.clone())
-        },
+        || host_objects::evaluate_foreign(host, &object, &text),
     )?;
     Ok(value)
 }

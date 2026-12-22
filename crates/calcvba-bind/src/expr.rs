@@ -680,6 +680,10 @@ impl<'a> ProcLower<'a> {
                 // A name an earlier assignment declared implicitly (no Option Explicit) is a
                 // variable: `a = Array(1): x = a(1)` indexes it.
                 None if self.is_implicit_local(tok.text) => {}
+                // The evaluation of a foreign name takes only its text: `[A1:B2](2, 1)`.
+                None if self.bind_foreign_name(tok.text).is_some() => {
+                    return Err(BindError::WrongNumberOfArgumentsOrInvalidPropertyAssignment);
+                }
                 None => {
                     return Err(self.unresolved(tok.text, "call statement"));
                 }

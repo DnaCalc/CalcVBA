@@ -978,6 +978,14 @@ impl<'a> ProcLower<'a> {
                             {
                                 return self.bind_call_result_default_let(target, kind, &rhs);
                             }
+                            // A read-only property is no unknown member of an extensible class.
+                            Some(Binding {
+                                route:
+                                    DispatchRoute::ProjectMember {
+                                        kind: ProjectMemberKind::PropertyGet,
+                                    },
+                                ..
+                            }) => return Ok(None),
                             _ => {}
                         }
                         if self.binds_unknown_member_late(&recv.ty) {

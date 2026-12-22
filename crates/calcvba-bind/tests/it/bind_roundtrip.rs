@@ -6378,18 +6378,8 @@ impl TypeLibResolver for AppObjectTypeLibs {
     }
 }
 
-#[test]
-fn application_object_members_and_foreign_names_bind_as_vba_does() {
-    // Probe temp/variant-layout-probe/global10: `Range`, `Host.ActiveSheet` and `[text]` are
-    // the application object's; after a dot on a late-bound object, `[text]` is its evaluation.
-    let main = "Public a As Variant, b As Variant, c As Variant, d As Variant\n\
-Sub Main()\n\
-    Set a = Range(\"A1\")\n\
-    Set b = Host.ActiveSheet\n\
-    c = [A1+1]\n\
-    d = ActiveSheet.[B2]\n\
-End Sub\n";
-    let manifest = SymbolProjectManifest {
+fn app_object_manifest(main: &str) -> SymbolProjectManifest {
+    SymbolProjectManifest {
         project_name: "Proj".into(),
         project_kind: ProjectKind::Source,
         modules: vec![ModuleUnit {
@@ -6410,7 +6400,21 @@ End Sub\n";
         conditional_constants: BTreeMap::new(),
         conditional_compilation_target: Default::default(),
         codepage: None,
-    };
+    }
+}
+
+#[test]
+fn application_object_members_and_foreign_names_bind_as_vba_does() {
+    // Probe temp/variant-layout-probe/global10: `Range`, `Host.ActiveSheet` and `[text]` are
+    // the application object's; after a dot on a late-bound object, `[text]` is its evaluation.
+    let main = "Public a As Variant, b As Variant, c As Variant, d As Variant\n\
+Sub Main()\n\
+    Set a = Range(\"A1\")\n\
+    Set b = Host.ActiveSheet\n\
+    c = [A1+1]\n\
+    d = ActiveSheet.[B2]\n\
+End Sub\n";
+    let manifest = app_object_manifest(main);
     let program = bind_program(&manifest, &AppObjectTypeLibs).expect("bind_program");
     let mut callees = Vec::new();
     for proc in &program.procs {
@@ -6430,6 +6434,22 @@ End Sub\n";
     assert_eq!(natives(NativeImplId::AppObject), 4, "{callees:?}");
     assert_eq!(natives(NativeImplId::EvaluateForeign), 2, "{callees:?}");
     assert_eq!(natives(NativeImplId::CreateObject), 0, "{callees:?}");
+}
+
+/// Excel 16.0.20625 (dc-8bgdx): an index after a foreign name does not compile, except on an
+/// untyped receiver, where it is error 450 at run time.
+#[test]
+fn an_index_after_a_foreign_name_compiles_only_late() {
+    let bind = |statement: &str| {
+        let main = format!("Public v As Variant\nSub Main()\n    {statement}\nEnd Sub\n");
+        bind_program(&app_object_manifest(&main), &AppObjectTypeLibs).map_err(|e| e.to_string())
+    };
+    bind("v = ActiveSheet.[A1:B2](2, 1)").expect("late");
+    let error = bind("v = [A1:B2](2, 1)").expect_err("the application object's");
+    assert!(
+        error.contains("Wrong number of arguments or invalid property assignment"),
+        "{error}"
+    );
 }
 
 #[test]

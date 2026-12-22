@@ -1,3 +1,4 @@
+use crate::automatic_events::AutomaticEventState;
 use crate::{ExecState, Fault, ProcInvokeBridge, RawExecState};
 use calcvba_ir::FuncId;
 use calcvba_runtime::{ObjectRefExt, Variant};
@@ -14,6 +15,13 @@ impl ExecState<'_> {
     }
 }
 
+/// Lets go of the instances that only their WithEvents subscriptions still hold.
+fn collect_released(events: std::rc::Rc<std::cell::RefCell<AutomaticEventState>>) {
+    if events.borrow().variables {
+        AutomaticEventState::collect(&events);
+    }
+}
+
 /// Drain queued Class_Terminate procedures and their releases on this session's
 /// owning thread. The engine supplies its procedure entry (true when the procedure ended in an
 /// unhandled error) and short state borrows.
@@ -22,10 +30,12 @@ pub fn drain_terminations<'h, T>(
     state: StateAccess<'h, T>,
     mut invoke: impl FnMut(&mut T, usize, FuncId, Variant) -> bool,
 ) {
+    collect_released(state(context).events.automatic.clone());
     let exec = state(context);
     if exec.draining || !exec.needs_termination_check() {
         return;
     }
+    let events = exec.events.automatic.clone();
     let _owner = exec.object_owner.enter();
     exec.draining = true;
     let guard = DrainGuard { context, state };
@@ -53,6 +63,8 @@ pub fn drain_terminations<'h, T>(
             (form.retire)(&owner);
             continue;
         }
+        // What the last one let go of may have been another's last holder.
+        collect_released(events.clone());
         if !calcvba_runtime::has_pending_terminations() {
             break;
         }
@@ -65,6 +77,8 @@ pub fn drain_terminations<'h, T>(
                 // normally, Err holds what it left (dc-a7niy row 70, Excel 16.0.20625.20142). An error it
                 // leaves unhandled is swallowed here and the caller's Err stays as it was.
                 let faulted = invoke(guard.context, work.bundle, proc, object);
+                // `Class_Terminate` could still read its WithEvents variables.
+                AutomaticEventState::unsubscribe_owner(&events, work.bundle, work.instance_id);
                 if faulted {
                     *state(guard.context).err_engine = saved_err;
                 }
@@ -158,6 +172,7 @@ pub(super) unsafe fn maybe_drain_with_bridge(state: *mut RawExecState) -> Result
         NonNull::new(state.cast::<ExecState<'_>>())
             .ok_or_else(|| Fault::internal("runtime ABI state pointer is null"))?,
     );
+    collect_released(state.exec().events.automatic.clone());
     let exec = state.exec();
     if exec.draining || !exec.needs_termination_check() {
         return Ok(());
@@ -171,11 +186,20 @@ pub(super) unsafe fn maybe_drain_with_bridge(state: *mut RawExecState) -> Result
         }
         return Ok(());
     };
-    drain_terminations(&mut state, BridgeState::exec, |_, bundle, proc, object| {
-        // SAFETY: the bridge and owned receiver remain live for this call, and
-        // the drain holds no typed state borrow while the engine can re-enter.
-        let status = unsafe { invoke(ctx, bundle, proc.0, &object, 1) };
-        status != crate::ST_OK
-    });
+    drain_terminations(
+        &mut state,
+        BridgeState::exec,
+        |state, bundle, proc, object| {
+            let ending = state.exec().events.pending_abort.is_some();
+            // SAFETY: the bridge and owned receiver remain live for this call, and
+            // the drain holds no typed state borrow while the engine can re-enter.
+            let status = unsafe { invoke(ctx, bundle, proc.0, &object, 1) };
+            // An error that ended Class_Terminate is swallowed with it, also an event handler's.
+            if status == crate::ST_ABORT && !ending {
+                state.exec().events.pending_abort = None;
+            }
+            status != crate::ST_OK
+        },
+    );
     Ok(())
 }

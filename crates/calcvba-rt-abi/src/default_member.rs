@@ -112,7 +112,8 @@ pub fn has_no_default_value(error: i32) -> bool {
 /// member returns takes the value in its default member, or error 451 if it returns none; so
 /// `rs!Code = 5`, `rs.Fields("Code") = 5` and `rs.Current = 5` write through read-only members. A
 /// function takes a value only after an index, and nothing returned takes a Set (450). `name` is
-/// `""` for the default member; `args` counts the value too. Excel 16.0.20625, dc-z07hc.
+/// `""` for the default member; `args` counts the value too. A COM server refuses the write of
+/// a read-only property itself (450). Excel 16.0.20625, dc-z07hc, dc-jp0gj.
 pub fn late_write_reads_getter(
     descriptor: &RuntimeClassDescriptor,
     name: &str,
@@ -140,7 +141,7 @@ pub fn late_write_reads_getter(
         (Some(_), PropertyLet, true) => Ok(()),
         (Some(_), PropertySet, true) => Err(Fault::standard(450)),
         (Some(member), PropertyLet, false) if !name.is_empty() => {
-            if member.invoke_kind == PropertyGet {
+            if member.invoke_kind == PropertyGet && !descriptor.is_com_class() {
                 Ok(())
             } else {
                 Err(Fault::standard(450))

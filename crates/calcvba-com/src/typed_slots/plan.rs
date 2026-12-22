@@ -258,6 +258,48 @@ pub fn service_param_indices(
     Some(indices[..supplied].to_vec())
 }
 
+/// Which declared parameter each argument of a service-backed early call fills.
+pub struct ServiceParameters<'m> {
+    member: &'m TypeLibMemberMetadata,
+    visible: Vec<usize>,
+    placed: Option<Vec<usize>>,
+}
+impl<'m> ServiceParameters<'m> {
+    pub fn new(member: &'m TypeLibMemberMetadata, supplied: usize, has_named: bool) -> Self {
+        Self {
+            member,
+            visible: visible_indices(member),
+            placed: service_param_indices(member, supplied, has_named),
+        }
+    }
+    /// The index in `parameter_types` of the parameter that argument `argument` fills.
+    pub fn index(&self, argument: usize, name: Option<&str>) -> Option<usize> {
+        if let Some(name) = name {
+            return self.visible.iter().copied().find(|&index| {
+                self.member
+                    .parameter_names
+                    .get(index)
+                    .is_some_and(|parameter| parameter.eq_ignore_ascii_case(name))
+            });
+        }
+        let placed = self.placed.as_ref().and_then(|placed| placed.get(argument));
+        placed.or_else(|| self.visible.get(argument)).copied()
+    }
+    pub fn is_by_ref(&self, index: Option<usize>) -> bool {
+        index.is_some_and(|index| is_by_ref(self.member, index))
+    }
+    /// What the object receives for an argument the call leaves out.
+    pub fn omitted(&self, index: Option<usize>) -> calcvba_runtime::Variant {
+        index
+            .and_then(|index| default_value(self.member, index))
+            .unwrap_or_else(|| calcvba_runtime::Variant::from_error_code(0x8002_0004u32 as i32))
+    }
+    /// The declared carrier of a value argument, when it is not Variant.
+    pub fn carrier(&self, index: Option<usize>) -> Option<T> {
+        carrier(self.member.parameter_types[index?]).filter(|&carrier| carrier != T::Variant)
+    }
+}
+
 /// Signature admission for service-backed early calls up to `MAX_NATIVE_PARAMETERS`.
 pub fn service_signature(member: &TypeLibMemberMetadata, supplied: usize) -> Option<(Vec<T>, T)> {
     service_signature_args(member, supplied, false)

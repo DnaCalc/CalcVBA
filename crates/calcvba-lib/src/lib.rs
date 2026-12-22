@@ -25,6 +25,8 @@ pub mod objects;
 mod pure;
 pub mod regexp;
 mod trig;
+/// The check of `CreateObject`'s ServerName, which the engine's own Dictionary also asks.
+pub use host::server_is_this_computer;
 /// Unboxed numeric kernels shared by Variant callers and native exports.
 pub use pure::{abs_f64, sqr_f64};
 /// Host-independent value operations shared with owning typed execution.
@@ -597,7 +599,7 @@ pub fn invoke_context_free(
             .and_then(Variant::as_object_ref)
             .filter(|object| !object.is_project_instance())
         {
-            Some(object) => match host.com().object_default_value(object) {
+            Some(object) => match calcvba_hal::host_objects::default_value(host, &object) {
                 Ok(Some(value)) => pure::var_type(&[value]),
                 Ok(None) => pure::var_type(args),
                 Err(error) => Err(LibError::from(error)),
@@ -615,7 +617,7 @@ pub fn invoke_context_free(
             if let Some(object) = args.first().and_then(Variant::as_object_ref)
                 && !object.is_project_instance()
             {
-                match host.com().object_type_name(object) {
+                match calcvba_hal::host_objects::type_name(host, &object) {
                     Ok(Some(name)) => return Ok(Variant::from_string(name)),
                     Err(error) if error.kind == HalErrorKind::PolicyDenied => {
                         return Err(ContextFreeInvokeError::Library(error.into()));

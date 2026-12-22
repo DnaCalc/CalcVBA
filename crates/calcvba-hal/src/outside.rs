@@ -283,7 +283,7 @@ pub fn request_on<T, E: Failure>(
         && let Some(object) = object
     {
         asked.class = log
-            .describing(|| host.com().object_type_name(object.clone()))
+            .describing(|| crate::host_objects::type_name(host, object))
             .ok()
             .flatten();
     }

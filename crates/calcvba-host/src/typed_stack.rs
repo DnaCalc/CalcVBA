@@ -68,11 +68,13 @@ pub(crate) struct TypedStack {
     compile_error: Option<String>,
 }
 impl TypedStack {
+    /// The error an event handler left unhandled ends the run, or only the Class_Terminate it
+    /// happened in (`true`), which swallows its errors.
     fn abort_event_fault(
         &mut self,
         programs: &[&CalcProgram],
         context: &TypedContext,
-    ) -> Result<(), i32> {
+    ) -> Result<bool, i32> {
         if let Some(failure) = calcvba_host_api::take_unhandled_event_failure(context) {
             let fault = match failure {
                 UnhandledEventFailure::Runtime(fault) => fault,
@@ -82,6 +84,16 @@ impl TypedStack {
                 }
             };
             let number = fault.number;
+            if number != -1
+                && let Some(at) =
+                    (self.frames.iter()).rposition(|frame| frame.termination.is_some())
+            {
+                while self.frames.len() > at + 1 {
+                    self.pop();
+                }
+                self.pop().finish_termination();
+                return Ok(true);
+            }
             let unit = programs[self.frames.last().ok_or(5)?.program]
                 .unit_name
                 .clone();
@@ -97,7 +109,7 @@ impl TypedStack {
             );
             return Err(number);
         }
-        Ok(())
+        Ok(false)
     }
     fn dynamic_field(
         &mut self,
@@ -736,7 +748,9 @@ impl TypedStack {
                 operations = frame.activation.raw().remaining_operations;
                 result
             };
-            self.abort_event_fault(programs, context)?;
+            if self.abort_event_fault(programs, context)? {
+                continue;
+            }
             // Ancestors remain parked while descendants hold their aliases.
             // Global alias reads retain scratch on the executing frame itself.
             self.frames.last_mut().ok_or(5)?.activation.clear_scratch();
@@ -766,7 +780,9 @@ impl TypedStack {
                         drop(callee);
                         let result =
                             self.continue_default_read(programs, entries, context, value, read);
-                        self.abort_event_fault(programs, context)?;
+                        if self.abort_event_fault(programs, context)? {
+                            continue;
+                        }
                         if let Err(number) = result {
                             let fault = calcvba_host_api::take_typed_fault(context, number)
                                 .map_or_else(
@@ -814,7 +830,9 @@ impl TypedStack {
                 }
                 Ok(CONTROL) => {
                     let result = self.control(programs, entries, context, host);
-                    self.abort_event_fault(programs, context)?;
+                    if self.abort_event_fault(programs, context)? {
+                        continue;
+                    }
                     if let Err(number) = result {
                         if self.compile_error.is_some() {
                             return Err(number);

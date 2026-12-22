@@ -444,6 +444,8 @@ pub(crate) struct World {
     panel_text: RefCell<String>,
     pub(crate) callbacks: RefCell<Vec<EventCallback>>,
     early_calls: Cell<usize>,
+    /// The objects are another program's: the host is asked for their members.
+    outside: Cell<bool>,
     /// A write of an item's value raises the sheet's `Changed` for that item (hosting.rs).
     pub(crate) raise_on_write: Cell<bool>,
 }
@@ -476,6 +478,29 @@ pub(crate) fn make_object(world: Rc<World>, kind: NodeKind) -> HostObject {
 }
 
 impl HostObjectServices for Node {
+    fn type_name(&self) -> Option<String> {
+        let name = match self.kind {
+            NodeKind::Root => "Root",
+            NodeKind::Sheet(_) => "SheetDoc",
+            NodeKind::Item(_) => "Item",
+            NodeKind::Panel => "Panel",
+            NodeKind::Content => "Content",
+        };
+        Some(name.into())
+    }
+
+    fn answers_members(&self) -> bool {
+        !self.world.outside.get()
+    }
+
+    fn default_value(&self, _: &mut api::TypedContext) -> Option<Result<Variant, api::TypedFault>> {
+        let NodeKind::Item(key) = &self.kind else {
+            return None;
+        };
+        let value = self.world.cells.borrow().get(key).cloned();
+        Some(Ok(value.unwrap_or_else(Variant::empty)))
+    }
+
     fn subscribe_event(
         &self,
         descriptor: &EventDescriptor,
@@ -501,9 +526,33 @@ impl HostObjectServices for Node {
     fn invoke_dynamic(
         &self,
         call: &api::object::DynamicMemberCall,
-        _args: &mut [Variant],
+        args: &mut [Variant],
         _: &mut api::TypedContext,
     ) -> Result<Variant, api::TypedFault> {
+        match (&self.kind, call.name.as_deref()) {
+            (NodeKind::Item(_), Some("Bump")) => {
+                assert!(call.arguments[0].by_ref);
+                let n = args[0].as_i32().unwrap();
+                args[0] = Variant::from_i32(n + 5);
+                return Ok(Variant::from_i32(n * 2));
+            }
+            (NodeKind::Item(_), Some("Rename")) => {
+                // The old text goes first: the new one may take its place in memory.
+                args[0] = Variant::empty();
+                args[0] = Variant::from_string("new");
+                return Ok(Variant::empty());
+            }
+            (NodeKind::Item(_), Some("Refuse")) => {
+                return Err(api::TypedFault {
+                    number: 1004,
+                    description: "The item refuses.".into(),
+                    source: Some("AlphaLib".into()),
+                    help_file: None,
+                    help_context: None,
+                });
+            }
+            _ => {}
+        }
         // A form the host shows loads and unloads itself (frm1); the test records it.
         if let NodeKind::Sheet(name) = &self.kind
             && let Some(member @ ("Load" | "Unload")) = call.name.as_deref()
@@ -545,7 +594,7 @@ impl HostObjectServices for Node {
         &self,
         call: &EarlyMemberCall<'_>,
         args: &mut [Variant],
-        _: &mut api::TypedContext,
+        context: &mut api::TypedContext,
     ) -> Result<Variant, api::TypedFault> {
         self.world.early_calls.set(self.world.early_calls.get() + 1);
         match (&self.kind, call.member_id, call.kind) {
@@ -575,7 +624,9 @@ impl HostObjectServices for Node {
                 if let Some(callback) = callback.filter(|_| self.world.raise_on_write.get()) {
                     let item = make_object(self.world.clone(), NodeKind::Item(key.clone()));
                     // As a document's source, the writer does not see the handler's outcome.
-                    let _ = callback(&mut [api::Value::Object(Some(item))]);
+                    let _ = api::with_native_call(context, || {
+                        callback(&mut [api::Value::Object(Some(item))])
+                    });
                 }
                 Ok(Variant::empty())
             }
@@ -728,57 +779,6 @@ impl EventPumpHal for TestHost {
 impl ComHal for TestHost {
     fn describe_object(&self, _: ObjectRef) -> HalResult<Option<calcvba_com::ComObjectDescriptor>> {
         Ok(None)
-    }
-    /// A run's early-bound call on a test object goes to the object's services, as a typed
-    /// activation's does (hosting.rs runs handlers of a project with `End` on the run).
-    fn invoke_early_bound_object(
-        &self,
-        object: &ObjectRef,
-        member: &TypeLibMemberMetadata,
-        args: &[calcvba_com::call::ComArg<'_>],
-    ) -> HalResult<Variant> {
-        use calcvba_com::call::ComArgValue;
-        let fault = |number: i32, detail: String| {
-            calcvba_hal::error::HalError::adapter_fault(
-                HalProfileId::Null,
-                CapabilityId::ComActivationDispatch,
-                "invoke_early_bound_object",
-                detail,
-            )
-            .with_host_error_code(number)
-        };
-        let object = HostObject::from_object_ref(object)
-            .ok_or_else(|| fault(438, "not a test object".into()))?;
-        let mut values = args
-            .iter()
-            .map(|arg| match arg.value {
-                ComArgValue::Value(value) | ComArgValue::ByValOverride(value) => value.clone(),
-                ComArgValue::Reference(reference) => reference.clone(),
-                ComArgValue::Missing => Variant::empty(),
-            })
-            .collect::<Vec<_>>();
-        let call = EarlyMemberCall {
-            interface: object.header().iid,
-            member_id: member.token,
-            vtable_slot: member.vtable_slot,
-            name: &member.name,
-            kind: match member.invoke_kind {
-                K::PropertyGet => DynamicMemberKind::Get,
-                K::Method => DynamicMemberKind::Method,
-                K::PropertyPut => DynamicMemberKind::Let,
-                K::PropertyPutRef => DynamicMemberKind::Set,
-            },
-            arguments: &[],
-        };
-        object
-            .invoke_early(
-                &call,
-                &mut values,
-                &mut api::TypedContext {
-                    remaining_blocks: u64::MAX,
-                },
-            )
-            .map_err(|f| fault(f.number, f.description))
     }
     fn app_object_variant(&self, class: Variant) -> HalResult<Variant> {
         if class
@@ -2706,7 +2706,39 @@ fn the_record_alone_explains_a_failed_application_object_and_a_refused_late_call
             args: &[calcvba_com::call::ComArg<'_>],
         ) -> HalResult<Variant> {
             route::note_route(route::Route::Vtable);
-            self.inner.invoke_early_bound_object(object, member, args)
+            use calcvba_com::call::ComArgValue;
+            let object = HostObject::from_object_ref(object)
+                .ok_or_else(|| fault(438, "not a test object"))?;
+            let mut values = args
+                .iter()
+                .map(|arg| match arg.value {
+                    ComArgValue::Value(value) | ComArgValue::ByValOverride(value) => value.clone(),
+                    ComArgValue::Reference(reference) => reference.clone(),
+                    ComArgValue::Missing => Variant::empty(),
+                })
+                .collect::<Vec<_>>();
+            let call = EarlyMemberCall {
+                interface: object.header().iid,
+                member_id: member.token,
+                vtable_slot: member.vtable_slot,
+                name: &member.name,
+                kind: match member.invoke_kind {
+                    K::PropertyGet => DynamicMemberKind::Get,
+                    K::Method => DynamicMemberKind::Method,
+                    K::PropertyPut => DynamicMemberKind::Let,
+                    K::PropertyPutRef => DynamicMemberKind::Set,
+                },
+                arguments: &[],
+            };
+            object
+                .invoke_early(
+                    &call,
+                    &mut values,
+                    &mut api::TypedContext {
+                        remaining_blocks: u64::MAX,
+                    },
+                )
+                .map_err(|f| fault(f.number, &f.description))
         }
         fn invoke_object(
             &self,
@@ -2787,6 +2819,7 @@ fn the_record_alone_explains_a_failed_application_object_and_a_refused_late_call
     {
         for opens in [false, true] {
             let world = Rc::new(World::default());
+            world.outside.set(true);
             world
                 .cells
                 .borrow_mut()
@@ -2879,11 +2912,22 @@ fn dynamic_host_calls_lend_the_run_budget_to_typed_callbacks() {
                 .push(remaining.unwrap_or_default());
             Ok(Variant::empty())
         }
+        fn enumerator(
+            &self,
+            context: &mut api::TypedContext,
+        ) -> Result<api::object::HostEnumerator, i32> {
+            self.remaining.borrow_mut().push(context.remaining_blocks);
+            let mut items = 0..1;
+            Ok(api::object::HostEnumerator::new(move |context| {
+                assert!(context.remaining_blocks < 1000);
+                Ok(items.next().map(api::Value::Long))
+            }))
+        }
     }
 
     let mut project = api::Project::module(
         "Api",
-        "Public Sub Probe(ByVal app As AlphaLib.Root)\napp.Run \"One\"\napp.Run \"Two\"\nEnd Sub",
+        "Public Sub Probe(ByVal app As AlphaLib.Root)\napp.Run \"One\"\napp.Run \"Two\"\nDim item As Variant\nFor Each item In app\nNext\nEnd Sub",
     );
     project
         .references
@@ -2918,14 +2962,368 @@ fn dynamic_host_calls_lend_the_run_budget_to_typed_callbacks() {
             .call_bound(&probe, &[Variant::from_object_ref(app.object_ref())], 1000)
             .unwrap();
         let remaining = callback.remaining.borrow();
-        assert_eq!(remaining.len(), 2);
+        assert_eq!(remaining.len(), 3);
         assert!(
-            remaining[0] < 1000 && remaining[1] > 0 && remaining[1] + 100 <= remaining[0],
+            remaining[0] < 1000
+                && remaining[2] > 0
+                && remaining[1] + 100 <= remaining[0]
+                && remaining[2] + 100 <= remaining[1],
             "{backend:?} remaining {remaining:?}"
         );
         assert!(matches!(
             api::with_native_callback_context(|_| ()),
             Err(api::Error::Reentry)
         ));
+    }
+}
+
+/// An object that answers for itself is never asked for through the host's `ComHal` (`TestHost`
+/// refuses there), whichever way the program reaches it: on the typed and the general route of both
+/// backends, late and early.
+#[test]
+fn an_object_with_services_answers_for_itself_on_every_route() {
+    const API: &str = r#"
+Private kept As Watcher
+Public Function Late(ByVal thing As Object) As String
+    Dim n As Long, total As Long, each_ As Variant
+    n = 4
+    Late = TypeName(thing) & " " & VarType(thing) & " " & thing.Bump(n) & " " & n & " " & (thing + 1)
+    For Each each_ In thing
+        total = total + each_
+    Next
+    Late = Late & " " & total
+    Dim title As String
+    title = "old"
+    thing.Rename title
+    Late = Late & " " & title
+    On Error Resume Next
+    thing.Refuse
+    Late = Late & " " & Err.Number & " " & Err.Source & " " & Err.Description
+End Function
+Public Function Early(ByVal thing As AlphaLib.Item) As String
+    Dim n As Long, out As Long, text As Variant, total As Long, each_ As Variant
+    n = 4
+    out = 3
+    text = "3"
+    Early = thing.Bump(n) & " " & n & " " & thing.NamedMix(Flag:=True, OutN:=out, Id:=7) & " " & out
+    Early = Early & " " & thing.Combine5(1, 2, text, 4, 5) & " " & thing.Format(Fourth:=True)
+    thing.Value = 8
+    Early = Early & " " & thing.Value
+    thing.Panel.Content.Text = "kept"
+    Early = Early & " " & thing.Panel.Content.Text
+    For Each each_ In thing
+        total = total + each_
+    Next
+    Early = Early & " " & total & " " & (TypeOf thing Is AlphaLib.Item)
+End Function
+Public Function Listen(ByVal doc As AlphaLib.SheetDoc) As String
+    Dim held As Watcher
+    Set held = New Watcher
+    Set held.Source = doc
+    doc.Lookup("B1").Value = 1
+    Listen = held.Heard & " " & (held.Source Is doc)
+    Set held.Source = Nothing
+    doc.Lookup("B1").Value = 2
+    Listen = Listen & " " & held.Heard & " " & (held.Source Is Nothing)
+    Set held.Source = doc
+    Set held = Nothing
+    Listen = Listen & " " & doc.Lookup("gone").Value
+    doc.Lookup("B1").Value = 3
+    Listen = Listen & " " & doc.Lookup("gone").Value
+End Function
+Public Function Keep(ByVal doc As AlphaLib.SheetDoc) As String
+    Set kept = New Watcher
+    Set kept.Source = doc
+End Function
+Public Function Write_(ByVal doc As AlphaLib.SheetDoc) As String
+    On Error Resume Next
+    doc.Lookup("fail").Value = 1
+    Write_ = "went on"
+End Function
+Public Function Spin(ByVal doc As AlphaLib.SheetDoc) As String
+    doc.Lookup("spin").Value = 1
+    Spin = "went on"
+End Function
+Public Function Dies(ByVal doc As AlphaLib.SheetDoc) As String
+    Dim held As Mortal
+    Set held = New Mortal
+    Set held.Source = doc
+    Set held = Nothing
+    Dies = doc.Lookup("last").Value
+    Dies = Dies & " went on"
+End Function
+Public Function Break(ByVal doc As AlphaLib.SheetDoc) As String
+    Dim held As Watcher
+    On Error Resume Next
+    Set held = New Watcher
+    Set held.Source = doc
+    doc.Lookup("fail").Value = 1
+    Break = "went on"
+End Function
+"#;
+    const WATCHER: &str = r#"
+Public WithEvents Source As AlphaLib.SheetDoc
+Public Heard As Long
+Private Sub Source_Changed(ByVal Target As AlphaLib.Item)
+    Heard = Heard + 1
+    If Target.Format = "fail" Then Err.Raise 5
+    Do While Target.Format = "spin"
+    Loop
+End Sub
+Private Sub Class_Terminate()
+    If Not Source Is Nothing Then Source.Lookup("gone").Value = Heard
+End Sub
+"#;
+    const MORTAL: &str = r#"
+Public WithEvents Source As AlphaLib.SheetDoc
+Private Sub Source_Changed(ByVal Target As AlphaLib.Item)
+    If Target.Format = "fail" Then Err.Raise 5
+End Sub
+Private Sub Class_Terminate()
+    Source.Lookup("last").Value = 7
+    Source.Lookup("fail").Value = 1
+    Source.Lookup("last").Value = 8
+End Sub
+"#;
+    let mut project = api::Project::module("Api", API);
+    for (name, source) in [("Watcher", WATCHER), ("Mortal", MORTAL)] {
+        project.modules.push(api::SourceModule {
+            name: name.into(),
+            source: source.into(),
+        });
+    }
+    project.references = vec![
+        api::TypeLibraryReference::named("AlphaLib"),
+        api::TypeLibraryReference::named("BetaLib"),
+    ];
+    let host = Arc::new(TestHost {
+        base: HostBuilder::new().build(),
+        root: Default::default(),
+    });
+    let module = Provider::with_host(host)
+        .with_type_libraries(Rc::new(TwoLibResolver))
+        .with_class_modules(vec!["Watcher".into(), "Mortal".into()])
+        .compile(&project)
+        .unwrap();
+    for backend in [Backend::Interpreter, Backend::Jit]
+        .into_iter()
+        .filter(|backend| *backend != Backend::Jit || cfg!(feature = "jit"))
+    {
+        for typed in [true, false] {
+            let place = format!("{backend:?}, typed {typed}");
+            let session = module.clone().into_session(backend).unwrap();
+            let world = Rc::new(World::default());
+            world.raise_on_write.set(true);
+            (world.cells.borrow_mut()).insert("A1".into(), Variant::from_i32(42));
+            let call_in = |session: &calcvba_host::OwnedSession, name: &str, kind: NodeKind| {
+                let object = make_object(world.clone(), kind);
+                let bound = session.bind("Api", name, ProcedureKind::Function).unwrap();
+                if !typed {
+                    let argument = Variant::from_object_ref(object.object_ref());
+                    let result = session.call_bound(&bound, &[argument], 100_000);
+                    return result.map(|value| value.as_bstr().unwrap().to_string());
+                }
+                let mut budget = api::TypedContext {
+                    remaining_blocks: 100_000,
+                };
+                let arguments = [api::ValueSlot::Object(object.argument())];
+                (session.call_values(&bound, &arguments, &mut budget)).map(|value| match value {
+                    api::Value::String(text) => text.to_string(),
+                    other => panic!("{place}: {other:?}"),
+                })
+            };
+            let call = |name: &str, kind: NodeKind| call_in(&session, name, kind);
+            assert_eq!(
+                call("Late", NodeKind::Item("A1".into())).unwrap(),
+                "Item 3 8 9 43 60 new 1004 AlphaLib The item refuses.",
+                "{place}"
+            );
+            assert_eq!(
+                call("Early", NodeKind::Item("A1".into())).unwrap(),
+                "8 9 7:true 13 15 [EXT]A1 8 kept 60 True",
+                "{place}"
+            );
+            assert_eq!(
+                call("Listen", NodeKind::Sheet("Main".into())).unwrap(),
+                // The subscription alone does not keep the watcher: it goes, and hears no more,
+                // when its variable does. Its Class_Terminate still reads its source.
+                "1 True 1 True 1 1",
+                "{place}"
+            );
+            // An error in Class_Terminate ends only that, also when an event handler left it.
+            assert_eq!(
+                call("Dies", NodeKind::Sheet("Main".into())).as_deref().ok(),
+                Some("7 went on"),
+                "{place}"
+            );
+            // An error the handler leaves ends the macro, past its On Error Resume Next.
+            assert!(
+                matches!(
+                    call("Break", NodeKind::Sheet("Main".into())),
+                    Err(calcvba_host::Error::Runtime { number: 5, .. })
+                ),
+                "{place}"
+            );
+            // Also an error of another project's handler, and again the next time.
+            let other = module.clone().into_session(backend).unwrap();
+            call_in(&other, "Keep", NodeKind::Sheet("Main".into())).unwrap();
+            for _ in 0..2 {
+                assert!(
+                    matches!(
+                        call("Write_", NodeKind::Sheet("Main".into())),
+                        Err(calcvba_host::Error::Runtime { number: 5, .. })
+                    ),
+                    "{place}"
+                );
+            }
+            // Another project's handler runs on the caller's step budget.
+            assert!(
+                matches!(
+                    call("Spin", NodeKind::Sheet("Main".into())),
+                    Err(calcvba_host::Error::BudgetExceeded)
+                ),
+                "{place}"
+            );
+        }
+    }
+}
+
+/// `ThisWorkbook` passed ByRef As Workbook is the variable that holds the workbook: once the
+/// procedure sets its parameter to Nothing, the module's name holds nothing, in the next run too
+/// (Excel 16.0.20625, dc-1m71t).
+#[test]
+fn a_document_passed_byref_is_the_callers_variable() {
+    let mut project = api::Project::module(
+        "Api",
+        r#"
+Private Sub Look(sheet As AlphaLib.SheetDoc)
+End Sub
+Private Sub Forget(sheet As AlphaLib.SheetDoc)
+    Set sheet = Nothing
+End Sub
+Public Function Use() As String
+    Look Doc1
+    Use = Doc1.Name
+End Function
+Public Function Clear() As String
+    Forget Doc1
+    On Error Resume Next
+    Clear = Doc1.Name
+    Clear = Clear & Err.Number
+End Function
+Public Function After() As String
+    On Error Resume Next
+    After = Doc1.Name
+    After = After & Err.Number
+End Function
+"#,
+    );
+    project.modules.push(api::SourceModule {
+        name: "Doc1".into(),
+        source: String::new(),
+    });
+    project.references = vec![
+        api::TypeLibraryReference::named("AlphaLib"),
+        api::TypeLibraryReference::named("BetaLib"),
+    ];
+    let host = Arc::new(TestHost {
+        base: HostBuilder::new().build(),
+        root: Default::default(),
+    });
+    let module = Provider::with_host(host)
+        .with_type_libraries(Rc::new(TwoLibResolver))
+        .with_document_modules(vec![("Doc1".into(), "AlphaLib.SheetDoc".into())])
+        .compile(&project)
+        .unwrap();
+    for backend in [Backend::Interpreter, Backend::Jit]
+        .into_iter()
+        .filter(|backend| *backend != Backend::Jit || cfg!(feature = "jit"))
+    {
+        for typed in [true, false] {
+            let session = module.clone().into_session(backend).unwrap();
+            let world = Rc::new(World::default());
+            let sheet = make_object(world, NodeKind::Sheet("Main".into()));
+            session.attach_document("Doc1", &sheet).unwrap();
+            for (name, expected) in [("Use", "Main"), ("Clear", "91"), ("After", "91")] {
+                let bound = session.bind("Api", name, ProcedureKind::Function).unwrap();
+                let value = if typed {
+                    let mut budget = api::TypedContext {
+                        remaining_blocks: 100_000,
+                    };
+                    session
+                        .call_values(&bound, &[], &mut budget)
+                        .unwrap()
+                        .into()
+                } else {
+                    session.call_bound(&bound, &[], 100_000).unwrap()
+                };
+                let place = format!("{name} {backend:?}, typed {typed}");
+                assert_eq!(value.as_bstr().unwrap().as_str(), expected, "{place}");
+            }
+        }
+    }
+}
+
+/// A document module's own `Event` reaches a WithEvents variable of its type through the project,
+/// not through the host object behind it, which has no such event.
+#[test]
+fn an_event_a_document_module_declares_reaches_its_watcher() {
+    let mut project = api::Project::module(
+        "Api",
+        r#"
+Public Function Hear() As String
+    Dim held As Watcher
+    Set held = New Watcher
+    Set held.Page = Doc1
+    Doc1.Move 3
+    Doc1.Move 4
+    Hear = held.Heard & " " & (held.Page Is Doc1)
+    Set held.Page = Nothing
+    Doc1.Move 5
+    Hear = Hear & " " & held.Heard
+End Function
+"#,
+    );
+    for (name, source) in [
+        (
+            "Doc1",
+            "Public Event Moved(ByVal By As Long)\nPublic Sub Move(ByVal By As Long)\nRaiseEvent Moved(By)\nEnd Sub\n",
+        ),
+        (
+            "Watcher",
+            "Public WithEvents Page As Doc1\nPublic Heard As Long\nPrivate Sub Page_Moved(ByVal By As Long)\nHeard = Heard + By\nEnd Sub\n",
+        ),
+    ] {
+        project.modules.push(api::SourceModule {
+            name: name.into(),
+            source: source.into(),
+        });
+    }
+    project.references = vec![
+        api::TypeLibraryReference::named("AlphaLib"),
+        api::TypeLibraryReference::named("BetaLib"),
+    ];
+    let host = Arc::new(TestHost {
+        base: HostBuilder::new().build(),
+        root: Default::default(),
+    });
+    let module = Provider::with_host(host)
+        .with_type_libraries(Rc::new(TwoLibResolver))
+        .with_class_modules(vec!["Watcher".into()])
+        .with_document_modules(vec![("Doc1".into(), "AlphaLib.SheetDoc".into())])
+        .compile(&project)
+        .unwrap();
+    for backend in [Backend::Interpreter, Backend::Jit]
+        .into_iter()
+        .filter(|backend| *backend != Backend::Jit || cfg!(feature = "jit"))
+    {
+        let session = module.clone().into_session(backend).unwrap();
+        let sheet = make_object(Rc::new(World::default()), NodeKind::Sheet("Main".into()));
+        session.attach_document("Doc1", &sheet).unwrap();
+        let bound = session
+            .bind("Api", "Hear", ProcedureKind::Function)
+            .unwrap();
+        let heard = session.call_bound(&bound, &[], 100_000).unwrap();
+        assert_eq!(heard.as_bstr().unwrap().as_str(), "7 True 7", "{backend:?}");
     }
 }

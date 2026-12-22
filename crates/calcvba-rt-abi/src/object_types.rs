@@ -83,9 +83,7 @@ pub fn matches_type(
             },
         );
     }
-    Ok(host
-        .com()
-        .object_type_name(object.clone())
+    Ok(calcvba_hal::host_objects::type_name(host, object)
         .map_err(Fault::from_hal)?
         .is_some_and(|actual| {
             actual.eq_ignore_ascii_case(name)
@@ -181,7 +179,7 @@ pub fn set_type_mismatch<'p>(
     // With no type library to ask, a portable object's class says which of its types it is.
     cfg!(not(windows))
         && portable::is_class_type(bare)
-        && matches!(host.com().object_type_name(object.clone()), Ok(Some(class))
+        && matches!(calcvba_hal::host_objects::type_name(host, object), Ok(Some(class))
             if portable::class_is_type(&class, bare) == Some(false))
 }
 
@@ -189,10 +187,10 @@ pub fn set_type_mismatch<'p>(
 /// marks the injected implementation; a user's class with the same source name is not one.
 pub fn builtin_dictionary_class(
     program: &calcvba_ir::CalcProgram,
+    host: &dyn calcvba_hal::HostServices,
     id: calcvba_bundle::NativeImplId,
     args: &[calcvba_runtime::Variant],
 ) -> Option<usize> {
-    use calcvba_runtime::VarType;
     let present = |index: usize| {
         args.get(index)
             .filter(|value| value.as_error_code() != Some(0x8002_0004u32 as i32))
@@ -200,12 +198,7 @@ pub fn builtin_dictionary_class(
     let empty_string =
         |value: &calcvba_runtime::Variant| value.as_bstr().is_some_and(|text| text.is_empty());
     let class = match id {
-        calcvba_bundle::NativeImplId::CreateObject
-            if present(1)
-                .is_none_or(|server| server.vtype() == VarType::Empty || empty_string(server)) =>
-        {
-            present(0)?
-        }
+        calcvba_bundle::NativeImplId::CreateObject => present(0)?,
         calcvba_bundle::NativeImplId::GetObject if present(0).is_some_and(empty_string) => {
             present(1)?
         }
@@ -217,6 +210,11 @@ pub fn builtin_dictionary_class(
         .eq_ignore_ascii_case("Scripting.Dictionary")
     {
         return None;
+    }
+    if id == calcvba_bundle::NativeImplId::CreateObject
+        && !calcvba_lib::server_is_this_computer(present(1), host)
+    {
+        return None; // The library call raises the error.
     }
     program
         .classes

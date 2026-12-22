@@ -726,6 +726,14 @@ pub struct StepBudget {
     limited: bool,
 }
 
+/// What the callbacks of a host call left: the steps they used, and an error that an event
+/// handler left unhandled.
+#[must_use]
+pub struct CallbacksEnd {
+    spent: u64,
+    unhandled: Option<calcvba_host_api::UnhandledEventFailure>,
+}
+
 impl StepBudget {
     /// Byte offset of the count compiled code decrements.
     pub const REMAINING_OFFSET: usize = std::mem::offset_of!(StepBudget, remaining);
@@ -753,16 +761,21 @@ impl StepBudget {
         }
     }
 
-    /// Lend the current limit to typed callbacks during a synchronous host call.
-    /// Return the amount used, since a reentrant procedure on the running executor
-    /// can also spend steps during the call. No executor borrow may span it.
-    pub fn with_callbacks<T>(self, call: impl FnOnce() -> T) -> (T, u64) {
+    /// Lend the current limit to typed callbacks during a synchronous host call. The engine
+    /// settles the end of the call ([`ExecState::settle_callbacks`]), since a reentrant procedure
+    /// on the running executor can also spend steps during the call. No executor borrow may span
+    /// it.
+    pub fn with_callbacks<T>(self, call: impl FnOnce() -> T) -> (T, CallbacksEnd) {
         let start = self.limit().unwrap_or(u64::MAX);
         let mut context = calcvba_host_api::TypedContext {
             remaining_blocks: start,
         };
         let result = calcvba_host_api::with_native_call(&mut context, call);
-        (result, start.saturating_sub(context.remaining_blocks))
+        let end = CallbacksEnd {
+            spent: start.saturating_sub(context.remaining_blocks),
+            unhandled: calcvba_host_api::take_unhandled_event_failure(&context),
+        };
+        (result, end)
     }
 
     /// Whether `steps` more entries may run.
@@ -881,6 +894,35 @@ impl<'h> ExecState<'h> {
     #[inline]
     pub fn consume_execution_steps(&mut self, steps: u64) -> bool {
         self.steps.consume(steps)
+    }
+
+    /// Charges a host call for its callbacks. An error a handler left unhandled ends the run
+    /// ([`EventFabric::pending_abort`]), also a handler of another project. `false`: the budget
+    /// is used up.
+    pub fn settle_callbacks(&mut self, end: CallbacksEnd) -> bool {
+        use calcvba_host_api::UnhandledEventFailure;
+        if let Some(UnhandledEventFailure::Runtime(fault)) = &end.unhandled
+            && fault.number == -1
+        {
+            // The handler ran on this budget and used it up.
+            self.steps.consume(end.spent);
+            return false;
+        }
+        if let Some(failure) = end.unhandled {
+            self.events
+                .pending_abort
+                .get_or_insert_with(|| match failure {
+                    UnhandledEventFailure::Runtime(fault) => RunAbort::Fault(Fault {
+                        code: fault.number,
+                        message: fault.description.into(),
+                        source: fault.source.map(Into::into),
+                        help_file: fault.help_file.map(Into::into),
+                        help_context: fault.help_context,
+                    }),
+                    UnhandledEventFailure::Compile(message) => RunAbort::Compile(message),
+                });
+        }
+        self.steps.consume(end.spent)
     }
 }
 

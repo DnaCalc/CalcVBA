@@ -210,3 +210,112 @@ fn conversions_to_whole_numbers_match_vm3() {
         }
     }
 }
+
+/// A small generator, so a failure repeats.
+struct Rng(u64);
+
+impl Rng {
+    fn below(&mut self, n: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 >> 20) as usize % n
+    }
+
+    fn expression(&mut self, depth: usize) -> String {
+        const OPERANDS: [&str; 10] = ["a", "b", "c", "d", "n", "k", "s", "q", "0.5", "3#"];
+        if depth == 0 || self.below(5) == 0 {
+            return OPERANDS[self.below(OPERANDS.len())].to_string();
+        }
+        let a = self.expression(depth - 1);
+        if self.below(6) == 0 {
+            let name = ["-", "Abs", "Int", "Fix"][self.below(4)];
+            return format!("{name}({a})");
+        }
+        let op = ["+", "-", "*", "/"][self.below(4)];
+        format!("({a} {op} {})", self.expression(depth - 1))
+    }
+}
+
+/// Expressions of every shape on operands of every type, stored in every type. Each runs on many
+/// values whose results need the last bit.
+#[test]
+fn random_expressions_match_vm3_bit_for_bit() {
+    let mut rng = Rng(0x2545_F491_4F6C_DD1D);
+    for round in 0..12 {
+        let mut functions = String::new();
+        let mut calls = String::new();
+        for i in 0..20 {
+            let to = ["Double", "Double", "Single", "Long", "Integer", "Date"][rng.below(6)];
+            // A floating operand first, or whole numbers could overflow in both engines alike.
+            let depth = 1 + rng.below(3);
+            let expression = format!("d * 1.1 + {}", rng.expression(depth));
+            let expression = if i % 4 == 0 {
+                rng.expression(depth)
+            } else {
+                expression
+            };
+            functions += &format!(
+                "Function F{i}(ByVal m As Long) As String\n\
+                 \x20   Dim a As Double, b As Double, c As Double, d As Double\n\
+                 \x20   Dim n As Long, k As Integer, s As Single, q As LongLong\n\
+                 \x20   Dim x As {to}, y As {to}, j As Long, errors As Long, t As Double, u As Double\n\
+                 \x20   On Error Resume Next\n\
+                 \x20   For j = 1 To m\n\
+                 \x20       a = j / 7: b = 100 / (j + 2.5): c = (j - 150) * 0.01: d = 1 + 1 / j\n\
+                 \x20       n = j * 37 - 900: k = j Mod 13 - 4: s = j / 3: q = 9007199254740993^ + j\n\
+                 \x20       x = {expression}\n\
+                 \x20       If Err.Number <> 0 Then errors = errors + Err.Number: Err.Clear\n\
+                 \x20       y = y + ({expression}) / 1024\n\
+                 \x20       If Err.Number <> 0 Then errors = errors + Err.Number: Err.Clear\n\
+                 \x20       t = t * 1.0009765625 + CDbl(x): u = u * 0.75 + CDbl(y)\n\
+                 \x20       If ({expression}) > c Then errors = errors + 100000\n\
+                 \x20       Err.Clear\n\
+                 \x20   Next\n\
+                 \x20   F{i} = CDbl(x) & \"|\" & CDbl(y) & \"|\" & t & \"|\" & u & \"|\" & (t - Int(t)) & \"|\" & errors\n\
+                 End Function\n"
+            );
+            calls += &format!("    r{i} = F{i}(300)\n");
+            functions = format!("Public r{i} As String\n{functions}");
+        }
+        let source = format!("{functions}Sub Main()\n{calls}End Sub\n");
+        println!("round {round}");
+        assert_jit_matches_vm3(&source);
+    }
+}
+
+/// A Double counter: `Next` compares the sum before it is rounded.
+#[test]
+fn loops_with_a_floating_counter_match_vm3() {
+    let mut loops = String::new();
+    for (from, to, step) in [
+        ("0", "1", "0.1"),
+        ("1", "0", "-0.1"),
+        ("0", "0.3", "0.1"),
+        ("2 ^ -55", "1", "1"),
+        ("1", "2", "0.25"),
+        ("-1", "1", "1 / 3"),
+        ("0", "10", "0.7"),
+        ("1E+308", "1.7E+308", "3E+307"),
+        ("5", "1", "1"),
+    ] {
+        for ty in ["Double", "Single", "Date"] {
+            loops += &format!(
+                "    Dim x{0} As {ty}\n\
+                 \x20   For x{0} = {from} To {to} Step {step}\n\
+                 \x20       n = n + 1: t = t + x{0}\n\
+                 \x20       If n > 1000 Then Exit For\n\
+                 \x20   Next\n\
+                 \x20   r = r & n & \",\" & t & \",\" & CDbl(x{0}) & \",\" & Err.Number & \" \": Err.Clear\n",
+                loops.len()
+            );
+        }
+    }
+    assert_jit_matches_vm3(&format!(
+        "Public r As String\n\
+         Sub Main()\n\
+         \x20   Dim n As Long, t As Double\n\
+         \x20   On Error Resume Next\n\
+         {loops}End Sub\n"
+    ));
+}

@@ -15,7 +15,8 @@
 //! helper raises.
 
 use super::*;
-use crate::inline::call_address;
+use crate::inline::{self, call_address};
+use crate::plan::Lane;
 use calcvba_bundle::RealStep;
 use cranelift_codegen::ir::condcodes::FloatCC;
 
@@ -50,9 +51,17 @@ trait Machine {
     fn abs(&mut self, a: Self::N) -> Self::N;
     fn floor(&mut self, a: Self::N) -> Self::N;
     fn trunc(&mut self, a: Self::N) -> Self::N;
+    /// The nearest whole number, halves to the even one.
+    fn nearest(&mut self, a: Self::N) -> Self::N;
+    /// 1, or -1 for a negative number.
+    fn sign(&mut self, a: Self::N) -> Self::N;
+    /// The nearest Single.
+    fn single(&mut self, a: Self::N) -> Self::N;
     /// `a <= b`, false for a NaN.
     fn at_most(&mut self, a: Self::N, b: Self::N) -> Self::Truth;
     fn both(&mut self, a: Self::Truth, b: Self::Truth) -> Self::Truth;
+    fn either(&mut self, a: Self::Truth, b: Self::Truth) -> Self::Truth;
+    fn differ(&mut self, a: Self::Truth, b: Self::Truth) -> Self::Truth;
 }
 
 /// A value of the expression: `high + low`, give or take `bound`. A Double itself has no `rest`.
@@ -99,9 +108,17 @@ impl<M: Machine> Checked<'_, M> {
             .fold(first, |sum, other| self.machine.add(sum, other))
     }
 
-    /// The same value with a `low` below half a unit of `high`.
+    /// The same value with a `low` that is small beside `high`.
     fn small(&mut self, term: Term<M::N>) -> Term<M::N> {
-        let Some(rest) = term.rest.filter(|rest| !rest.small) else {
+        if term.rest.is_some_and(|rest| rest.small) {
+            return term;
+        }
+        self.split(term)
+    }
+
+    /// The same value with a `low` of at most half a unit of `high`.
+    fn split(&mut self, term: Term<M::N>) -> Term<M::N> {
+        let Some(rest) = term.rest.filter(|rest| !rest.nearest) else {
             return term;
         };
         let (high, low) = self.exact_sum(term.high, rest.low);
@@ -250,6 +267,135 @@ impl<M: Machine> Checked<'_, M> {
         }
     }
 
+    fn absolute(&mut self, term: Term<M::N>) -> Term<M::N> {
+        let term = self.small(term);
+        let m = &mut *self.machine;
+        Term {
+            high: m.abs(term.high),
+            rest: term.rest.map(|rest| {
+                let sign = m.sign(term.high);
+                Rest {
+                    low: m.mul(rest.low, sign),
+                    ..rest
+                }
+            }),
+        }
+    }
+
+    /// The whole number at or below `term`, or for Fix the one towards zero.
+    fn whole(&mut self, term: Term<M::N>, down: bool) -> Term<M::N> {
+        let term = self.small(term);
+        let m = &mut *self.machine;
+        let high = if down {
+            m.floor(term.high)
+        } else {
+            m.trunc(term.high)
+        };
+        if let Some(rest) = term.rest {
+            // How far the value is above that number, and how far below the next.
+            let (mut part, mut low) = (m.sub(term.high, high), rest.low);
+            if !down {
+                let sign = m.sign(term.high);
+                (part, low) = (m.mul(part, sign), m.mul(low, sign));
+            }
+            let one = m.constant(1.0);
+            let (above, below) = (m.add(part, low), m.sub(one, part));
+            let below = m.sub(below, low);
+            // `split` may have lost the sign of a zero: that is left to the helper too.
+            let tiny = m.constant(TINY);
+            let bound = m.add(rest.bound, tiny);
+            let (above, below) = (m.at_most(bound, above), m.at_most(bound, below));
+            let mut known = m.both(above, below);
+            if let Some(exact) = self.exact(term) {
+                known = self.machine.either(known, exact);
+            }
+            self.require(known);
+        }
+        Term { high, rest: None }
+    }
+
+    /// Whether an operation on two Doubles gave a Double, so that no rounding changed it.
+    fn exact(&mut self, term: Term<M::N>) -> Option<M::Truth> {
+        let rest = term.rest.filter(|rest| rest.nearest)?;
+        let m = &mut *self.machine;
+        let (size, zero) = (m.abs(rest.low), m.constant(0.0));
+        let nothing = m.at_most(size, zero);
+        // Below this the rest of a product may be too small to see.
+        let (size, least) = (m.abs(term.high), m.constant(1e-200));
+        let normal = m.at_most(least, size);
+        Some(m.both(nothing, normal))
+    }
+
+    /// The whole number nearest to `term`, halves to the even one, as a store in a Long gives.
+    fn stored_whole(&mut self, term: Term<M::N>) -> Answer<M::N, M::Truth> {
+        let term = self.split(term);
+        let m = &mut *self.machine;
+        let value = m.nearest(term.high);
+        let Some(rest) = term.rest else {
+            // An infinity or NaN is out of every range.
+            let holds = m.at_most(value, value);
+            self.require(holds);
+            return self.answer(value);
+        };
+        // How far the value is from the middles above and below that number.
+        let part = m.sub(term.high, value);
+        let half = m.constant(0.5);
+        let (above, below) = (m.sub(half, part), m.add(half, part));
+        let (above, below) = (m.sub(above, rest.low), m.add(below, rest.low));
+        let (above, below) = (m.at_most(rest.bound, above), m.at_most(rest.bound, below));
+        let mut known = m.both(above, below);
+        if let Some(exact) = self.exact(term) {
+            known = self.machine.either(known, exact);
+        }
+        self.require(known);
+        self.answer(value)
+    }
+
+    /// The Single nearest to `term`.
+    fn stored_single(&mut self, term: Term<M::N>) -> Answer<M::N, M::Truth> {
+        let term = self.split(term);
+        let m = &mut *self.machine;
+        let value = m.single(term.high);
+        let (size, largest) = (m.abs(value), m.constant(f32::MAX.into()));
+        let finite = m.at_most(size, largest);
+        if let Some(rest) = term.rest {
+            // A unit of the Double more covers the rounding to a Double on the way.
+            let (size, unit) = (m.abs(term.high), m.constant(f64::EPSILON));
+            let bound = m.fused(size, unit, rest.bound);
+            let (above, below) = (m.add(rest.low, bound), m.sub(rest.low, bound));
+            let (above, below) = (m.add(term.high, above), m.add(term.high, below));
+            let (above, below) = (m.single(above), m.single(below));
+            let mut known = m.at_most(above, below);
+            if let Some(exact) = self.exact(term) {
+                known = self.machine.either(known, exact);
+            }
+            self.require(known);
+            // `split` may have lost the sign of a zero, and so may a Single too small to hold it.
+            let (size, least) = (self.machine.abs(value), self.machine.constant(1e-30));
+            let normal = self.machine.at_most(least, size);
+            self.require(normal);
+        }
+        self.require(finite);
+        self.answer(value)
+    }
+
+    /// How `counter + step` compares with `limit` before it is rounded: whether it is at most
+    /// the limit, whether at least, and whether both are known.
+    fn beyond(&mut self, [counter, step, limit]: [M::N; 3]) -> [M::Truth; 3] {
+        let (sum, low) = self.exact_sum(counter, step);
+        let m = &mut *self.machine;
+        let (size, largest) = (m.abs(sum), m.constant(f64::MAX));
+        let finite = m.at_most(size, largest);
+        let (under, over) = (m.at_most(sum, limit), m.at_most(limit, sum));
+        // Where the rounded sum is the limit, what was rounded off decides.
+        let (size, zero) = (m.abs(low), m.constant(0.0));
+        let exact = m.at_most(size, zero);
+        let differ = m.differ(under, over);
+        let equal = m.both(under, exact);
+        let known = m.either(differ, equal);
+        [under, over, m.both(known, finite)]
+    }
+
     /// The value of the whole expression.
     fn run(&mut self, steps: &[RealStep], operands: &[M::N]) -> Option<Term<M::N>> {
         let mut operands = operands.iter();
@@ -283,15 +429,8 @@ impl<M: Machine> Checked<'_, M> {
                         ..rest
                     }),
                 },
-                // Of a Double these are exact. Of anything else the helper gives them.
-                RealStep::Abs | RealStep::Int | RealStep::Fix if last.rest.is_none() => Term {
-                    high: match step {
-                        RealStep::Abs => self.machine.abs(last.high),
-                        RealStep::Int => self.machine.floor(last.high),
-                        _ => self.machine.trunc(last.high),
-                    },
-                    rest: None,
-                },
+                RealStep::Abs => self.absolute(last),
+                RealStep::Int | RealStep::Fix => self.whole(last, *step == RealStep::Int),
                 _ => return None,
             };
             held.push(value);
@@ -343,10 +482,22 @@ impl<M: Machine> Checked<'_, M> {
         let back = m.sub(other, sum.high);
         let (above, below) = (m.at_most(back, unit), m.at_most(unit, back));
         let holds = m.both(above, below);
-        Some(Answer {
-            value: sum.high,
-            holds,
-        })
+        self.require(holds);
+        Some(self.answer(sum.high))
+    }
+
+    /// What to try when [`Self::stored`] did not know.
+    fn second(
+        &mut self,
+        term: Term<M::N>,
+        steps: &[RealStep],
+        guess: bool,
+    ) -> Option<Answer<M::N, M::Truth>> {
+        if term.rest?.nearest {
+            let sum = matches!(steps.last(), Some(RealStep::Add | RealStep::Sub));
+            return sum.then(|| self.middle(term)).flatten();
+        }
+        guess.then(|| self.stored(term, false))
     }
 
     fn answer(&self, value: M::N) -> Answer<M::N, M::Truth> {
@@ -397,29 +548,42 @@ impl Machine for Emitter<'_, '_> {
     fn at_most(&mut self, a: Value, b: Value) -> Value {
         self.builder.ins().fcmp(FloatCC::LessThanOrEqual, a, b)
     }
+    fn nearest(&mut self, a: Value) -> Value {
+        self.builder.ins().nearest(a)
+    }
+    fn sign(&mut self, a: Value) -> Value {
+        let one = self.builder.ins().f64const(1.0);
+        self.builder.ins().fcopysign(one, a)
+    }
+    fn single(&mut self, a: Value) -> Value {
+        let single = self.builder.ins().fdemote(types::F32, a);
+        self.builder.ins().fpromote(types::F64, single)
+    }
     fn both(&mut self, a: Value, b: Value) -> Value {
         self.builder.ins().band(a, b)
+    }
+    fn either(&mut self, a: Value, b: Value) -> Value {
+        self.builder.ins().bor(a, b)
+    }
+    fn differ(&mut self, a: Value, b: Value) -> Value {
+        self.builder.ins().bxor(a, b)
     }
 }
 
 /// Whether the inline code can do these steps.
 fn covers(steps: &[RealStep]) -> bool {
-    let mut exact = Vec::new();
-    steps.iter().all(|step| match step {
-        _ if step.is_load() => {
-            exact.push(true);
-            true
-        }
-        RealStep::Add | RealStep::Sub | RealStep::Mul | RealStep::Div => {
-            exact.pop();
-            exact.pop();
-            exact.push(false);
-            true
-        }
-        RealStep::Neg => true,
-        RealStep::Abs | RealStep::Int | RealStep::Fix => exact.last() == Some(&true),
-        _ => false,
+    !steps.iter().any(|step| {
+        matches!(
+            step,
+            RealStep::LoadCurrency | RealStep::Sgn | RealStep::TooComplex
+        )
     })
+}
+
+/// `Next` with a floating counter: the sign of `counter + step - limit`.
+fn is_next(steps: &[RealStep]) -> bool {
+    matches!(steps, [a, b, RealStep::Add, c, RealStep::Sub, RealStep::Sgn]
+        if a.is_load() && b.is_load() && c.is_load())
 }
 
 /// Whether the expression adds to the variable it is stored in.
@@ -440,75 +604,199 @@ fn is_running_total(dst: CalcPlace, steps: &[RealStep], operands: &[CalcOperand]
 }
 
 impl LowerFunc<'_> {
-    /// Emit a floating expression on Doubles, stored in the Double `dst`. `helper` calls the one
-    /// that has 64 bits; it answers with an infinity or NaN where the general helper is needed.
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn emit_checked_real<M: Module>(
+    /// The operand a step loads, as a Double, if it is a number in a register or in a slot that
+    /// can hold nothing else.
+    fn real_operand(
         &self,
         builder: &mut FunctionBuilder<'_>,
-        module: &mut M,
-        dst: CalcPlace,
-        steps: &[RealStep],
-        operands: &[CalcOperand],
-        values: &[Value],
-        helper: impl FnOnce(&mut FunctionBuilder<'_>, &mut M) -> Value,
+        module: &mut impl Module,
+        step: RealStep,
+        operand: &CalcOperand,
+    ) -> Result<Option<Value>, JitError> {
+        let Some(lane) = self.operand_lane(operand)? else {
+            return Ok(None);
+        };
+        if let CalcOperand::Use(place @ CalcPlace::Temp(_)) = operand
+            && !lane.is_settled()
+            && !self.in_register(*place)
+        {
+            return Ok(None);
+        }
+        Ok(match (step, lane) {
+            (_, Lane::Byte | Lane::Integer | Lane::Long) | (RealStep::LoadDouble, Lane::Double) => {
+                Some(self.lower_operand_f64(builder, module, operand)?)
+            }
+            (RealStep::LoadDouble, Lane::Date) => {
+                Some(self.lower_operand_date_f64(builder, module, operand)?)
+            }
+            (RealStep::LoadSingle, Lane::Single) => {
+                let value = self.lower_operand_f32(builder, module, operand)?;
+                Some(builder.ins().fpromote(types::F64, value))
+            }
+            (RealStep::LoadLongLong, Lane::LongLong) => match operand {
+                CalcOperand::Use(place) => self
+                    .load_scalar(builder, module, *place)?
+                    .map(|(value, _)| builder.ins().fcvt_from_sint(types::F64, value)),
+                CalcOperand::Const(_) => None,
+            },
+            _ => None,
+        })
+    }
+
+    /// A typed floating expression.
+    pub(crate) fn emit_real(
+        &self,
+        builder: &mut FunctionBuilder<'_>,
+        module: &mut impl Module,
+        inst: &CalcInst,
     ) -> Result<(), JitError> {
-        if !can_check() || !covers(steps) {
-            let result = helper(builder, module);
-            return self.emit_finite_or_general(builder, module, dst, result);
+        let CalcInst::Real {
+            dst,
+            to,
+            steps,
+            operands,
+            ..
+        } = inst
+        else {
+            unreachable!("emit_real is given a Real");
+        };
+        let lane = match to {
+            NumericCoerceTarget::Double => Lane::Double,
+            NumericCoerceTarget::Date => Lane::Date,
+            NumericCoerceTarget::Single => Lane::Single,
+            NumericCoerceTarget::Integer => Lane::Integer,
+            NumericCoerceTarget::Long => Lane::Long,
+            _ => return self.emit_general(builder, module, plain::OPERATE),
+        };
+        let inline = can_check() && (covers(steps) || (is_next(steps) && lane == Lane::Integer));
+        if self.is_reference(*dst)
+            || self.place_lane(*dst)? != Some(lane)
+            || !(inline || lane == Lane::Double)
+            || steps.contains(&RealStep::LoadCurrency)
+            || operands.is_empty()
+        {
+            return self.emit_general(builder, module, plain::OPERATE);
+        }
+        let mut values = Vec::with_capacity(operands.len());
+        for (step, operand) in calcvba_eval::real::loads(steps).zip(operands) {
+            let Some(value) = self.real_operand(builder, module, step, operand)? else {
+                return self.emit_general(builder, module, plain::OPERATE);
+            };
+            values.push(value);
+        }
+        if !inline {
+            let exact = self.call_real_helper(builder, module, inst, &values);
+            return self.emit_finite_or_general(builder, module, *dst, exact);
         }
         let mut machine = Emitter { builder };
         let mut checked = Checked {
             machine: &mut machine,
             holds: None,
         };
-        let term = checked
-            .run(steps, values)
-            .ok_or_else(|| JitError::unsupported("malformed floating expression"))?;
-        let guess = is_running_total(dst, steps, operands);
-        let bounds_hold = checked.holds;
-        let answer = checked.stored(term, guess);
-        let is_sum = matches!(steps.last(), Some(RealStep::Add | RealStep::Sub));
-        let [good, rare] = self.branches(builder);
-        let result = builder.append_block_param(good, types::F64);
-        builder
-            .ins()
-            .brif(answer.holds, good, &[answer.value.into()], rare, &[]);
-        self.enter_cold(builder, rare);
-        let mut machine = Emitter { builder };
-        let mut checked = Checked {
-            machine: &mut machine,
-            holds: bounds_hold,
-        };
-        let second = if term.rest.is_some_and(|rest| rest.nearest) {
-            is_sum.then(|| checked.middle(term)).flatten()
-        } else {
-            guess.then(|| checked.stored(term, false))
-        };
-        if let Some(answer) = second {
-            let [rarer] = self.branches(builder);
-            builder
-                .ins()
-                .brif(answer.holds, good, &[answer.value.into()], rarer, &[]);
-            self.enter_cold(builder, rarer);
+        if is_next(steps) {
+            let [under, over, known] = checked.beyond([values[0], values[1], values[2]]);
+            let sign = builder.ins().isub(over, under);
+            let sign = builder.ins().sextend(types::I32, sign);
+            return self.emit_checked_or_general(builder, module, *dst, lane, sign, known);
         }
-        let exact = helper(builder, module);
-        self.emit_known_or_general(builder, module, dst, exact, good, result)
+        let term = checked
+            .run(steps, &values)
+            .ok_or_else(|| JitError::unsupported("malformed floating expression"))?;
+        match lane {
+            Lane::Integer | Lane::Long => {
+                let answer = checked.stored_whole(term);
+                let (whole, fits) = inline::variants::round_to_whole(builder, answer.value, lane);
+                let holds = builder.ins().band(answer.holds, fits);
+                self.emit_checked_or_general(builder, module, *dst, lane, whole, holds)
+            }
+            Lane::Single => {
+                let answer = checked.stored_single(term);
+                let value = builder.ins().fdemote(types::F32, answer.value);
+                self.emit_checked_or_general(builder, module, *dst, lane, value, answer.holds)
+            }
+            Lane::Date => {
+                let answer = checked.stored(term, false);
+                // A date beyond these raises an error; those near them are left to the helper.
+                let size = builder.ins().fabs(answer.value);
+                let last = builder.ins().f64const(657_000.0);
+                let fits = builder.ins().fcmp(FloatCC::LessThanOrEqual, size, last);
+                let holds = builder.ins().band(answer.holds, fits);
+                self.emit_checked_or_general(builder, module, *dst, lane, answer.value, holds)
+            }
+            _ => {
+                let guess = is_running_total(*dst, steps, operands);
+                let bounds_hold = checked.holds;
+                let answer = checked.stored(term, guess);
+                let [good, rare] = self.branches(builder);
+                let result = builder.append_block_param(good, types::F64);
+                builder
+                    .ins()
+                    .brif(answer.holds, good, &[answer.value.into()], rare, &[]);
+                self.enter_cold(builder, rare);
+                let mut machine = Emitter { builder };
+                let mut checked = Checked {
+                    machine: &mut machine,
+                    holds: bounds_hold,
+                };
+                if let Some(answer) = checked.second(term, steps, guess) {
+                    let [rarer] = self.branches(builder);
+                    builder
+                        .ins()
+                        .brif(answer.holds, good, &[answer.value.into()], rarer, &[]);
+                    self.enter_cold(builder, rarer);
+                }
+                let exact = self.call_real_helper(builder, module, inst, &values);
+                self.emit_known_or_general(builder, module, *dst, exact, good, result)
+            }
+        }
     }
-}
 
-/// Call a helper that only computes with what it is given.
-pub(crate) fn call_plain(
-    lower: &LowerFunc<'_>,
-    builder: &mut FunctionBuilder<'_>,
-    module: &impl Module,
-    address: *const u8,
-    args: &[Value],
-) -> Value {
-    let result =
-        call_address(builder, module, address, args, Some(types::F64)).expect("a floating result");
-    lower.allow_call(builder, result);
-    result
+    /// Call the helper that evaluates a [`CalcInst::Real`] for a Double in 64 bits. It answers
+    /// with an infinity or NaN where the general helper is needed.
+    fn call_real_helper(
+        &self,
+        builder: &mut FunctionBuilder<'_>,
+        module: &impl Module,
+        inst: &CalcInst,
+        values: &[Value],
+    ) -> Value {
+        let CalcInst::Real { steps, quiet, .. } = inst else {
+            unreachable!("the helper is given a Real");
+        };
+        let (address, args) = if let ([_, _, op], [a, b], false) = (&steps[..], values, *quiet) {
+            let op = builder.ins().iconst(types::I32, i64::from(*op as u8));
+            (plain::rt_jit_real_pair as *const u8, vec![op, *a, *b])
+        } else {
+            let pointer = module.target_config().pointer_type();
+            let cells = builder.create_sized_stack_slot(StackSlotData::new(
+                StackSlotKind::ExplicitSlot,
+                (values.len() * 8) as u32,
+                3,
+            ));
+            let loads = calcvba_eval::real::loads(steps);
+            for (i, (value, step)) in values.iter().zip(loads).enumerate() {
+                let value = match step {
+                    RealStep::LoadDouble => *value,
+                    RealStep::LoadSingle => {
+                        let single = builder.ins().fdemote(types::F32, *value);
+                        let bits = ir::MemFlagsData::new();
+                        let bits = builder.ins().bitcast(types::I32, bits, single);
+                        builder.ins().uextend(types::I64, bits)
+                    }
+                    _ => builder.ins().fcvt_to_sint_sat(types::I64, *value),
+                };
+                builder.ins().stack_store(value, cells, (i * 8) as i32);
+            }
+            let cells = builder.ins().stack_addr(pointer, cells, 0);
+            let inst = std::ptr::from_ref(inst) as i64;
+            let inst = builder.ins().iconst(pointer, inst);
+            (plain::rt_jit_real as *const u8, vec![inst, cells])
+        };
+        let result = call_address(builder, module, address, &args, Some(types::F64))
+            .expect("a floating result");
+        self.allow_call(builder, result);
+        result
+    }
 }
 
 #[cfg(test)]
@@ -554,25 +842,45 @@ mod tests {
         fn at_most(&mut self, a: f64, b: f64) -> bool {
             a <= b
         }
+        fn nearest(&mut self, a: f64) -> f64 {
+            a.round_ties_even()
+        }
+        fn sign(&mut self, a: f64) -> f64 {
+            1f64.copysign(a)
+        }
+        fn single(&mut self, a: f64) -> f64 {
+            f64::from(a as f32)
+        }
         fn both(&mut self, a: bool, b: bool) -> bool {
             a && b
         }
+        fn either(&mut self, a: bool, b: bool) -> bool {
+            a || b
+        }
+        fn differ(&mut self, a: bool, b: bool) -> bool {
+            a != b
+        }
+    }
+
+    fn checked<T>(work: impl FnOnce(&mut Checked<'_, Now>) -> T) -> T {
+        work(&mut Checked {
+            machine: &mut Now,
+            holds: None,
+        })
     }
 
     fn inline(steps: &[RealStep], operands: &[f64], guess: bool) -> Option<f64> {
-        let mut machine = Now;
-        let mut checked = Checked {
-            machine: &mut machine,
-            holds: None,
-        };
-        let term = checked.run(steps, operands).expect("covered steps");
-        let answer = checked.stored(term, guess);
-        if answer.holds {
-            return Some(answer.value);
-        }
-        let is_sum = matches!(steps.last(), Some(Add | Sub));
-        let second = is_sum.then(|| checked.middle(term)).flatten()?;
-        second.holds.then_some(second.value)
+        checked(|checked| {
+            let term = checked.run(steps, operands).expect("covered steps");
+            let bounds_hold = checked.holds;
+            let answer = checked.stored(term, guess);
+            if answer.holds {
+                return Some(answer.value);
+            }
+            checked.holds = bounds_hold;
+            let second = checked.second(term, steps, guess)?;
+            second.holds.then_some(second.value)
+        })
     }
 
     /// A small generator, so a failure repeats.
@@ -615,11 +923,11 @@ mod tests {
         /// A well formed list of covered steps with its operands.
         fn expression(&mut self, rough: bool) -> (Vec<RealStep>, Vec<f64>) {
             let (mut steps, mut operands) = (Vec::new(), Vec::<f64>::new());
-            let mut held = Vec::new();
+            let mut held = 0;
             let wanted = 2 + self.below(5) as usize;
-            while operands.len() < wanted || held.len() > 1 {
+            while operands.len() < wanted || held > 1 {
                 let load = operands.len() < wanted;
-                if load && (held.len() < 2 || self.below(2) == 0) {
+                if load && (held < 2 || self.below(2) == 0) {
                     // An operand met before makes the parts cancel.
                     let again = self.below(4) == 0 && !operands.is_empty();
                     let value = if again {
@@ -629,19 +937,13 @@ mod tests {
                     };
                     operands.push(value);
                     steps.push(LoadDouble);
-                    held.push(true);
+                    held += 1;
                 } else {
                     steps.push([Add, Sub, Mul, Div][self.below(4) as usize]);
-                    held.pop();
-                    *held.last_mut().unwrap() = false;
+                    held -= 1;
                 }
                 if self.below(6) == 0 {
-                    let exact = *held.last().unwrap();
-                    steps.push(if exact {
-                        [Neg, Abs, Int, Fix][self.below(4) as usize]
-                    } else {
-                        Neg
-                    });
+                    steps.push([Neg, Abs, Int, Fix][self.below(4) as usize]);
                 }
             }
             (steps, operands)
@@ -658,6 +960,28 @@ mod tests {
             let raw: Vec<u64> = operands.iter().map(|x| x.to_bits()).collect();
             let to = NumericCoerceTarget::Double;
             let stored = calcvba_eval::real::evaluate(&steps, &raw, to, false);
+            let of = |work: fn(&mut Checked<'_, Now>, Term<f64>) -> Answer<f64, bool>| {
+                let answer = checked(|checked| {
+                    let term = checked.run(&steps, &operands).expect("covered steps");
+                    work(checked, term)
+                });
+                answer.holds.then_some(answer.value)
+            };
+            if let Some(value) = of(|checked, term| checked.stored_single(term)) {
+                let to = NumericCoerceTarget::Single;
+                let stored = calcvba_eval::real::evaluate(&steps, &raw, to, false);
+                let stored = stored.map(|s| s.raw).ok();
+                let value = u64::from((value as f32).to_bits());
+                assert_eq!(Some(value), stored, "Single {steps:?} {operands:?}");
+            }
+            if let Some(value) = of(|checked, term| checked.stored_whole(term))
+                && value.abs() < 9e15
+            {
+                let to = NumericCoerceTarget::LongLong;
+                let stored = calcvba_eval::real::evaluate(&steps, &raw, to, false);
+                let stored = stored.map(|s| s.raw as i64).ok();
+                assert_eq!(Some(value as i64), stored, "whole {steps:?} {operands:?}");
+            }
             for guess in [false, true] {
                 match inline(&steps, &operands, guess) {
                     None => left += usize::from(!guess),
@@ -716,6 +1040,32 @@ mod tests {
             }
             assert!(left < 500, "{op:?}: {left} of 50000 left to the helper");
         }
+    }
+
+    #[test]
+    fn next_compares_before_it_rounds() {
+        let mut rng = Rng(5);
+        let steps = [LoadDouble, LoadDouble, Add, LoadDouble, Sub, Sgn];
+        let to = NumericCoerceTarget::Integer;
+        let mut known = 0;
+        for i in 0..100_000 {
+            let [counter, step] = [rng.operand(i % 2 == 0), rng.operand(i % 2 == 0)];
+            let limit = match i % 3 {
+                0 => rng.operand(true),
+                1 => counter + step,
+                _ => (counter + step).next_up(),
+            };
+            let operands = [counter, step, limit];
+            let [under, over, holds] = checked(|checked| checked.beyond(operands));
+            if holds {
+                known += 1;
+                let raw = operands.map(f64::to_bits);
+                let stored = calcvba_eval::real::evaluate(&steps, &raw, to, true);
+                let sign = i64::from(over) - i64::from(under);
+                assert_eq!(stored.expect("a sign").raw as i64, sign, "{operands:?}");
+            }
+        }
+        assert!(known > 50_000);
     }
 
     #[test]

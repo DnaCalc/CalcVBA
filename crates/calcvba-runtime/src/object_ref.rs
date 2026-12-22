@@ -1685,20 +1685,37 @@ pub fn borrow_with_native_collection<R>(
     }
 }
 
-/// The value an absent field reads as: `Nothing` for an object field, else Empty.
+/// The value a field that was never written reads as: its declared type's initial value. `None`
+/// (Empty) for a Variant, and for a record or array, which the instance's initializer allocates.
 ///
 /// # Safety
 /// `owner` is a live `CompatObjectBase`.
 unsafe fn compat_field_default(owner: *mut CompatObjectBase, token: i32) -> Option<Variant> {
     // SAFETY: forwarded from the caller.
-    unsafe {
+    let field = unsafe {
         (*owner)
             .class_descriptor
             .fields
             .iter()
-            .find(|field| field.token == token && field.value_type == RuntimeValueType::Object)
-            .map(|_| Variant::nothing())
-    }
+            .find(|field| field.token == token)?
+    };
+    Some(match field.value_type {
+        RuntimeValueType::Object => Variant::nothing(),
+        RuntimeValueType::Byte => Variant::from_u8(0),
+        RuntimeValueType::Integer => Variant::from_i16(0),
+        RuntimeValueType::Long => Variant::from_i32(0),
+        RuntimeValueType::LongLong | RuntimeValueType::LongPtr => Variant::from_i64(0),
+        RuntimeValueType::Single => Variant::from_f32(0.0),
+        RuntimeValueType::Double => Variant::from_f64(0.0),
+        RuntimeValueType::Currency => Variant::from_currency_scaled_i64(0),
+        RuntimeValueType::Date => Variant::from_date_f64(0.0),
+        RuntimeValueType::Boolean => Variant::from_bool(false),
+        RuntimeValueType::String => Variant::from_string(""),
+        RuntimeValueType::Variant
+        | RuntimeValueType::Decimal
+        | RuntimeValueType::Record
+        | RuntimeValueType::Array => return None,
+    })
 }
 
 /// Recognize a primary `CompatObjectBase` pointer or any of its secondary identity faces

@@ -268,6 +268,15 @@ impl HostObject {
             }),
         }
     }
+    pub fn new_user_form(&self) -> Result<Self, i32> {
+        self.storage.services.as_ref().ok_or(361)?.new_user_form()
+    }
+    pub fn user_form_visible(&self) -> bool {
+        self.storage
+            .services
+            .as_ref()
+            .is_some_and(|s| s.user_form_visible())
+    }
     pub fn subscribe_event(
         &self,
         descriptor: &EventDescriptor,

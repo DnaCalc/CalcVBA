@@ -2430,6 +2430,25 @@ pub(crate) unsafe extern "C" fn rt_jit_as_new_project_class_slot(
     })
 }
 
+pub(crate) unsafe extern "C" fn rt_jit_as_new_extern_class_slot(
+    run: *mut JitRun,
+    area: u32,
+    index: u32,
+    import: i32,
+) -> i32 {
+    status_guard(|| {
+        if run.is_null() || import < 0 {
+            return ST_FAULT;
+        }
+        // SAFETY: null was rejected and compiled code gives unique run ownership.
+        let run = unsafe { &mut *run };
+        let binding = CalcAsNew::ExternClass {
+            import: calcvba_ir::ImportId(import as usize),
+        };
+        register_as_new_slot(run, area, index, binding)
+    })
+}
+
 pub(crate) unsafe extern "C" fn rt_jit_as_new_com_class_slot(
     run: *mut JitRun,
     area: u32,
@@ -2451,25 +2470,6 @@ pub(crate) unsafe extern "C" fn rt_jit_as_new_com_class_slot(
         let run = unsafe { &mut *run };
         let binding = CalcAsNew::ComClass {
             prog_id: prog_id.to_owned(),
-        };
-        register_as_new_slot(run, area, index, binding)
-    })
-}
-
-pub(crate) unsafe extern "C" fn rt_jit_as_new_extern_class_slot(
-    run: *mut JitRun,
-    area: u32,
-    index: u32,
-    import: i32,
-) -> i32 {
-    status_guard(|| {
-        if run.is_null() || import < 0 {
-            return ST_FAULT;
-        }
-        // SAFETY: null was rejected and compiled code gives unique run ownership.
-        let run = unsafe { &mut *run };
-        let binding = CalcAsNew::ExternClass {
-            import: calcvba_ir::ImportId(import as usize),
         };
         register_as_new_slot(run, area, index, binding)
     })
@@ -4062,13 +4062,34 @@ pub(crate) unsafe fn invoke_project_member_to_slot_for_jit(
                 Err(status) => return status,
             }
         }
-        // SAFETY: argument evaluation is complete; this call cannot re-enter the host.
+        // SAFETY: argument evaluation is complete. Release this borrow before Load.
         let Some(exec) = (unsafe { jit_exec_state_mut(state) }) else {
             return ST_FAULT;
         };
-        let value = match calcvba_rt_abi::invoke_library_object(
-            exec, &object, name, kind, &argv, &arg_names,
-        ) {
+        let result = if calcvba_lib::objects::is_user_forms(&object)
+            && name.eq_ignore_ascii_case("Add")
+        {
+            let classes = exec.typed_class_context();
+            let target = classes
+                .as_ref()
+                .ok_or_else(|| Fault::standard(424))
+                .and_then(|c| c.user_form_class(&argv));
+            match target {
+                Err(fault) => Err(fault),
+                Ok((unit, class)) => {
+                    let mut value = Variant::empty();
+                    // SAFETY: the state borrow ended and the output is leased across Load.
+                    let status = unsafe { rt_project_new_object(state, unit, class, &mut value) };
+                    if status != ST_OK {
+                        return status;
+                    }
+                    Ok(value)
+                }
+            }
+        } else {
+            calcvba_rt_abi::invoke_library_object(exec, &object, name, kind, &argv, &arg_names)
+        };
+        let value = match result {
             Ok(value) => value,
             Err(error) => {
                 let error = if from_call_by_name {
@@ -5824,6 +5845,52 @@ pub(crate) unsafe extern "C" fn rt_jit_record_array_set(
     })
 }
 
+/// The subscripts compiled code passes: `dimensions` Longs, or for a negative count that many
+/// Variant operands (a string key, or a number of another type).
+///
+/// # Safety
+/// `indices` points at what `dimensions` describes; `run` and `state` are live and not borrowed.
+unsafe fn compiled_subscripts(
+    run: *mut JitRun,
+    state: *mut RawExecState,
+    indices: *const i32,
+    dimensions: i32,
+) -> Result<Vec<Variant>, i32> {
+    let count = dimensions.unsigned_abs() as usize;
+    if dimensions > 0 {
+        // SAFETY: a positive count selects a vector of Longs.
+        return Ok(unsafe { std::slice::from_raw_parts(indices, count) }
+            .iter()
+            .copied()
+            .map(Variant::from_i32)
+            .collect());
+    }
+    // SAFETY: a negative count selects operand descriptors.
+    unsafe { std::slice::from_raw_parts(indices.cast::<JitVariantOperandDesc>(), count) }
+        .iter()
+        // SAFETY: the active compiled entry owns these live descriptors.
+        .map(|operand| unsafe { variant_operand_value_with_as_new(run, state, *operand) })
+        .collect()
+}
+
+/// Array subscripts converted to Long, as VM3 converts them.
+///
+/// # Safety
+/// `state` is the live state of this run and not borrowed.
+unsafe fn long_subscripts(
+    state: *mut RawExecState,
+    subscripts: &[Variant],
+) -> Result<Vec<i32>, i32> {
+    subscripts
+        .iter()
+        .map(|value| {
+            calcvba_rt_abi::array_subscript(value)
+                // SAFETY: only the active owning entry's error state is updated.
+                .map_err(|error| unsafe { rt_raise_runtime_error_number(state, error.code) })
+        })
+        .collect()
+}
+
 pub(crate) unsafe extern "C" fn rt_jit_project_field_array_get_to_slot(
     state: *mut RawExecState,
     run: *mut JitRun,
@@ -5838,16 +5905,20 @@ pub(crate) unsafe extern "C" fn rt_jit_project_field_array_get_to_slot(
         if state.is_null()
             || run.is_null()
             || object.is_null()
-            || dimensions <= 0
+            || dimensions == 0
+            || dimensions == i32::MIN
             || indices.is_null()
             || dst_area < 0
             || dst_index < 0
         {
             return ST_FAULT;
         }
-        let dimensions = dimensions as usize;
-        // SAFETY: compiled caller writes exactly `dimensions` subscripts.
-        let indices = unsafe { std::slice::from_raw_parts(indices, dimensions) };
+        // SAFETY: the compiled caller writes the subscripts `dimensions` describes; no run or
+        // state borrow is live.
+        let subscripts = match unsafe { compiled_subscripts(run, state, indices, dimensions) } {
+            Ok(subscripts) => subscripts,
+            Err(status) => return status,
+        };
         // SAFETY: compiled caller provides one live descriptor.
         let object_operand = unsafe { *object };
         // SAFETY: the current compiled-run boundary owns the live unique state handle;
@@ -5863,17 +5934,20 @@ pub(crate) unsafe extern "C" fn rt_jit_project_field_array_get_to_slot(
             Ok(object) => object,
             Err(status) => return status,
         };
-        let fast = object
-            .with_project_field(field, |stored| {
-                let stored = stored?;
-                if stored.as_object_ref().is_some() {
-                    return None;
-                }
-                // SAFETY: the current compiled-run boundary owns the live unique state handle;
-                // typed references and owned values remain live and nonaliasing for this call.
-                Some(unsafe { jit_array_element_value(state, stored, indices) })
-            })
-            .flatten();
+        let fast =
+            object
+                .with_project_field(field, |stored| {
+                    let stored = stored?;
+                    if stored.as_object_ref().is_some() {
+                        return None;
+                    }
+                    // SAFETY: the current compiled-run boundary owns the live unique state handle;
+                    // typed references and owned values remain live and nonaliasing for this call.
+                    Some(unsafe { long_subscripts(state, &subscripts) }.and_then(
+                        |indices| unsafe { jit_array_element_value(state, stored, &indices) },
+                    ))
+                })
+                .flatten();
         let value = match fast {
             Some(Ok(value)) => value,
             Some(Err(status)) => return status,
@@ -5886,8 +5960,6 @@ pub(crate) unsafe extern "C" fn rt_jit_project_field_array_get_to_slot(
                         Err(status) => return status,
                     };
                 if field_value.as_object_ref().is_some() {
-                    let args: Vec<Variant> =
-                        indices.iter().copied().map(Variant::from_i32).collect();
                     // SAFETY: the checked JIT entry owns the live unique state;
                     // `run`, the owned receiver, and `args` remain live for the call.
                     match unsafe {
@@ -5896,7 +5968,7 @@ pub(crate) unsafe extern "C" fn rt_jit_project_field_array_get_to_slot(
                             state,
                             field_value,
                             ProjectMemberKind::PropertyGet,
-                            &args,
+                            &subscripts,
                         )
                     } {
                         Ok(value) => value,
@@ -5905,7 +5977,12 @@ pub(crate) unsafe extern "C" fn rt_jit_project_field_array_get_to_slot(
                 } else {
                     // SAFETY: the current compiled-run boundary owns the live unique state handle;
                     // typed references and owned values remain live and nonaliasing for this call.
-                    match unsafe { jit_array_element_value(state, &field_value, indices) } {
+                    let element = unsafe {
+                        long_subscripts(state, &subscripts).and_then(|indices| {
+                            jit_array_element_value(state, &field_value, &indices)
+                        })
+                    };
+                    match element {
                         Ok(value) => value,
                         Err(status) => return status,
                     }
@@ -5939,14 +6016,18 @@ pub(crate) unsafe extern "C" fn rt_jit_project_field_array_set(
             || run.is_null()
             || object.is_null()
             || value.is_null()
-            || dimensions <= 0
+            || dimensions == 0
+            || dimensions == i32::MIN
             || indices.is_null()
         {
             return ST_FAULT;
         }
-        let dimensions = dimensions as usize;
-        // SAFETY: compiled caller writes exactly `dimensions` subscripts.
-        let indices = unsafe { std::slice::from_raw_parts(indices, dimensions) };
+        // SAFETY: the compiled caller writes the subscripts `dimensions` describes; no run or
+        // state borrow is live.
+        let subscripts = match unsafe { compiled_subscripts(run, state, indices, dimensions) } {
+            Ok(subscripts) => subscripts,
+            Err(status) => return status,
+        };
         // SAFETY: compiled caller provides live descriptors.
         let object_operand = unsafe { *object };
         // SAFETY: the same checked descriptor pair keeps `value` live for this load.
@@ -5972,16 +6053,19 @@ pub(crate) unsafe extern "C" fn rt_jit_project_field_array_set(
             Ok(object) => object,
             Err(status) => return status,
         };
-        let fast = object
-            .with_project_field_mut(field, |stored| {
-                if stored.as_object_ref().is_some() {
-                    return None;
-                }
-                // SAFETY: the current compiled-run boundary owns the live unique state handle;
-                // typed references and owned values remain live and nonaliasing for this call.
-                Some(unsafe { jit_array_element_set(state, stored, indices, &value) })
-            })
-            .flatten();
+        let fast =
+            object
+                .with_project_field_mut(field, |stored| {
+                    if stored.as_object_ref().is_some() {
+                        return None;
+                    }
+                    // SAFETY: the current compiled-run boundary owns the live unique state handle;
+                    // typed references and owned values remain live and nonaliasing for this call.
+                    Some(unsafe { long_subscripts(state, &subscripts) }.and_then(
+                        |indices| unsafe { jit_array_element_set(state, stored, &indices, &value) },
+                    ))
+                })
+                .flatten();
         match fast {
             Some(Ok(())) => return ST_OK,
             Some(Err(status)) => return status,
@@ -5996,7 +6080,7 @@ pub(crate) unsafe extern "C" fn rt_jit_project_field_array_set(
                 Err(status) => return status,
             };
         if field_value.as_object_ref().is_some() {
-            let mut args: Vec<Variant> = indices.iter().copied().map(Variant::from_i32).collect();
+            let mut args = subscripts;
             args.push(value);
             let invoke_kind = if args.last().and_then(Variant::as_object_ref).is_some() {
                 ProjectMemberKind::PropertySet
@@ -6017,7 +6101,11 @@ pub(crate) unsafe extern "C" fn rt_jit_project_field_array_set(
         if let Err(status) =
             // SAFETY: `state` is the current live unique handle; `field_value`,
             // indices, and source value are initialized, live, and nonaliasing.
-            unsafe { jit_array_element_set(state, &mut field_value, indices, &value) }
+            unsafe {
+                long_subscripts(state, &subscripts).and_then(|indices| {
+                    jit_array_element_set(state, &mut field_value, &indices, &value)
+                })
+            }
         {
             return status;
         }
@@ -6056,7 +6144,8 @@ pub(crate) unsafe extern "C" fn rt_jit_validate_assignment(
         let Some(value) = variant_operand_value_from_compiled_desc!(run_ref, operand) else {
             return ST_FAULT;
         };
-        let is_object = matches!(value.vtype(), VarType::Object) || jit_is_nothing(&value);
+        // `Nothing` is an Object value; Empty and Null are no objects (VM3 the same).
+        let is_object = value.vtype() == VarType::Object;
         let variant_source = intent & 0x100 != 0;
         let intent = intent & 0xff;
         match intent {
@@ -7517,7 +7606,7 @@ pub(crate) unsafe extern "C" fn rt_jit_for_each_init_variant_array(
                 rt_raise_runtime_error_number(
                     state,
                     if source_value.vtype() == VarType::Object {
-                        91
+                        424
                     } else {
                         13
                     },
@@ -7942,7 +8031,8 @@ pub(crate) unsafe extern "C" fn rt_jit_concat_v_to_slot(
                 let Some(exec) = (unsafe { jit_exec_state_mut(state) }) else {
                     return ST_FAULT;
                 };
-                exec.err_engine.raise(Fault::from_arith(err), "OxVba");
+                exec.err_engine
+                    .raise(Fault::from_arith(err), current_unit_source(run));
                 return ST_FAULT;
             }
         };
@@ -8172,7 +8262,7 @@ pub(crate) unsafe extern "C" fn rt_jit_type_of_is_to_bool_slot(
             ) {
                 Ok(value) => value,
                 Err(fault) => {
-                    exec.err_engine.raise(fault, "OxVba");
+                    exec.err_engine.raise(fault, current_unit_source(run));
                     return ST_FAULT;
                 }
             }

@@ -1,4 +1,12 @@
-//! Inspect corpus sources without executing them, or compare explicitly listed reviewed fixtures.
+//! Compare the VM3 and JIT engines on VBA sources.
+//!
+//! `survey` runs every reviewed module there is, with generated arguments, and reports each
+//! difference. The other modes inspect sources without executing them, or compare the listed
+//! reviewed fixtures.
+
+mod drivers;
+mod survey;
+mod worker;
 
 use std::{
     collections::BTreeSet,
@@ -255,8 +263,56 @@ fn compare(programs: &[CalcProgram], entry: FuncId, path: &Path, mode: Mode) -> 
     })
 }
 
+/// VBA recursion and deep syntax trees need more than a main thread's stack.
+fn on_deep_stack(work: impl FnOnce() + Send + 'static) -> Result<(), Box<dyn std::error::Error>> {
+    std::thread::Builder::new()
+        .stack_size(256 << 20)
+        .spawn(work)?
+        .join()
+        .map_err(|_| "the worker failed".into())
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let usage = "usage: source_parity inspect <files or directories...> | \
+    match env::args_os()
+        .nth(1)
+        .as_deref()
+        .and_then(|arg| arg.to_str())
+    {
+        Some("survey") => {
+            if !survey::main(env::args().skip(2))? {
+                std::process::exit(1);
+            }
+            return Ok(());
+        }
+        // The survey starts these in its sandbox.
+        Some("worker") => {
+            let input = PathBuf::from(env::args_os().nth(2).ok_or("worker needs an input")?);
+            let first = env::args().nth(3).and_then(|first| first.parse().ok());
+            let few = env::args().nth(4).as_deref() == Some("few");
+            return on_deep_stack(move || worker::run(&input, first.unwrap_or(0), few));
+        }
+        // The generated calls of one input, to look into a difference.
+        Some("source") => {
+            let input = PathBuf::from(env::args_os().nth(2).ok_or("source needs an input")?);
+            return on_deep_stack(move || worker::print_source(&input));
+        }
+        Some("digest") => {
+            return on_deep_stack(|| {
+                for input in env::args_os().skip(2).map(PathBuf::from) {
+                    println!(
+                        "{}",
+                        worker::load(&input)
+                            .map(|input| worker::digest(&input))
+                            .unwrap_or_default()
+                    );
+                }
+            });
+        }
+        _ => {}
+    }
+    let usage = "usage: source_parity survey [--jobs n] [--out folder] [--dnacalc folder] \
+                 [--corpus folder] [--only suite or name part]\n\
+                 usage: source_parity inspect <files or directories...> | \
                  {compare|procedures|files|cells|excel} <reviewed files...>";
     let mut args = env::args_os().skip(1);
     let mode = match args.next().as_deref().and_then(|arg| arg.to_str()) {

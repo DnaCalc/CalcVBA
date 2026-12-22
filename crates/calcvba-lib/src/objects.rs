@@ -52,10 +52,12 @@ pub fn new_user_forms() -> Variant {
     Variant::from_object_ref(object)
 }
 
+pub fn is_user_forms(object: &ObjectRef) -> bool {
+    object.is_project_instance() && object.route_key() == USER_FORMS
+}
+
 pub fn is_object(object: &ObjectRef) -> bool {
-    crate::regexp::is_object(object)
-        || is_err(object)
-        || (object.is_project_instance() && object.route_key() == USER_FORMS)
+    crate::regexp::is_object(object) || is_err(object) || is_user_forms(object)
 }
 
 pub fn dispatch(
@@ -68,7 +70,7 @@ pub fn dispatch(
     if crate::regexp::is_object(object) {
         return crate::regexp::dispatch(object, name, kind, args, names);
     }
-    if !object.is_project_instance() || object.route_key() != USER_FORMS {
+    if !is_user_forms(object) {
         return Err(LibError::new(
             438,
             "Object doesn't support this property or method",

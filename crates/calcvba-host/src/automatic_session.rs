@@ -51,15 +51,6 @@ impl OwnedSession {
                 .find(|d| d.name.eq_ignore_ascii_case(module) && d.is_user_form())
                 .ok_or_else(|| Error::UnknownProcedure(module.into()))?
                 .class;
-            if !session
-                .automatic
-                .documents
-                .borrow()
-                .get(&(unit, class))
-                .is_some_and(|host| host.same_identity(source))
-            {
-                return Err(Error::ArgumentMismatch);
-            }
             let state = session.automatic.state.borrow().clone();
             let form = state
                 .borrow()
@@ -72,7 +63,9 @@ impl OwnedSession {
                 .borrow()
                 .bindings
                 .iter()
-                .find(|(key, _)| key.0 == unit && key.2 == id)
+                .find(|(key, binding)| {
+                    key.0 == unit && key.2 == id && matches_host(binding, source)
+                })
                 .and_then(|(_, binding)| binding.owner.clone());
             if let Some(owner) = owner {
                 (form.retire)(&owner);
@@ -108,21 +101,19 @@ impl OwnedSession {
                 .find(|d| d.name.eq_ignore_ascii_case(module))
                 .ok_or_else(|| Error::UnknownProcedure(module.into()))?;
             let unit = session.module.reference_programs.len();
-            if !session
-                .automatic
-                .documents
-                .borrow()
-                .contains_key(&(unit, document.class))
-            {
-                return Err(Error::ArgumentMismatch);
-            }
+            let documents = session.automatic.documents.borrow();
+            let source = documents
+                .get(&(unit, document.class))
+                .ok_or(Error::ArgumentMismatch)?;
             let binding_id = document_binding(document.class)?;
             let state = session.automatic.state.borrow().clone();
             let state = state.borrow();
             let (key, binding) = state
                 .bindings
                 .iter()
-                .find(|(key, _)| key.0 == unit && key.2 == binding_id)
+                .find(|(key, binding)| {
+                    key.0 == unit && key.2 == binding_id && matches_host(binding, source)
+                })
                 .ok_or(Error::ArgumentMismatch)?;
             let handlers = session.programs[unit]
                 .event_routes
@@ -177,6 +168,17 @@ impl OwnedSession {
         Ok(())
     }
 }
+fn matches_host(
+    binding: &calcvba_rt_abi::automatic_events::AutomaticBinding,
+    host: &api::HostObject,
+) -> bool {
+    binding
+        .source
+        .as_object_ref()
+        .and_then(|object| api::HostObject::from_object_ref(&object))
+        .is_some_and(|source| source.same_identity(host))
+}
+
 fn document_binding(class: usize) -> Result<i32, Error> {
     i32::MIN
         .checked_add(i32::try_from(class).map_err(|_| Error::ArgumentMismatch)?)
@@ -187,12 +189,16 @@ impl Session<'_> {
     pub(crate) fn document_command_receiver(&self, class: usize) -> Result<Variant, Error> {
         let unit = self.module.reference_programs.len();
         let id = document_binding(class)?;
+        let documents = self.automatic.documents.borrow();
+        let source = documents
+            .get(&(unit, class))
+            .ok_or_else(|| self.typed_error(91))?;
         let state = self.automatic.state.borrow().clone();
         let state = state.borrow();
         state
             .bindings
             .iter()
-            .find(|(key, _)| key.0 == unit && key.2 == id)
+            .find(|(key, binding)| key.0 == unit && key.2 == id && matches_host(binding, source))
             .and_then(|(_, binding)| binding.owner.clone())
             .map(Variant::from_object_ref)
             .ok_or_else(|| self.typed_error(91))
@@ -230,13 +236,24 @@ impl Session<'_> {
             .borrow_mut()
             .forms
             .remove(&(unit, document.class));
-        if let Some(owner) = owner {
-            if let Some(form) = form {
+        if let Some(form) = form {
+            let id = document_binding(document.class)?;
+            let owners = self
+                .automatic
+                .state
+                .borrow()
+                .borrow()
+                .bindings
+                .iter()
+                .filter(|(key, _)| key.0 == unit && key.2 == id)
+                .filter_map(|(_, binding)| binding.owner.clone())
+                .collect::<Vec<_>>();
+            for owner in owners {
                 (form.retire)(&owner);
-            } else {
-                self.automatic.clear_owner(unit, &owner);
-                owner.project_field_set(calcvba_bundle::HOST_DOCUMENT_FIELD, Variant::nothing());
             }
+        } else if let Some(owner) = owner {
+            self.automatic.clear_owner(unit, &owner);
+            owner.project_field_set(calcvba_bundle::HOST_DOCUMENT_FIELD, Variant::nothing());
         }
         self.automatic
             .documents
@@ -686,14 +703,36 @@ impl Session<'_> {
             let weak = self.automatic.session.borrow().clone();
             let host = source.clone();
             let collection = forms.clone();
-            let bind: calcvba_rt_abi::automatic_events::BindForm = Rc::new(move |owner| {
-                let cell = weak.upgrade().ok_or(5)?;
-                cell.with_dependent(|_, session| {
-                    session.subscribe_document(unit, class, owner, &host, true)?;
-                    collection.loaded(owner);
-                    Ok(())
-                })
-            });
+            let bind: calcvba_rt_abi::automatic_events::BindForm =
+                Rc::new(move |owner, default| {
+                    let cell = weak.upgrade().ok_or(5)?;
+                    cell.with_dependent(|_, session| {
+                        let window = if default {
+                            host.clone()
+                        } else {
+                            let copy = host.new_user_form()?.resolve_interface(iid)?;
+                            let id = document_binding(class).map_err(number)?;
+                            if copy.same_identity(&host)
+                                || session
+                                    .automatic
+                                    .state
+                                    .borrow()
+                                    .borrow()
+                                    .bindings
+                                    .iter()
+                                    .any(|(key, binding)| {
+                                        key.0 == unit && key.2 == id && matches_host(binding, &copy)
+                                    })
+                            {
+                                return Err(5);
+                            }
+                            copy
+                        };
+                        session.subscribe_document(unit, class, owner, &window, true)?;
+                        collection.loaded(owner);
+                        Ok(())
+                    })
+                });
             let defaults = classes.default_instances();
             let events = Rc::downgrade(&self.automatic);
             let retire = Rc::new(move |owner: &calcvba_runtime::ObjectRef| {
@@ -705,10 +744,9 @@ impl Session<'_> {
                 }
                 // SAFETY: the originating session is live and this same-thread callback
                 // runs outside all map borrows. A late Terminate cannot evict a replacement.
-                if unsafe { defaults.clear_predeclared_if_same(unit, class, owner) } {
-                    forms.unloaded(owner);
-                    events.release_form(unit, owner);
-                }
+                let default = unsafe { defaults.clear_predeclared_if_same(unit, class, owner) };
+                forms.unloaded(owner);
+                events.release_form(unit, owner, default);
             });
             let terminate = self.programs[unit]
                 .event_routes

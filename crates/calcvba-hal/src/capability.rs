@@ -2107,6 +2107,8 @@ mod tests {
         let host = PolicyHost::safe(recorder());
         for (op, target) in [
             ("get_object", "DnaCalc.Application"),
+            ("get_object", "dnacalc.application"),
+            ("get_object", "DNACALC.Application"),
             ("create_object", "DnaCalc.Attacker"),
             ("app_object", "DnaCalc.Attacker"),
         ] {

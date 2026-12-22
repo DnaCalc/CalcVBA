@@ -321,6 +321,11 @@ pub trait PortableDispatch: Send + Sync {
         None
     }
 
+    /// The elements `For Each` visits, or `None` when the object is not a collection.
+    fn enumerate(&self) -> Option<Result<Vec<PortableTypedCallResult>, String>> {
+        None
+    }
+
     /// Notifies the portable object of the host-assigned handle once registered.
     fn on_registered(&self, _handle: i32) {}
 }
@@ -329,13 +334,31 @@ pub trait PortableDispatch: Send + Sync {
 #[derive(Default)]
 pub struct PortableComProjection {
     registry: Mutex<HashMap<String, Arc<dyn PortableObjectFactory>>>,
+    documents: Mutex<HashMap<String, Arc<dyn PortableObjectFactory>>>,
 }
 
 impl PortableComProjection {
     pub fn new() -> Self {
         Self {
             registry: Mutex::new(HashMap::new()),
+            documents: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// Register the host object behind document module `module` (`ThisWorkbook`, `Sheet1`).
+    pub fn register_document(&self, module: &str, factory: Arc<dyn PortableObjectFactory>) {
+        self.documents
+            .lock()
+            .expect("portable document lock")
+            .insert(module.to_lowercase(), factory);
+    }
+
+    pub fn create_document(&self, module: &str) -> Option<Box<dyn PortableDispatch>> {
+        self.documents
+            .lock()
+            .expect("portable document lock")
+            .get(&module.to_lowercase())
+            .map(|factory| factory.create())
     }
 
     /// Register an object factory for a ProgID. Any VBA `CreateObject()` call

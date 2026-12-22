@@ -18,7 +18,7 @@ pub(crate) struct AutomaticEvents {
     /// The instances whose handlers run now, innermost last.
     handling: RefCell<Vec<i32>>,
     /// Unloaded forms that a handler of theirs still uses.
-    leaving: RefCell<Vec<(usize, calcvba_runtime::ObjectRef)>>,
+    leaving: RefCell<Vec<(usize, calcvba_runtime::ObjectRef, bool)>>,
 }
 impl AutomaticEvents {
     pub fn new(state: Rc<RefCell<AutomaticEventState>>) -> Rc<Self> {
@@ -91,15 +91,23 @@ impl AutomaticEvents {
             .map(|b| b.source.clone())
             .unwrap_or_else(Variant::nothing)
     }
-    /// Take the host object and the subscriptions from an unloaded form. The code after `Unload Me`
+    /// Disconnect an unloaded form. The code after `Unload Me`
     /// still reaches the form's controls and raises their events, so a form keeps both until the
     /// last of its handlers returns.
-    pub fn release_form(&self, unit: usize, owner: &calcvba_runtime::ObjectRef) {
+    pub fn release_form(&self, unit: usize, owner: &calcvba_runtime::ObjectRef, default: bool) {
         if self.handling.borrow().contains(&owner.raw()) {
-            self.leaving.borrow_mut().push((unit, owner.clone()));
+            // Terminate and the enclosing Unload can report the same close.
+            let mut leaving = self.leaving.borrow_mut();
+            if !leaving.iter().any(|(_, form, _)| form.raw() == owner.raw()) {
+                leaving.push((unit, owner.clone(), default));
+            }
             return;
         }
-        owner.project_field_set(calcvba_bundle::HOST_DOCUMENT_FIELD, Variant::nothing());
+        // The default window is reused. A copy keeps its own closed window
+        // for reads of cleared controls and the Automation error on Show.
+        if default {
+            owner.project_field_set(calcvba_bundle::HOST_DOCUMENT_FIELD, Variant::nothing());
+        }
         self.clear_owner(unit, owner);
     }
     fn handled(&self) {
@@ -110,10 +118,10 @@ impl AutomaticEvents {
         let left = self
             .leaving
             .borrow_mut()
-            .extract_if(.., |(_, form)| Some(form.raw()) == returned)
+            .extract_if(.., |(_, form, _)| Some(form.raw()) == returned)
             .collect::<Vec<_>>();
-        for (unit, form) in left {
-            self.release_form(unit, &form);
+        for (unit, form, default) in left {
+            self.release_form(unit, &form, default);
         }
     }
     pub fn clear_owner(&self, unit: usize, owner: &calcvba_runtime::ObjectRef) {

@@ -3203,6 +3203,13 @@ impl<'a> ProcLower<'a> {
             self.note_library_member(member, "ErrObject");
             return Ok(value_bound(CoreValue::ErrField(field), ty));
         }
+        if let Some(parts) = self.qualified_namespace_member_parts(node, member)
+            && self.is_own_default_instance(&parts)
+            && let Some(instance) =
+                self.bind_predeclared_instance(crate::unbracket_identifier(member))?
+        {
+            return Ok(instance);
+        }
         // `Module.Member` / `Enum.Member` where the receiver is a namespace
         // qualifier, not a value.
         if let Some(bound) = self.try_module_qualified(node, member, None)? {
@@ -3634,7 +3641,21 @@ impl<'a> ProcLower<'a> {
         Some(parts)
     }
 
+    /// `Project.Class` naming a default instance of the project being compiled, as the bare
+    /// class name does.
+    fn is_own_default_instance(&self, parts: &[&str]) -> bool {
+        let [project, class] = parts else {
+            return false;
+        };
+        let folded = |name: &str| fold_identifier(crate::unbracket_identifier(name));
+        folded(project) == fold_identifier(&self.g.manifest.project_name)
+            && self.g.ids.predeclared_class_of.contains_key(&folded(class))
+    }
+
     fn qualified_receiver_is_value(&self, parts: &[&str]) -> bool {
+        if self.is_own_default_instance(parts) {
+            return true;
+        }
         let Some(binding) = self.g.env.resolve_qualified(parts) else {
             return false;
         };

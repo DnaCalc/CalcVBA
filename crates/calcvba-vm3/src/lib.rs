@@ -665,6 +665,9 @@ impl<'h> Vm3<'h> {
                 "Vm3::link requires at least one program".into(),
             ));
         }
+        // A finished run's objects must not terminate in this one: forget what the thread's queue
+        // still holds before the initializers, which drain it (the JIT's `start_session` too).
+        calcvba_runtime::reset_pending_terminations();
         let entry = programs.len() - 1;
         let allow_typed = programs
             .iter()
@@ -734,9 +737,6 @@ impl<'h> Vm3<'h> {
             }
         }
         vm.cur = entry;
-        // Isolate this activation from any prior run on the shared thread-local termination
-        // queue, before any entry/invoke runs — matching vm2's per-run reset.
-        calcvba_runtime::reset_pending_terminations();
         Ok(vm)
     }
 
@@ -2932,7 +2932,7 @@ impl<'h> Vm3<'h> {
                         {
                             self.clear_statement_temps(first_temp);
                         }
-                        if self.exec.object_owner.has_pending() {
+                        if self.exec.needs_termination_check() {
                             let fr = &mut self.frames[top];
                             fr.block = BlockId(cur_block as usize);
                             fr.pc = pc;
@@ -3775,7 +3775,12 @@ impl<'h> Vm3<'h> {
         for (i, arg) in call.args.iter().enumerate() {
             let step: Result<(), Vm3Error> = match *arg {
                 FastArg::ByVal(op) => {
-                    if self.param_array_aliases.is_empty()
+                    let object = callee
+                        .locals
+                        .get(i)
+                        .filter(|formal| matches!(formal.ty, CalcTy::Object(_)));
+                    if object.is_none()
+                        && self.param_array_aliases.is_empty()
                         && let Some(src_ref) = self.borrow_packed_op(top, cur_prog, code, op)
                         && Variant::raw_vt_is_trivial_copy(src_ref.raw_vt())
                     {
@@ -3794,7 +3799,14 @@ impl<'h> Vm3<'h> {
                         } else {
                             None
                         };
-                        match self.eval_packed_op(top, cur_prog, code, op) {
+                        let value = self.eval_packed_op(top, cur_prog, code, op).and_then(|v| {
+                            if let Some(formal) = object {
+                                calcvba_rt_abi::require_object(&v, &formal.ty)
+                                    .map_err(arith_fault)?;
+                            }
+                            Ok(v)
+                        });
+                        match value {
                             Ok(v) => {
                                 if let Some(slot) = frame.local_mut(i) {
                                     *slot = v;
@@ -4777,7 +4789,7 @@ impl<'h> Vm3<'h> {
         {
             self.prune_param_array_aliases_from_depth(self.frames.len());
         }
-        if self.exec.object_owner.has_pending() {
+        if self.exec.needs_termination_check() {
             self.maybe_drain();
             self.debug_end_after_drain()?;
         }
@@ -6129,6 +6141,9 @@ impl<'h> Vm3<'h> {
                 CalcArg::ByVal(op) => {
                     let param_array_aliases = self.param_array_aliases_for_operand(op);
                     let v = self.operand(op)?;
+                    if let Some(formal) = callee.locals.get(i) {
+                        calcvba_rt_abi::require_object(&v, &formal.ty).map_err(arith_fault)?;
+                    }
                     if let Some(slot) = frame.local_mut(i) {
                         *slot = v;
                     }
@@ -7021,11 +7036,43 @@ impl<'h> Vm3<'h> {
         }
     }
 
+    fn load_user_form(
+        &mut self,
+        unit: usize,
+        class: usize,
+        default: bool,
+    ) -> Result<Variant, Vm3Error> {
+        let classes = self
+            .exec
+            .typed_class_context()
+            .ok_or_else(|| Vm3Error::Fault(Fault::standard(91)))?;
+        let mut context = calcvba_rt_abi::host_entry::TypedContext {
+            remaining_blocks: self.exec.steps.limit().unwrap_or(u64::MAX),
+        };
+        let result = {
+            let _events = self.event_scope();
+            // SAFETY: this VM owns the class lease without a map borrow across Load.
+            unsafe { classes.load_user_form(unit, class, default, &mut context) }
+        };
+        self.take_event_abort()?;
+        result.map_err(Vm3Error::Fault)
+    }
+
     /// Allocate a fresh project-class instance (`New <Class>`): a refcounted IUnknown with a
     /// unique identity, then run its `Class_Initialize` (if any). Mirrors vm2's `Op::NewObject`
     /// (bundle id is always 0 — vm3 runs one program). The instance's `has_terminate` flag is
     /// what later parks it for `Class_Terminate` when its last reference drops.
     fn new_project_instance(&mut self, class_idx: usize) -> Result<Variant, Vm3Error> {
+        if self
+            .exec
+            .events
+            .automatic
+            .borrow()
+            .forms
+            .contains_key(&(self.cur, class_idx))
+        {
+            return self.load_user_form(self.cur, class_idx, false);
+        }
         let descriptor = *self.exec.programs[self.cur]
             .class_descriptors
             .get(class_idx)
@@ -7080,20 +7127,7 @@ impl<'h> Vm3<'h> {
             .forms
             .contains_key(&(self.cur, class_idx))
         {
-            let classes = self
-                .exec
-                .typed_class_context()
-                .ok_or_else(|| Vm3Error::Fault(Fault::standard(91)))?;
-            let mut context = calcvba_rt_abi::host_entry::TypedContext {
-                remaining_blocks: self.exec.steps.limit().unwrap_or(u64::MAX),
-            };
-            let result = {
-                let _events = self.event_scope();
-                // SAFETY: this VM owns the class lease, without a map borrow across Load.
-                unsafe { classes.load_user_form(self.cur, class_idx, &mut context) }
-            };
-            self.take_event_abort()?;
-            return result.map_err(Vm3Error::Fault);
+            return self.load_user_form(self.cur, class_idx, true);
         }
         let descriptor = *self.exec.programs[self.cur]
             .class_descriptors
@@ -8113,6 +8147,14 @@ impl<'h> Vm3<'h> {
             })
             .collect();
         let args = self.collection_args(args)?;
+        if calcvba_lib::objects::is_user_forms(object) && name.eq_ignore_ascii_case("Add") {
+            let classes = self
+                .exec
+                .typed_class_context()
+                .ok_or_else(|| Vm3Error::Fault(Fault::standard(424)))?;
+            let (unit, class) = classes.user_form_class(&args).map_err(Vm3Error::Fault)?;
+            return self.load_user_form(unit, class, false);
+        }
         calcvba_rt_abi::invoke_library_object(&mut self.exec, object, name, kind, &args, &names)
             .map_err(Vm3Error::Fault)
     }
@@ -8189,7 +8231,17 @@ impl<'h> Vm3<'h> {
             ));
         }
         let Some(obj) = src.as_object_ref() else {
-            return Err(Vm3Error::Fault(Fault::new(13, "Type mismatch")));
+            // Excel 16.0.20625: 424 over `Nothing`, however it is declared, and 13 over a value
+            // that is no object.
+            let number = if src.vtype() == VarType::Object {
+                424
+            } else {
+                13
+            };
+            return Err(Vm3Error::Fault(Fault::new(
+                number,
+                default_error_message(number),
+            )));
         };
         if depth == 0
             && obj.is_compat_object()

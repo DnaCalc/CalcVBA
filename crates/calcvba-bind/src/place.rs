@@ -11,6 +11,17 @@ use crate::ProcLower;
 use crate::error::BindError;
 
 impl<'a> ProcLower<'a> {
+    /// Whether `place` is a variable of a scalar type, which takes no subscript (the VBE's
+    /// "Expected array"). A function's own name is not one: `F(n - 1)` calls it.
+    fn is_scalar_variable(&self, place: &CorePlace, ty: &VarTypeRef) -> bool {
+        let variable = match place {
+            CorePlace::Local(local) => Some(*local) != self.info.return_local,
+            CorePlace::Global(_) => true,
+            _ => false,
+        };
+        variable && matches!(ty, VarTypeRef::Builtin(_))
+    }
+
     pub(crate) fn bind_place(
         &mut self,
         node: SyntaxNode<'_>,
@@ -93,7 +104,7 @@ impl<'a> ProcLower<'a> {
                     VarTypeRef::FixedArray { element, .. } => self.g.resolve_udt_type(*element),
                     // A Variant field holds whatever array it is given (`d.items(i) = v`).
                     VarTypeRef::Variant => VarTypeRef::Variant,
-                    _ if base_is_record_field => {
+                    _ if base_is_record_field || self.is_scalar_variable(&base_place, &base_ty) => {
                         return Err(BindError::ExpectedArray {
                             name: base.text().trim().to_string(),
                         });

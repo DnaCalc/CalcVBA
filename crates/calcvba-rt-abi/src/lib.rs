@@ -11,7 +11,7 @@ mod library_object;
 mod termination;
 pub use call_policy::{
     byref_variant_payload, coerce_project_argument, order_project_arguments,
-    param_array_write_values, validate_project_argument, write_param_array_aliases,
+    param_array_write_values, require_object, validate_project_argument, write_param_array_aliases,
 };
 pub use class_descriptor::{
     coerce_value_for_runtime_type, decode_native_class_metadata, encode_native_class_metadata,
@@ -2371,6 +2371,18 @@ pub unsafe extern "C" fn rt_project_new_object(
             let Some(exec) = (unsafe { state_from_raw(state) }) else {
                 return ST_FAULT;
             };
+            if exec
+                .events
+                .automatic
+                .borrow()
+                .forms
+                .contains_key(&(program_index, class_index))
+            {
+                // SAFETY: same execution lease, with no map borrow across Load.
+                return unsafe {
+                    load_registered_form(state, program_index, class_index, false, out)
+                };
+            }
             (|| -> Result<(Variant, Option<(ProcInvokeBridge, usize)>), Fault> {
                 let Some(loaded) = exec.programs.get(program_index) else {
                     return Err(Fault::internal(format!("unknown program {program_index}")));
@@ -2470,6 +2482,42 @@ pub fn attach_host_document(
     Ok(())
 }
 
+// SAFETY: same lease as rt_project_new_object and rt_project_predeclared_instance.
+unsafe fn load_registered_form(
+    state: *mut RawExecState,
+    program_index: usize,
+    class_index: usize,
+    default: bool,
+    out: *mut Variant,
+) -> i32 {
+    // SAFETY: the caller leases the state only until we have the class context.
+    let Some(exec) = (unsafe { state_from_raw(state) }) else {
+        return ST_FAULT;
+    };
+    let Some(classes) = exec.typed_class_context() else {
+        return ST_FAULT;
+    };
+    let mut context = host_entry::TypedContext {
+        remaining_blocks: u64::MAX,
+    };
+    // SAFETY: the state borrow ended. Load may re-enter through Initialize.
+    let result =
+        unsafe { classes.load_user_form(program_index, class_index, default, &mut context) };
+    // SAFETY: callbacks have returned and the helper still owns the output cell.
+    unsafe {
+        if let Some(abort) =
+            state_from_raw(state).and_then(|exec| exec.events.pending_abort.as_ref())
+        {
+            abort.status()
+        } else {
+            match result {
+                Ok(value) => write_out(state, out, value),
+                Err(fault) => seat_fault(state, fault),
+            }
+        }
+    }
+}
+
 /// Runtime-helper raw-pointer entry point.
 ///
 /// # Safety
@@ -2506,27 +2554,9 @@ pub unsafe extern "C" fn rt_project_predeclared_instance(
                 .forms
                 .contains_key(&(program_index, class_index))
             {
-                let Some(classes) = exec.typed_class_context() else {
-                    return ST_FAULT;
-                };
-                let mut context = host_entry::TypedContext {
-                    remaining_blocks: u64::MAX,
-                };
-                // SAFETY: the state borrow ended. Load may re-enter through Initialize.
-                let result =
-                    unsafe { classes.load_user_form(program_index, class_index, &mut context) };
-                // SAFETY: callbacks have returned and the helper still owns the output cell.
+                // SAFETY: same execution lease, with no map borrow across Load.
                 return unsafe {
-                    if let Some(abort) =
-                        state_from_raw(state).and_then(|exec| exec.events.pending_abort.as_ref())
-                    {
-                        abort.status()
-                    } else {
-                        match result {
-                            Ok(value) => write_out(state, out, value),
-                            Err(fault) => seat_fault(state, fault),
-                        }
-                    }
+                    load_registered_form(state, program_index, class_index, true, out)
                 };
             }
             (|| -> Result<PredeclaredInitPlan, Fault> {

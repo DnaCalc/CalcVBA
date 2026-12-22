@@ -3832,13 +3832,15 @@ pub(crate) unsafe fn invoke_project_default_member_values(
     values: &[Variant],
 ) -> Result<Variant, i32> {
     // SAFETY: the caller's contract is this function's.
-    unsafe { invoke_member_values(run, state, recv_value, "", true, kind, values) }
+    unsafe { invoke_member_values(run, state, recv_value, "", true, kind, values, &[]) }
 }
 
-/// Call the member `name` (`""` for the default one) of an object with evaluated arguments.
+/// Call the member `name` (`""` for the default one) of an object with evaluated arguments, the
+/// first of them named as `given_names` says.
 ///
 /// # Safety
 /// As [`invoke_project_default_member_values`].
+#[allow(clippy::too_many_arguments)]
 unsafe fn invoke_member_values(
     run: *mut JitRun,
     state: *mut RawExecState,
@@ -3847,6 +3849,7 @@ unsafe fn invoke_member_values(
     public_only: bool,
     kind: ProjectMemberKind,
     values: &[Variant],
+    given_names: &[JitCallArgNameDesc],
 ) -> Result<Variant, i32> {
     if run.is_null() {
         return Err(ST_FAULT);
@@ -3863,7 +3866,7 @@ unsafe fn invoke_member_values(
             index: index as i32,
         })
         .collect::<Vec<_>>();
-    let names = vec![
+    let mut names = vec![
         JitCallArgNameDesc {
             ptr: 0,
             len: -1,
@@ -3871,6 +3874,9 @@ unsafe fn invoke_member_values(
         };
         args.len()
     ];
+    for (name, given) in names.iter_mut().zip(given_names) {
+        *name = *given;
+    }
     let mut temps = values.to_vec();
     temps.push(Variant::empty());
     let frame = JitFrame {
@@ -4215,11 +4221,19 @@ pub(crate) unsafe fn invoke_project_member_to_slot_for_jit(
     };
     let member = match member {
         Ok(member) => member,
-        // The object the getter returns takes the value, as on VM3.
-        Err(fault)
-            if calcvba_rt_abi::let_goes_through_getter(&fault, runtime_kind, args.len())
-                && names.iter().all(|name| name.len < 0) =>
-        {
+        Err(fault) => {
+            // The object the getter returns takes the value, as on VM3.
+            if let Err(fault) = calcvba_rt_abi::late_write_reads_getter(
+                object.class_descriptor(),
+                name,
+                runtime_kind,
+                args.len(),
+                effective_public_only,
+                fault,
+            ) {
+                // SAFETY: the active JIT entry owns the live same-thread error state.
+                return unsafe { calcvba_rt_abi::seat_fault(state, fault) };
+            }
             // SAFETY: this shared run borrow ends with the read.
             let mut index = match collection_call_arg_values_for_jit(unsafe { &*run }, args) {
                 Ok(values) => values,
@@ -4235,12 +4249,13 @@ pub(crate) unsafe fn invoke_project_member_to_slot_for_jit(
                     recv_value,
                     name,
                     public_only,
-                    ProjectMemberKind::PropertyGet,
+                    ProjectMemberKind::Method,
                     &index,
+                    names,
                 )
                 .and_then(|target| {
                     if target.vtype() != VarType::Object {
-                        return Err(rt_raise_runtime_error_number(state, 438));
+                        return Err(rt_raise_runtime_error_number(state, 451));
                     }
                     invoke_project_default_member_values(
                         run,
@@ -4253,8 +4268,6 @@ pub(crate) unsafe fn invoke_project_member_to_slot_for_jit(
             };
             return written.map_or_else(|status| status, |_| ST_OK);
         }
-        // SAFETY: the active JIT entry owns the live same-thread error state.
-        Err(fault) => return unsafe { calcvba_rt_abi::seat_fault(state, fault) },
     };
     let value = match member.backing {
         calcvba_runtime::RuntimeMemberBacking::Proc(proc) => {
@@ -9900,7 +9913,6 @@ pub(crate) unsafe extern "C" fn rt_jit_lib_invoke_to_slot(
                 }
                 answer = Some(value);
             }
-            let var_type = id == calcvba_bundle::NativeImplId::VarType;
             let is_vba_object = |v: &Variant| {
                 v.as_object_ref()
                     .is_some_and(|o| o.is_project_instance() && !o.is_nothing_placeholder())
@@ -9936,16 +9948,8 @@ pub(crate) unsafe extern "C" fn rt_jit_lib_invoke_to_slot(
                         continue;
                     }
                     let takes = id.object_argument(index);
-                    if var_type || takes == ObjectArgument::ValueIfAny {
-                        // `VarType` reads only a VBA class object's default Property Get, as VM3;
-                        // any other object is vbObject (a Scripting.Dictionary's default
-                        // `Item(Key)` needs an argument: Excel answers 9, examples/native/breadth).
-                        let read = if var_type {
-                            calcvba_rt_abi::project_has_default_get(arg)
-                        } else {
-                            calcvba_rt_abi::may_have_default_value(arg)
-                        };
-                        if !read {
+                    if takes == ObjectArgument::ValueIfAny {
+                        if !calcvba_rt_abi::may_have_default_value(arg) {
                             continue;
                         }
                     } else if takes == ObjectArgument::Object {

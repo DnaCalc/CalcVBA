@@ -125,6 +125,288 @@ fn mark_place(place: &CalcPlace, facts: &mut EscapeFacts) {
     }
 }
 
+/// Every operand `inst` reads as a value. A place passed ByRef, or read and written in place
+/// (a record, an array, a `For Each` cursor), is a [`written_places`] entry instead.
+pub fn operands(inst: &CalcInst) -> Vec<&CalcOperand> {
+    fn proc_args(args: &[CalcArg]) -> impl Iterator<Item = &CalcOperand> {
+        args.iter().filter_map(|arg| match arg {
+            CalcArg::ByVal(operand) => Some(operand),
+            CalcArg::ByRef(_) | CalcArg::Omitted => None,
+        })
+    }
+    fn call_args(args: &[CalcCallArg]) -> impl Iterator<Item = &CalcOperand> {
+        args.iter().filter_map(|arg| match arg {
+            CalcCallArg::Operand(operand)
+            | CalcCallArg::ByValOverride(operand)
+            | CalcCallArg::Named { value: operand, .. } => Some(operand),
+            CalcCallArg::ByRef(_) | CalcCallArg::Omitted | CalcCallArg::Const(_) => None,
+        })
+    }
+    match inst {
+        CalcInst::AsNew { .. }
+        | CalcInst::LoadProcRef { .. }
+        | CalcInst::NewObject { .. }
+        | CalcInst::NewExtern { .. }
+        | CalcInst::Predeclared { .. }
+        | CalcInst::PredeclaredExtern { .. }
+        | CalcInst::NewRecord { .. }
+        | CalcInst::ExternGlobalGet { .. }
+        | CalcInst::ArrayErase { .. }
+        | CalcInst::ForEachNext { .. }
+        | CalcInst::ForEachEnd { .. }
+        | CalcInst::ReleaseRef { .. }
+        | CalcInst::WithEventsNextOwner { .. }
+        | CalcInst::ErrFieldGet { .. }
+        | CalcInst::ErlGet { .. }
+        | CalcInst::SetErrorHandler(_)
+        | CalcInst::ClearErr
+        | CalcInst::ClearErrOnExit
+        | CalcInst::StmtBoundary { .. }
+        | CalcInst::SetLineNumber { .. }
+        | CalcInst::DrainTerminations => Vec::new(),
+        CalcInst::Assign { value: src, .. }
+        | CalcInst::Box { src, .. }
+        | CalcInst::Unbox { src, .. }
+        | CalcInst::Coerce { src, .. }
+        | CalcInst::Truthy { src, .. }
+        | CalcInst::ValidateAssignment { src, .. }
+        | CalcInst::Neg { src, .. }
+        | CalcInst::Not { src, .. }
+        | CalcInst::TypeOfIs { object: src, .. }
+        | CalcInst::PredeclaredSet { value: src, .. }
+        | CalcInst::PredeclaredExternSet { value: src, .. }
+        | CalcInst::ExternGlobalSet { value: src, .. }
+        | CalcInst::FieldGet { object: src, .. }
+        | CalcInst::RecordGet { record: src, .. }
+        | CalcInst::RecordSet { value: src, .. }
+        | CalcInst::RecordLSet { value: src, .. }
+        | CalcInst::ForEachInit { source: src, .. }
+        | CalcInst::WithEventsGet { owner: src, .. }
+        | CalcInst::WithEventsClearOwner { owner: src, .. }
+        | CalcInst::WithEventsFirstOwner { source: src, .. }
+        | CalcInst::ErrFieldSet { src, .. }
+        | CalcInst::AddRef { object: src }
+        | CalcInst::Release { object: src, .. } => vec![src],
+        CalcInst::VariantChanged {
+            current: lhs,
+            original: rhs,
+            ..
+        }
+        | CalcInst::Arith { lhs, rhs, .. }
+        | CalcInst::Div { lhs, rhs, .. }
+        | CalcInst::Pow { lhs, rhs, .. }
+        | CalcInst::Concat { lhs, rhs, .. }
+        | CalcInst::Compare { lhs, rhs, .. }
+        | CalcInst::CompareObjectIs { lhs, rhs, .. }
+        | CalcInst::Logical { lhs, rhs, .. }
+        | CalcInst::FieldSet {
+            object: lhs,
+            value: rhs,
+            ..
+        }
+        | CalcInst::ArrayAppend {
+            array: lhs,
+            item: rhs,
+            ..
+        }
+        | CalcInst::WithEventsSet {
+            owner: lhs,
+            value: rhs,
+            ..
+        } => vec![lhs, rhs],
+        CalcInst::CallProc { args, .. } | CalcInst::CallExtern { args, .. } => {
+            proc_args(args).collect()
+        }
+        CalcInst::CallProcRef {
+            target: first,
+            args,
+            ..
+        }
+        | CalcInst::RaiseEvent {
+            source: first,
+            args,
+            ..
+        } => std::iter::once(first).chain(proc_args(args)).collect(),
+        CalcInst::CallNative { args, .. } => call_args(args).collect(),
+        CalcInst::CallByName {
+            object,
+            name,
+            calltype,
+            args,
+            ..
+        } => [object, name, calltype]
+            .into_iter()
+            .chain(call_args(args))
+            .collect(),
+        CalcInst::ComCallEarly { recv, args, .. } | CalcInst::ComCallLate { recv, args, .. } => {
+            std::iter::once(recv).chain(call_args(args)).collect()
+        }
+        CalcInst::RecordArrayGet {
+            record: first,
+            indices,
+            ..
+        }
+        | CalcInst::RecordArraySet {
+            value: first,
+            indices,
+            ..
+        }
+        | CalcInst::ArrayGet {
+            array: first,
+            indices,
+            ..
+        }
+        | CalcInst::ArraySet {
+            value: first,
+            indices,
+            ..
+        }
+        | CalcInst::FieldArrayGet {
+            object: first,
+            indices,
+            ..
+        } => std::iter::once(first).chain(indices).collect(),
+        CalcInst::FieldArraySet {
+            object,
+            indices,
+            value,
+            ..
+        } => [object, value].into_iter().chain(indices).collect(),
+        CalcInst::ArrayLiteral { values, .. } => values.iter().collect(),
+        CalcInst::ArrayRedim {
+            upper_bounds,
+            lower_bounds,
+            ..
+        } => upper_bounds.iter().chain(lower_bounds).collect(),
+        CalcInst::Bound {
+            array, dimension, ..
+        } => std::iter::once(array).chain(dimension).collect(),
+        CalcInst::AddrOf { base, path, .. } | CalcInst::MakeRef { base, path, .. } => {
+            let mut found = Vec::new();
+            if let CalcAddrBase::ObjectField { object, .. } = base {
+                found.push(object);
+            }
+            for step in path {
+                if let CalcAddrStep::Index(indices) = step {
+                    found.extend(indices);
+                }
+            }
+            found
+        }
+    }
+}
+
+/// Every place `inst` writes, may write through an alias it hands out, or updates in place.
+pub fn written_places(inst: &CalcInst) -> Vec<CalcPlace> {
+    fn proc_args(args: &[CalcArg]) -> impl Iterator<Item = CalcPlace> + '_ {
+        args.iter().filter_map(|arg| match arg {
+            CalcArg::ByRef(place) => Some(*place),
+            CalcArg::ByVal(_) | CalcArg::Omitted => None,
+        })
+    }
+    fn call_args(args: &[CalcCallArg]) -> impl Iterator<Item = CalcPlace> + '_ {
+        args.iter().filter_map(|arg| match arg {
+            CalcCallArg::ByRef(place) => Some(*place),
+            CalcCallArg::Named { by_ref, .. } => *by_ref,
+            CalcCallArg::Operand(_)
+            | CalcCallArg::ByValOverride(_)
+            | CalcCallArg::Omitted
+            | CalcCallArg::Const(_) => None,
+        })
+    }
+    match inst {
+        CalcInst::ValidateAssignment { .. }
+        | CalcInst::PredeclaredSet { .. }
+        | CalcInst::PredeclaredExternSet { .. }
+        | CalcInst::ExternGlobalSet { .. }
+        | CalcInst::FieldSet { .. }
+        | CalcInst::FieldArraySet { .. }
+        | CalcInst::ErrFieldSet { .. }
+        | CalcInst::SetErrorHandler(_)
+        | CalcInst::ClearErr
+        | CalcInst::ClearErrOnExit
+        | CalcInst::AddRef { .. }
+        | CalcInst::Release { .. }
+        | CalcInst::StmtBoundary { .. }
+        | CalcInst::SetLineNumber { .. }
+        | CalcInst::DrainTerminations => Vec::new(),
+        CalcInst::AsNew { place: dst, .. }
+        | CalcInst::Assign { dst, .. }
+        | CalcInst::Box { dst, .. }
+        | CalcInst::Unbox { dst, .. }
+        | CalcInst::Coerce { dst, .. }
+        | CalcInst::Truthy { dst, .. }
+        | CalcInst::LoadProcRef { dst, .. }
+        | CalcInst::VariantChanged { dst, .. }
+        | CalcInst::Arith { dst, .. }
+        | CalcInst::Div { dst, .. }
+        | CalcInst::Pow { dst, .. }
+        | CalcInst::Neg { dst, .. }
+        | CalcInst::Concat { dst, .. }
+        | CalcInst::Compare { dst, .. }
+        | CalcInst::CompareObjectIs { dst, .. }
+        | CalcInst::Logical { dst, .. }
+        | CalcInst::Not { dst, .. }
+        | CalcInst::TypeOfIs { dst, .. }
+        | CalcInst::NewObject { dst, .. }
+        | CalcInst::NewExtern { dst, .. }
+        | CalcInst::Predeclared { dst, .. }
+        | CalcInst::PredeclaredExtern { dst, .. }
+        | CalcInst::NewRecord { dst, .. }
+        | CalcInst::ExternGlobalGet { dst, .. }
+        | CalcInst::FieldGet { dst, .. }
+        | CalcInst::RecordGet { dst, .. }
+        | CalcInst::RecordSet { record: dst, .. }
+        | CalcInst::RecordLSet { record: dst, .. }
+        | CalcInst::RecordArrayGet { dst, .. }
+        | CalcInst::RecordArraySet { record: dst, .. }
+        | CalcInst::ArrayAppend { dst, .. }
+        | CalcInst::ArrayRedim { dst, .. }
+        | CalcInst::ArrayGet { dst, .. }
+        | CalcInst::ArraySet { array: dst, .. }
+        | CalcInst::FieldArrayGet { dst, .. }
+        | CalcInst::ArrayErase { array: dst, .. }
+        | CalcInst::Bound { dst, .. }
+        | CalcInst::ForEachInit { iter: dst, .. }
+        | CalcInst::ForEachEnd { iter: dst }
+        | CalcInst::WithEventsGet { dst, .. }
+        | CalcInst::WithEventsSet { dst, .. }
+        | CalcInst::WithEventsClearOwner { dst, .. }
+        | CalcInst::WithEventsFirstOwner { dst, .. }
+        | CalcInst::WithEventsNextOwner { dst }
+        | CalcInst::ReleaseRef { src: dst }
+        | CalcInst::ErrFieldGet { dst, .. }
+        | CalcInst::ErlGet { dst } => vec![*dst],
+        CalcInst::ForEachNext {
+            iter,
+            item,
+            has_value,
+        } => vec![*iter, *item, *has_value],
+        CalcInst::CallProc { dst, args, .. }
+        | CalcInst::CallProcRef { dst, args, .. }
+        | CalcInst::CallExtern { dst, args, .. } => {
+            dst.iter().copied().chain(proc_args(args)).collect()
+        }
+        CalcInst::RaiseEvent { args, .. } => proc_args(args).collect(),
+        CalcInst::CallNative { dst, args, .. }
+        | CalcInst::CallByName { dst, args, .. }
+        | CalcInst::ComCallEarly { dst, args, .. }
+        | CalcInst::ComCallLate { dst, args, .. } => {
+            dst.iter().copied().chain(call_args(args)).collect()
+        }
+        CalcInst::ArrayLiteral { dst, aliases, .. } => std::iter::once(*dst)
+            .chain(aliases.iter().flatten().copied())
+            .collect(),
+        CalcInst::AddrOf { dst, base, .. } | CalcInst::MakeRef { dst, base, .. } => {
+            let mut found = vec![*dst];
+            if let CalcAddrBase::Place(place) = base {
+                found.push(*place);
+            }
+            found
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

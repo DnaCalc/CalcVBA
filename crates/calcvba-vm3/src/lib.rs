@@ -658,7 +658,7 @@ impl<'h> Vm3<'h> {
             })
             .collect();
         let mut exec = ExecState::new(host);
-        exec.remaining_steps = steps;
+        exec.steps = calcvba_rt_abi::StepBudget::new(steps);
         exec.programs = programs
             .iter()
             .map(|p| Self::build_loaded(p))
@@ -976,7 +976,7 @@ impl<'h> Vm3<'h> {
 
     /// Start a new host-call budget while retaining the linked project's state.
     pub fn set_execution_budget(&mut self, steps: u64) {
-        self.exec.remaining_steps = Some(steps);
+        self.exec.steps = calcvba_rt_abi::StepBudget::new(Some(steps));
     }
 
     /// Seat an unhandled typed host-entry fault in this session's shared Err.
@@ -1179,13 +1179,13 @@ impl<'h> Vm3<'h> {
         let result_ty = entry.layout().result;
         let source = &self.exec.programs[program].program.unit_name;
         let mut context = TypedContext {
-            remaining_blocks: self.exec.remaining_steps.unwrap_or(u64::MAX),
+            remaining_blocks: self.exec.steps.limit().unwrap_or(u64::MAX),
         };
         let saved = self.exec.err_engine.enter_activation();
         let result = entry.invoke(&bits[..args.len()], &mut context);
         self.exec.err_engine.restore(saved);
-        if self.exec.remaining_steps.is_some() {
-            self.exec.remaining_steps = Some(context.remaining_blocks);
+        if self.exec.steps.limit().is_some() {
+            self.exec.steps = calcvba_rt_abi::StepBudget::new(Some(context.remaining_blocks));
         }
         Some(match result {
             Ok(value) => Ok(match result_ty {
@@ -2068,7 +2068,7 @@ impl<'h> Vm3<'h> {
                     VmOp::ForCheck(idx) => {
                         let data = &code.for_checks[idx as usize];
                         let max_steps = u64::from(data.body_steps.max(data.after_steps));
-                        if self.exec.remaining_steps.is_none_or(|r| r >= max_steps)
+                        if self.exec.steps.allows(max_steps)
                             && let Some(nn_v) =
                                 self.borrow_packed_op(top, cur_prog, &code, data.nonneg)
                             && nn_v.raw_vt() == 11
@@ -2120,7 +2120,7 @@ impl<'h> Vm3<'h> {
                             && data.limit.tag() == TAG_TEMP
                             && data.nonneg.tag() == TAG_TEMP
                             && fast_frame
-                            && self.exec.remaining_steps.is_none_or(|r| r >= max_steps)
+                            && self.exec.steps.allows(max_steps)
                         {
                             let fr = &mut self.frames[top];
                             let vi = data.var.index();
@@ -2165,7 +2165,7 @@ impl<'h> Vm3<'h> {
                                 try_vm!(Err(arith_fault(ArithError::overflow())));
                             }
                         }
-                        if self.exec.remaining_steps.is_none_or(|r| r >= max_steps)
+                        if self.exec.steps.allows(max_steps)
                             && let Some(nn_v) =
                                 self.borrow_packed_op(top, cur_prog, &code, data.nonneg)
                             && nn_v.raw_vt() == 11
@@ -6927,7 +6927,7 @@ impl<'h> Vm3<'h> {
                 .typed_class_context()
                 .ok_or_else(|| Vm3Error::Fault(Fault::standard(91)))?;
             let mut context = calcvba_rt_abi::host_entry::TypedContext {
-                remaining_blocks: self.exec.remaining_steps.unwrap_or(u64::MAX),
+                remaining_blocks: self.exec.steps.limit().unwrap_or(u64::MAX),
             };
             let result = {
                 let _events = self.event_scope();
@@ -8430,7 +8430,7 @@ impl<'h> Vm3<'h> {
             return Ok(Variant::from_string(&self.exec.err_engine.err.description));
         }
         let mut context = calcvba_rt_abi::host_entry::TypedContext {
-            remaining_blocks: self.exec.remaining_steps.unwrap_or(u64::MAX),
+            remaining_blocks: self.exec.steps.limit().unwrap_or(u64::MAX),
         };
         let lifecycle = if matches!(id, NativeImplId::Load | NativeImplId::Unload) {
             let events = self.exec.events.automatic.clone();

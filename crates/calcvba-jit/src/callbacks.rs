@@ -153,7 +153,7 @@ unsafe fn run_callback(
     let (result, cleanup) = {
         // SAFETY: the compiled callback returned and no typed run borrow is live.
         let run_ref = unsafe { &mut *run };
-        if let Some(frame) = run_ref.frames.pop() {
+        if let Some(frame) = run_ref.pop_frame() {
             let value = func
                 .return_local
                 .and_then(|ret| frame.locals.get(ret.0))

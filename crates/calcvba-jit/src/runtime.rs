@@ -72,7 +72,7 @@ impl JitConfiguration {
     /// this is not a persistent on-disk code format.
     pub fn identity(&self) -> String {
         format!(
-            "{}|{}|{}|private-helpers=5|typed=2|activation=1|carrier={}:{}|jit={}",
+            "{}|{}|{}|private-helpers=6|typed=2|activation=1|carrier={}:{}|jit={}",
             self.isa.triple(),
             self.isa.flags(),
             self.isa
@@ -335,7 +335,7 @@ impl<'p> CompiledImage<'p> {
                 gosub_stack: Vec::new(),
                 saved_err: RtSavedErrState::default(),
                 current_line: 0,
-                site: None,
+                site: 0,
             };
             // SAFETY: the run is live; this push borrow ends before the member is entered.
             unsafe { &mut *run }.push_frame(frame);
@@ -354,7 +354,7 @@ impl<'p> CompiledImage<'p> {
             };
             // SAFETY: the member returned and the temporary frame is topmost again.
             let run_ref = unsafe { &mut *run };
-            if let Some(mut frame) = run_ref.frames.pop() {
+            if let Some(mut frame) = run_ref.pop_frame() {
                 for (index, &first) in aliases.iter().enumerate() {
                     if let Some(value) = frame.temps.get_mut(first) {
                         args[index] = value.clone();
@@ -401,7 +401,7 @@ impl<'p> CompiledImage<'p> {
         let entry_program_index = self.programs.len() - 1;
         let entry_program = self.programs[entry_program_index];
         let exec = &mut session.exec;
-        exec.remaining_steps = steps;
+        exec.steps = calcvba_rt_abi::StepBudget::new(steps);
         let mut globals = exec
             .programs
             .iter_mut()
@@ -428,6 +428,10 @@ impl<'p> CompiledImage<'p> {
             next_collection_instance_id: session.next_collection_instance_id,
             programs: program_images.as_ptr(),
             program_count: program_images.len(),
+            current: CurrentSlots {
+                pending: exec.object_owner.pending_flag(),
+                ..CurrentSlots::default()
+            },
         };
         let run_root = &raw mut run;
         let state = exec_state_as_raw(exec);
@@ -778,6 +782,40 @@ pub(crate) struct JitRun {
     pub(crate) next_collection_instance_id: i32,
     pub(crate) programs: *const JitProgramImage,
     pub(crate) program_count: usize,
+    pub(crate) current: CurrentSlots,
+}
+
+/// Addresses compiled procedures read as they start.
+pub(crate) struct CurrentSlots {
+    /// The slots of the frame pushed last, which is the starting procedure's own, and its
+    /// program's globals. Those vectors never move or grow while the frame lives.
+    pub(crate) locals: *mut Variant,
+    pub(crate) temps: *mut Variant,
+    pub(crate) globals: *mut Variant,
+    /// Set when an object waits for `Class_Terminate`.
+    pub(crate) pending: *const bool,
+    /// The statement the frame pushed last is running ([`site_of`]), stored by compiled code; 0
+    /// before its first one, in a frame that only holds values for a call, and in a procedure
+    /// that cannot ask anything of an object.
+    pub(crate) site: u64,
+}
+
+/// A function and one of its blocks as [`CurrentSlots::site`] holds them.
+pub(crate) fn site_of(func: usize, block: BlockId) -> u64 {
+    ((func as u64) << 32) | (block.0 as u64 + 1)
+}
+
+impl Default for CurrentSlots {
+    fn default() -> Self {
+        static NOTHING_PENDING: bool = false;
+        Self {
+            locals: std::ptr::null_mut(),
+            temps: std::ptr::null_mut(),
+            globals: std::ptr::null_mut(),
+            pending: &raw const NOTHING_PENDING,
+            site: 0,
+        }
+    }
 }
 
 impl JitRun {
@@ -793,7 +831,22 @@ impl JitRun {
 
     pub(crate) fn push_frame(&mut self, mut frame: JitFrame) {
         frame.stack_used = self.stack_used().saturating_add(frame.stack_used);
+        self.current.locals = frame.locals.as_mut_ptr();
+        self.current.temps = frame.temps.as_mut_ptr();
+        self.current.globals = if frame.program_index < self.global_count {
+            // SAFETY: `globals` holds `global_count` pointers to the run's live global vectors.
+            unsafe { (**self.globals.add(frame.program_index)).as_mut_ptr() }
+        } else {
+            std::ptr::null_mut()
+        };
+        frame.site = std::mem::replace(&mut self.current.site, 0);
         self.frames.push(frame);
+    }
+
+    pub(crate) fn pop_frame(&mut self) -> Option<JitFrame> {
+        let frame = self.frames.pop()?;
+        self.current.site = frame.site;
+        Some(frame)
     }
 }
 
@@ -903,7 +956,7 @@ pub(crate) unsafe extern "C" fn jit_proc_invoke(
         let cleanup_status = {
             // SAFETY: entry returned and no typed run borrow is live.
             let run = unsafe { &mut *ctx.run };
-            let Some(frame) = run.frames.pop() else {
+            let Some(frame) = run.pop_frame() else {
                 // SAFETY: the activation was entered successfully and the live
                 // callback state remains valid even if the run stack is corrupt.
                 let restore_status = unsafe { rt_err_restore_activation(ctx.state, &saved_err) };
@@ -960,9 +1013,8 @@ pub(crate) struct JitFrame {
     pub(crate) gosub_stack: Vec<u32>,
     pub(crate) saved_err: RtSavedErrState,
     pub(crate) current_line: i32,
-    /// The function and the block of the statement the frame is running; `None` before the
-    /// first one, and in a frame that only holds values for a call.
-    pub(crate) site: Option<(u32, u32)>,
+    /// The caller's [`CurrentSlots::site`] while this frame is on top.
+    pub(crate) site: u64,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -1038,7 +1090,7 @@ pub(crate) fn new_jit_frame(
         gosub_stack: Vec::new(),
         saved_err: RtSavedErrState::default(),
         current_line: 0,
-        site: None,
+        site: 0,
     })
 }
 
@@ -1283,11 +1335,15 @@ pub(crate) unsafe fn code_site<'p>(
 ) -> Option<calcvba_rt_abi::outside::CodeSite<'p>> {
     // SAFETY: forwarded from the caller; the borrow ends with this function.
     let run = unsafe { run.as_ref() }?;
-    let (frame, (func, block)) = run
-        .frames
-        .iter()
-        .rev()
-        .find_map(|frame| Some((frame, frame.site?)))?;
+    // A frame that only holds values belongs to the statement of the frame below it.
+    let mut site = run.current.site;
+    let mut frames = run.frames.iter().rev();
+    let mut frame = frames.next()?;
+    while site == 0 {
+        site = frame.site;
+        frame = frames.next()?;
+    }
+    let (func, block) = (site >> 32, (site & 0xFFFF_FFFF) - 1);
     let program = program_image(run, frame.program_index)?.program;
     Some(calcvba_rt_abi::outside::CodeSite {
         // SAFETY: a non-null image program is the compiled image's own, which outlives the run.

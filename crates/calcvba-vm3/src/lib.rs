@@ -3632,7 +3632,12 @@ impl<'h> Vm3<'h> {
         for (i, arg) in call.args.iter().enumerate() {
             let step: Result<(), Vm3Error> = match *arg {
                 FastArg::ByVal(op) => {
-                    if self.param_array_aliases.is_empty()
+                    let object = callee
+                        .locals
+                        .get(i)
+                        .filter(|formal| matches!(formal.ty, CalcTy::Object(_)));
+                    if object.is_none()
+                        && self.param_array_aliases.is_empty()
                         && let Some(src_ref) = self.borrow_packed_op(top, cur_prog, code, op)
                         && Variant::raw_vt_is_trivial_copy(src_ref.raw_vt())
                     {
@@ -3651,7 +3656,14 @@ impl<'h> Vm3<'h> {
                         } else {
                             None
                         };
-                        match self.eval_packed_op(top, cur_prog, code, op) {
+                        let value = self.eval_packed_op(top, cur_prog, code, op).and_then(|v| {
+                            if let Some(formal) = object {
+                                calcvba_rt_abi::require_object(&v, &formal.ty)
+                                    .map_err(arith_fault)?;
+                            }
+                            Ok(v)
+                        });
+                        match value {
                             Ok(v) => {
                                 if let Some(slot) = frame.local_mut(i) {
                                     *slot = v;

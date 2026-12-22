@@ -314,3 +314,20 @@ fn a_project_name_can_qualify_a_default_instance() {
     assert_eq!(text(&vm3), "555");
     assert_eq!(vm3.result, jit.result);
 }
+
+#[test]
+fn an_object_parameter_needs_an_object_in_a_direct_call() {
+    for mode in ["ByVal", "ByRef"] {
+        let outcome = both(&format!(
+            "Sub Main()\nDim v As Variant\nv = 5\nTake (v)\nEnd Sub\n\
+             Private Sub Take({mode} o As Object)\nEnd Sub\n"
+        ));
+        assert_eq!(outcome.err.number, 424, "{mode}");
+    }
+    let accepted = both(
+        "Public r As String\nSub Main()\nDim v As Variant\nSet v = Nothing\nTake v\nTake\n\
+         Set v = New Collection\nTake v\nEnd Sub\n\
+         Private Sub Take(Optional ByVal o As Object)\nr = r & TypeName(o) & \" \"\nEnd Sub\n",
+    );
+    assert_eq!(text(&accepted), "Nothing Nothing Collection ");
+}

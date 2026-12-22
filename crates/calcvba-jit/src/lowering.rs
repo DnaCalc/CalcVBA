@@ -900,7 +900,14 @@ impl<'a> LowerFunc<'a> {
                 let at = (position, index);
                 let rest = &block.instrs[index..];
                 let used = self
-                    .emit_record_element(builder, module, at, rest)
+                    .emit_text_step(builder, module, at, rest)
+                    .and_then(|used| match used {
+                        0 => {
+                            self.settle_texts(builder, module, rest)?;
+                            self.emit_record_element(builder, module, at, rest)
+                        }
+                        _ => Ok(used),
+                    })
                     .and_then(|used| match used {
                         0 => self.emit_char_test(builder, module, at, rest),
                         _ => Ok(used),
@@ -4532,11 +4539,13 @@ impl<'a> LowerFunc<'a> {
             Lane::Byte => u8::try_from(value).is_ok(),
             _ => i16::try_from(value).is_ok(),
         };
-        if !narrow || !matches!(op, ArithOp::IntDiv | ArithOp::Mod) {
+        // Without a declared type the smallest Long Mod -1 is 0, not an error.
+        if !(narrow || found) || !matches!(op, ArithOp::IntDiv | ArithOp::Mod) {
             return self.emit_integer(builder, module, dst, lane, op, left, right, divisor);
         }
-        if self.known(lhs).is_some_and(|value| !in_range(value))
-            || divisor.is_some_and(|value| matches!(value, 0 | -1) || !in_range(value))
+        let out_of_range = |value: i64| narrow && !in_range(value);
+        if self.known(lhs).is_some_and(out_of_range)
+            || divisor.is_some_and(|value| matches!(value, 0 | -1) || out_of_range(value))
         {
             return through_helper(builder, module);
         }
@@ -8055,8 +8064,8 @@ impl<'a> LowerFunc<'a> {
                 builder.ins().jump(self.clif_block(*target)?, &[]);
                 Ok(())
             }
-            CalcTerminator::Return => self.leave(builder, ST_OK),
-            CalcTerminator::Halt => self.leave(builder, ST_HALT),
+            CalcTerminator::Return => self.leave(builder, module, ST_OK),
+            CalcTerminator::Halt => self.leave(builder, module, ST_HALT),
             CalcTerminator::Branch {
                 cond,
                 then_blk,

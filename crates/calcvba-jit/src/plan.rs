@@ -141,6 +141,8 @@ pub(crate) struct Plan {
     pub(crate) own_arrays: std::collections::BTreeMap<i32, Lane>,
     /// Blocks `Resume`, `Return` and fault dispatch choose at run time.
     pub(crate) runtime_targets: Vec<BlockId>,
+    /// The Strings a loop appends to.
+    pub(crate) texts: crate::texts::Texts,
 }
 
 #[derive(Clone, PartialEq, Eq)]

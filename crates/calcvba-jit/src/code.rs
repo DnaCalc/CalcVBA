@@ -272,6 +272,7 @@ impl InitialSlots {
 
 impl FrameTemplate {
     fn new(program: &CalcProgram, func: &CalcFunc) -> Result<Self, JitError> {
+        let texts = crate::texts::Texts::find(func).variables.len();
         Ok(Self {
             cost: calcvba_rt_abi::stack_budget::frame_cost(func),
             local_types: func.locals.iter().map(|local| local.ty.clone()).collect(),
@@ -286,6 +287,8 @@ impl FrameTemplate {
                             local.array_element.as_ref(),
                         )
                     })
+                    // The buffers of appended texts.
+                    .chain((0..texts).map(|_| Ok(Variant::empty())))
                     .collect::<Result<_, _>>()?,
             ),
             temps: InitialSlots::new(

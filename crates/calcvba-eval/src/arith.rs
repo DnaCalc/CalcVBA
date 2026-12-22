@@ -948,7 +948,11 @@ fn concat_units(v: &Variant) -> std::borrow::Cow<'_, [u16]> {
 /// engines can build a numbered key with just the result BSTR allocation.
 #[inline]
 pub fn concat_long(prefix: &[u16], n: i32) -> Variant {
-    let mut buf = [0u16; 11];
+    Variant::from_utf16_concat(prefix, long_digits(n, &mut [0; 11]))
+}
+
+/// The decimal digits of a Long, written into `buf`.
+fn long_digits(n: i32, buf: &mut [u16; 11]) -> &[u16] {
     let neg = n < 0;
     let mut mag = n.unsigned_abs();
     let mut pos = buf.len();
@@ -964,7 +968,20 @@ pub fn concat_long(prefix: &[u16], n: i32) -> Variant {
         pos -= 1;
         buf[pos] = u16::from(b'-');
     }
-    Variant::from_utf16_concat(prefix, &buf[pos..])
+    &buf[pos..]
+}
+
+/// Pass the code units `value` adds to a string with `&` to `add`; `None` where [`concat`] has
+/// an error or joins by bytes.
+pub fn with_joined_units<T>(value: &Variant, add: impl FnOnce(&[u16]) -> T) -> Option<T> {
+    if value.raw_vt() == VarType::Long as u16
+        && let Some(n) = value.as_i32()
+    {
+        return Some(add(long_digits(n, &mut [0; 11])));
+    }
+    let whole = value.string_byte_len().is_none_or(|bytes| bytes % 2 == 0);
+    let has_text = !matches!(value.vtype(), VarType::ArrayVariant | VarType::Error);
+    (whole && has_text).then(|| add(&concat_units(value)))
 }
 
 /// VBA `&`: `Null & Null` is `Null`; otherwise `Null` acts as `""`.

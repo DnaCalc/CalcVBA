@@ -95,6 +95,7 @@ mod plain;
 mod plan;
 mod refine;
 mod stack_guard;
+mod texts;
 mod typed;
 pub use typed::TypedEntry;
 

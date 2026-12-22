@@ -76,7 +76,7 @@ pub(crate) struct Inline {
     /// The host's step budget, held in a register between helper calls.
     steps: Variable,
     /// The budget is currently in memory, where a helper can charge it.
-    steps_in_memory: Cell<bool>,
+    pub(crate) steps_in_memory: Cell<bool>,
     /// The instruction being lowered; the image's program keeps it.
     current: Cell<*const CalcInst>,
     /// Places the current instruction stored itself.
@@ -95,6 +95,7 @@ pub(crate) struct Inline {
     addresses: Cell<Option<ir::StackSlot>>,
     /// Set while lowering a procedure's frameless form.
     pub(crate) frameless: Option<crate::frameless::Frameless>,
+    pub(crate) texts: Vec<crate::texts::Text>,
 }
 
 /// Accesses to live engine storage never trap and are aligned.
@@ -201,6 +202,7 @@ impl Inline {
             scratch: Default::default(),
             addresses: Cell::new(None),
             frameless: Some(frameless),
+            texts: Vec::new(),
         }
     }
     pub(crate) fn steps_in_memory(&self) -> bool {
@@ -219,7 +221,7 @@ impl<'a> LowerFunc<'a> {
         module: &mut impl Module,
     ) -> Result<(), JitError> {
         let pointer = module.target_config().pointer_type();
-        let plan = Plan::new(self.program, self.func, false);
+        let mut plan = Plan::new(self.program, self.func, false);
         let field = |builder: &mut FunctionBuilder<'_>, offset: usize| {
             builder
                 .ins()
@@ -240,7 +242,17 @@ impl<'a> LowerFunc<'a> {
             .entry
             .and_then(|entry| self.program.funcs.get(entry.0))
             .is_some_and(|entry| std::ptr::eq(entry, self.func));
+        // The host reads the entry procedure's variables, whatever it was doing.
+        if !snapshot {
+            plan.texts = crate::texts::Texts::find(self.func);
+        }
         let (variables, headers) = declare_registers(builder, &plan);
+        let mut texts = Vec::with_capacity(plan.texts.variables.len());
+        for (index, local) in plan.texts.variables.iter().enumerate() {
+            let offset = slot_offset(self.func.locals.len() + index)?;
+            let buffer = builder.ins().iadd_imm(locals, i64::from(offset));
+            texts.push(crate::texts::Text::declare(builder, *local, buffer));
+        }
         let mut own_fields = HashMap::with_capacity(plan.own_fields.len());
         for (token, (lane, written)) in &plan.own_fields {
             let cell = builder.declare_var(pointer);
@@ -284,6 +296,7 @@ impl<'a> LowerFunc<'a> {
             scratch: Default::default(),
             addresses: Cell::new(None),
             frameless: None,
+            texts,
         });
 
         for (index, local) in self
@@ -1613,7 +1626,7 @@ impl<'a> LowerFunc<'a> {
 
     /// The address of a variable's slot, unless it is a reference or holds something the plain
     /// helpers never take.
-    fn slot_cell(
+    pub(crate) fn slot_cell(
         &self,
         builder: &mut FunctionBuilder<'_>,
         place: CalcPlace,
@@ -1632,7 +1645,7 @@ impl<'a> LowerFunc<'a> {
 
     /// The address of a cell holding an operand's value: its slot, a literal's cell, or a
     /// scratch cell at `position`.
-    fn operand_cell(
+    pub(crate) fn operand_cell(
         &self,
         builder: &mut FunctionBuilder<'_>,
         module: &impl Module,
@@ -2633,6 +2646,33 @@ impl<'a> LowerFunc<'a> {
             && (!self.is_reference(place) || self.reference(place).is_some()))
     }
 
+    fn takes_length(&self, dst: CalcPlace, text: CalcPlace) -> Result<bool, JitError> {
+        Ok(self.place_lane(dst)? == Some(Lane::Long)
+            && !self.is_reference(dst)
+            && self.is_text(text)?)
+    }
+
+    /// Whether `inst` is a `Len` that needs no string.
+    pub(crate) fn asks_only_length(
+        &self,
+        inst: &CalcInst,
+        text: CalcPlace,
+    ) -> Result<bool, JitError> {
+        let CalcInst::CallExtern {
+            dst: Some(dst),
+            import,
+            args,
+        } = inst
+        else {
+            return Ok(false);
+        };
+        let whole = CalcOperand::Use(text);
+        let is_len = matches!(&args[..], [CalcArg::ByVal(from)] if *from == whole)
+            && resolve_vba_library_import(self.program, *import)
+                .is_ok_and(|(_, id, _)| id == NativeImplId::Len);
+        Ok(is_len && self.takes_length(*dst, text)?)
+    }
+
     /// `Len` of a String variable. False when the helper has to do it all.
     pub(crate) fn emit_text_length<M: Module>(
         &self,
@@ -2645,15 +2685,17 @@ impl<'a> LowerFunc<'a> {
         let CalcOperand::Use(text) = text else {
             return Ok(false);
         };
-        if self.place_lane(dst)? != Some(Lane::Long)
-            || self.is_reference(dst)
-            || !self.is_text(*text)?
-        {
+        if !self.takes_length(dst, *text)? {
             return Ok(false);
         }
         let pointer = module.target_config().pointer_type();
         let in_memory = self.inline_state().steps_in_memory.get();
         let [other, next] = self.branches(builder);
+        let known = |builder: &mut FunctionBuilder<'_>, length| {
+            self.store_scalar(builder, module, dst, Lane::Long, length)
+                .map(|_| ())
+        };
+        self.branch_on_open_text(builder, *text, known, next)?;
         let (_, length) = self.emit_text(builder, pointer, *text, other)?;
         self.store_scalar(builder, module, dst, Lane::Long, length)?;
         builder.ins().jump(next, &[]);
@@ -3646,6 +3688,7 @@ impl<'a> LowerFunc<'a> {
     pub(crate) fn leave(
         &self,
         builder: &mut FunctionBuilder<'_>,
+        module: &mut impl Module,
         status: i32,
     ) -> Result<(), JitError> {
         if self.frameless().is_some() {
@@ -3672,6 +3715,7 @@ impl<'a> LowerFunc<'a> {
             builder.ins().return_(&returned);
             return Ok(());
         }
+        self.store_text_result(builder, module)?;
         self.steps_to_memory(builder);
         self.store_visible(builder)?;
         let status = builder.ins().iconst(types::I32, i64::from(status));
@@ -3823,7 +3867,10 @@ impl<'a> LowerFunc<'a> {
         Ok(())
     }
 
-    fn branches<const N: usize>(&self, builder: &mut FunctionBuilder<'_>) -> [ir::Block; N] {
+    pub(crate) fn branches<const N: usize>(
+        &self,
+        builder: &mut FunctionBuilder<'_>,
+    ) -> [ir::Block; N] {
         std::array::from_fn(|_| builder.create_block())
     }
 

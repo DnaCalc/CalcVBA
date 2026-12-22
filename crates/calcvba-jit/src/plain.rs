@@ -94,6 +94,87 @@ pub(crate) unsafe extern "C" fn rt_jit_plain_concat(
     })
 }
 
+/// The smallest buffer of an appended text, in characters.
+const TEXT_ROOM: usize = 64;
+
+/// Put `units` behind the first `length` characters of a buffer, in a larger one if need be.
+/// Answers the new length.
+fn append_units(buffer: &mut Variant, length: usize, units: &[u16]) -> Option<i64> {
+    let joined = length.checked_add(units.len())?;
+    let held = buffer.borrowed_string_units().unwrap_or(&[]);
+    if joined > held.len() {
+        let room = joined.checked_mul(2)?.max(TEXT_ROOM);
+        // A String holds at most this many bytes; the ordinary `&` says so.
+        i32::try_from(room.checked_mul(2)?).ok()?;
+        let spare = vec![0; room - length];
+        *buffer = Variant::from_utf16_concat(held.get(..length)?, &spare);
+    }
+    // SAFETY: the buffer is a String of at least `joined` characters that this frame owns and
+    // nothing else refers to; `units` belongs to another cell.
+    unsafe {
+        let end = buffer.raw_bstr_ptr().add(length);
+        std::ptr::copy_nonoverlapping(units.as_ptr(), end, units.len());
+    }
+    i64::try_from(joined).ok()
+}
+
+/// Start appending to the text in a String variable: copy it into the buffer and answer its
+/// length, or -1 when it has no whole number of characters.
+pub(crate) unsafe extern "C" fn rt_jit_text_open(
+    buffer: *mut Variant,
+    text: *const Variant,
+) -> i64 {
+    let mut length = -1;
+    answered(|| {
+        // SAFETY: as the contract above, and the two cells are distinct.
+        let (buffer, text) = unsafe { (&mut *buffer, &*text) };
+        if text.string_byte_len()? % 2 != 0 {
+            return None;
+        }
+        length = append_units(buffer, 0, text.borrowed_string_units()?)?;
+        Some(())
+    });
+    length
+}
+
+/// `&`: put `value` behind the first `length` characters of the buffer. Answers the new length,
+/// or -1 when `value` needs the ordinary way.
+pub(crate) unsafe extern "C" fn rt_jit_text_append(
+    buffer: *mut Variant,
+    length: i64,
+    value: *const Variant,
+) -> i64 {
+    let mut joined = -1;
+    answered(|| {
+        // SAFETY: as the contract above, and the two cells are distinct.
+        let (buffer, value) = unsafe { (&mut *buffer, &*value) };
+        if !is_plain(value) {
+            return None;
+        }
+        let length = usize::try_from(length).ok()?;
+        joined = arith::with_joined_units(value, |units| append_units(buffer, length, units))??;
+        Some(())
+    });
+    joined
+}
+
+/// Make the first `length` characters of the buffer the value of `out`.
+pub(crate) unsafe extern "C" fn rt_jit_text_store(
+    buffer: *const Variant,
+    length: i64,
+    out: *mut Variant,
+) -> i32 {
+    let done = answered(|| {
+        // SAFETY: as the contract above, and the two cells are distinct.
+        let (buffer, out) = unsafe { (&*buffer, &mut *out) };
+        let units = buffer.borrowed_string_units()?;
+        *out = Variant::from_utf16_concat(units.get(..usize::try_from(length).ok()?)?, &[]);
+        calcvba_runtime::bstr::record_string_build();
+        Some(())
+    });
+    if done == ST_OK { ST_OK } else { ST_FAULT }
+}
+
 /// How [`rt_jit_plain_copy`] gets its value: a copy, a move out of a temporary nothing reads
 /// again, or a copy that only gives a literal an address (for `StrPtr`), which is not a string
 /// VBA built (`Err.LastDllError` asks).

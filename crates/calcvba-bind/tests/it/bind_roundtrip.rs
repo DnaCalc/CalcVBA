@@ -51,6 +51,10 @@ fn invalid_declare_ordinals_fail_before_an_external_call_plan_is_built() {
     }
 }
 impl TypeLibResolver for NullTypeLibs {
+    /// These hosts make no COM object, so the Dictionary is the engine's on Windows too.
+    fn dictionary_source(&self) -> calcvba_symbol::DictionarySource {
+        calcvba_symbol::DictionarySource::Engine
+    }
     fn resolve(
         &self,
         _request: &calcvba_com::TypeLibResolveRequest,

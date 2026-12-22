@@ -3490,14 +3490,29 @@ fn an_unknown_command_is_refused_and_the_link_stays() {
         }),
     )
     .unwrap();
-    std::thread::sleep(Duration::from_millis(50));
-    session.attention(&mut vm);
-    let Ok(Some(Message::Response(refused))) = read_message(&mut input) else {
+    // The commands arrive on another thread: look for them until both are answered.
+    let (answers, answered) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for _ in 0..2 {
+            answers.send(read_message(&mut input)).unwrap();
+        }
+    });
+    let mut answer = || {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            session.attention(&mut vm);
+            match answered.recv_timeout(Duration::from_millis(20)) {
+                Ok(answer) => return answer,
+                Err(_) => assert!(Instant::now() < deadline, "no answer"),
+            }
+        }
+    };
+    let Ok(Some(Message::Response(refused))) = answer() else {
         panic!("a response")
     };
     assert_eq!(refused.id, 41);
     assert_eq!(refused.error.unwrap().code, ErrorCode::Unsupported);
-    let Ok(Some(Message::Response(done))) = read_message(&mut input) else {
+    let Ok(Some(Message::Response(done))) = answer() else {
         panic!("a response")
     };
     assert_eq!((done.id, done.into_result()), (42, Ok(Reply::Done)));

@@ -2001,7 +2001,13 @@ impl<'h> Vm3<'h> {
                             try_vm!(self.store_packed_arith(top, cur_prog, dst, out));
                         }
                     }
-                    VmOp::RealPair { dst, lhs, rhs, op } => {
+                    VmOp::RealPair {
+                        dst,
+                        lhs,
+                        rhs,
+                        op,
+                        late,
+                    } => {
                         let pair = (
                             self.borrow_packed_op(top, cur_prog, &code, lhs)
                                 .and_then(try_fast_f64),
@@ -2018,13 +2024,15 @@ impl<'h> Vm3<'h> {
                         let out = try_vm!(out.map_err(arith_fault));
                         let value = f64::from_bits(out.raw);
                         try_vm!(self.write_packed_f64(top, cur_prog, dst, value));
-                        if out.overflow {
-                            try_vm!(Err(arith_fault(ArithError::overflow())));
+                        if let Some(number) = out.error {
+                            pc = try_vm!(self.fail_real(top, &code, late, number));
                         }
                     }
                     VmOp::Real(index) => {
                         let data = &code.reals[index as usize];
-                        try_vm!(self.run_real(top, cur_prog, &code, data));
+                        if let Some(number) = try_vm!(self.run_real(top, cur_prog, &code, data)) {
+                            pc = try_vm!(self.fail_real(top, &code, data.late, number));
+                        }
                     }
                     VmOp::ArithWidening { dst, lhs, rhs, op } => {
                         enum FastWide {
@@ -5035,6 +5043,7 @@ impl<'h> Vm3<'h> {
                 quiet,
                 steps,
                 operands,
+                failed,
             } => {
                 let mut raw = Vec::with_capacity(operands.len());
                 for (step, operand) in calcvba_eval::real::loads(steps).zip(operands) {
@@ -5042,12 +5051,19 @@ impl<'h> Vm3<'h> {
                     let value = self.arithmetic_value(value)?;
                     raw.push(calcvba_eval::real::operand(step, &value));
                 }
-                let (value, overflow) =
-                    calcvba_eval::real::evaluate_values(steps, raw, *to, *quiet)
-                        .map_err(arith_fault)?;
+                let (value, error) = calcvba_eval::real::evaluate_values(steps, raw, *to, *quiet)
+                    .map_err(arith_fault)?;
                 self.store(dst, value)?;
-                if overflow {
-                    return Err(arith_fault(ArithError::overflow()));
+                if let Some(failed) = failed {
+                    self.store(failed, Variant::from_i32(error.unwrap_or(0)))?;
+                } else if let Some(number) = error {
+                    return Err(arith_fault(calcvba_eval::real::stored_error(number)));
+                }
+            }
+            CalcInst::RaiseNumber { number } => {
+                let number = self.operand(number)?.as_i32().unwrap_or(0);
+                if number != 0 {
+                    return Err(arith_fault(calcvba_eval::real::stored_error(number)));
                 }
             }
             CalcInst::Neg { dst, src, mode } => {
@@ -8638,8 +8654,27 @@ impl<'h> Vm3<'h> {
         self.arithmetic_value(value)
     }
 
-    /// Evaluate a floating expression and store it. Outside the dispatch loop, whose frame its
-    /// operands would enlarge.
+    /// A floating expression has stored its result and has error `number` to raise: at once, or
+    /// where the code goes on, after the value has reached its element or field.
+    #[cold]
+    #[inline(never)]
+    fn fail_real(
+        &mut self,
+        top: usize,
+        code: &CompiledFunc,
+        late: u16,
+        number: i32,
+    ) -> Result<usize, Vm3Error> {
+        let Some(entry) = usize::from(late).checked_sub(1) else {
+            return Err(arith_fault(calcvba_eval::real::stored_error(number)));
+        };
+        let entry = &code.late[entry];
+        self.frames[top].slots[entry.failed.index()].set_i32(number);
+        Ok(entry.pc as usize)
+    }
+
+    /// Evaluate a floating expression and store it; answers the error to raise after that.
+    /// Outside the dispatch loop, whose frame its operands would enlarge.
     #[inline(never)]
     fn run_real(
         &mut self,
@@ -8647,7 +8682,7 @@ impl<'h> Vm3<'h> {
         cur_prog: usize,
         code: &CompiledFunc,
         data: &RealData,
-    ) -> Result<(), Vm3Error> {
+    ) -> Result<Option<i32>, Vm3Error> {
         let mut few = [0; calcvba_bundle::REAL_DEPTH];
         let mut many = Vec::new();
         let operands = if data.operands.len() <= few.len() {
@@ -8673,10 +8708,7 @@ impl<'h> Vm3<'h> {
         } else {
             self.write_packed_place(top, cur_prog, data.dst, out.into_variant(data.to))?;
         }
-        if out.overflow {
-            return Err(arith_fault(ArithError::overflow()));
-        }
-        Ok(())
+        Ok(out.error)
     }
 
     #[cold]
@@ -10688,6 +10720,76 @@ mod tests {
         Guid, IUnknownVtbl, RUNTIME_E_NOINTERFACE, RawRuntimeIUnknown,
     };
     use calcvba_runtime::variant::VarType;
+
+    /// `total = <field> + x`: the field is read once and converted by the addition itself.
+    #[test]
+    fn a_floating_expression_reads_a_field_without_a_conversion_of_its_own() {
+        use calcvba_ir::TempId;
+        let instrs = vec![
+            CalcInst::FieldGet {
+                dst: CalcPlace::Temp(TempId(0)),
+                object: CalcOperand::local(LocalId(0)),
+                field: 1,
+            },
+            CalcInst::Coerce {
+                dst: CalcPlace::Temp(TempId(1)),
+                src: CalcOperand::temp(TempId(0)),
+                target: CalcCoerceTarget::Numeric(NumericCoerceTarget::Double),
+            },
+            CalcInst::Real {
+                dst: CalcPlace::Local(LocalId(1)),
+                to: NumericCoerceTarget::Double,
+                quiet: false,
+                steps: vec![
+                    calcvba_bundle::RealStep::LoadDouble,
+                    calcvba_bundle::RealStep::LoadDouble,
+                    calcvba_bundle::RealStep::Add,
+                ],
+                operands: vec![CalcOperand::temp(TempId(1)), CalcOperand::local(LocalId(1))],
+                failed: None,
+            },
+        ];
+        let local = |name: &str, ty| CalcLocal {
+            name: name.into(),
+            ty,
+            array_element: None,
+            param: None,
+            escaped: false,
+        };
+        let func = CalcFunc {
+            lines: Default::default(),
+            name: "Main".into(),
+            kind: ProcedureKind::Sub,
+            locals: vec![
+                local("o", CalcTy::Object(calcvba_ir::ObjClass::Untyped)),
+                local("total", CalcTy::Double),
+            ],
+            temps: vec![CalcTy::Variant, CalcTy::Double],
+            param_count: 0,
+            return_local: None,
+            blocks: vec![CalcBlock {
+                id: BlockId(0),
+                instrs,
+                fault_target: Some(BlockId(0)),
+                terminator: CalcTerminator::Return,
+            }],
+            entry: BlockId(0),
+        };
+        let code = CompiledFunc::compile(&CalcProgram::default(), &func);
+        assert!(
+            !code
+                .ops
+                .iter()
+                .any(|op| matches!(op, VmOp::CoerceNum { .. })),
+            "the field is converted before the addition"
+        );
+        let field = PackedPlace::from_ox(CalcPlace::Temp(TempId(0)), 2).unwrap();
+        assert!(
+            code.ops.iter().any(
+                |op| matches!(op, VmOp::RealPair { lhs, .. } if lhs.as_place() == Some(field))
+            )
+        );
+    }
 
     #[test]
     fn subscript_to_long_overflows_beyond_long_range() {

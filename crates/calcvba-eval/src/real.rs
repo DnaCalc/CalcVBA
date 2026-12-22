@@ -21,16 +21,29 @@ mod x87;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Stored {
     pub raw: u64,
-    /// A Double past its range is stored as an infinity and raises Overflow after that.
-    pub overflow: bool,
+    /// The number of the error to raise once the result is stored: Excel stores the infinity or
+    /// NaN in a Double or Single first.
+    pub error: Option<i32>,
 }
+
+/// The error a [`Stored`] result raises.
+pub fn stored_error(number: i32) -> ArithError {
+    if number == DIVISION_BY_ZERO {
+        ArithError::div_by_zero()
+    } else {
+        ArithError::overflow()
+    }
+}
+
+const OVERFLOW: i32 = 6;
+const DIVISION_BY_ZERO: i32 = 11;
 
 /// Evaluate `steps` over the operands' raw bits (an integer sign-extended) and convert the result
 /// to `to`. A division by zero raises 11, or 6 for 0 / 0, once the whole expression has been
-/// evaluated. An infinity held in a variable is a number like any other (Excel: `x + 1` is
-/// infinite without an error); what is made of finite values past the range raises 6, and so does
-/// an operation on infinities without a result. `quiet` is a comparison's operand: past the range
-/// it is infinite, without an error.
+/// evaluated and, for a Double, Single or Date, stored. An infinity held in a variable is a number
+/// like any other (Excel: `x + 1` is infinite without an error); what is made of finite values past
+/// the range raises 6, and so does an operation on infinities without a result. `quiet` is a
+/// comparison's operand: past the range it is infinite, without an error.
 pub fn evaluate(
     steps: &[RealStep],
     operands: &[u64],
@@ -48,7 +61,7 @@ pub fn evaluate(
         if let Some(result) = x87::double(steps, operands) {
             return Ok(Stored {
                 raw: result.to_bits(),
-                overflow: false,
+                error: None,
             });
         }
     } else if let Some(value) = x87::wide(steps, operands) {
@@ -66,21 +79,28 @@ fn general(
     quiet: bool,
 ) -> Result<Stored, ArithError> {
     let (value, raised) = value(steps, operands)?;
-    let stored = to == NumericCoerceTarget::Double && !quiet;
-    if raised.zero_divide {
-        return Err(ArithError::div_by_zero());
-    }
-    if raised.zero_by_zero || (raised.invalid && !stored) {
-        return Err(ArithError::overflow());
-    }
-    if raised.invalid || (raised.overflow && stored) {
-        return Ok(Stored {
-            raw: value.to_f64().to_bits(),
-            overflow: true,
-        });
-    }
+    let error = if raised.zero_divide {
+        Some(DIVISION_BY_ZERO)
+    } else if raised.zero_by_zero || raised.invalid {
+        Some(OVERFLOW)
+    } else {
+        None
+    };
     let held = !raised.overflow && is_held_infinity(value, to);
-    store(value, to, quiet || held)
+    let floating = matches!(
+        to,
+        NumericCoerceTarget::Double | NumericCoerceTarget::Single | NumericCoerceTarget::Date
+    );
+    if floating {
+        let mut stored = store(value, to, quiet || held)?;
+        let overflow = raised.overflow && !quiet;
+        stored.error = error.or(stored.error).or(overflow.then_some(OVERFLOW));
+        return Ok(stored);
+    }
+    match error {
+        Some(number) => Err(stored_error(number)),
+        None => store(value, to, quiet || held),
+    }
 }
 
 /// An infinity or NaN that comes from a variable is stored as it is, but not as a Date.
@@ -145,17 +165,16 @@ pub fn operand(step: RealStep, value: &Variant) -> Result<u64, ArithError> {
     })
 }
 
-/// [`evaluate`] over values, the result as a value. The flag tells an overflow, raised after
-/// the result has been stored.
+/// [`evaluate`] over values, the result as a value, with the error to raise once it is stored.
 pub fn evaluate_values(
     steps: &[RealStep],
     values: impl IntoIterator<Item = Result<u64, ArithError>>,
     to: NumericCoerceTarget,
     quiet: bool,
-) -> Result<(Variant, bool), ArithError> {
+) -> Result<(Variant, Option<i32>), ArithError> {
     let operands = values.into_iter().collect::<Result<Vec<u64>, _>>()?;
     let stored = evaluate(steps, &operands, to, quiet)?;
-    Ok((stored.into_variant(to), stored.overflow))
+    Ok((stored.into_variant(to), stored.error))
 }
 
 /// The steps that load operands, in the operands' order.
@@ -174,7 +193,7 @@ pub fn pair(op: RealStep, a: f64, b: f64) -> Result<Stored, ArithError> {
     if result.is_finite() {
         return Ok(Stored {
             raw: result.to_bits(),
-            overflow: false,
+            error: None,
         });
     }
     general(
@@ -259,10 +278,7 @@ fn value(steps: &[RealStep], operands: &[u64]) -> Result<(Extended, Raised), Ari
             RealStep::Int => left.floor(),
             RealStep::Fix => left.trunc(),
             RealStep::ToDouble => Extended::from_f64(left.to_f64()),
-            RealStep::Taken => {
-                raised.zero_divide = false;
-                left
-            }
+            RealStep::ToSingle => Extended::from_f32(left.to_f32()),
             _ if left.is_zero() || left.is_nan() => left,
             _ => Extended::from_i64(if left.is_negative() { -1 } else { 1 }),
         };
@@ -287,17 +303,21 @@ fn store(value: Extended, to: NumericCoerceTarget, quiet: bool) -> Result<Stored
             .filter(|n| (low..=high).contains(n))
             .map(|n| n as u64)
     };
+    let floating = |raw: u64, finite: bool| {
+        Ok(Stored {
+            raw,
+            error: (!quiet && !finite).then_some(OVERFLOW),
+        })
+    };
     let raw = match to {
         NumericCoerceTarget::Double => {
             let result = value.to_f64();
-            return Ok(Stored {
-                raw: result.to_bits(),
-                overflow: !quiet && !result.is_finite(),
-            });
+            return floating(result.to_bits(), result.is_finite());
         }
-        NumericCoerceTarget::Single => Some(value.to_f32())
-            .filter(|x| quiet || x.is_finite())
-            .map(|x| u64::from(x.to_bits())),
+        NumericCoerceTarget::Single => {
+            let result = value.to_f32();
+            return floating(result.to_bits().into(), result.is_finite());
+        }
         NumericCoerceTarget::Date => Some(value.to_f64())
             .filter(|x| quiet || is_date_serial(*x))
             .map(f64::to_bits),
@@ -311,10 +331,7 @@ fn store(value: Extended, to: NumericCoerceTarget, quiet: bool) -> Result<Stored
         NumericCoerceTarget::Currency => value.to_scaled_i64(10_000).map(|n| n as u64),
     };
     let raw = raw.ok_or_else(ArithError::overflow)?;
-    Ok(Stored {
-        raw,
-        overflow: false,
-    })
+    Ok(Stored { raw, error: None })
 }
 
 #[cfg(test)]
@@ -386,20 +403,21 @@ mod tests {
         for step in [Neg, Abs, Int, Fix] {
             for x in [f64::INFINITY, f64::NEG_INFINITY, f64::NAN] {
                 let stored = run(&[LoadDouble, step], &[x], To::Double).expect("a value");
-                assert!(!stored.overflow, "{step:?} of {x}");
+                assert_eq!(stored.error, None, "{step:?} of {x}");
                 assert_eq!(f64::from_bits(stored.raw).is_nan(), x.is_nan());
             }
         }
         // A finite value past the range still overflows.
         let steps = [LoadDouble, LoadDouble, Mul, Abs];
-        assert!(run(&steps, &[1e300, -1e300], To::Double).unwrap().overflow);
+        let over = run(&steps, &[1e300, -1e300], To::Double).unwrap();
+        assert_eq!(over.error, Some(6));
     }
 
     #[test]
     fn a_held_infinity_is_a_number() {
         let over = |steps: &[RealStep], operands: &[f64]| {
             let stored = run(steps, operands, To::Double).expect("stored");
-            (f64::from_bits(stored.raw), stored.overflow)
+            (f64::from_bits(stored.raw), stored.error)
         };
         let inf = f64::INFINITY;
         // Excel's More.infinity.*.
@@ -410,15 +428,15 @@ mod tests {
             (Div, 1.0, inf, 0.0),
             (Add, -inf, 1.0, -inf),
         ] {
-            assert_eq!(over(&[LoadDouble, LoadDouble, op], &[a, b]), (want, false));
+            assert_eq!(over(&[LoadDouble, LoadDouble, op], &[a, b]), (want, None));
         }
         for (op, a, b) in [(Sub, inf, inf), (Mul, inf, 0.0), (Div, inf, inf)] {
             let steps = [LoadDouble, LoadDouble, op];
             let stored = run(&steps, &[a, b], To::Double).expect("stored");
-            assert_eq!((stored.raw, stored.overflow), (0xFFF8 << 48, true));
+            assert_eq!((stored.raw, stored.error), (0xFFF8 << 48, Some(6)));
             // The same within a longer expression, and in software.
             let longer = [LoadDouble, LoadDouble, op, Neg, Neg];
-            assert!(over(&longer, &[a, b]).1);
+            assert_eq!(over(&longer, &[a, b]).1, Some(6));
             assert_eq!(run(&steps, &[a, b], To::Long), Err(6));
         }
     }
@@ -434,11 +452,14 @@ mod tests {
         // It overflows as a store does, whatever becomes of the infinity.
         let steps = [LoadDouble, LoadDouble, LoadDouble, Mul, ToDouble, Div];
         let stored = run(&steps, &[1.0, 1e300, 1e300], To::Double).expect("stored");
-        assert_eq!((stored.raw, stored.overflow), (0, true));
-        // A power takes 1 / 0 as an infinity.
-        let steps = [LoadDouble, LoadDouble, Div, Taken];
-        let stored = run(&steps, &[1.0, 0.0], To::Double).expect("stored");
+        assert_eq!((stored.raw, stored.error), (0, Some(6)));
+        // CSng rounds as a Single, and overflows as one.
+        let third = double(&[LoadDouble, LoadDouble, Div, ToSingle], &[1.0, 3.0]);
+        assert_eq!(third, f64::from(1.0f32 / 3.0));
+        let steps = [LoadDouble, ToSingle, LoadDouble, Mul];
+        let stored = run(&steps, &[1e300, 1.0], To::Double).expect("stored");
         assert_eq!(f64::from_bits(stored.raw), f64::INFINITY);
+        assert_eq!(stored.error, Some(6));
     }
 
     #[test]
@@ -449,31 +470,43 @@ mod tests {
         assert_eq!(double(&steps, &[1.0; 8]), 6.0);
     }
 
+    /// Excel's Last.kept.* and Last.zero.*.
     #[test]
-    fn errors_are_raised_at_the_end() {
-        assert_eq!(
-            run(&[LoadDouble, LoadDouble, Div], &[1.0, 0.0], To::Double),
-            Err(11)
-        );
-        assert_eq!(
-            run(&[LoadDouble, LoadDouble, Div], &[0.0, 0.0], To::Double),
-            Err(6)
-        );
-        // 1 / (1 / 0) is 0, and still a division by zero.
-        let twice = [LoadDouble, LoadDouble, LoadDouble, Div, Div];
-        assert_eq!(run(&twice, &[1.0, 1.0, 0.0], To::Double), Err(11));
-        let over = run(&PAIR, &[1e300, 1e300], To::Double).expect("stored");
-        assert_eq!(
-            (f64::from_bits(over.raw), over.overflow),
-            (f64::INFINITY, true)
-        );
-        assert_eq!(run(&PAIR, &[1e300, 1e300], To::Single), Err(6));
+    fn errors_are_raised_after_the_store() {
+        let quotient = [LoadDouble, LoadDouble, Div];
+        let infinity = f64::INFINITY.to_bits();
+        for (steps, operands, raw, error) in [
+            (&quotient[..], &[1.0, 0.0][..], infinity, 11),
+            (&quotient, &[0.0, 0.0], 0xFFF8 << 48, 6),
+            (&PAIR, &[1e300, 1e300], infinity, 6),
+            // 1 / (1 / 0) is 0, and still a division by zero.
+            (
+                &[LoadDouble, LoadDouble, LoadDouble, Div, Div],
+                &[1.0, 1.0, 0.0],
+                0,
+                11,
+            ),
+        ] {
+            let stored = run(steps, operands, To::Double).expect("stored");
+            assert_eq!((stored.raw, stored.error), (raw, Some(error)), "{steps:?}");
+        }
+        let single = |steps, operands: &[f64]| {
+            let stored = run(steps, operands, To::Single).expect("stored");
+            (f32::from_bits(stored.raw as u32), stored.error)
+        };
+        assert_eq!(single(&PAIR, &[1e300, 1e300]), (f32::INFINITY, Some(6)));
+        assert_eq!(single(&PAIR, &[1e30, 1e30]), (f32::INFINITY, Some(6)));
+        assert_eq!(single(&quotient, &[1.0, 0.0]), (f32::INFINITY, Some(11)));
+        assert_eq!(single(&PAIR, &[f64::INFINITY, 1.0]), (f32::INFINITY, None));
+        // A Date has to be one; the others are raised at once.
+        assert_eq!(run(&quotient, &[1.0, 0.0], To::Date), Err(6));
+        assert_eq!(run(&quotient, &[1.0, 0.0], To::Long), Err(11));
         assert_eq!(run(&PAIR, &[1e300, 1e300], To::Long), Err(6));
         let raw = [1e300f64.to_bits(), 1e300f64.to_bits()];
         let quiet = evaluate(&PAIR, &raw, To::Double, true).expect("no error");
         assert_eq!(
-            (f64::from_bits(quiet.raw), quiet.overflow),
-            (f64::INFINITY, false)
+            (f64::from_bits(quiet.raw), quiet.error),
+            (f64::INFINITY, None)
         );
     }
 

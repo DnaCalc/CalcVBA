@@ -265,3 +265,37 @@ fn a_whole_number_on_the_left_is_worked_out_before_a_call() {
         );
     }
 }
+
+/// A place that is read and then stored runs the calls in it once.
+#[test]
+fn the_calls_in_a_place_run_once() {
+    let declarations = "Public log As String\n\
+        Private Type Point\n    x As Double\n    n As Long\n    t As String\nEnd Type\n\
+        Private p(5) As Point\nPrivate box1 As New Box\n\
+        Private Function At(ByVal c As String, ByVal i As Long) As Long\n    log = log & c: At = i\nEnd Function\n\
+        Private Function Which(ByVal c As String) As Box\n    log = log & c: Set Which = box1\nEnd Function\n\
+        Private Sub Change(ByRef v As Variant)\n    log = log & \"x\": v = v + 1\nEnd Sub\n\
+        Private Sub ChangeLong(ByRef v As Long)\n    log = log & \"x\": v = v + 1\nEnd Sub\n";
+    let class = "Public arr As Variant\nPublic n As Long\nPrivate Sub Class_Initialize()\n    ReDim arr(5)\nEnd Sub\n";
+    for (statement, want) in [
+        ("p(At(\"a\", 1)).x = 2", "a"),
+        ("p(At(\"a\", 1)).n = At(\"b\", 2)", "ba"),
+        ("p(At(\"a\", 1)).t = \"t\"", "a"),
+        ("p(At(\"a\", 1) + At(\"b\", 1)).n = 3", "ab"),
+        ("Which(\"a\").arr(At(\"b\", 1)) = 5", "ab"),
+        ("Change Which(\"a\").arr(At(\"b\", 1))", "abx"),
+        ("ChangeLong Which(\"a\").n", "ax"),
+        ("ChangeLong p(At(\"a\", 1)).n", "ax"),
+    ] {
+        let main = format!("{declarations}Sub Main()\n    {statement}\nEnd Sub\n");
+        for executor in [Executor::Vm3, Executor::Jit] {
+            let modules = [("Main", Procedural, main.as_str()), ("Box", Class, class)];
+            let outcome = run_modules(executor, &modules, "VBAProject");
+            let values = outcome.result.expect(statement);
+            assert!(
+                values.contains(&Canon::Str(want.into())),
+                "{executor:?} {statement}: want {want}, {values:?}"
+            );
+        }
+    }
+}

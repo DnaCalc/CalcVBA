@@ -438,7 +438,7 @@ pub(crate) extern "C" fn rt_jit_real_pair(op: u32, a: f64, b: f64) -> f64 {
 /// overflows all the same.
 fn settled(result: Result<calcvba_eval::real::Stored, calcvba_eval::arith::ArithError>) -> f64 {
     match result {
-        Ok(stored) if !stored.overflow => f64::from_bits(stored.raw),
+        Ok(stored) if stored.error.is_none() => f64::from_bits(stored.raw),
         _ => f64::NAN,
     }
 }
@@ -497,7 +497,9 @@ pub(crate) unsafe extern "C" fn rt_jit_general(
                 let operands = [desc(lhs), desc(rhs)];
                 rt_jit_arith_v_to_slot(state, run, op, mode, operands.as_ptr(), area, index)
             }
-            CalcInst::Real { .. } => rt_jit_real_to_slot(state, run, inst),
+            CalcInst::Real { .. } | CalcInst::RaiseNumber { .. } => {
+                rt_jit_real_to_slot(state, run, inst)
+            }
             CalcInst::Div { dst, lhs, rhs } | CalcInst::Pow { dst, lhs, rhs } => {
                 let op = if matches!(inst, CalcInst::Div { .. }) {
                     RT_ARITH_DIV

@@ -8,6 +8,7 @@
 //! and falls back to the original `OxInst` / `OxTerminator` for rare operations.
 
 use std::cell::Cell;
+use std::collections::HashMap;
 
 use calcvba_bundle::RealStep;
 use calcvba_bundle::{
@@ -19,7 +20,9 @@ use calcvba_ir::value::{
     ArithOp, CalcArg, CalcCallArg, CalcCoerceTarget, CalcConst, CalcOperand, CalcPlace, CmpOp,
     LogicalOp,
 };
-use calcvba_ir::{CalcFunc, CalcInst, CalcProgram, CalcTerminator, CalcTy, FuncId, ImportId};
+use calcvba_ir::{
+    CalcFunc, CalcInst, CalcProgram, CalcTerminator, CalcTy, FuncId, ImportId, TempId,
+};
 use calcvba_rt_abi::ox_const_variant;
 use calcvba_runtime::Variant;
 use calcvba_runtime::object_ref::RuntimeMemberDescriptor;
@@ -303,12 +306,14 @@ pub(crate) enum VmOp {
         lhs: PackedOp,
         rhs: PackedOp,
     },
-    /// One floating operation on two numbers, stored in a Double.
+    /// One floating operation on two numbers, stored in a Double. An error is raised at once,
+    /// or in the code of [`CompiledFunc::late`] before `late` if that is not 0.
     RealPair {
         dst: PackedPlace,
         lhs: PackedOp,
         rhs: PackedOp,
         op: RealStep,
+        late: u16,
     },
     Real(u32),
     Neg {
@@ -420,11 +425,22 @@ pub(crate) struct RealData {
     pub(crate) dst: PackedPlace,
     pub(crate) to: NumericCoerceTarget,
     pub(crate) quiet: bool,
+    /// As in [`VmOp::RealPair`].
+    pub(crate) late: u16,
     pub(crate) steps: Box<[RealStep]>,
     pub(crate) operands: Box<[(RealStep, PackedOp)]>,
 }
 
+/// Where a floating expression goes on that fails before its value is stored: its error number
+/// is put in `failed`, and the code at `pc`, a second copy of what stores the value, ends by
+/// raising it. The usual path has nothing to check.
+pub(crate) struct LateError {
+    pub(crate) failed: PackedPlace,
+    pub(crate) pc: u32,
+}
+
 pub(crate) struct CompiledFunc {
+    pub(crate) late: Vec<LateError>,
     pub(crate) ops: Vec<VmOp>,
     pub(crate) block_start_pc: Vec<u32>,
     pub(crate) consts: Vec<FastConst>,
@@ -654,12 +670,21 @@ impl TempUsage {
                 self.read_op(src);
                 self.write_place(dst);
             }
-            CalcInst::Real { dst, operands, .. } => {
+            CalcInst::Real {
+                dst,
+                operands,
+                failed,
+                ..
+            } => {
                 for operand in operands {
                     self.read_op(operand);
                 }
                 self.write_place(dst);
+                if let Some(failed) = failed {
+                    self.write_place(failed);
+                }
             }
+            CalcInst::RaiseNumber { number } => self.read_op(number),
             CalcInst::ValidateAssignment { src, .. }
             | CalcInst::PredeclaredSet { value: src, .. }
             | CalcInst::PredeclaredExternSet { value: src, .. }
@@ -1000,6 +1025,117 @@ impl TempUsage {
     }
 }
 
+/// The floating expressions whose error is raised after a store, each with the index of its
+/// [`CalcInst::RaiseNumber`]. Only one may wait at a time. `known`: the entries of
+/// [`CompiledFunc::late`] so far, which an operation counts in 16 bits.
+fn late_errors(instrs: &[CalcInst], known: usize) -> HashMap<usize, usize> {
+    let mut found = HashMap::new();
+    let mut waiting = None;
+    for (at, inst) in instrs.iter().enumerate() {
+        match inst {
+            CalcInst::Real {
+                failed: Some(failed),
+                ..
+            } => {
+                let alone = waiting.is_none();
+                waiting = Some((at, *failed, alone));
+            }
+            CalcInst::RaiseNumber { number } => {
+                if let Some((from, failed, true)) = waiting
+                    && *number == CalcOperand::Use(failed)
+                    && known + found.len() < usize::from(u16::MAX)
+                {
+                    found.insert(from, at);
+                }
+                if !matches!(instrs.get(at + 1), Some(CalcInst::RaiseNumber { .. })) {
+                    waiting = None;
+                }
+            }
+            _ => {}
+        }
+    }
+    found
+}
+
+/// The class and record fields a floating expression can read without a conversion to their
+/// declared type first, by the temporary that would hold the result. Only further reads may
+/// stand between the two.
+fn unconverted_fields(
+    instrs: &[CalcInst],
+    usage: &TempUsage,
+    late: &HashMap<usize, usize>,
+) -> HashMap<TempId, TempId> {
+    let mut found = HashMap::new();
+    for (at, pair) in instrs.windows(2).enumerate() {
+        let [
+            CalcInst::FieldGet {
+                dst: CalcPlace::Temp(field),
+                ..
+            }
+            | CalcInst::RecordGet {
+                dst: CalcPlace::Temp(field),
+                ..
+            },
+            CalcInst::Coerce {
+                dst: CalcPlace::Temp(converted),
+                src: CalcOperand::Use(CalcPlace::Temp(read)),
+                target: CalcCoerceTarget::Numeric(to),
+            },
+        ] = pair
+        else {
+            continue;
+        };
+        if read != field || !usage.is_single_use(field.0) || !usage.is_single_use(converted.0) {
+            continue;
+        }
+        let next = instrs.iter().enumerate().skip(at + 2).find(|(_, inst)| {
+            !matches!(
+                inst,
+                CalcInst::FieldGet { .. }
+                    | CalcInst::RecordGet { .. }
+                    | CalcInst::ArrayGet { .. }
+                    | CalcInst::Coerce { .. }
+            )
+        });
+        let Some((
+            index,
+            CalcInst::Real {
+                steps,
+                operands,
+                failed,
+                ..
+            },
+        )) = next
+        else {
+            continue;
+        };
+        if failed.is_some() && !late.contains_key(&index) {
+            // It runs from the instruction itself, which reads the converted value.
+            continue;
+        }
+        let reads_it = calcvba_eval::real::loads(steps)
+            .zip(operands)
+            .any(|(step, operand)| {
+                *operand == CalcOperand::temp(*converted)
+                    && matches!(
+                        (step, to),
+                        (
+                            RealStep::LoadDouble,
+                            NumericCoerceTarget::Double | NumericCoerceTarget::Date
+                        ) | (RealStep::LoadSingle, NumericCoerceTarget::Single)
+                            | (
+                                RealStep::LoadLong,
+                                NumericCoerceTarget::Integer | NumericCoerceTarget::Long
+                            )
+                    )
+            });
+        if reads_it {
+            found.insert(*converted, *field);
+        }
+    }
+    found
+}
+
 fn operand_is_project_typed_receiver(
     program: &CalcProgram,
     func: &CalcFunc,
@@ -1336,6 +1472,7 @@ impl CompiledFunc {
         }
 
         let mut out = Self {
+            late: Vec::new(),
             ops: Vec::new(),
             block_start_pc: vec![0; func.blocks.len()],
             consts: Vec::new(),
@@ -1363,6 +1500,8 @@ impl CompiledFunc {
         let mut cmp_branch_patches: Vec<usize> = Vec::new();
         let mut for_check_patches: Vec<usize> = Vec::new();
         let mut for_step_patches: Vec<usize> = Vec::new();
+        // The entries of `late`, the instruction that may fail and the index of its RaiseNumber.
+        let mut late_code: Vec<(usize, InstRef, usize)> = Vec::new();
 
         for (blk_idx, blk) in func.blocks.iter().enumerate() {
             out.block_start_pc[blk_idx] = out.ops.len() as u32;
@@ -1504,12 +1643,59 @@ impl CompiledFunc {
             }
 
             let emit_end = len - fused_tail_len;
+            let mut raised_later = std::collections::HashSet::new();
+            let late = late_errors(&instrs[..emit_end], out.late.len());
+            let fields_read = unconverted_fields(&instrs[..emit_end], &usage, &late);
             let mut i = 0usize;
             while i < emit_end {
                 let iref = InstRef {
                     block: blk_idx as u32,
                     inst: i as u32,
                 };
+                // A field is left as it is read, and the floating expression converts it.
+                if let CalcInst::Coerce {
+                    dst: CalcPlace::Temp(converted),
+                    ..
+                } = &instrs[i]
+                    && fields_read.contains_key(converted)
+                {
+                    i += 1;
+                    continue;
+                }
+                if let CalcInst::Real { failed, .. } = &instrs[i]
+                    && (failed.is_some() || !fields_read.is_empty())
+                {
+                    let mut real = instrs[i].clone();
+                    if let CalcInst::Real { operands, .. } = &mut real {
+                        for operand in operands {
+                            if let CalcOperand::Use(CalcPlace::Temp(read)) = operand
+                                && let Some(field) = fields_read.get(read)
+                            {
+                                *read = *field;
+                            }
+                        }
+                    }
+                    let op_pc = out.ops.len() as u32;
+                    let (mut op, _) = out.compile_inst(program, func, &real, iref, op_pc, None);
+                    if let Some(failed) = failed {
+                        match (late.get(&i), PackedPlace::from_ox(*failed, num_locals)) {
+                            (Some(raised), Some(failed)) if out.raise_later(&mut op, failed) => {
+                                late_code.push((out.late.len() - 1, iref, *raised));
+                                raised_later.insert(*raised);
+                            }
+                            // It leaves its error number for the check after the store.
+                            _ => op = VmOp::SlowInst(iref),
+                        }
+                    }
+                    out.ops.push(op);
+                    i += 1;
+                    continue;
+                }
+                if raised_later.contains(&i) {
+                    i += 1;
+                    continue;
+                }
+
                 // Pattern 1a: Fused 1D UDT array element field write (mutable_base_place form):
                 //   ArrayGet  { dst: Temp(t1), array: Use(arr), indices: [idx1] }
                 //   Assign    { dst: Temp(t2), value: Use(Temp(t1)) }
@@ -1837,6 +2023,17 @@ impl CompiledFunc {
             }
         }
 
+        for (entry, failing, raised) in late_code {
+            out.late[entry].pc = out.ops.len() as u32;
+            out.ops
+                .extend((failing.inst + 1..=raised as u32).map(|inst| {
+                    VmOp::SlowInst(InstRef {
+                        block: failing.block,
+                        inst,
+                    })
+                }));
+        }
+
         // Resolve all block start PCs into Jump / Branch / CmpBranch / ForCheck / ForStepCheck.
         for (op_pos, target_blk) in jump_patches {
             let target_pc = out.block_start_pc[target_blk as usize];
@@ -1867,6 +2064,18 @@ impl CompiledFunc {
         }
 
         out
+    }
+
+    /// Have `op`, a floating expression, go on at a new entry of `late` when it fails.
+    fn raise_later(&mut self, op: &mut VmOp, failed: PackedPlace) -> bool {
+        let entry = self.late.len() as u16 + 1;
+        match op {
+            VmOp::RealPair { late, .. } => *late = entry,
+            VmOp::Real(index) => self.reals[*index as usize].late = entry,
+            _ => return false,
+        }
+        self.late.push(LateError { failed, pc: 0 });
+        true
     }
 
     fn pack_const(&mut self, c: &CalcConst) -> Option<PackedOp> {
@@ -2078,6 +2287,7 @@ impl CompiledFunc {
                 quiet,
                 steps,
                 operands,
+                failed: _,
             } => {
                 let packed: Option<Vec<_>> = operands.iter().map(|op| self.pack_op(op)).collect();
                 let (Some(dst), Some(packed)) = (PackedPlace::from_ox(*dst, num_locals), packed)
@@ -2096,19 +2306,27 @@ impl CompiledFunc {
                     && *to == NumericCoerceTarget::Double
                     && !quiet
                 {
-                    let (lhs, rhs, op) = (*lhs, *rhs, *op);
-                    return (VmOp::RealPair { dst, lhs, rhs, op }, 1);
+                    let pair = VmOp::RealPair {
+                        dst,
+                        lhs: *lhs,
+                        rhs: *rhs,
+                        op: *op,
+                        late: 0,
+                    };
+                    return (pair, 1);
                 }
                 let index = self.reals.len() as u32;
                 self.reals.push(RealData {
                     dst,
                     to: *to,
                     quiet: *quiet,
+                    late: 0,
                     steps: steps.as_slice().into(),
                     operands: calcvba_eval::real::loads(steps).zip(packed).collect(),
                 });
                 (VmOp::Real(index), 1)
             }
+            CalcInst::RaiseNumber { .. } => (VmOp::SlowInst(iref), 1),
             CalcInst::Neg { dst, src, mode } => {
                 if let (Some(p_dst), Some(p_src)) =
                     (PackedPlace::from_ox(*dst, num_locals), self.pack_op(src))

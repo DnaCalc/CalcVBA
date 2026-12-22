@@ -149,6 +149,7 @@ fn only_computes(program: &CalcProgram, func: &CalcFunc) -> bool {
                     | CalcInst::Arith { .. }
                     | CalcInst::Div { .. }
                     | CalcInst::Real { .. }
+                    | CalcInst::RaiseNumber { .. }
                     | CalcInst::Neg { .. }
                     | CalcInst::Compare { .. }
                     | CalcInst::Logical { .. }

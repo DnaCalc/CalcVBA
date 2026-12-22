@@ -19,6 +19,23 @@ fn works_in_place(member: &str) -> bool {
     .any(|name| name.eq_ignore_ascii_case(member))
 }
 
+/// Does `inst` run other code, which must not see an error that waits?
+pub(super) fn is_call(inst: &CalcInst) -> bool {
+    matches!(
+        inst,
+        CalcInst::CallProc { .. }
+            | CalcInst::CallProcRef { .. }
+            | CalcInst::CallExtern { .. }
+            | CalcInst::CallNative { .. }
+            | CalcInst::CallByName { .. }
+            | CalcInst::ComCallEarly { .. }
+            | CalcInst::ComCallLate { .. }
+            | CalcInst::RaiseEvent { .. }
+            | CalcInst::NewObject { .. }
+            | CalcInst::NewExtern { .. }
+    )
+}
+
 /// How a call stands in the order of its statement.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum CallOrder {
@@ -26,8 +43,37 @@ pub(super) enum CallOrder {
     Early,
     /// It is no call: it works on a waiting value.
     InPlace,
-    /// `IIf`: it runs early, but the calls in its arguments run in the order written.
+    /// `IIf` or a member of a library's class: it runs early, but the calls in its arguments run
+    /// in the order written.
     Written,
+}
+
+/// A member of a class of the project.
+pub(super) struct ClassMethod {
+    class: ClassId,
+    name: String,
+    kind: calcvba_bundle::ProjectMemberKind,
+    /// Its place in the program's procedures.
+    proc: usize,
+}
+
+pub(super) fn class_methods(program: &CoreProgram) -> Vec<ClassMethod> {
+    let members = |(class, declared): (usize, &coreir::CoreClass)| {
+        (declared.methods.iter())
+            .map(|method| ClassMethod {
+                class: ClassId(class),
+                name: method.name.clone(),
+                kind: method.kind,
+                proc: method.proc.0,
+            })
+            .collect::<Vec<_>>()
+    };
+    program
+        .classes
+        .iter()
+        .enumerate()
+        .flat_map(members)
+        .collect()
 }
 
 fn library_order(member: &str) -> CallOrder {
@@ -139,6 +185,17 @@ fn each_part_of_arg<'v>(arg: &'v CoreArg, f: &mut dyn FnMut(&'v CoreValue)) {
     }
 }
 
+/// The array indexes and objects in `place` that call something, in the order they are written.
+fn calls_in_place(place: &coreir::CorePlace) -> Vec<&CoreValue> {
+    let mut found = Vec::new();
+    each_part_of_place(place, &mut |part| {
+        if has_call(part) {
+            found.push(part);
+        }
+    });
+    found
+}
+
 /// Whether evaluating `value` calls something other than the runtime itself.
 fn has_call(value: &CoreValue) -> bool {
     if let CoreValue::Call { callee, .. } = value
@@ -158,6 +215,15 @@ fn place_has_call(place: &coreir::CorePlace) -> bool {
     found
 }
 
+/// Whether `place` is an array element or a part of one.
+fn is_element(place: &coreir::CorePlace) -> bool {
+    match place {
+        coreir::CorePlace::Index { .. } => true,
+        coreir::CorePlace::RecordField { base, .. } => is_element(base),
+        _ => false,
+    }
+}
+
 /// How many values the expression holds at once.
 fn depth(value: &CoreValue) -> usize {
     match value {
@@ -168,17 +234,23 @@ fn depth(value: &CoreValue) -> usize {
     }
 }
 
-/// The floating expression that `CDbl` rounds in `value`.
-fn rounded_to_double(value: &CoreValue) -> Option<&CoreValue> {
-    match value {
-        CoreValue::Coerce {
-            value,
-            to: coreir::CoerceTarget::Numeric(NumericCoerceTarget::Double),
-        } => match value.as_ref() {
-            real @ CoreValue::Real { .. } => Some(real),
-            inner => rounded_to_double(inner),
-        },
-        _ => None,
+/// The floating expression that `CDbl` or `CSng` rounds in `value`, and the step that does it.
+fn rounded(value: &CoreValue) -> Option<(&CoreValue, RealStep)> {
+    let CoreValue::Coerce {
+        value,
+        to: coreir::CoerceTarget::Numeric(to),
+    } = value
+    else {
+        return None;
+    };
+    let step = match to {
+        NumericCoerceTarget::Double => RealStep::ToDouble,
+        NumericCoerceTarget::Single => RealStep::ToSingle,
+        _ => return None,
+    };
+    match value.as_ref() {
+        real @ CoreValue::Real { .. } => Some((real, step)),
+        inner => rounded(inner).filter(|(_, inner)| *inner == step),
     }
 }
 
@@ -215,9 +287,10 @@ impl Lowerer<'_> {
         self.lower_value(value)
     }
 
-    /// Run the calls that cannot wait for their turn in `value`, and those that index `target`,
-    /// the floating array element it is assigned to, the last index first. (Another element's
-    /// indexes come after the value.) [`Self::lower_value`] then finds their results.
+    /// Run the calls that cannot wait for their turn in `value` and in the indexes of `target`,
+    /// the place it is assigned to. A floating element's value waits while its indexes are worked
+    /// out, so those with a call come first too, the last index before the others; another
+    /// element's come after the value. [`Self::lower_value`] then finds the results.
     pub(super) fn run_early_calls(
         &mut self,
         target: Option<&coreir::CorePlace>,
@@ -225,21 +298,13 @@ impl Lowerer<'_> {
     ) -> Result<()> {
         self.ready.clear();
         self.waiting = 0;
+        let target = target.filter(|place| is_element(place));
+        let mut indices = target.map_or_else(Vec::new, calls_in_place);
         let mut calls = Vec::new();
-        let mut indices = Vec::new();
-        if let Some(target @ coreir::CorePlace::Index { .. }) = target
-            && self.place_ty(target).is_some_and(|ty| is_floating_ty(&ty))
-        {
-            each_part_of_place(target, &mut |index| {
-                if has_call(index) {
-                    indices.push(index);
-                }
-            });
-        }
+        self.early_calls(value, false, false, &mut calls);
         for index in &indices {
-            self.early_calls(index, false, &mut calls);
+            self.early_calls(index, false, false, &mut calls);
         }
-        self.early_calls(value, false, &mut calls);
         for call in calls {
             let CoreValue::Call { callee, args } = call else {
                 unreachable!("only calls are collected");
@@ -247,58 +312,141 @@ impl Lowerer<'_> {
             let result = self.lower_call(callee, args)?;
             self.ready.insert(std::ptr::from_ref(call), result);
         }
-        for index in indices.into_iter().rev() {
-            let result = self.lower_value(index)?;
-            self.ready.insert(std::ptr::from_ref(index), result);
+        if indices.is_empty() {
+            return Ok(());
+        }
+        let element = target.and_then(|target| self.place_ty(target));
+        if element.is_some_and(|ty| is_floating_ty(&ty)) {
+            indices.reverse();
+        } else if !self.is_variant_variable(value) {
+            return Ok(());
+        }
+        // A Variant variable is read where it is stored, after the indexes.
+        self.hold(&indices)
+    }
+
+    /// Work out these indexes and objects now, for the places that use them.
+    fn hold(&mut self, parts: &[&CoreValue]) -> Result<()> {
+        for part in parts {
+            if !self.ready.contains_key(&std::ptr::from_ref(*part)) {
+                let result = self.lower_value_to(part, NumericCoerceTarget::Long)?;
+                self.ready.insert(std::ptr::from_ref(*part), result);
+            }
         }
         Ok(())
     }
 
+    /// Run the calls in `place` once, though it is read and then stored: a part of an element is
+    /// changed that way, and an argument that is copied back.
+    pub(super) fn hold_place(&mut self, place: &coreir::CorePlace) -> Result<()> {
+        self.hold(&calls_in_place(place))
+    }
+
+    /// What [`Self::hold_place`] found for `place`, to be used for a copy of it.
+    pub(super) fn held_in(&self, place: &coreir::CorePlace) -> Vec<(CalcOperand, CalcTy)> {
+        (calls_in_place(place).into_iter())
+            .filter_map(|part| self.ready.get(&std::ptr::from_ref(part)).cloned())
+            .collect()
+    }
+
+    /// Store in `place`, a copy of the one that `held` is from.
+    pub(super) fn store_to_copy(
+        &mut self,
+        place: &coreir::CorePlace,
+        held: Vec<(CalcOperand, CalcTy)>,
+        value: CalcOperand,
+    ) -> Result<()> {
+        let parts: Vec<_> = calls_in_place(place)
+            .into_iter()
+            .map(std::ptr::from_ref)
+            .collect();
+        self.ready.extend(parts.iter().copied().zip(held));
+        self.store_to_place(place, value)?;
+        for part in parts {
+            self.ready.remove(&part);
+        }
+        Ok(())
+    }
+
+    /// Whether `value` just reads a Variant variable.
+    fn is_variant_variable(&self, value: &CoreValue) -> bool {
+        match value {
+            CoreValue::LetValue(inner) => self.is_variant_variable(inner),
+            CoreValue::Load(
+                place @ (coreir::CorePlace::Local(_) | coreir::CorePlace::Global(_)),
+            ) => self.place_ty(place).is_some_and(|ty| ty.is_variant()),
+            _ => false,
+        }
+    }
+
     /// Add to `calls` those in `value` that run early, in their order. `waiting`: a floating
-    /// value waits for this one.
-    fn early_calls<'v>(&self, value: &'v CoreValue, waiting: bool, calls: &mut Vec<&'v CoreValue>) {
+    /// value waits for this one; `operand`: this one is part of a floating operation.
+    fn early_calls<'v>(
+        &self,
+        value: &'v CoreValue,
+        waiting: bool,
+        operand: bool,
+        calls: &mut Vec<&'v CoreValue>,
+    ) {
         match value {
             CoreValue::Real { lhs, rhs, .. } => {
-                self.early_calls(lhs, waiting, calls);
+                self.early_calls(lhs, waiting, operand || rhs.is_some(), calls);
                 if let Some(rhs) = rhs {
-                    self.early_calls(rhs, true, calls);
+                    self.early_calls(rhs, true, true, calls);
                 }
             }
             CoreValue::Binary { op, lhs, rhs, .. }
                 if *op == CoreBinOp::Pow || bin_cmp(*op).is_some() =>
             {
-                self.early_calls(lhs, waiting, calls);
+                self.early_calls(lhs, waiting, false, calls);
                 let holds = self.is_floating_value(lhs) && !self.is_variant_value(rhs);
-                self.early_calls(rhs, waiting || holds, calls);
+                self.early_calls(rhs, waiting || holds, false, calls);
             }
-            CoreValue::Call { callee, args } if self.order(callee) != CallOrder::InPlace => {
+            CoreValue::Call { callee, args } if self.order(callee, args) != CallOrder::InPlace => {
                 // Procedure arguments are worked out from the last to the first, and the
                 // object of a method after them. An expression for a ByRef parameter is put
                 // in its variable before anything waits.
+                let order = self.order(callee, args);
                 let method = self.is_project_method(callee, args);
                 let (object, given) = args.split_at(usize::from(method));
                 let backwards = method || matches!(callee, coreir::CoreCallee::VbaProc { .. });
                 let last = given.len().saturating_sub(1);
-                if self.order(callee) == CallOrder::Early {
+                // In an operation the object of a method, if it is a call, comes after the whole
+                // of the arguments (Last.receiver.sum).
+                let before_object = operand
+                    && object.iter().any(|arg| {
+                        let mut found = false;
+                        each_part_of_arg(arg, &mut |part| found = found || has_call(part));
+                        found
+                    });
+                if order == CallOrder::Early {
                     for (i, arg) in given.iter().enumerate() {
                         let waiting = waiting
+                            || before_object
                             || (backwards && i < last)
-                            || (matches!(arg, CoreArg::ByVal(_)) && self.is_by_ref(callee, i));
-                        each_part_of_arg(arg, &mut |part| self.early_calls(part, waiting, calls));
+                            || (matches!(arg, CoreArg::ByVal(_))
+                                && self.is_by_ref(callee, args, i));
+                        each_part_of_arg(arg, &mut |part| {
+                            self.early_calls(part, waiting, false, calls)
+                        });
                     }
                     for arg in object {
-                        each_part_of_arg(arg, &mut |part| self.early_calls(part, waiting, calls));
+                        each_part_of_arg(arg, &mut |part| {
+                            self.early_calls(part, waiting, false, calls)
+                        });
                     }
                 }
                 if waiting {
                     calls.push(value);
                 }
             }
-            other => each_part(other, &mut |part| self.early_calls(part, waiting, calls)),
+            other => each_part(other, &mut |part| {
+                self.early_calls(part, waiting, operand, calls)
+            }),
         }
     }
 
-    fn order(&self, callee: &coreir::CoreCallee) -> CallOrder {
+    fn order(&self, callee: &coreir::CoreCallee, args: &[CoreArg]) -> CallOrder {
         match callee {
             coreir::CoreCallee::Native(id) => native_order(*id),
             coreir::CoreCallee::ExternProc { import } => self
@@ -307,15 +455,42 @@ impl Lowerer<'_> {
                 .get(*import)
                 .copied()
                 .unwrap_or(CallOrder::Early),
+            // A member of a library's class, such as Collection.
+            coreir::CoreCallee::LateDispatch { .. }
+                if matches!(args, [CoreArg::ByVal(CoreValue::Load(object)), ..]
+                    if self.is_class_typed_object_variable(object))
+                    && !self.is_project_method(callee, args) =>
+            {
+                CallOrder::Written
+            }
             _ => CallOrder::Early,
         }
     }
 
-    /// Whether parameter `index` of a project procedure is ByRef.
-    fn is_by_ref(&self, callee: &coreir::CoreCallee, index: usize) -> bool {
-        matches!(callee, coreir::CoreCallee::VbaProc { proc }
-            if self.proc_params.get(proc.0).and_then(|params| params.get(index))
-                .is_some_and(|param| param.by_ref))
+    /// Whether the project's procedure or class member takes its argument `index` ByRef; the
+    /// object of a member is not counted.
+    fn is_by_ref(&self, callee: &coreir::CoreCallee, args: &[CoreArg], index: usize) -> bool {
+        let params = match (callee, args) {
+            (coreir::CoreCallee::VbaProc { proc }, _) => self.proc_params.get(proc.0),
+            (coreir::CoreCallee::LateDispatch { name, kind, .. }, [CoreArg::ByVal(object), ..]) => {
+                let Some(CalcTy::Object(ObjClass::Class(class))) = self.static_type(object) else {
+                    return false;
+                };
+                (self.resolver.class_methods.iter())
+                    .find(|method| {
+                        method.class == class
+                            && kind.is_none_or(|kind| kind == method.kind)
+                            && method.name.eq_ignore_ascii_case(name)
+                    })
+                    .and_then(|method| self.proc_params.get(method.proc))
+            }
+            _ => None,
+        };
+        // The first parameter of a class member's procedure is the object.
+        let index = index + usize::from(matches!(callee, coreir::CoreCallee::LateDispatch { .. }));
+        params
+            .and_then(|params| params.get(index))
+            .is_some_and(|param| param.by_ref)
     }
 
     /// Whether this calls a member of a class of the project through a variable or result
@@ -332,7 +507,7 @@ impl Lowerer<'_> {
         ) && !given.iter().any(|arg| matches!(arg, CoreArg::Named { .. }))
     }
 
-    fn place_ty(&self, place: &coreir::CorePlace) -> Option<CalcTy> {
+    pub(super) fn place_ty(&self, place: &coreir::CorePlace) -> Option<CalcTy> {
         Some(match self.place_shape(place, true)? {
             PlaceShape::Ty(ty) => ty,
             PlaceShape::Field(element) => self.ox_ty_for_array_element(&element),
@@ -439,17 +614,17 @@ impl Lowerer<'_> {
             && self.is_floating_value(lhs)
             && !self.is_variant_value(rhs)
         {
-            let l = self.read_real(lhs, power)?;
+            let l = self.read_real(lhs)?;
             self.waiting = waiting + 1;
             if let CoreValue::Real { ty: r_ty, .. } = rhs {
-                let r = self.read_real(rhs, power)?;
+                let r = self.read_real(rhs)?;
                 [
-                    self.emit_real(l, None, *l_ty, quiet[0]),
-                    self.emit_real(r, None, *r_ty, quiet[1]),
+                    self.emit_side(l, *l_ty, power, quiet[0]),
+                    self.emit_side(r, *r_ty, power, quiet[1]),
                 ]
             } else {
                 let r = self.lower_value(rhs)?;
-                [self.emit_real(l, None, *l_ty, quiet[0]), r]
+                [self.emit_side(l, *l_ty, power, quiet[0]), r]
             }
         } else {
             let l = self.lower_side(lhs, power, quiet[0])?;
@@ -470,8 +645,8 @@ impl Lowerer<'_> {
         let CoreValue::Real { ty, .. } = value else {
             return self.lower_value(value);
         };
-        let read = self.read_real(value, power)?;
-        Ok(self.emit_real(read, None, *ty, quiet))
+        let read = self.read_real(value)?;
+        Ok(self.emit_side(read, *ty, power, quiet))
     }
 
     // ── Floating expressions ─────────────────────────────────────────────────
@@ -484,24 +659,69 @@ impl Lowerer<'_> {
         to: NumericCoerceTarget,
         quiet: bool,
     ) -> Result<(CalcOperand, CalcTy)> {
-        let read = self.read_real(value, false)?;
+        let read = self.read_real(value)?;
         Ok(self.emit_real(read, dst, to, quiet))
     }
 
     /// The steps of a [`CoreValue::Real`] and its operands, which are read here.
-    fn read_real(
-        &mut self,
-        value: &CoreValue,
-        power: bool,
-    ) -> Result<(Vec<RealStep>, Vec<CalcOperand>)> {
+    fn read_real(&mut self, value: &CoreValue) -> Result<(Vec<RealStep>, Vec<CalcOperand>)> {
         let waiting = self.waiting;
         let (mut steps, mut operands) = (Vec::new(), Vec::new());
         self.real_steps(value, waiting, &mut steps, &mut operands)?;
         self.waiting = waiting;
-        if power && steps.contains(&RealStep::Div) {
-            steps.push(RealStep::Taken);
-        }
         Ok((steps, operands))
+    }
+
+    /// Lower the floating expression `value` for an element or field, where it is stored before
+    /// its error is raised.
+    pub(super) fn lower_real_for_store(
+        &mut self,
+        value: &CoreValue,
+        to: NumericCoerceTarget,
+    ) -> Result<(CalcOperand, CalcTy)> {
+        let read = self.read_real(value)?;
+        Ok(self.emit_real_late(read, to, false))
+    }
+
+    /// Raise the errors of the statement that waited for its store. Nothing else runs before
+    /// them: this comes before each call and at the end of the block.
+    pub(super) fn raise_late(&mut self) {
+        for number in std::mem::take(&mut self.late_errors) {
+            self.emit(CalcInst::RaiseNumber { number });
+        }
+    }
+
+    /// [`Self::emit_real`] into a new temp, the error left for [`Self::raise_late`].
+    fn emit_real_late(
+        &mut self,
+        read: (Vec<RealStep>, Vec<CalcOperand>),
+        to: NumericCoerceTarget,
+        quiet: bool,
+    ) -> (CalcOperand, CalcTy) {
+        let result = self.emit_real(read, None, to, quiet);
+        let number = CalcPlace::Temp(self.new_temp(CalcTy::Long));
+        if let Some(CalcInst::Real { failed, .. }) = self.instrs.last_mut() {
+            *failed = Some(number);
+            self.late_errors.push(CalcOperand::Use(number));
+        }
+        result
+    }
+
+    /// An operand of a power, or of a comparison. A power takes an infinity as it is and refuses
+    /// an infinite result; the operand's own error comes last (`(1 / 0) ^ -1` is 0, and
+    /// raises 11 once that is stored).
+    fn emit_side(
+        &mut self,
+        read: (Vec<RealStep>, Vec<CalcOperand>),
+        to: NumericCoerceTarget,
+        power: bool,
+        quiet: bool,
+    ) -> (CalcOperand, CalcTy) {
+        if power && read.0.contains(&RealStep::Div) {
+            self.emit_real_late(read, to, quiet)
+        } else {
+            self.emit_real(read, None, to, quiet)
+        }
     }
 
     fn emit_real(
@@ -534,6 +754,7 @@ impl Lowerer<'_> {
                 quiet,
                 steps,
                 operands,
+                failed: None,
             },
         });
         (CalcOperand::Use(dst), ty)
@@ -555,9 +776,9 @@ impl Lowerer<'_> {
             steps.push(*op);
             return Ok(());
         }
-        if let Some(real) = rounded_to_double(value) {
+        if let Some((real, step)) = rounded(value) {
             self.real_steps(real, waiting, steps, operands)?;
-            steps.push(RealStep::ToDouble);
+            steps.push(step);
             return Ok(());
         }
         self.waiting = waiting;
@@ -613,7 +834,9 @@ impl Lowerer<'_> {
         to: NumericCoerceTarget,
     ) -> Result<(CalcOperand, CalcTy)> {
         match value {
-            CoreValue::Real { .. } => self.lower_real(value, None, to, false),
+            CoreValue::Real { .. } if !self.ready.contains_key(&std::ptr::from_ref(value)) => {
+                self.lower_real(value, None, to, false)
+            }
             _ => self.lower_value(value),
         }
     }
@@ -651,6 +874,7 @@ impl Lowerer<'_> {
             quiet: false,
             steps: vec![load(counter.1), load(step.1), RealStep::Add],
             operands: vec![counter.0, step_operand],
+            failed: None,
         });
     }
 
@@ -675,6 +899,7 @@ impl Lowerer<'_> {
             quiet: false,
             steps,
             operands,
+            failed: None,
         });
         (CalcOperand::Use(dst), CalcTy::Double)
     }
@@ -717,6 +942,7 @@ impl Lowerer<'_> {
             quiet: true,
             steps,
             operands: vec![counter, step.0, limit.0],
+            failed: None,
         });
         Some(CalcOperand::Use(beyond))
     }

@@ -591,6 +591,67 @@ End Sub\n",
     );
 }
 
+/// Excel stores the infinity in the element or field and raises the error after that, so an
+/// index out of range (9) comes before the error of the expression.
+#[test]
+fn linux_native_failed_results_are_stored_before_their_error() {
+    let directory = Directory::new("stored-first");
+    let options = directory.project_modules(
+        "Exe",
+        "",
+        &[
+            (
+                "Code.bas",
+                "Attribute VB_Name = \"Code\"\n\
+Private Type Pair\n\
+    d As Double\n\
+    s As Single\n\
+End Type\n\
+Public Sub Main()\n\
+    Dim z As Double, big As Double, one As Double, x As Double, g As Single\n\
+    Dim r(1 To 3) As Double, f(1 To 3) As Single, p As Pair, c As New Cell, i As Long\n\
+    On Error Resume Next\n\
+    big = 1E+300: one = 1: i = 9\n\
+    x = big * big: Say x > big\n\
+    g = big * one: x = g: Say x > big\n\
+    r(1) = one / z: Say r(1) > big\n\
+    r(i) = one / z: Say r(1) > big\n\
+    f(2) = big * big: x = f(2): Say x > big\n\
+    f(i) = big * big: Say x > big\n\
+    p.d = one / z: x = p.d: Say x > big\n\
+    p.s = big * big: x = p.s: Say x > big\n\
+    c.Held = big * big: x = c.Held: Say x > big\n\
+    c.Scaled one, z: x = c.Held: Say x > big\n\
+    x = 7: x = (one / z) ^ -one: Say x = 0\n\
+    x = 7: x = 2 ^ (one / z): Say x = 7\n\
+    x = 7: x = (z / z) ^ 2: Say x = 7\n\
+    r(3) = 7: r(3) = big * one: Say r(3) = big\n\
+End Sub\n\
+Private Sub Say(ByVal stored As Boolean)\n\
+    Debug.Print Err.Number; stored\n\
+    Err.Clear\n\
+End Sub\n",
+            ),
+            (
+                "Cell.cls",
+                "VERSION 1.0 CLASS\nBEGIN\n  MultiUse = -1  'True\nEND\nAttribute VB_Name = \"Cell\"\n\
+Public Held As Double\n\
+Public Sub Scaled(ByVal a As Double, ByVal b As Double)\n\
+    Held = 0\n\
+    Held = a / b\n\
+End Sub\n",
+            ),
+        ],
+    );
+    assert_eq!(
+        executable_matches_the_engines(&options),
+        [
+            "6 True", "6 True", "11 True", "9 True", "6 True", "9 True", "11 True", "6 True",
+            "6 True", "11 True", "11 True", "6 True", "6 True", "0 True",
+        ]
+    );
+}
+
 const FOR_EACH_A: &str = "VERSION 1.0 CLASS\nBEGIN\n  MultiUse = -1  'True\nEND\nAttribute VB_Name = \"A\"\nPublic X As Long\n";
 const FOR_EACH_B: &str = "VERSION 1.0 CLASS\nBEGIN\n  MultiUse = -1  'True\nEND\nAttribute VB_Name = \"B\"\nPublic X As Long\n";
 

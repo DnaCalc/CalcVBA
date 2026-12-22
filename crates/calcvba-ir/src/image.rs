@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 /// On-disk format tag for an `OxImage` artifact (rejects a stale/foreign blob via its header).
 pub const OX_IMAGE_FORMAT: &str = "oxvba.ox-image";
 /// On-disk schema version.
-pub const OX_IMAGE_VERSION: u32 = 4;
+pub const OX_IMAGE_VERSION: u32 = 5;
 
 /// Largest `.oxi` blob [`OxImage::from_bytes`] decodes. Decoded size is proportional to the
 /// input, so this bounds the allocation made for untrusted package metadata.

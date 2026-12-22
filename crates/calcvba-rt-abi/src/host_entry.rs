@@ -2257,8 +2257,21 @@ impl ScalarLayout {
             }
             return Ok(());
         }
-        if let CalcInst::Real { dst, operands, .. } = inst {
+        if let CalcInst::RaiseNumber { number } = inst {
+            self.operand_type(number)?;
+            return Ok(());
+        }
+        if let CalcInst::Real {
+            dst,
+            operands,
+            failed,
+            ..
+        } = inst
+        {
             self.slot(*dst)?;
+            if let Some(failed) = failed {
+                self.slot(*failed)?;
+            }
             for operand in operands {
                 self.operand_type(operand)?;
             }

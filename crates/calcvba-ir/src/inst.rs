@@ -150,13 +150,20 @@ pub enum CalcInst {
     /// A typed floating expression, whole: `steps` are postfix, each load takes the next of
     /// `operands`, and 64 significant bits are kept until the result is converted to `to` for
     /// `dst` (`calcvba_eval::real`). `dst` has the type `to`. `quiet` is a comparison's operand,
-    /// which passes the Double range without error 6.
+    /// which passes the Double range without error 6. A result with an error is stored, and
+    /// then the error is raised, or its number left in `failed` (0 for none) for a
+    /// [`CalcInst::RaiseNumber`] after `dst` has reached the element or field it is for.
     Real {
         dst: CalcPlace,
         to: NumericCoerceTarget,
         quiet: bool,
         steps: Vec<RealStep>,
         operands: Vec<CalcOperand>,
+        failed: Option<CalcPlace>,
+    },
+    /// Raise the error whose number is the Long `number`, unless it is 0.
+    RaiseNumber {
+        number: CalcOperand,
     },
     /// Exponentiation (`^`) — always `f64`.
     Pow {

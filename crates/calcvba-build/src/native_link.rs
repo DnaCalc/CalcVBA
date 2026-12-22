@@ -327,8 +327,17 @@ fn relocate_places(inst: &mut CalcInst, base: usize) {
             operand(lhs, base);
             operand(rhs, base);
         }
-        Real { dst, operands, .. } => {
+        RaiseNumber { number } => operand(number, base),
+        Real {
+            dst,
+            operands,
+            failed,
+            ..
+        } => {
             place(dst, base);
+            if let Some(failed) = failed {
+                place(failed, base);
+            }
             for op in operands {
                 operand(op, base);
             }

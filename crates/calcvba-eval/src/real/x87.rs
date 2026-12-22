@@ -141,11 +141,12 @@ fn run<const WIDE: bool>(steps: &[RealStep], operands: &[u64]) -> Option<[u64; 2
             "fldcw word ptr [{w} + 2]",
             "jmp 2b",
             "63:",
-            "cmp eax, 16",
-            "je 2b",
             "cmp eax, 15",
+            "jb 90f",
             "je 23b",
-            "jmp 90f",
+            "fstp dword ptr [{w} + 16]",
+            "fld dword ptr [{w} + 16]",
+            "jmp 2b",
             // The result. `held` is 0 after it.
             "80:",
             "cmp {held:e}, 1",
@@ -243,7 +244,7 @@ mod tests {
                     held -= 1;
                 }
                 if self.below(5) == 0 {
-                    steps.push([Neg, Abs, Int, Fix, ToDouble][self.below(5) as usize]);
+                    steps.push([Neg, Abs, Int, Fix, ToDouble, ToSingle][self.below(6) as usize]);
                 }
             }
             (steps, operands)

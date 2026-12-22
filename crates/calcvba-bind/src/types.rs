@@ -470,8 +470,6 @@ fn rank_of_integer(b: BuiltinType) -> u8 {
     }
 }
 
-/// `/`: `Double`, except `Single` when both operands are `Byte`, `Integer` or `Single` and at
-/// least one is `Single`.
 /// The floating result of `+ - * /` with a declared String, Boolean or Date operand, where the
 /// operation is typed (Excel's order questions, `Rest.*`): a String reads as a Double and a
 /// Boolean as an Integer, and only `+` and `-` keep a Date.
@@ -569,6 +567,8 @@ pub(crate) fn library_integer_argument(member: &str, index: usize) -> Option<Bui
     })
 }
 
+/// `/`: `Double`, except `Single` when both operands are `Byte`, `Integer` or `Single` and at
+/// least one is `Single`.
 fn div_result(ctx: TypeContext, lhs: &VarTypeRef, rhs: &VarTypeRef) -> VarTypeRef {
     use BuiltinType::*;
     if let Some(real) = mixed_real_result(ctx, CoreBinOp::Div, lhs, rhs) {

@@ -99,9 +99,8 @@ pub enum RealStep {
     TooComplex,
     /// `CDbl` of the expression so far: rounded to a Double, which overflows as a store does.
     ToDouble,
-    /// The end of a power's operand: a division by zero passes on as an infinity, of which the
-    /// power makes an Overflow.
-    Taken,
+    /// `CSng` of the expression so far, as [`Self::ToDouble`].
+    ToSingle,
 }
 
 impl RealStep {
@@ -123,7 +122,7 @@ impl RealStep {
         Self::Sgn,
         Self::TooComplex,
         Self::ToDouble,
-        Self::Taken,
+        Self::ToSingle,
     ];
 
     pub fn is_load(self) -> bool {

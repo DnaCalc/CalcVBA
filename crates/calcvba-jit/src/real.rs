@@ -656,11 +656,17 @@ impl LowerFunc<'_> {
             to,
             steps,
             operands,
+            failed,
             ..
         } = inst
         else {
             unreachable!("emit_real is given a Real");
         };
+        if let Some(failed) = failed {
+            // No error so far; the general helper leaves one here.
+            let none = builder.ins().iconst(types::I32, 0);
+            self.store_scalar(builder, module, *failed, Lane::Long, none)?;
+        }
         let lane = match to {
             NumericCoerceTarget::Double => Lane::Double,
             NumericCoerceTarget::Date => Lane::Date,
@@ -987,7 +993,7 @@ mod tests {
                 match inline(&steps, &operands, guess) {
                     None => left += usize::from(!guess),
                     Some(value) => {
-                        let expected = stored.as_ref().map(|s| (s.raw, s.overflow)).ok();
+                        let expected = stored.as_ref().map(|s| (s.raw, s.error.is_some())).ok();
                         assert_eq!(
                             Some((value.to_bits(), false)),
                             expected,

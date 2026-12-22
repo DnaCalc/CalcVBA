@@ -317,3 +317,59 @@ More.deep.compare	16	16
 More.deep.two	0	0
 More.deep.iif	0	0
 More.wide.under	0	0
+Last.kept.zero	11 7FF0000000000000	11 7FF0000000000000
+Last.kept.invalid	6 FFF8000000000000	6 FFF8000000000000
+Last.kept.element	6 7FF0000000000000	6 7FF0000000000000
+Last.kept.element.zero	11 7FF0000000000000	11 7FF0000000000000
+Last.kept.single	6 7FF0000000000000	6 7FF0000000000000
+Last.kept.single.infinite	0 7FF0000000000000	0 7FF0000000000000
+Last.kept.date.infinite	6 401C000000000000	6 401C000000000000
+Last.kept.long.infinite	6 401C000000000000	6 401C000000000000
+Last.kept.cdbl.under	6 0000000000000000	6 0000000000000000
+Last.kept.range.under	6 0000000000000000	6 0000000000000000
+Last.kept.compare.invalid	6 401C000000000000	6 401C000000000000
+Last.kept.compare.zero	11 401C000000000000	11 401C000000000000
+Last.pow.minus	11 0000000000000000	11 0000000000000000
+Last.pow.zero	11 3FF0000000000000	11 3FF0000000000000
+Last.pow.exponent	6 401C000000000000	6 401C000000000000
+Last.pow.invalid	6 401C000000000000	6 401C000000000000
+Last.pow.half	11 0000000000000000	11 0000000000000000
+Last.pow.wide	6 401C000000000000	6 401C000000000000
+Last.pow.infinite	6 401C000000000000	6 401C000000000000
+Last.zero.csng	9	9
+Last.zero.cdate	6	6
+Last.zero.store.long	11	11
+Last.zero.store.single	9	9
+Last.choose	BDAC	BDAC
+Last.switch	BDAC	BDAC
+Last.iif.right	ABCDE	ABCDE
+Last.iif.nested	BCAD	BCAD
+Last.iif.read	210	210
+Last.cstr.read	201	201
+Last.receiver	CAB	CAB
+Last.receiver.sum	CDEAB	CDEAB
+Last.receiver.right	CABE	CABE
+Last.receiver.sub	BDCAX	BDCAX
+Last.receiver.with	ABDCX	ABDCX
+Last.receiver.byref	ABCX	ABCX
+Last.receiver.late	BDACX	BDACX
+Last.collection	ABCD	ABCD
+Last.byref.one	BCA	BCA
+Last.byref.one.sum	BCDA	BCDA
+Last.byref.mixed	ACBX	ACBX
+Last.byref.mixed.two	ABCX	ABCX
+Last.index.floating	CAAB	CAAB
+Last.index.long.floating	BCA	BCA
+Last.index.long.pair	CAB	CAB
+Last.index.load.pair	CAB	CAB
+Last.index.single	CAB	CAB
+Last.index.currency	BA	BA
+Last.index.date	AB	AB
+Last.index.record	CAB	CAB
+Last.index.object	BA	BA
+Last.index.value	1	1
+Last.index.value.variant	2	2
+Last.read.currency.compare	-1	-1
+Last.read.string.compare	0	0
+Last.read.variant.field	12	12
+Last.read.double.array	11	11

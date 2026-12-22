@@ -920,10 +920,13 @@ pub fn pow(l: &Variant, r: &Variant) -> R {
             return Err(ArithError::invalid_call());
         }
         let value = calcvba_runtime::pow::pow(a, b);
-        if value.is_nan() {
-            Err(ArithError::invalid_call())
-        } else {
+        if !value.is_nan() {
             Ok(Variant::from_f64(value))
+        } else if a.is_nan() || b.is_nan() {
+            // (0 / 0) ^ 2 raises the Overflow of 0 / 0 (Excel's Last.pow.invalid).
+            Err(ArithError::overflow())
+        } else {
+            Err(ArithError::invalid_call())
         }
     })
 }
@@ -1597,7 +1600,13 @@ pub fn coerce_numeric(v: &Variant, target: NumericCoerceTarget) -> R {
                 Some(n) => n as f64,
                 None => num(v)?,
             };
-            if x.is_finite() && x.abs() <= f64::from(f32::MAX) {
+            if x.is_nan() {
+                // It keeps its sign and the first digits of its payload.
+                let (sign, digits) = (x.to_bits() >> 32 & 1 << 31, x.to_bits() >> 29 & 0x3F_FFFF);
+                let bits = sign as u32 | 0x7FC0_0000 | digits as u32;
+                Ok(Variant::from_f32(f32::from_bits(bits)))
+            } else if x.is_infinite() || x.abs() <= f64::from(f32::MAX) {
+                // Excel converts an infinity without an error (vra1's maths-edges.259).
                 Ok(Variant::from_f32(x as f32))
             } else {
                 Err(ArithError::overflow())

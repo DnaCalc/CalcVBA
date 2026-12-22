@@ -498,6 +498,7 @@ struct ProgramResolver {
     byref_references: bool,
     /// How a call of each import stands in the order of its statement.
     import_orders: Vec<real::CallOrder>,
+    class_methods: Vec<real::ClassMethod>,
 }
 
 impl ProgramResolver {
@@ -512,6 +513,7 @@ impl ProgramResolver {
         let mut this = Self {
             byref_references: true,
             import_orders: program.imports.iter().map(real::import_order).collect(),
+            class_methods: real::class_methods(program),
             class_field_types: HashMap::new(),
             classes,
             records: HashMap::new(),
@@ -941,6 +943,8 @@ enum ArgWriteback {
     /// Copy-out of a compound place passed through a temporary.
     Copy {
         place: coreir::CorePlace,
+        /// What the calls in `place` gave.
+        held: Vec<(CalcOperand, CalcTy)>,
         temp: CalcPlace,
         /// The copied-in snapshot, captured at copy-in time; the write-back runs only when
         /// `temp != original`.
@@ -991,6 +995,8 @@ struct Lowerer<'a> {
     ready: HashMap<*const CoreValue, (CalcOperand, CalcTy)>,
     /// How many floating values wait for the one being lowered.
     waiting: usize,
+    /// The error numbers of the statement's floating expressions, raised after its store.
+    late_errors: Vec<CalcOperand>,
     /// The program-level typed-COM interface-table builder (shared across procs); an
     /// early-bound call interns its resolved member here and names it by a `ComMethodRef`.
     com: &'a mut ComInterner,
@@ -1069,6 +1075,7 @@ impl<'a> Lowerer<'a> {
             with_temps: HashMap::new(),
             ready: HashMap::new(),
             waiting: 0,
+            late_errors: Vec::new(),
             com: inputs.com,
             global_tys: inputs.global_tys,
             record_ids: inputs.record_ids,
@@ -1288,6 +1295,9 @@ impl<'a> Lowerer<'a> {
     }
 
     fn emit(&mut self, inst: CalcInst) {
+        if !self.late_errors.is_empty() && real::is_call(&inst) {
+            self.raise_late();
+        }
         self.instrs.push(inst);
     }
 
@@ -1296,6 +1306,7 @@ impl<'a> Lowerer<'a> {
     /// block actually contains a fallible instruction (so non-faulting blocks carry no
     /// spurious fault edge, and their pad — if unused — is a dead block).
     fn finish_to(&mut self, term: CalcTerminator, next: BlockId) {
+        self.raise_late();
         let instrs = std::mem::take(&mut self.instrs);
         // A block needs a fault pad if it can raise: either a fallible instruction OR a
         // fallible terminator (`Raise`/`RaiseValue`). Without the terminator clause, a
@@ -1646,6 +1657,15 @@ impl<'a> Lowerer<'a> {
                 let (src, src_ty) = match value {
                     CoreValue::NewRecord { fields } => {
                         self.lower_new_record_value(fields, expected_ty.as_ref())
+                    }
+                    CoreValue::Coerce {
+                        value: real,
+                        to: coreir::CoerceTarget::Numeric(to),
+                    } if matches!(**real, CoreValue::Real { .. })
+                        && is_floating_ty(&numeric_coerce_type(*to))
+                        && self.place_ty(place) == Some(numeric_coerce_type(*to)) =>
+                    {
+                        self.lower_real_for_store(real, *to)?
                     }
                     _ => self.lower_value(value)?,
                 };
@@ -3727,6 +3747,7 @@ impl<'a> Lowerer<'a> {
     /// SECOND `original` snapshot temp captured at copy-in, so the post-call write-back can be
     /// change-gated (vm2's `Op::Copy` of `tmp` into `original`).
     fn copy_in_place(&mut self, place: &coreir::CorePlace) -> Result<(CalcPlace, ArgWriteback)> {
+        self.hold_place(place)?;
         let (value, value_ty) = self.lower_place_load(place)?;
         let t = self.new_temp(value_ty.clone());
         self.emit(CalcInst::Assign {
@@ -3742,6 +3763,7 @@ impl<'a> Lowerer<'a> {
             CalcPlace::Temp(t),
             ArgWriteback::Copy {
                 place: place.clone(),
+                held: self.held_in(place),
                 temp: CalcPlace::Temp(t),
                 original: CalcPlace::Temp(orig),
             },
@@ -3915,12 +3937,13 @@ impl<'a> Lowerer<'a> {
     /// store-block when changed (else straight to the merge), then a merge continuation.
     fn emit_arg_writebacks(&mut self, writebacks: Vec<ArgWriteback>) -> Result<()> {
         for wb in writebacks {
-            let (place, temp, original) = match wb {
+            let (place, held, temp, original) = match wb {
                 ArgWriteback::Copy {
                     place,
+                    held,
                     temp,
                     original,
-                } => (place, temp, original),
+                } => (place, held, temp, original),
                 ArgWriteback::Release(src) => {
                     self.emit(CalcInst::ReleaseRef { src });
                     continue;
@@ -3943,7 +3966,7 @@ impl<'a> Lowerer<'a> {
                 },
                 store_blk,
             );
-            self.store_to_place(&place, CalcOperand::Use(temp))?;
+            self.store_to_copy(&place, held, CalcOperand::Use(temp))?;
             self.finish_to(CalcTerminator::Jump(merge_blk), merge_blk);
         }
         Ok(())
@@ -4517,6 +4540,7 @@ impl<'a> Lowerer<'a> {
         if Self::is_simple_place(base) {
             Ok((self.simple_place(base)?, false))
         } else {
+            self.hold_place(base)?;
             let (value, value_ty) = self.lower_place_load(base)?;
             let t = self.new_temp(value_ty);
             self.emit(CalcInst::Assign {

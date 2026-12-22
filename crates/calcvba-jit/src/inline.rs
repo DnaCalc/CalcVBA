@@ -1903,7 +1903,40 @@ impl<'a> LowerFunc<'a> {
         if let Some((dst, ..)) = written {
             self.reload(builder, dst)?;
         }
+        if let CalcInst::Real {
+            failed: Some(failed),
+            ..
+        } = current
+        {
+            self.reload(builder, *failed)?;
+        }
         self.return_if_not_ok(builder, status);
+        Ok(())
+    }
+
+    /// Raise the error whose number is `number`, unless it is 0.
+    pub(crate) fn emit_raise_number(
+        &self,
+        builder: &mut FunctionBuilder<'_>,
+        module: &mut impl Module,
+        number: &CalcOperand,
+    ) -> Result<(), JitError> {
+        if self.frameless().is_some() {
+            // An expression that fails has given up already.
+            return Ok(());
+        }
+        let CalcOperand::Use(place) = number else {
+            return Err(JitError::unsupported("an error number in a constant"));
+        };
+        let Some((value, _)) = self.load_scalar(builder, module, *place)? else {
+            return self.emit_general(builder, module, plain::OPERATE);
+        };
+        let in_memory = self.inline_state().steps_in_memory.get();
+        let [raise, next] = self.branches(builder);
+        builder.ins().brif(value, raise, &[], next, &[]);
+        self.enter_cold(builder, raise);
+        self.emit_general(builder, module, plain::OPERATE)?;
+        self.rejoin(builder, in_memory, next);
         Ok(())
     }
 

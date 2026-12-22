@@ -56,6 +56,26 @@ Idle delivery needs an STA message pump. Reset/reload/detach reject stale
 callbacks and release subscriptions. Unhandled handler errors abort the
 triggering call; take_event_error exposes idle errors to the host.
 
+## UserForm default instances
+
+Use `register_user_form` for an unloaded `MSForms.UserForm` document and
+`attach_document` for a form the host has already loaded. Registration survives
+unload, reset and reload. The first VBA reference creates a fresh default
+instance, subscribes its handlers and adds it to the live, zero-based
+`UserForms` collection before calling the host's dynamic `Load` method.
+The host raises Initialize there. A failed load removes that instance.
+
+The host owns Show, Hide, window events and the DoEvents pump. A modeless
+Show queues Activate. Discard it if the form closes before the next pump.
+On a dynamic `Unload`, raise QueryClose with two ByRef Integer cells
+(Cancel and CloseMode, initially 0 and 1). Return Boolean False on cancellation.
+Otherwise raise Terminate and return Empty. A close box uses CloseMode 0.
+After a host-initiated close, call `user_form_closed` even if the form has no
+Terminate handler. This releases the instance and its subscriptions. Hiding
+a form keeps it loaded.
+
+## Event limitations
+
 General structural/custom event signatures, the older package-session event
 path, custom-vtable sources, broader cross-process transport and JIT-backed COM
 serving remain incomplete. Ordinary out-of-process COM events are in scope;

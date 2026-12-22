@@ -2117,6 +2117,7 @@ fn jit_call_helper_raises_error_28_at_stack_budget() {
         next_collection_instance_id: i32::MIN + 1,
         programs: program_images.as_ptr(),
         program_count: program_images.len(),
+        current: Default::default(),
     };
     let mut frame = new_jit_frame(&program, 0, &program.funcs[0]).expect("frame");
     frame.stack_used = calcvba_rt_abi::stack_budget::STACK_BUDGET;
@@ -2161,6 +2162,7 @@ fn jit_compiled_static_call_raises_error_28_at_stack_budget() {
         next_collection_instance_id: i32::MIN + 1,
         programs: program_images.as_ptr(),
         program_count: program_images.len(),
+        current: Default::default(),
     };
     let mut frame = new_jit_frame(&program, 0, &program.funcs[0]).expect("frame");
     frame.stack_used = calcvba_rt_abi::stack_budget::STACK_BUDGET;
@@ -14909,6 +14911,7 @@ fn jit_call_proc_ref_out_of_range_target_seats_error_490() {
         next_collection_instance_id: i32::MIN + 1,
         programs: program_images.as_ptr(),
         program_count: program_images.len(),
+        current: Default::default(),
     };
     let host = NullHostServices::new(HostPolicy::default());
     let mut exec = ExecState::new(&host);
@@ -14968,6 +14971,7 @@ fn jit_expect_proc_ref_helper_seats_error_490_for_out_of_range_target() {
         next_collection_instance_id: i32::MIN + 1,
         programs: program_images.as_ptr(),
         program_count: program_images.len(),
+        current: Default::default(),
     };
     let host = NullHostServices::new(HostPolicy::default());
     let mut exec = ExecState::new(&host);
@@ -15054,6 +15058,7 @@ fn jit_call_helper_installs_missing_for_omitted_variant_arg() {
         next_collection_instance_id: i32::MIN + 1,
         programs: program_images.as_ptr(),
         program_count: program_images.len(),
+        current: Default::default(),
     };
     let host = NullHostServices::new(HostPolicy::default());
     let mut exec = ExecState::new(&host);
@@ -15143,6 +15148,7 @@ fn jit_call_helper_copies_variant_return() {
         next_collection_instance_id: i32::MIN + 1,
         programs: program_images.as_ptr(),
         program_count: program_images.len(),
+        current: Default::default(),
     };
     let host = NullHostServices::new(HostPolicy::default());
     let mut exec = ExecState::new(&host);
@@ -15260,6 +15266,7 @@ fn jit_fake_entry_reenters_as_new_and_registration_clears_before_context_drop() 
         next_collection_instance_id: i32::MIN + 1,
         programs: program_images.as_ptr(),
         program_count: program_images.len(),
+        current: Default::default(),
     };
     let host = NullHostServices::new(HostPolicy::default());
     let mut exec = ExecState::new(&host);
@@ -15374,6 +15381,7 @@ fn failing_local_and_extern_calls_restore_err_frames_and_real_paramarray_aliases
         next_collection_instance_id: i32::MIN + 1,
         programs: program_images.as_ptr(),
         program_count: program_images.len(),
+        current: Default::default(),
     };
     let host = NullHostServices::new(HostPolicy::default());
     let mut exec = ExecState::new(&host);

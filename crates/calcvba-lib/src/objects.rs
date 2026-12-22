@@ -88,19 +88,20 @@ pub fn dispatch(
     match name.to_ascii_lowercase().as_str() {
         "count" if args.is_empty() => Ok(Variant::from_i16(forms.len() as i16)),
         "_newenum" if args.is_empty() => Ok(Variant::from_object_ref(object.clone())),
-        "" | "item" if args.len() == 1 => {
-            let index = crate::as_i32(&args[0])?;
-            usize::try_from(index)
-                .ok()
-                .and_then(|index| forms.get(index).cloned())
-                .ok_or_else(|| LibError::new(9, "Subscript out of range"))
-        }
+        "" | "item" if args.len() == 1 => user_form_item(&forms, &args[0]),
         "" | "item" => Err(LibError::new(9, "Subscript out of range")),
         _ => Err(LibError::new(
             438,
             "Object doesn't support this property or method",
         )),
     }
+}
+
+pub(crate) fn user_form_item(forms: &[Variant], index: &Variant) -> LibResult<Variant> {
+    usize::try_from(crate::as_i32(index)?)
+        .ok()
+        .and_then(|index| forms.get(index).cloned())
+        .ok_or_else(|| LibError::new(9, "Subscript out of range"))
 }
 
 // No forms host is installed. Non-form instances cannot be loaded or unloaded.

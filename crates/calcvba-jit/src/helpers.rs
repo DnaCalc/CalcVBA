@@ -6,7 +6,6 @@ use calcvba_runtime::collection::CollectionCursor;
 
 #[derive(Clone, Copy)]
 pub(crate) struct Imports {
-    pub(crate) execution_step: ClifFuncId,
     pub(crate) load_i32: ClifFuncId,
     pub(crate) load_i64: ClifFuncId,
     pub(crate) load_f32: ClifFuncId,
@@ -72,7 +71,6 @@ pub(crate) struct Imports {
     pub(crate) set_error_handler: ClifFuncId,
     pub(crate) resume: ClifFuncId,
     pub(crate) route_fault: ClifFuncId,
-    pub(crate) raise_error_number: ClifFuncId,
     pub(crate) gosub_push: ClifFuncId,
     pub(crate) gosub_pop: ClifFuncId,
     pub(crate) direct_enter_noarg_sub: ClifFuncId,
@@ -116,22 +114,6 @@ pub(crate) struct Imports {
     pub(crate) coerce_string_v_slot: ClifFuncId,
     pub(crate) coerce_fixed_string_v_slot: ClifFuncId,
     pub(crate) unbox_slot: ClifFuncId,
-    pub(crate) add_i32_slot: ClifFuncId,
-    pub(crate) sub_i32_slot: ClifFuncId,
-    pub(crate) mul_i32_slot: ClifFuncId,
-    pub(crate) div_i32_slot: ClifFuncId,
-    pub(crate) rem_i32_slot: ClifFuncId,
-    pub(crate) add_i16_slot: ClifFuncId,
-    pub(crate) sub_i16_slot: ClifFuncId,
-    pub(crate) mul_i16_slot: ClifFuncId,
-    pub(crate) add_u8_slot: ClifFuncId,
-    pub(crate) sub_u8_slot: ClifFuncId,
-    pub(crate) mul_u8_slot: ClifFuncId,
-    pub(crate) add_i64_slot: ClifFuncId,
-    pub(crate) sub_i64_slot: ClifFuncId,
-    pub(crate) mul_i64_slot: ClifFuncId,
-    pub(crate) div_i64_slot: ClifFuncId,
-    pub(crate) rem_i64_slot: ClifFuncId,
     pub(crate) add_currency_slot: ClifFuncId,
     pub(crate) sub_currency_slot: ClifFuncId,
     pub(crate) mul_currency_slot: ClifFuncId,
@@ -485,61 +467,6 @@ pub(crate) fn register_symbols(builder: &mut JITBuilder) {
         rt_jit_coerce_fixed_string_v_to_slot as *const u8,
     );
     builder.symbol(
-        "rt_jit_add_i32_to_slot",
-        rt_jit_add_i32_to_slot as *const u8,
-    );
-    builder.symbol(
-        "rt_jit_sub_i32_to_slot",
-        rt_jit_sub_i32_to_slot as *const u8,
-    );
-    builder.symbol(
-        "rt_jit_mul_i32_to_slot",
-        rt_jit_mul_i32_to_slot as *const u8,
-    );
-    builder.symbol(
-        "rt_jit_div_i32_to_slot",
-        rt_jit_div_i32_to_slot as *const u8,
-    );
-    builder.symbol(
-        "rt_jit_rem_i32_to_slot",
-        rt_jit_rem_i32_to_slot as *const u8,
-    );
-    builder.symbol(
-        "rt_jit_add_i16_to_slot",
-        rt_jit_add_i16_to_slot as *const u8,
-    );
-    builder.symbol(
-        "rt_jit_sub_i16_to_slot",
-        rt_jit_sub_i16_to_slot as *const u8,
-    );
-    builder.symbol(
-        "rt_jit_mul_i16_to_slot",
-        rt_jit_mul_i16_to_slot as *const u8,
-    );
-    builder.symbol("rt_jit_add_u8_to_slot", rt_jit_add_u8_to_slot as *const u8);
-    builder.symbol("rt_jit_sub_u8_to_slot", rt_jit_sub_u8_to_slot as *const u8);
-    builder.symbol("rt_jit_mul_u8_to_slot", rt_jit_mul_u8_to_slot as *const u8);
-    builder.symbol(
-        "rt_jit_add_i64_to_slot",
-        rt_jit_add_i64_to_slot as *const u8,
-    );
-    builder.symbol(
-        "rt_jit_sub_i64_to_slot",
-        rt_jit_sub_i64_to_slot as *const u8,
-    );
-    builder.symbol(
-        "rt_jit_mul_i64_to_slot",
-        rt_jit_mul_i64_to_slot as *const u8,
-    );
-    builder.symbol(
-        "rt_jit_div_i64_to_slot",
-        rt_jit_div_i64_to_slot as *const u8,
-    );
-    builder.symbol(
-        "rt_jit_rem_i64_to_slot",
-        rt_jit_rem_i64_to_slot as *const u8,
-    );
-    builder.symbol(
         "rt_jit_add_currency_to_slot",
         rt_jit_add_currency_to_slot as *const u8,
     );
@@ -561,13 +488,6 @@ pub(crate) fn register_symbols(builder: &mut JITBuilder) {
 
 pub(crate) fn declare_imports(module: &mut impl Module) -> Result<Imports, JitError> {
     let ptr_ty = module.target_config().pointer_type();
-    let mut execution_step_sig = module.make_signature();
-    execution_step_sig.params.push(AbiParam::new(ptr_ty));
-    execution_step_sig.returns.push(AbiParam::new(types::I32));
-    let execution_step = module
-        .declare_function("rt_execution_step", Linkage::Import, &execution_step_sig)
-        .map_err(module_err)?;
-
     let mut load_sig = module.make_signature();
     load_sig.params.push(AbiParam::new(ptr_ty));
     load_sig.params.push(AbiParam::new(types::I32));
@@ -1325,29 +1245,6 @@ pub(crate) fn declare_imports(module: &mut impl Module) -> Result<Imports, JitEr
     route_fault_sig.returns.push(AbiParam::new(types::I32));
     let route_fault = module
         .declare_function("rt_route_fault", Linkage::Import, &route_fault_sig)
-        .map_err(module_err)?;
-
-    let mut raise_error_number_sig = module.make_signature();
-    raise_error_number_sig.params.push(AbiParam::new(ptr_ty));
-    raise_error_number_sig
-        .params
-        .push(AbiParam::new(types::I32));
-    raise_error_number_sig
-        .params
-        .push(AbiParam::new(types::I32));
-    raise_error_number_sig.params.push(AbiParam::new(ptr_ty));
-    raise_error_number_sig
-        .params
-        .push(AbiParam::new(types::I32));
-    raise_error_number_sig
-        .returns
-        .push(AbiParam::new(types::I32));
-    let raise_error_number = module
-        .declare_function(
-            "rt_raise_error_number",
-            Linkage::Import,
-            &raise_error_number_sig,
-        )
         .map_err(module_err)?;
 
     let mut gosub_push_sig = module.make_signature();
@@ -2199,47 +2096,6 @@ pub(crate) fn declare_imports(module: &mut impl Module) -> Result<Imports, JitEr
         )
         .map_err(module_err)?;
 
-    let mut slot_sig = module.make_signature();
-    slot_sig.params.push(AbiParam::new(ptr_ty));
-    slot_sig.params.push(AbiParam::new(ptr_ty));
-    slot_sig.params.push(AbiParam::new(types::I32));
-    slot_sig.params.push(AbiParam::new(types::I32));
-    slot_sig.params.push(AbiParam::new(types::I32));
-    slot_sig.params.push(AbiParam::new(types::I32));
-    slot_sig.returns.push(AbiParam::new(types::I32));
-    let add_i32_slot = module
-        .declare_function("rt_jit_add_i32_to_slot", Linkage::Import, &slot_sig)
-        .map_err(module_err)?;
-    let sub_i32_slot = module
-        .declare_function("rt_jit_sub_i32_to_slot", Linkage::Import, &slot_sig)
-        .map_err(module_err)?;
-    let mul_i32_slot = module
-        .declare_function("rt_jit_mul_i32_to_slot", Linkage::Import, &slot_sig)
-        .map_err(module_err)?;
-    let div_i32_slot = module
-        .declare_function("rt_jit_div_i32_to_slot", Linkage::Import, &slot_sig)
-        .map_err(module_err)?;
-    let rem_i32_slot = module
-        .declare_function("rt_jit_rem_i32_to_slot", Linkage::Import, &slot_sig)
-        .map_err(module_err)?;
-    let add_i16_slot = module
-        .declare_function("rt_jit_add_i16_to_slot", Linkage::Import, &slot_sig)
-        .map_err(module_err)?;
-    let sub_i16_slot = module
-        .declare_function("rt_jit_sub_i16_to_slot", Linkage::Import, &slot_sig)
-        .map_err(module_err)?;
-    let mul_i16_slot = module
-        .declare_function("rt_jit_mul_i16_to_slot", Linkage::Import, &slot_sig)
-        .map_err(module_err)?;
-    let add_u8_slot = module
-        .declare_function("rt_jit_add_u8_to_slot", Linkage::Import, &slot_sig)
-        .map_err(module_err)?;
-    let sub_u8_slot = module
-        .declare_function("rt_jit_sub_u8_to_slot", Linkage::Import, &slot_sig)
-        .map_err(module_err)?;
-    let mul_u8_slot = module
-        .declare_function("rt_jit_mul_u8_to_slot", Linkage::Import, &slot_sig)
-        .map_err(module_err)?;
     let mut slot_i64_sig = module.make_signature();
     slot_i64_sig.params.push(AbiParam::new(ptr_ty));
     slot_i64_sig.params.push(AbiParam::new(ptr_ty));
@@ -2248,21 +2104,6 @@ pub(crate) fn declare_imports(module: &mut impl Module) -> Result<Imports, JitEr
     slot_i64_sig.params.push(AbiParam::new(types::I32));
     slot_i64_sig.params.push(AbiParam::new(types::I32));
     slot_i64_sig.returns.push(AbiParam::new(types::I32));
-    let add_i64_slot = module
-        .declare_function("rt_jit_add_i64_to_slot", Linkage::Import, &slot_i64_sig)
-        .map_err(module_err)?;
-    let sub_i64_slot = module
-        .declare_function("rt_jit_sub_i64_to_slot", Linkage::Import, &slot_i64_sig)
-        .map_err(module_err)?;
-    let mul_i64_slot = module
-        .declare_function("rt_jit_mul_i64_to_slot", Linkage::Import, &slot_i64_sig)
-        .map_err(module_err)?;
-    let div_i64_slot = module
-        .declare_function("rt_jit_div_i64_to_slot", Linkage::Import, &slot_i64_sig)
-        .map_err(module_err)?;
-    let rem_i64_slot = module
-        .declare_function("rt_jit_rem_i64_to_slot", Linkage::Import, &slot_i64_sig)
-        .map_err(module_err)?;
     let add_currency_slot = module
         .declare_function(
             "rt_jit_add_currency_to_slot",
@@ -2286,7 +2127,6 @@ pub(crate) fn declare_imports(module: &mut impl Module) -> Result<Imports, JitEr
         .map_err(module_err)?;
 
     Ok(Imports {
-        execution_step,
         load_i32,
         load_i64,
         load_f32,
@@ -2352,7 +2192,6 @@ pub(crate) fn declare_imports(module: &mut impl Module) -> Result<Imports, JitEr
         set_error_handler,
         resume,
         route_fault,
-        raise_error_number,
         gosub_push,
         gosub_pop,
         direct_enter_noarg_sub,
@@ -2396,22 +2235,6 @@ pub(crate) fn declare_imports(module: &mut impl Module) -> Result<Imports, JitEr
         coerce_string_v_slot,
         coerce_fixed_string_v_slot,
         unbox_slot,
-        add_i32_slot,
-        sub_i32_slot,
-        mul_i32_slot,
-        div_i32_slot,
-        rem_i32_slot,
-        add_i16_slot,
-        sub_i16_slot,
-        mul_i16_slot,
-        add_u8_slot,
-        sub_u8_slot,
-        mul_u8_slot,
-        add_i64_slot,
-        sub_i64_slot,
-        mul_i64_slot,
-        div_i64_slot,
-        rem_i64_slot,
         add_currency_slot,
         sub_currency_slot,
         mul_currency_slot,
@@ -2440,6 +2263,106 @@ fn store_typed_slot(slot: &mut Variant, value: Variant) -> i32 {
     }
     *slot = value;
     ST_OK
+}
+
+/// Bring a typed slot that a helper filled with another `VARTYPE` to the declared one, by the
+/// same rules as the typed loads.
+pub(crate) unsafe extern "C" fn rt_jit_settle_slot(slot: *mut Variant, vartype: i32) {
+    // SAFETY: compiled code passes one slot of its own frame, or a global of its program.
+    let slot = unsafe { &mut *slot };
+    let integer = || {
+        slot.as_i64()
+            .or_else(|| slot.as_i32().map(i64::from))
+            .or_else(|| slot.as_i16().map(i64::from))
+            .or_else(|| slot.as_u8().map(i64::from))
+            .or_else(|| slot.as_bool().map(|value| -i64::from(value)))
+            .unwrap_or(0)
+    };
+    let settled = match VarType::from_u16(vartype as u16) {
+        Some(VarType::Boolean) => Variant::from_bool(integer() != 0),
+        Some(VarType::Byte) => Variant::from_u8(integer() as u8),
+        Some(VarType::Integer) => Variant::from_i16(integer() as i16),
+        Some(VarType::Long) => Variant::from_i32(integer() as i32),
+        Some(VarType::LongLong) => Variant::from_i64(integer()),
+        Some(VarType::Single) => Variant::from_f32(slot.as_f32().unwrap_or(0.0)),
+        Some(VarType::Double) => {
+            Variant::from_f64(slot.as_f64().or_else(|| slot.as_date_f64()).unwrap_or(0.0))
+        }
+        Some(VarType::Date) => {
+            Variant::from_date_f64(slot.as_f64().or_else(|| slot.as_date_f64()).unwrap_or(0.0))
+        }
+        Some(VarType::Currency) => {
+            Variant::from_currency_scaled_i64(slot.as_currency_scaled_i64().unwrap_or(0))
+        }
+        _ => return,
+    };
+    *slot = settled;
+}
+
+/// The payload address of a ByRef parameter's value, or null when the argument is not a cell
+/// of the declared `VARTYPE`. `header` receives the address of the cell's first word, or of the
+/// caller's own spare word when the argument is an array element or a UDT field.
+pub(crate) unsafe extern "C" fn rt_jit_reference(
+    run: *mut JitRun,
+    index: u32,
+    vartype: i32,
+    header: *mut [usize; 2],
+) -> *mut u8 {
+    // SAFETY: compiled code passes two writable words of its own stack.
+    unsafe { *header = [(&raw mut (*header)[1]) as usize, 0] };
+    if run.is_null() {
+        return std::ptr::null_mut();
+    }
+    // SAFETY: null was rejected and compiled code gives unique run ownership.
+    let run = unsafe { &mut *run };
+    let Some(slot) = slot_mut(run, AREA_LOCAL, index) else {
+        return std::ptr::null_mut();
+    };
+    if let Some((target, address)) = slot.byref_target() {
+        return if i32::from(target) == vartype {
+            address
+        } else {
+            std::ptr::null_mut()
+        };
+    }
+    if i32::from(slot.raw_vt()) != vartype {
+        return std::ptr::null_mut();
+    }
+    let slot: *mut Variant = slot;
+    // SAFETY: as above; the slot outlives the activation that reads it.
+    unsafe { (*header)[0] = slot as usize };
+    slot.cast::<u8>()
+        .wrapping_add(calcvba_automation::abi::PAYLOAD_OFFSET)
+}
+
+pub(crate) unsafe extern "C" fn rt_jit_raise_overflow(state: *mut RawExecState) -> i32 {
+    // SAFETY: compiled code supplies its live execution state.
+    unsafe { calcvba_rt_abi::seat_fault(state, Fault::from_arith(arith::ArithError::overflow())) }
+}
+
+/// Leave a procedure with `status`. A fault must be on record for the caller. In a procedure
+/// without a handler (`lands`) it passes the landing block no code is emitted for, which costs
+/// the host's budget a step as any other block.
+pub(crate) unsafe extern "C" fn rt_jit_unwind(
+    state: *mut RawExecState,
+    status: i32,
+    lands: i32,
+) -> i32 {
+    if status == ST_FAULT {
+        // SAFETY: compiled code supplies its live execution state.
+        if lands != 0 && unsafe { calcvba_rt_abi::rt_execution_step(state) } != ST_OK {
+            return calcvba_rt_abi::ST_ABORT;
+        }
+        // SAFETY: compiled code supplies its live execution state.
+        let missing = unsafe { jit_exec_state_mut(state) }
+            .is_some_and(|exec| exec.err_engine.pending_fault.is_none());
+        if missing {
+            let fault = Fault::internal("FaultDispatch reached with no pending fault");
+            // SAFETY: as above; the borrow ended.
+            return unsafe { calcvba_rt_abi::seat_fault(state, fault) };
+        }
+    }
+    status
 }
 
 pub(crate) unsafe extern "C" fn rt_jit_load_i32(run: *mut JitRun, area: u32, index: u32) -> i32 {
@@ -10729,198 +10652,6 @@ pub(crate) unsafe extern "C" fn rt_jit_lib_invoke_to_slot(
     })
 }
 
-pub(crate) unsafe extern "C" fn rt_jit_add_i32_to_slot(
-    state: *mut RawExecState,
-    run: *mut JitRun,
-    lhs: i32,
-    rhs: i32,
-    area: u32,
-    index: u32,
-) -> i32 {
-    // SAFETY: compiled code supplies the live run/state pointers and typed scalar operands.
-    unsafe { checked_i32_to_slot(state, run, lhs, rhs, area, index, rt_add_i32) }
-}
-
-pub(crate) unsafe extern "C" fn rt_jit_sub_i32_to_slot(
-    state: *mut RawExecState,
-    run: *mut JitRun,
-    lhs: i32,
-    rhs: i32,
-    area: u32,
-    index: u32,
-) -> i32 {
-    // SAFETY: compiled code supplies the live run/state pointers and typed scalar operands.
-    unsafe { checked_i32_to_slot(state, run, lhs, rhs, area, index, rt_sub_i32) }
-}
-
-pub(crate) unsafe extern "C" fn rt_jit_mul_i32_to_slot(
-    state: *mut RawExecState,
-    run: *mut JitRun,
-    lhs: i32,
-    rhs: i32,
-    area: u32,
-    index: u32,
-) -> i32 {
-    // SAFETY: compiled code supplies the live run/state pointers and typed scalar operands.
-    unsafe { checked_i32_to_slot(state, run, lhs, rhs, area, index, rt_mul_i32) }
-}
-
-pub(crate) unsafe extern "C" fn rt_jit_div_i32_to_slot(
-    state: *mut RawExecState,
-    run: *mut JitRun,
-    lhs: i32,
-    rhs: i32,
-    area: u32,
-    index: u32,
-) -> i32 {
-    // SAFETY: compiled code supplies the live run/state pointers and typed scalar operands.
-    unsafe { checked_i32_to_slot(state, run, lhs, rhs, area, index, rt_div_i32) }
-}
-
-pub(crate) unsafe extern "C" fn rt_jit_rem_i32_to_slot(
-    state: *mut RawExecState,
-    run: *mut JitRun,
-    lhs: i32,
-    rhs: i32,
-    area: u32,
-    index: u32,
-) -> i32 {
-    // SAFETY: compiled code supplies the live run/state pointers and typed scalar operands.
-    unsafe { checked_i32_to_slot(state, run, lhs, rhs, area, index, rt_rem_i32) }
-}
-
-pub(crate) unsafe extern "C" fn rt_jit_add_i16_to_slot(
-    state: *mut RawExecState,
-    run: *mut JitRun,
-    lhs: i32,
-    rhs: i32,
-    area: u32,
-    index: u32,
-) -> i32 {
-    // SAFETY: compiled code supplies the live run/state pointers and typed scalar operands.
-    unsafe { checked_i16_to_slot(state, run, lhs, rhs, area, index, rt_add_i16) }
-}
-
-pub(crate) unsafe extern "C" fn rt_jit_sub_i16_to_slot(
-    state: *mut RawExecState,
-    run: *mut JitRun,
-    lhs: i32,
-    rhs: i32,
-    area: u32,
-    index: u32,
-) -> i32 {
-    // SAFETY: compiled code supplies the live run/state pointers and typed scalar operands.
-    unsafe { checked_i16_to_slot(state, run, lhs, rhs, area, index, rt_sub_i16) }
-}
-
-pub(crate) unsafe extern "C" fn rt_jit_mul_i16_to_slot(
-    state: *mut RawExecState,
-    run: *mut JitRun,
-    lhs: i32,
-    rhs: i32,
-    area: u32,
-    index: u32,
-) -> i32 {
-    // SAFETY: compiled code supplies the live run/state pointers and typed scalar operands.
-    unsafe { checked_i16_to_slot(state, run, lhs, rhs, area, index, rt_mul_i16) }
-}
-
-pub(crate) unsafe extern "C" fn rt_jit_add_u8_to_slot(
-    state: *mut RawExecState,
-    run: *mut JitRun,
-    lhs: i32,
-    rhs: i32,
-    area: u32,
-    index: u32,
-) -> i32 {
-    // SAFETY: compiled code supplies the live run/state pointers and typed scalar operands.
-    unsafe { checked_u8_to_slot(state, run, lhs, rhs, area, index, rt_add_u8) }
-}
-
-pub(crate) unsafe extern "C" fn rt_jit_sub_u8_to_slot(
-    state: *mut RawExecState,
-    run: *mut JitRun,
-    lhs: i32,
-    rhs: i32,
-    area: u32,
-    index: u32,
-) -> i32 {
-    // SAFETY: compiled code supplies the live run/state pointers and typed scalar operands.
-    unsafe { checked_u8_to_slot(state, run, lhs, rhs, area, index, rt_sub_u8) }
-}
-
-pub(crate) unsafe extern "C" fn rt_jit_mul_u8_to_slot(
-    state: *mut RawExecState,
-    run: *mut JitRun,
-    lhs: i32,
-    rhs: i32,
-    area: u32,
-    index: u32,
-) -> i32 {
-    // SAFETY: compiled code supplies the live run/state pointers and typed scalar operands.
-    unsafe { checked_u8_to_slot(state, run, lhs, rhs, area, index, rt_mul_u8) }
-}
-
-pub(crate) unsafe extern "C" fn rt_jit_add_i64_to_slot(
-    state: *mut RawExecState,
-    run: *mut JitRun,
-    lhs: i64,
-    rhs: i64,
-    area: u32,
-    index: u32,
-) -> i32 {
-    // SAFETY: compiled code supplies the live run/state pointers and typed scalar operands.
-    unsafe { checked_i64_to_slot(state, run, lhs, rhs, area, index, rt_add_i64) }
-}
-
-pub(crate) unsafe extern "C" fn rt_jit_sub_i64_to_slot(
-    state: *mut RawExecState,
-    run: *mut JitRun,
-    lhs: i64,
-    rhs: i64,
-    area: u32,
-    index: u32,
-) -> i32 {
-    // SAFETY: compiled code supplies the live run/state pointers and typed scalar operands.
-    unsafe { checked_i64_to_slot(state, run, lhs, rhs, area, index, rt_sub_i64) }
-}
-
-pub(crate) unsafe extern "C" fn rt_jit_mul_i64_to_slot(
-    state: *mut RawExecState,
-    run: *mut JitRun,
-    lhs: i64,
-    rhs: i64,
-    area: u32,
-    index: u32,
-) -> i32 {
-    // SAFETY: compiled code supplies the live run/state pointers and typed scalar operands.
-    unsafe { checked_i64_to_slot(state, run, lhs, rhs, area, index, rt_mul_i64) }
-}
-
-pub(crate) unsafe extern "C" fn rt_jit_div_i64_to_slot(
-    state: *mut RawExecState,
-    run: *mut JitRun,
-    lhs: i64,
-    rhs: i64,
-    area: u32,
-    index: u32,
-) -> i32 {
-    // SAFETY: compiled code supplies the live run/state pointers and typed scalar operands.
-    unsafe { checked_i64_to_slot(state, run, lhs, rhs, area, index, rt_div_i64) }
-}
-
-pub(crate) unsafe extern "C" fn rt_jit_rem_i64_to_slot(
-    state: *mut RawExecState,
-    run: *mut JitRun,
-    lhs: i64,
-    rhs: i64,
-    area: u32,
-    index: u32,
-) -> i32 {
-    // SAFETY: compiled code supplies the live run/state pointers and typed scalar operands.
-    unsafe { checked_i64_to_slot(state, run, lhs, rhs, area, index, rt_rem_i64) }
-}
-
 pub(crate) unsafe extern "C" fn rt_jit_add_currency_to_slot(
     state: *mut RawExecState,
     run: *mut JitRun,
@@ -10955,127 +10686,6 @@ pub(crate) unsafe extern "C" fn rt_jit_mul_currency_to_slot(
 ) -> i32 {
     // SAFETY: compiled code supplies the live run/state pointers and typed scalar operands.
     unsafe { checked_currency_to_slot(state, run, lhs, rhs, area, index, rt_currency_mul) }
-}
-
-pub(crate) struct JitSlotAddress {
-    pub(crate) area: u32,
-    pub(crate) index: u32,
-}
-
-pub(crate) unsafe fn checked_i32_to_slot(
-    state: *mut RawExecState,
-    run: *mut JitRun,
-    lhs: i32,
-    rhs: i32,
-    area: u32,
-    index: u32,
-    shim: unsafe extern "C" fn(*mut RawExecState, i32, i32, *mut i32) -> i32,
-) -> i32 {
-    // SAFETY: callers uphold the raw execution-state and run-pointer contracts;
-    // the selected runtime shim and store use the matching scalar representations.
-    unsafe {
-        checked_i32_to_slot_with_store(
-            state,
-            run,
-            lhs,
-            rhs,
-            JitSlotAddress { area, index },
-            shim,
-            rt_jit_store_i32,
-        )
-    }
-}
-
-pub(crate) unsafe fn checked_i16_to_slot(
-    state: *mut RawExecState,
-    run: *mut JitRun,
-    lhs: i32,
-    rhs: i32,
-    area: u32,
-    index: u32,
-    shim: unsafe extern "C" fn(*mut RawExecState, i32, i32, *mut i32) -> i32,
-) -> i32 {
-    // SAFETY: callers uphold the raw execution-state and run-pointer contracts;
-    // the selected runtime shim and store use the matching scalar representations.
-    unsafe {
-        checked_i32_to_slot_with_store(
-            state,
-            run,
-            lhs,
-            rhs,
-            JitSlotAddress { area, index },
-            shim,
-            rt_jit_store_i16,
-        )
-    }
-}
-
-pub(crate) unsafe fn checked_u8_to_slot(
-    state: *mut RawExecState,
-    run: *mut JitRun,
-    lhs: i32,
-    rhs: i32,
-    area: u32,
-    index: u32,
-    shim: unsafe extern "C" fn(*mut RawExecState, i32, i32, *mut i32) -> i32,
-) -> i32 {
-    // SAFETY: callers uphold the raw execution-state and run-pointer contracts;
-    // the selected runtime shim and store use the matching scalar representations.
-    unsafe {
-        checked_i32_to_slot_with_store(
-            state,
-            run,
-            lhs,
-            rhs,
-            JitSlotAddress { area, index },
-            shim,
-            rt_jit_store_u8,
-        )
-    }
-}
-
-pub(crate) unsafe fn checked_i32_to_slot_with_store(
-    state: *mut RawExecState,
-    run: *mut JitRun,
-    lhs: i32,
-    rhs: i32,
-    destination: JitSlotAddress,
-    shim: unsafe extern "C" fn(*mut RawExecState, i32, i32, *mut i32) -> i32,
-    store: unsafe extern "C" fn(*mut JitRun, u32, u32, i32) -> i32,
-) -> i32 {
-    status_guard(|| {
-        let mut out = 0;
-        // SAFETY: the caller supplies a live execution state and this initialized,
-        // uniquely borrowed local has the scalar output type required by `shim`.
-        let status = unsafe { shim(state, lhs, rhs, &mut out) };
-        if status != ST_OK {
-            return status;
-        }
-        // SAFETY: forwarding the same run pointer received from compiled code.
-        unsafe { store(run, destination.area, destination.index, out) }
-    })
-}
-
-pub(crate) unsafe fn checked_i64_to_slot(
-    state: *mut RawExecState,
-    run: *mut JitRun,
-    lhs: i64,
-    rhs: i64,
-    area: u32,
-    index: u32,
-    shim: unsafe extern "C" fn(*mut RawExecState, i64, i64, *mut i64) -> i32,
-) -> i32 {
-    status_guard(|| {
-        let mut out = 0;
-        // SAFETY: the caller supplies a live execution state and this initialized,
-        // uniquely borrowed local has the scalar output type required by `shim`.
-        let status = unsafe { shim(state, lhs, rhs, &mut out) };
-        if status != ST_OK {
-            return status;
-        }
-        // SAFETY: forwarding the same run pointer received from compiled code.
-        unsafe { rt_jit_store_i64(run, area, index, out) }
-    })
 }
 
 pub(crate) unsafe fn checked_currency_to_slot(

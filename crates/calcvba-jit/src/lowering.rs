@@ -1,6 +1,8 @@
 //! Cranelift procedure lowering and compile-time call planning.
 
 use super::*;
+use crate::inline::InlineFault;
+use crate::plan::Lane;
 use calcvba_rt_abi::host_entry::ScalarType;
 use cranelift_frontend::Switch;
 
@@ -257,6 +259,7 @@ impl<'p> Compiler<'p> {
                 state,
                 current_fault_target: None,
                 runtime_dispatch: None,
+                inline: None,
             };
             let slot = builder.create_sized_stack_slot(StackSlotData::new(
                 StackSlotKind::ExplicitSlot,
@@ -366,7 +369,6 @@ impl<'p> Compiler<'p> {
                     func.entry.0, func.name
                 )));
             };
-            builder.ins().jump(first, &[]);
 
             let mut lower = LowerFunc {
                 programs: &self.programs,
@@ -382,7 +384,10 @@ impl<'p> Compiler<'p> {
                 state,
                 current_fault_target: None,
                 runtime_dispatch: None,
+                inline: None,
             };
+            lower.begin_inline(&mut builder, &mut *self.module)?;
+            builder.ins().jump(first, &[]);
             lower.define_blocks(&mut builder, &mut *self.module)?;
             builder.seal_all_blocks();
             builder.finalize();
@@ -408,6 +413,8 @@ pub(crate) struct LowerFunc<'a> {
     pub(crate) state: Value,
     pub(crate) current_fault_target: Option<ir::Block>,
     runtime_dispatch: Option<ir::Block>,
+    /// Inline scalar code; the typed-entry thunks have no frame and use the helpers.
+    pub(crate) inline: Option<crate::inline::Inline>,
 }
 
 #[derive(Clone, Copy)]
@@ -527,19 +534,24 @@ impl<'a> LowerFunc<'a> {
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
     ) -> Result<(), JitError> {
-        for block in &self.func.blocks {
+        for (position, block) in self.func.blocks.iter().enumerate() {
+            let handles_errors = self
+                .inline
+                .as_ref()
+                .is_some_and(|inline| inline.plan.handles_errors);
+            if !handles_errors && matches!(block.terminator, CalcTerminator::FaultDispatch { .. }) {
+                // Without a handler a fault leaves the procedure by its shared exit.
+                continue;
+            }
             self.current_fault_target = block
                 .fault_target
                 .map(|target| self.clif_block(target))
                 .transpose()?;
             let clif_block = self.clif_block(block.id)?;
             builder.switch_to_block(clif_block);
-            let checkpoint = self.import(builder, module, self.imports.execution_step);
-            let call = builder.ins().call(checkpoint, &[self.state]);
-            let status = builder.inst_results(call)[0];
-            self.return_if_not_ok(builder, status);
-            for inst in &block.instrs {
-                self.lower_inst(builder, module, inst)
+            self.begin_block(builder);
+            for (index, inst) in block.instrs.iter().enumerate() {
+                self.lower_block_inst(builder, module, (position, index), inst)
                     .map_err(|error| match error {
                         JitError::Unsupported(message) => JitError::unsupported(format!(
                             "{}: {inst:?}: {message}",
@@ -549,6 +561,7 @@ impl<'a> LowerFunc<'a> {
                     })?;
             }
             self.lower_terminator(builder, module, &block.terminator)?;
+            self.end_block(builder, module)?;
         }
         self.current_fault_target = None;
         if let Some(dispatch) = self.runtime_dispatch {
@@ -556,15 +569,37 @@ impl<'a> LowerFunc<'a> {
             let target = builder.block_params(dispatch)[0];
             let invalid_target = builder.create_block();
             let mut targets = Switch::new();
-            for block in &self.func.blocks {
-                targets.set_entry(block.id.0 as u128, self.clif_block(block.id)?);
+            let inline = self.inline.as_ref().expect("inline state");
+            for id in &inline.plan.runtime_targets {
+                targets.set_entry(id.0 as u128, self.clif_block(*id)?);
             }
             targets.emit(builder, target, invalid_target);
             builder.switch_to_block(invalid_target);
             let fault = builder.ins().iconst(types::I32, i64::from(ST_FAULT));
             builder.ins().return_(&[fault]);
         }
-        Ok(())
+        self.end_inline(builder, module)
+    }
+
+    fn lower_block_inst(
+        &self,
+        builder: &mut FunctionBuilder<'_>,
+        module: &mut impl Module,
+        at: (usize, usize),
+        inst: &CalcInst,
+    ) -> Result<(), JitError> {
+        if let CalcInst::StmtBoundary {
+            clear_temps_from, ..
+        } = inst
+        {
+            return self.emit_boundary(builder, module, at, *clear_temps_from);
+        }
+        if self.is_known_constant(inst) {
+            return Ok(());
+        }
+        self.begin_inst(builder, inst)?;
+        self.lower_inst(builder, module, inst)?;
+        self.settle_writes(builder, module, inst)
     }
 
     fn clif_block(&self, id: BlockId) -> Result<ir::Block, JitError> {
@@ -583,7 +618,7 @@ impl<'a> LowerFunc<'a> {
         match inst {
             CalcInst::StmtBoundary {
                 clear_temps_from, ..
-            } => self.emit_stmt_boundary(builder, module, *clear_temps_from),
+            } => self.emit_boundary_helper(builder, module, *clear_temps_from),
             CalcInst::ForEachEnd { iter } => {
                 let calcvba_ir::CalcPlace::Temp(temp) = iter else {
                     return Err(JitError::unsupported("ForEachEnd of a non-temporary"));
@@ -627,6 +662,9 @@ impl<'a> LowerFunc<'a> {
                     // A slot-to-slot copy also transports a workbook observation on the value.
                     if let CalcOperand::Use(place) = value {
                         self.ensure_double_place(*place)?;
+                        if self.copy_double(builder, module, *dst, *place)? {
+                            return Ok(());
+                        }
                         return self.emit_store_variant(builder, module, *dst, value);
                     }
                     let value = self.lower_operand_f64(builder, module, value)?;
@@ -875,12 +913,46 @@ impl<'a> LowerFunc<'a> {
                 dst,
                 array,
                 indices,
-            } => self.lower_array_get(builder, module, *dst, array, indices),
+            } => {
+                if let (CalcOperand::Use(place), [index]) = (array, &indices[..])
+                    && self.can_lower_direct_i32_operand(index)
+                    && self.emit_element_get(
+                        builder,
+                        module,
+                        *dst,
+                        *place,
+                        index,
+                        |builder, module| {
+                            self.lower_array_get(builder, module, *dst, array, indices)
+                        },
+                    )?
+                {
+                    return Ok(());
+                }
+                self.lower_array_get(builder, module, *dst, array, indices)
+            }
             CalcInst::ArraySet {
                 array,
                 indices,
                 value,
-            } => self.lower_array_set(builder, module, *array, indices, value),
+            } => {
+                if let [index] = &indices[..]
+                    && self.can_lower_direct_i32_operand(index)
+                    && self.emit_element_set(
+                        builder,
+                        module,
+                        *array,
+                        index,
+                        value,
+                        |builder, module| {
+                            self.lower_array_set(builder, module, *array, indices, value)
+                        },
+                    )?
+                {
+                    return Ok(());
+                }
+                self.lower_array_set(builder, module, *array, indices, value)
+            }
             CalcInst::ArrayErase { array, element } => {
                 self.lower_array_erase(builder, module, *array, element)
             }
@@ -978,26 +1050,30 @@ impl<'a> LowerFunc<'a> {
                         self.ensure_byte_place(*dst)?;
                         let value = self.lower_operand_i32(builder, module, src)?;
                         let zero = builder.ins().iconst(types::I32, 0);
-                        self.emit_checked_slot_call(
+                        self.emit_integer(
                             builder,
                             module,
                             *dst,
-                            self.imports.add_u8_slot,
+                            Lane::Byte,
+                            ArithOp::Add,
                             value,
                             zero,
+                            None,
                         )
                     }
                     CalcCoerceTarget::Numeric(NumericCoerceTarget::Integer) => {
                         self.ensure_integer_place(*dst)?;
                         let value = self.lower_operand_i32(builder, module, src)?;
                         let zero = builder.ins().iconst(types::I32, 0);
-                        self.emit_checked_slot_call(
+                        self.emit_integer(
                             builder,
                             module,
                             *dst,
-                            self.imports.add_i16_slot,
+                            Lane::Integer,
+                            ArithOp::Add,
                             value,
                             zero,
+                            None,
                         )
                     }
                     CalcCoerceTarget::Numeric(NumericCoerceTarget::Boolean) => {
@@ -1041,203 +1117,9 @@ impl<'a> LowerFunc<'a> {
                     *mode,
                     BinaryVariantOperands { lhs, rhs },
                 ),
-                CalcTy::Long => {
-                    let helper = match (op, mode) {
-                        (ArithOp::Add, NumericMode::Checked(NumericCoerceTarget::Long)) => {
-                            self.imports.add_i32_slot
-                        }
-                        (ArithOp::Sub, NumericMode::Checked(NumericCoerceTarget::Long)) => {
-                            self.imports.sub_i32_slot
-                        }
-                        (ArithOp::Mul, NumericMode::Checked(NumericCoerceTarget::Long)) => {
-                            self.imports.mul_i32_slot
-                        }
-                        (ArithOp::IntDiv, NumericMode::Checked(NumericCoerceTarget::Long)) => {
-                            self.imports.div_i32_slot
-                        }
-                        (ArithOp::Mod, NumericMode::Checked(NumericCoerceTarget::Long)) => {
-                            self.imports.rem_i32_slot
-                        }
-                        _ => {
-                            return Err(JitError::unsupported(format!(
-                                "M4-4 lowers only checked Long add/sub/mul/intdiv/mod, got {op:?} {mode:?}",
-                            )));
-                        }
-                    };
-                    if self
-                        .numeric_coerce_requires_variant_helper(lhs, NumericCoerceTarget::Long)?
-                        || self.numeric_coerce_requires_variant_helper(
-                            rhs,
-                            NumericCoerceTarget::Long,
-                        )?
-                    {
-                        return self.emit_variant_arith_slot_call(
-                            builder,
-                            module,
-                            *dst,
-                            *op,
-                            *mode,
-                            BinaryVariantOperands { lhs, rhs },
-                        );
-                    }
-                    let lhs = self.lower_operand_i32(builder, module, lhs)?;
-                    let rhs = self.lower_operand_i32(builder, module, rhs)?;
-                    self.emit_checked_slot_call(builder, module, *dst, helper, lhs, rhs)
-                }
-                CalcTy::Integer => {
-                    let helper = match (op, mode) {
-                        (ArithOp::Add, NumericMode::Checked(NumericCoerceTarget::Integer)) => {
-                            self.imports.add_i16_slot
-                        }
-                        (ArithOp::Sub, NumericMode::Checked(NumericCoerceTarget::Integer)) => {
-                            self.imports.sub_i16_slot
-                        }
-                        (ArithOp::Mul, NumericMode::Checked(NumericCoerceTarget::Integer)) => {
-                            self.imports.mul_i16_slot
-                        }
-                        // `\` and `Mod` keep the Integer/Byte result type of narrow operands; the
-                        // runtime helper rounds, range-checks and tags the result.
-                        (
-                            ArithOp::IntDiv | ArithOp::Mod,
-                            NumericMode::Checked(NumericCoerceTarget::Integer),
-                        ) => {
-                            return self.emit_variant_arith_slot_call(
-                                builder,
-                                module,
-                                *dst,
-                                *op,
-                                *mode,
-                                BinaryVariantOperands { lhs, rhs },
-                            );
-                        }
-                        _ => {
-                            return Err(JitError::unsupported(format!(
-                                "M4-4 lowers only checked Long/Integer/Byte/LongLong/Currency add/sub/mul, got {op:?} {mode:?}",
-                            )));
-                        }
-                    };
-                    if self
-                        .numeric_coerce_requires_variant_helper(lhs, NumericCoerceTarget::Integer)?
-                        || self.numeric_coerce_requires_variant_helper(
-                            rhs,
-                            NumericCoerceTarget::Integer,
-                        )?
-                    {
-                        return self.emit_variant_arith_slot_call(
-                            builder,
-                            module,
-                            *dst,
-                            *op,
-                            *mode,
-                            BinaryVariantOperands { lhs, rhs },
-                        );
-                    }
-                    let lhs = self.lower_operand_i16_i32(builder, module, lhs)?;
-                    let rhs = self.lower_operand_i16_i32(builder, module, rhs)?;
-                    self.emit_checked_slot_call(builder, module, *dst, helper, lhs, rhs)
-                }
-                CalcTy::Byte => {
-                    let helper = match (op, mode) {
-                        (ArithOp::Add, NumericMode::Checked(NumericCoerceTarget::Byte)) => {
-                            self.imports.add_u8_slot
-                        }
-                        (ArithOp::Sub, NumericMode::Checked(NumericCoerceTarget::Byte)) => {
-                            self.imports.sub_u8_slot
-                        }
-                        (ArithOp::Mul, NumericMode::Checked(NumericCoerceTarget::Byte)) => {
-                            self.imports.mul_u8_slot
-                        }
-                        // `\` and `Mod` keep the Integer/Byte result type of narrow operands; the
-                        // runtime helper rounds, range-checks and tags the result.
-                        (
-                            ArithOp::IntDiv | ArithOp::Mod,
-                            NumericMode::Checked(NumericCoerceTarget::Byte),
-                        ) => {
-                            return self.emit_variant_arith_slot_call(
-                                builder,
-                                module,
-                                *dst,
-                                *op,
-                                *mode,
-                                BinaryVariantOperands { lhs, rhs },
-                            );
-                        }
-                        _ => {
-                            return Err(JitError::unsupported(format!(
-                                "M4-4 lowers only checked Long/Integer/Byte/LongLong/Currency add/sub/mul, got {op:?} {mode:?}",
-                            )));
-                        }
-                    };
-                    // The native helper takes Byte places and integer constants; an Integer or
-                    // Long place (a Byte For counter's default step) converts in the runtime.
-                    let non_byte_place = |operand: &CalcOperand| -> Result<bool, JitError> {
-                        Ok(matches!(operand, CalcOperand::Use(place)
-                            if !matches!(place_ty(self.program, self.func, *place)?, CalcTy::Byte)))
-                    };
-                    if self
-                        .numeric_coerce_requires_variant_helper(lhs, NumericCoerceTarget::Byte)?
-                        || self.numeric_coerce_requires_variant_helper(
-                            rhs,
-                            NumericCoerceTarget::Byte,
-                        )?
-                        || non_byte_place(lhs)?
-                        || non_byte_place(rhs)?
-                    {
-                        return self.emit_variant_arith_slot_call(
-                            builder,
-                            module,
-                            *dst,
-                            *op,
-                            *mode,
-                            BinaryVariantOperands { lhs, rhs },
-                        );
-                    }
-                    let lhs = self.lower_operand_u8_i32(builder, module, lhs)?;
-                    let rhs = self.lower_operand_u8_i32(builder, module, rhs)?;
-                    self.emit_checked_slot_call(builder, module, *dst, helper, lhs, rhs)
-                }
-                CalcTy::LongLong => {
-                    let helper = match (op, mode) {
-                        (ArithOp::Add, NumericMode::Checked(NumericCoerceTarget::LongLong)) => {
-                            self.imports.add_i64_slot
-                        }
-                        (ArithOp::Sub, NumericMode::Checked(NumericCoerceTarget::LongLong)) => {
-                            self.imports.sub_i64_slot
-                        }
-                        (ArithOp::Mul, NumericMode::Checked(NumericCoerceTarget::LongLong)) => {
-                            self.imports.mul_i64_slot
-                        }
-                        (ArithOp::IntDiv, NumericMode::Checked(NumericCoerceTarget::LongLong)) => {
-                            self.imports.div_i64_slot
-                        }
-                        (ArithOp::Mod, NumericMode::Checked(NumericCoerceTarget::LongLong)) => {
-                            self.imports.rem_i64_slot
-                        }
-                        _ => {
-                            return Err(JitError::unsupported(format!(
-                                "M4-4 lowers only checked LongLong add/sub/mul/intdiv/mod, got {op:?} {mode:?}",
-                            )));
-                        }
-                    };
-                    if self.numeric_coerce_requires_variant_helper(
-                        lhs,
-                        NumericCoerceTarget::LongLong,
-                    )? || self.numeric_coerce_requires_variant_helper(
-                        rhs,
-                        NumericCoerceTarget::LongLong,
-                    )? {
-                        return self.emit_variant_arith_slot_call(
-                            builder,
-                            module,
-                            *dst,
-                            *op,
-                            *mode,
-                            BinaryVariantOperands { lhs, rhs },
-                        );
-                    }
-                    let lhs = self.lower_operand_i64(builder, module, lhs)?;
-                    let rhs = self.lower_operand_i64(builder, module, rhs)?;
-                    self.emit_checked_slot_call(builder, module, *dst, helper, lhs, rhs)
+                ty @ (CalcTy::Long | CalcTy::Integer | CalcTy::Byte | CalcTy::LongLong) => {
+                    let lane = Lane::of(ty).expect("integer lane");
+                    self.lower_integer_arith(builder, module, *dst, lane, (*op, *mode), lhs, rhs)
                 }
                 CalcTy::Currency => {
                     let helper = match (op, mode) {
@@ -1461,13 +1343,15 @@ impl<'a> LowerFunc<'a> {
                     }
                     let zero = builder.ins().iconst(types::I32, 0);
                     let src = self.lower_operand_i32(builder, module, src)?;
-                    self.emit_checked_slot_call(
+                    self.emit_integer(
                         builder,
                         module,
                         *dst,
-                        self.imports.sub_i32_slot,
+                        Lane::Long,
+                        ArithOp::Sub,
                         zero,
                         src,
+                        None,
                     )
                 }
                 CalcTy::Integer => {
@@ -1478,13 +1362,15 @@ impl<'a> LowerFunc<'a> {
                     }
                     let zero = builder.ins().iconst(types::I32, 0);
                     let src = self.lower_operand_i16_i32(builder, module, src)?;
-                    self.emit_checked_slot_call(
+                    self.emit_integer(
                         builder,
                         module,
                         *dst,
-                        self.imports.sub_i16_slot,
+                        Lane::Integer,
+                        ArithOp::Sub,
                         zero,
                         src,
+                        None,
                     )
                 }
                 CalcTy::Byte => {
@@ -1495,13 +1381,15 @@ impl<'a> LowerFunc<'a> {
                     }
                     let zero = builder.ins().iconst(types::I32, 0);
                     let src = self.lower_operand_u8_i32(builder, module, src)?;
-                    self.emit_checked_slot_call(
+                    self.emit_integer(
                         builder,
                         module,
                         *dst,
-                        self.imports.sub_u8_slot,
+                        Lane::Byte,
+                        ArithOp::Sub,
                         zero,
                         src,
+                        None,
                     )
                 }
                 CalcTy::LongLong => {
@@ -1512,13 +1400,15 @@ impl<'a> LowerFunc<'a> {
                     }
                     let zero = builder.ins().iconst(types::I64, 0);
                     let src = self.lower_operand_i64(builder, module, src)?;
-                    self.emit_checked_slot_call(
+                    self.emit_integer(
                         builder,
                         module,
                         *dst,
-                        self.imports.sub_i64_slot,
+                        Lane::LongLong,
+                        ArithOp::Sub,
                         zero,
                         src,
+                        None,
                     )
                 }
                 CalcTy::Currency => {
@@ -1716,9 +1606,7 @@ impl<'a> LowerFunc<'a> {
                         let rhs = self.lower_operand_i32(builder, module, rhs)?;
                         builder.ins().icmp(int_compare_cc(*op), lhs, rhs)
                     };
-                    let one = builder.ins().iconst(types::I32, 1);
-                    let zero = builder.ins().iconst(types::I32, 0);
-                    let value = builder.ins().select(cmp, one, zero);
+                    let value = builder.ins().uextend(types::I32, cmp);
                     self.emit_store_bool(builder, module, *dst, value)
                 }
                 ty => Err(JitError::unsupported(format!(
@@ -1765,8 +1653,7 @@ impl<'a> LowerFunc<'a> {
                     let value = self.lower_operand_bool_i32(builder, module, src)?;
                     let zero = builder.ins().iconst(types::I32, 0);
                     let is_false = builder.ins().icmp(ir::condcodes::IntCC::Equal, value, zero);
-                    let one = builder.ins().iconst(types::I32, 1);
-                    let value = builder.ins().select(is_false, one, zero);
+                    let value = builder.ins().uextend(types::I32, is_false);
                     self.emit_store_bool(builder, module, *dst, value)
                 }
                 CalcTy::Long => {
@@ -1836,9 +1723,7 @@ impl<'a> LowerFunc<'a> {
                             builder
                                 .ins()
                                 .icmp(ir::condcodes::IntCC::NotEqual, value, zero);
-                        let one = builder.ins().iconst(types::I32, 1);
-                        let zero = builder.ins().iconst(types::I32, 0);
-                        builder.ins().select(truthy, one, zero)
+                        builder.ins().uextend(types::I32, truthy)
                     }
                     CalcOperand::Use(place)
                         if matches!(
@@ -1852,9 +1737,7 @@ impl<'a> LowerFunc<'a> {
                             builder
                                 .ins()
                                 .icmp(ir::condcodes::IntCC::NotEqual, value, zero);
-                        let one = builder.ins().iconst(types::I32, 1);
-                        let zero = builder.ins().iconst(types::I32, 0);
-                        builder.ins().select(truthy, one, zero)
+                        builder.ins().uextend(types::I32, truthy)
                     }
                     CalcOperand::Use(place)
                         if matches!(place_ty(self.program, self.func, *place)?, CalcTy::Single) =>
@@ -1865,9 +1748,7 @@ impl<'a> LowerFunc<'a> {
                             builder
                                 .ins()
                                 .fcmp(ir::condcodes::FloatCC::NotEqual, value, zero);
-                        let one = builder.ins().iconst(types::I32, 1);
-                        let zero = builder.ins().iconst(types::I32, 0);
-                        builder.ins().select(truthy, one, zero)
+                        builder.ins().uextend(types::I32, truthy)
                     }
                     CalcOperand::Use(place)
                         if matches!(place_ty(self.program, self.func, *place)?, CalcTy::Double) =>
@@ -1878,9 +1759,7 @@ impl<'a> LowerFunc<'a> {
                             builder
                                 .ins()
                                 .fcmp(ir::condcodes::FloatCC::NotEqual, value, zero);
-                        let one = builder.ins().iconst(types::I32, 1);
-                        let zero = builder.ins().iconst(types::I32, 0);
-                        builder.ins().select(truthy, one, zero)
+                        builder.ins().uextend(types::I32, truthy)
                     }
                     CalcOperand::Use(place)
                         if matches!(place_ty(self.program, self.func, *place)?, CalcTy::Date) =>
@@ -1891,9 +1770,7 @@ impl<'a> LowerFunc<'a> {
                             builder
                                 .ins()
                                 .fcmp(ir::condcodes::FloatCC::NotEqual, value, zero);
-                        let one = builder.ins().iconst(types::I32, 1);
-                        let zero = builder.ins().iconst(types::I32, 0);
-                        builder.ins().select(truthy, one, zero)
+                        builder.ins().uextend(types::I32, truthy)
                     }
                     CalcOperand::Const(CalcConst::I64(_)) => {
                         let value = self.lower_operand_i64(builder, module, src)?;
@@ -1902,9 +1779,7 @@ impl<'a> LowerFunc<'a> {
                             builder
                                 .ins()
                                 .icmp(ir::condcodes::IntCC::NotEqual, value, zero);
-                        let one = builder.ins().iconst(types::I32, 1);
-                        let zero = builder.ins().iconst(types::I32, 0);
-                        builder.ins().select(truthy, one, zero)
+                        builder.ins().uextend(types::I32, truthy)
                     }
                     CalcOperand::Const(CalcConst::Currency(_)) => {
                         let value = self.lower_operand_currency_i64(builder, module, src)?;
@@ -1913,9 +1788,7 @@ impl<'a> LowerFunc<'a> {
                             builder
                                 .ins()
                                 .icmp(ir::condcodes::IntCC::NotEqual, value, zero);
-                        let one = builder.ins().iconst(types::I32, 1);
-                        let zero = builder.ins().iconst(types::I32, 0);
-                        builder.ins().select(truthy, one, zero)
+                        builder.ins().uextend(types::I32, truthy)
                     }
                     CalcOperand::Const(CalcConst::F32(_)) => {
                         let value = self.lower_operand_f32(builder, module, src)?;
@@ -1924,9 +1797,7 @@ impl<'a> LowerFunc<'a> {
                             builder
                                 .ins()
                                 .fcmp(ir::condcodes::FloatCC::NotEqual, value, zero);
-                        let one = builder.ins().iconst(types::I32, 1);
-                        let zero = builder.ins().iconst(types::I32, 0);
-                        builder.ins().select(truthy, one, zero)
+                        builder.ins().uextend(types::I32, truthy)
                     }
                     CalcOperand::Const(CalcConst::F64(_)) => {
                         let value = self.lower_operand_f64(builder, module, src)?;
@@ -1935,9 +1806,7 @@ impl<'a> LowerFunc<'a> {
                             builder
                                 .ins()
                                 .fcmp(ir::condcodes::FloatCC::NotEqual, value, zero);
-                        let one = builder.ins().iconst(types::I32, 1);
-                        let zero = builder.ins().iconst(types::I32, 0);
-                        builder.ins().select(truthy, one, zero)
+                        builder.ins().uextend(types::I32, truthy)
                     }
                     CalcOperand::Const(CalcConst::Date(_)) => {
                         let value = self.lower_operand_date_f64(builder, module, src)?;
@@ -1946,9 +1815,7 @@ impl<'a> LowerFunc<'a> {
                             builder
                                 .ins()
                                 .fcmp(ir::condcodes::FloatCC::NotEqual, value, zero);
-                        let one = builder.ins().iconst(types::I32, 1);
-                        let zero = builder.ins().iconst(types::I32, 0);
-                        builder.ins().select(truthy, one, zero)
+                        builder.ins().uextend(types::I32, truthy)
                     }
                     _ => {
                         let value = self.lower_operand_i32(builder, module, src)?;
@@ -1957,8 +1824,7 @@ impl<'a> LowerFunc<'a> {
                             builder
                                 .ins()
                                 .icmp(ir::condcodes::IntCC::NotEqual, value, zero);
-                        let one = builder.ins().iconst(types::I32, 1);
-                        builder.ins().select(truthy, one, zero)
+                        builder.ins().uextend(types::I32, truthy)
                     }
                 };
                 self.emit_store_bool(builder, module, *dst, raw)
@@ -2532,6 +2398,14 @@ impl<'a> LowerFunc<'a> {
                     return Err(JitError::unsupported(format!(
                         "M4-4 Variant arithmetic operand does not support {ty:?} at {place:?}"
                     )));
+                }
+                if let Some((kind, value)) = self.register_operand(builder, *place)? {
+                    return Ok(LoweredVariantOperand {
+                        kind: builder.ins().iconst(types::I32, i64::from(kind)),
+                        value,
+                        area: zero_i32,
+                        index: zero_i32,
+                    });
                 }
                 let (area, index) = place_addr(*place);
                 Ok(LoweredVariantOperand {
@@ -3316,7 +3190,7 @@ impl<'a> LowerFunc<'a> {
         Ok(())
     }
 
-    fn emit_store_variant(
+    pub(crate) fn emit_store_variant(
         &self,
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
@@ -4576,6 +4450,89 @@ impl<'a> LowerFunc<'a> {
         Ok(())
     }
 
+    /// Integer arithmetic in the statement's checked mode. An operand outside the integer types
+    /// (a Variant, a String, a Double) converts in the shared arithmetic helper.
+    #[allow(clippy::too_many_arguments)]
+    fn lower_integer_arith(
+        &self,
+        builder: &mut FunctionBuilder<'_>,
+        module: &mut impl Module,
+        dst: CalcPlace,
+        lane: Lane,
+        (op, mode): (ArithOp, NumericMode),
+        lhs: &CalcOperand,
+        rhs: &CalcOperand,
+    ) -> Result<(), JitError> {
+        let target = match lane {
+            Lane::Byte => NumericCoerceTarget::Byte,
+            Lane::Integer => NumericCoerceTarget::Integer,
+            Lane::LongLong => NumericCoerceTarget::LongLong,
+            _ => NumericCoerceTarget::Long,
+        };
+        if mode != NumericMode::Checked(target) {
+            return Err(JitError::unsupported(format!(
+                "JIT lowers only checked {lane:?} arithmetic, got {op:?} {mode:?}"
+            )));
+        }
+        let mut converts = false;
+        for operand in [lhs, rhs] {
+            converts |= self.numeric_coerce_requires_variant_helper(operand, target)?;
+            // An Integer or Long place in Byte arithmetic (a Byte `For` counter's default step)
+            // converts in the runtime.
+            if lane == Lane::Byte
+                && let CalcOperand::Use(place) = operand
+            {
+                converts |= *place_ty(self.program, self.func, *place)? != CalcTy::Byte
+                    && self.known(operand).is_none();
+            }
+        }
+        let through_helper = |builder: &mut FunctionBuilder<'_>, module: &mut _| {
+            let operands = BinaryVariantOperands { lhs, rhs };
+            self.emit_variant_arith_slot_call(builder, module, dst, op, mode, operands)
+        };
+        if converts {
+            return through_helper(builder, module);
+        }
+        let operand = |builder: &mut FunctionBuilder<'_>, module: &mut _, operand| match lane {
+            Lane::Byte if self.known(operand).is_none() => {
+                self.lower_operand_u8_i32(builder, module, operand)
+            }
+            Lane::Integer if self.known(operand).is_none() => {
+                self.lower_operand_i16_i32(builder, module, operand)
+            }
+            Lane::LongLong => self.lower_operand_i64(builder, module, operand),
+            _ => self.lower_operand_i32(builder, module, operand),
+        };
+        let left = operand(builder, module, lhs)?;
+        let right = operand(builder, module, rhs)?;
+        let divisor = self.known(rhs);
+        let narrow = matches!(lane, Lane::Byte | Lane::Integer);
+        let in_range = |value: i64| match lane {
+            Lane::Byte => u8::try_from(value).is_ok(),
+            _ => i16::try_from(value).is_ok(),
+        };
+        if !narrow || !matches!(op, ArithOp::IntDiv | ArithOp::Mod) {
+            return self.emit_integer(builder, module, dst, lane, op, left, right, divisor);
+        }
+        if self.known(lhs).is_some_and(|value| !in_range(value))
+            || divisor.is_some_and(|value| matches!(value, 0 | -1) || !in_range(value))
+        {
+            return through_helper(builder, module);
+        }
+        if divisor.is_some() {
+            return self.emit_integer(builder, module, dst, lane, op, left, right, divisor);
+        }
+        self.emit_narrow_division(
+            builder,
+            module,
+            dst,
+            lane,
+            op,
+            (left, right),
+            through_helper,
+        )
+    }
+
     fn emit_checked_slot_call(
         &self,
         builder: &mut FunctionBuilder<'_>,
@@ -4627,40 +4584,13 @@ impl<'a> LowerFunc<'a> {
     fn emit_overflow_unless(
         &self,
         builder: &mut FunctionBuilder<'_>,
-        module: &mut impl Module,
+        _module: &mut impl Module,
         ok_cond: Value,
     ) -> Result<(), JitError> {
-        let seat_block = builder.create_block();
-        let merge_block = builder.create_block();
-        builder.append_block_param(merge_block, types::I32);
-        let ok_status = builder.ins().iconst(types::I32, i64::from(ST_OK));
-        builder
+        let failed = builder
             .ins()
-            .brif(ok_cond, merge_block, &[ok_status.into()], seat_block, &[]);
-
-        builder.switch_to_block(seat_block);
-        builder.seal_block(seat_block);
-        let callee = self.import(builder, module, self.imports.raise_error_number);
-        let number = builder.ins().iconst(types::I32, 6);
-        let inherit = builder.ins().iconst(types::I32, 0);
-        let source_ptr_val = i64::try_from(self.program.unit_name.as_ptr() as usize)
-            .map_err(|_| JitError::unsupported("unit name pointer exceeds i64"))?;
-        let source_len_val = i32::try_from(self.program.unit_name.len())
-            .map_err(|_| JitError::unsupported("unit name length exceeds i32"))?;
-        let ptr_ty = module.target_config().pointer_type();
-        let source_ptr = builder.ins().iconst(ptr_ty, source_ptr_val);
-        let source_len = builder.ins().iconst(types::I32, i64::from(source_len_val));
-        let call = builder.ins().call(
-            callee,
-            &[self.state, number, inherit, source_ptr, source_len],
-        );
-        let fault_status = builder.inst_results(call)[0];
-        builder.ins().jump(merge_block, &[fault_status.into()]);
-
-        builder.switch_to_block(merge_block);
-        builder.seal_block(merge_block);
-        let status = builder.block_params(merge_block)[0];
-        self.return_if_not_ok(builder, status);
+            .icmp_imm(ir::condcodes::IntCC::Equal, ok_cond, 0);
+        self.fault_if(builder, failed, InlineFault::FloatOverflow);
         Ok(())
     }
 
@@ -8864,29 +8794,26 @@ impl<'a> LowerFunc<'a> {
     ) -> Result<(), JitError> {
         match term {
             CalcTerminator::Jump(target) => {
+                self.steps_to_register(builder);
                 builder.ins().jump(self.clif_block(*target)?, &[]);
                 Ok(())
             }
-            CalcTerminator::Return => {
-                let ok = builder.ins().iconst(types::I32, i64::from(ST_OK));
-                builder.ins().return_(&[ok]);
-                Ok(())
-            }
-            CalcTerminator::Halt => {
-                let halt = builder.ins().iconst(types::I32, i64::from(ST_HALT));
-                builder.ins().return_(&[halt]);
-                Ok(())
-            }
+            CalcTerminator::Return => self.leave(builder, ST_OK),
+            CalcTerminator::Halt => self.leave(builder, ST_HALT),
             CalcTerminator::Branch {
                 cond,
                 then_blk,
                 else_blk,
             } => {
+                if let Some(known) = self.known(cond) {
+                    let target = if known != 0 { then_blk } else { else_blk };
+                    self.steps_to_register(builder);
+                    builder.ins().jump(self.clif_block(*target)?, &[]);
+                    return Ok(());
+                }
                 let cond = self.lower_operand_bool_i32(builder, module, cond)?;
-                let zero = builder.ins().iconst(types::I32, 0);
-                let taken = builder
-                    .ins()
-                    .icmp(ir::condcodes::IntCC::NotEqual, cond, zero);
+                let taken = flag_of(builder, cond);
+                self.steps_to_register(builder);
                 builder.ins().brif(
                     taken,
                     self.clif_block(*then_blk)?,
@@ -8942,7 +8869,7 @@ impl<'a> LowerFunc<'a> {
                     .brif(ok, read_dispatch_block, &[], route_failed_block, &[]);
 
                 builder.switch_to_block(route_failed_block);
-                builder.ins().return_(&[status]);
+                self.exit_with(builder, status);
 
                 builder.switch_to_block(read_dispatch_block);
                 let dispatch = builder.ins().stack_load(types::I32, dispatch_slot, 0);
@@ -8963,11 +8890,12 @@ impl<'a> LowerFunc<'a> {
                     );
 
                     builder.switch_to_block(resume_next_block);
+                    self.reload_after_dispatch(builder);
                     builder.ins().jump(self.clif_block(*resume_next)?, &[]);
 
                     builder.switch_to_block(fault_block);
                     let fault = builder.ins().iconst(types::I32, i64::from(ST_FAULT));
-                    builder.ins().return_(&[fault]);
+                    self.exit_with(builder, fault);
                     return Ok(());
                 }
 
@@ -8986,7 +8914,7 @@ impl<'a> LowerFunc<'a> {
 
                 builder.switch_to_block(unwind_block);
                 let fault = builder.ins().iconst(types::I32, i64::from(ST_FAULT));
-                builder.ins().return_(&[fault]);
+                self.exit_with(builder, fault);
 
                 builder.switch_to_block(check_handler_block);
                 let resume_next = builder.ins().icmp_imm(
@@ -9011,7 +8939,7 @@ impl<'a> LowerFunc<'a> {
 
                 builder.switch_to_block(invalid_block);
                 let fault = builder.ins().iconst(types::I32, i64::from(ST_FAULT));
-                builder.ins().return_(&[fault]);
+                self.exit_with(builder, fault);
 
                 builder.switch_to_block(routed_block);
                 let block = builder.ins().stack_load(types::I32, block_slot, 0);
@@ -9029,6 +8957,7 @@ impl<'a> LowerFunc<'a> {
                 let call = builder.ins().call(callee, &[self.run, ret]);
                 let status = builder.inst_results(call)[0];
                 self.return_if_not_ok(builder, status);
+                self.steps_to_register(builder);
                 builder.ins().jump(self.clif_block(*target)?, &[]);
                 Ok(())
             }
@@ -9058,6 +8987,7 @@ impl<'a> LowerFunc<'a> {
                     operands.push(self.lower_variant_operand(builder, operand.unwrap_or(&empty))?);
                 }
                 let operands = self.emit_variant_operand_descriptors(builder, module, &operands)?;
+                self.steps_to_memory(builder);
                 let ptr_ty = module.target_config().pointer_type();
                 let mut signature = module.make_signature();
                 signature.params = vec![AbiParam::new(ptr_ty); 3];
@@ -9132,8 +9062,17 @@ impl<'a> LowerFunc<'a> {
         Ok(())
     }
 
+    /// Reload the budget in one arm of a dispatch; the other arms still have it in memory.
+    fn reload_after_dispatch(&self, builder: &mut FunctionBuilder<'_>) {
+        let Some(inline) = &self.inline else { return };
+        let in_memory = inline.steps_in_memory();
+        self.steps_to_register(builder);
+        inline.set_steps_in_memory(in_memory);
+    }
+
     fn jump_to_runtime_block(&mut self, builder: &mut FunctionBuilder<'_>, target: Value) {
         // Fault dispatch, Resume and Return use the same table of procedure blocks.
+        self.reload_after_dispatch(builder);
         let dispatch = *self.runtime_dispatch.get_or_insert_with(|| {
             let dispatch = builder.create_block();
             builder.append_block_param(dispatch, types::I32);
@@ -9142,7 +9081,7 @@ impl<'a> LowerFunc<'a> {
         builder.ins().jump(dispatch, &[target.into()]);
     }
 
-    fn lower_operand_i32(
+    pub(crate) fn lower_operand_i32(
         &self,
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
@@ -9161,6 +9100,15 @@ impl<'a> LowerFunc<'a> {
             }
             CalcOperand::Use(place) => {
                 self.ensure_i32_numeric_place(*place)?;
+                if let Some((value, lane)) = self.load_scalar(builder, module, *place)? {
+                    return Ok(match lane {
+                        Lane::Bool => {
+                            let value = builder.ins().uextend(types::I32, value);
+                            builder.ins().ineg(value)
+                        }
+                        _ => value,
+                    });
+                }
                 let (area, index) = place_addr(*place);
                 let area = builder.ins().iconst(types::I32, i64::from(area));
                 let index = builder.ins().iconst(types::I32, index as i64);
@@ -9196,6 +9144,12 @@ impl<'a> LowerFunc<'a> {
             }
             CalcOperand::Use(place) => {
                 self.ensure_i64_numeric_place(*place)?;
+                if let Some((value, lane)) = self.load_scalar(builder, module, *place)? {
+                    return Ok(match lane {
+                        Lane::LongLong => value,
+                        _ => builder.ins().sextend(types::I64, value),
+                    });
+                }
                 let (area, index) = place_addr(*place);
                 let area = builder.ins().iconst(types::I32, i64::from(area));
                 let index = builder.ins().iconst(types::I32, index as i64);
@@ -9227,6 +9181,10 @@ impl<'a> LowerFunc<'a> {
             }
             CalcOperand::Use(place) => {
                 self.ensure_currency_place(*place)?;
+                if let Some((value, lane)) = self.load_scalar(builder, module, *place)? {
+                    let _ = lane;
+                    return Ok(value);
+                }
                 let (area, index) = place_addr(*place);
                 let area = builder.ins().iconst(types::I32, i64::from(area));
                 let index = builder.ins().iconst(types::I32, index as i64);
@@ -9258,6 +9216,10 @@ impl<'a> LowerFunc<'a> {
                 .f64const(Ieee64::with_float(f64::from(*value)))),
             CalcOperand::Use(place) => {
                 self.ensure_double_place(*place)?;
+                if let Some((value, lane)) = self.load_scalar(builder, module, *place)? {
+                    let _ = lane;
+                    return Ok(value);
+                }
                 let (area, index) = place_addr(*place);
                 let area = builder.ins().iconst(types::I32, i64::from(area));
                 let index = builder.ins().iconst(types::I32, index as i64);
@@ -9289,6 +9251,10 @@ impl<'a> LowerFunc<'a> {
                 .f64const(Ieee64::with_float(f64::from(*value)))),
             CalcOperand::Use(place) => {
                 self.ensure_date_place(*place)?;
+                if let Some((value, lane)) = self.load_scalar(builder, module, *place)? {
+                    let _ = lane;
+                    return Ok(value);
+                }
                 let (area, index) = place_addr(*place);
                 let area = builder.ins().iconst(types::I32, i64::from(area));
                 let index = builder.ins().iconst(types::I32, index as i64);
@@ -9324,6 +9290,10 @@ impl<'a> LowerFunc<'a> {
                 .f32const(Ieee32::with_float(f32::from(*value)))),
             CalcOperand::Use(place) => {
                 self.ensure_single_place(*place)?;
+                if let Some((value, lane)) = self.load_scalar(builder, module, *place)? {
+                    let _ = lane;
+                    return Ok(value);
+                }
                 let (area, index) = place_addr(*place);
                 let area = builder.ins().iconst(types::I32, i64::from(area));
                 let index = builder.ins().iconst(types::I32, index as i64);
@@ -9408,6 +9378,10 @@ impl<'a> LowerFunc<'a> {
                 .iconst(types::I32, i64::from(u8::from(*value != 0)))),
             CalcOperand::Use(place) => {
                 self.ensure_bool_place(*place)?;
+                if let Some((value, lane)) = self.load_scalar(builder, module, *place)? {
+                    let _ = lane;
+                    return Ok(builder.ins().uextend(types::I32, value));
+                }
                 let (area, index) = place_addr(*place);
                 let area = builder.ins().iconst(types::I32, i64::from(area));
                 let index = builder.ins().iconst(types::I32, index as i64);
@@ -9428,6 +9402,9 @@ impl<'a> LowerFunc<'a> {
         place: CalcPlace,
         value: Value,
     ) -> Result<(), JitError> {
+        if self.store_scalar(builder, module, place, Lane::Long, value)? {
+            return Ok(());
+        }
         let (area, index) = place_addr(place);
         let area = builder.ins().iconst(types::I32, i64::from(area));
         let index = builder.ins().iconst(types::I32, index as i64);
@@ -9445,6 +9422,9 @@ impl<'a> LowerFunc<'a> {
         place: CalcPlace,
         value: Value,
     ) -> Result<(), JitError> {
+        if self.store_scalar(builder, module, place, Lane::LongLong, value)? {
+            return Ok(());
+        }
         let (area, index) = place_addr(place);
         let area = builder.ins().iconst(types::I32, i64::from(area));
         let index = builder.ins().iconst(types::I32, index as i64);
@@ -9462,6 +9442,9 @@ impl<'a> LowerFunc<'a> {
         place: CalcPlace,
         value: Value,
     ) -> Result<(), JitError> {
+        if self.store_scalar(builder, module, place, Lane::Currency, value)? {
+            return Ok(());
+        }
         let (area, index) = place_addr(place);
         let area = builder.ins().iconst(types::I32, i64::from(area));
         let index = builder.ins().iconst(types::I32, index as i64);
@@ -9479,6 +9462,9 @@ impl<'a> LowerFunc<'a> {
         place: CalcPlace,
         value: Value,
     ) -> Result<(), JitError> {
+        if self.store_scalar(builder, module, place, Lane::Double, value)? {
+            return Ok(());
+        }
         let (area, index) = place_addr(place);
         let area = builder.ins().iconst(types::I32, i64::from(area));
         let index = builder.ins().iconst(types::I32, index as i64);
@@ -9496,6 +9482,9 @@ impl<'a> LowerFunc<'a> {
         place: CalcPlace,
         value: Value,
     ) -> Result<(), JitError> {
+        if self.store_scalar(builder, module, place, Lane::Date, value)? {
+            return Ok(());
+        }
         let (area, index) = place_addr(place);
         let area = builder.ins().iconst(types::I32, i64::from(area));
         let index = builder.ins().iconst(types::I32, index as i64);
@@ -9513,6 +9502,9 @@ impl<'a> LowerFunc<'a> {
         place: CalcPlace,
         value: Value,
     ) -> Result<(), JitError> {
+        if self.store_scalar(builder, module, place, Lane::Single, value)? {
+            return Ok(());
+        }
         let (area, index) = place_addr(place);
         let area = builder.ins().iconst(types::I32, i64::from(area));
         let index = builder.ins().iconst(types::I32, index as i64);
@@ -9530,6 +9522,9 @@ impl<'a> LowerFunc<'a> {
         place: CalcPlace,
         value: Value,
     ) -> Result<(), JitError> {
+        if self.store_scalar(builder, module, place, Lane::Integer, value)? {
+            return Ok(());
+        }
         let (area, index) = place_addr(place);
         let area = builder.ins().iconst(types::I32, i64::from(area));
         let index = builder.ins().iconst(types::I32, index as i64);
@@ -9547,6 +9542,9 @@ impl<'a> LowerFunc<'a> {
         place: CalcPlace,
         value: Value,
     ) -> Result<(), JitError> {
+        if self.store_scalar(builder, module, place, Lane::Byte, value)? {
+            return Ok(());
+        }
         let (area, index) = place_addr(place);
         let area = builder.ins().iconst(types::I32, i64::from(area));
         let index = builder.ins().iconst(types::I32, index as i64);
@@ -9564,6 +9562,10 @@ impl<'a> LowerFunc<'a> {
         place: CalcPlace,
         value: Value,
     ) -> Result<(), JitError> {
+        let flag = flag_of(builder, value);
+        if self.store_scalar(builder, module, place, Lane::Bool, flag)? {
+            return Ok(());
+        }
         let (area, index) = place_addr(place);
         let area = builder.ins().iconst(types::I32, i64::from(area));
         let index = builder.ins().iconst(types::I32, index as i64);
@@ -9574,7 +9576,7 @@ impl<'a> LowerFunc<'a> {
         Ok(())
     }
 
-    fn emit_stmt_boundary(
+    pub(crate) fn emit_boundary_helper(
         &self,
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
@@ -9637,7 +9639,16 @@ impl<'a> LowerFunc<'a> {
         Ok(())
     }
 
-    fn return_if_not_ok(&self, builder: &mut FunctionBuilder<'_>, status: Value) {
+    pub(crate) fn return_if_not_ok(&self, builder: &mut FunctionBuilder<'_>, status: Value) {
+        if self.inline.is_some() {
+            let next = builder.create_block();
+            let failure = self.failure_block(builder);
+            builder
+                .ins()
+                .brif(status, failure, &[status.into()], next, &[]);
+            self.enter(builder, next);
+            return;
+        }
         let ok = builder
             .ins()
             .icmp_imm(ir::condcodes::IntCC::Equal, status, i64::from(ST_OK));
@@ -9672,6 +9683,8 @@ impl<'a> LowerFunc<'a> {
         module: &mut impl Module,
         id: ClifFuncId,
     ) -> ir::FuncRef {
+        // The helper may run VBA code, which shares the budget.
+        self.steps_to_memory(builder);
         module.declare_func_in_func(id, builder.func)
     }
 
@@ -10048,6 +10061,22 @@ pub(crate) fn native_impl_index(id: NativeImplId) -> Result<u32, JitError> {
 
 pub(crate) fn module_err(err: impl std::fmt::Display) -> JitError {
     JitError::Compile(err.to_string())
+}
+
+/// A 32-bit Boolean as an 8-bit flag, reusing the comparison it was widened from.
+pub(crate) fn flag_of(builder: &mut FunctionBuilder<'_>, value: Value) -> Value {
+    if let ir::ValueDef::Result(inst, _) = builder.func.dfg.value_def(value)
+        && let ir::InstructionData::Unary {
+            opcode: ir::Opcode::Uextend,
+            arg,
+        } = builder.func.dfg.insts[inst]
+        && builder.func.dfg.value_type(arg) == types::I8
+    {
+        return arg;
+    }
+    builder
+        .ins()
+        .icmp_imm(ir::condcodes::IntCC::NotEqual, value, 0)
 }
 
 pub(crate) fn int_compare_cc(op: CmpOp) -> ir::condcodes::IntCC {

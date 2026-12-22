@@ -511,6 +511,14 @@ fn dynamic_bound(handle: &api::BoundProcedure) -> Result<&crate::BoundProcedure,
     Ok(bound)
 }
 impl api::Session for Session {
+    fn register_user_form(&self, module: &str, source: &api::HostObject) -> Result<(), api::Error> {
+        self.session
+            .register_user_form(module, source)
+            .map_err(error)
+    }
+    fn user_form_closed(&self, module: &str, source: &api::HostObject) -> Result<(), api::Error> {
+        self.session.user_form_closed(module, source).map_err(error)
+    }
     fn attach_document(&self, module: &str, source: &api::HostObject) -> Result<(), api::Error> {
         self.session.attach_document(module, source).map_err(error)
     }

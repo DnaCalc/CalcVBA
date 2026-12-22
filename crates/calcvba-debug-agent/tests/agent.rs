@@ -2741,15 +2741,55 @@ fn an_edit_inside_a_for_or_with_goes_on() {
 const HELD_EACH: &str = "Option Explicit\r\nSub Main()\r\n    Dim v As Variant, s As String\r\n    s = \"a\"\r\n    For Each v In Array(1, 2, 3)\r\n        s = s & v\r\n    Next\r\nEnd Sub\r\n";
 
 #[test]
-fn changing_an_active_block_header_needs_reset() {
+fn changing_an_active_for_header_keeps_the_limit_and_steps_the_new_counter() {
+    const FOR: &str = "Option Explicit\r\nSub Main()\r\n    Dim i As Long, j As Long, s As String\r\n    For i = 1 To 3\r\n        s = s & i & j\r\n    Next\r\nEnd Sub\r\n";
+    // Excel 20625 (dc-yf0aw). i stays 1, j starts at its current value of 0.
+    assert_eq!(
+        edit_then_step(
+            FOR,
+            5,
+            1,
+            FOR.replace("For i = 1 To 3", "For j = 2 To i + 4")
+        ),
+        [
+            "edited [\"Mod1.Main\"]",
+            "6 \"10\"",
+            "5 \"10\"",
+            "6 \"1011\"",
+            "5 \"1011\"",
+            "6 \"101112\"",
+            "5 \"101112\"",
+            "6 \"10111213\"",
+            "7 \"10111213\"",
+        ]
+    );
+}
+
+#[test]
+fn changing_an_active_for_each_source_keeps_the_original_enumerator() {
+    assert_eq!(
+        edit_then_step(
+            HELD_EACH,
+            6,
+            2,
+            HELD_EACH.replace("Array(1, 2, 3)", "Array(Len(s), 5)")
+        ),
+        [
+            "edited [\"Mod1.Main\"]",
+            "7 \"a12\"",
+            "6 \"a12\"",
+            "7 \"a123\"",
+            "8 \"a123\"",
+        ]
+    );
+}
+
+#[test]
+fn changing_an_active_with_header_needs_reset() {
     const WITH: &str = "Option Explicit\r\nSub Main()\r\n    Dim a As New Collection, b As New Collection, s As String\r\n    With a\r\n        s = CStr(.Count)\r\n    End With\r\nEnd Sub\r\n";
-    const FOR: &str = "Option Explicit\r\nSub Main()\r\n    Dim i As Long, j As Long, s As String\r\n    For i = 1 To 3\r\n        s = s & i\r\n    Next\r\nEnd Sub\r\n";
     const GLOBAL_WITH: &str = "Option Explicit\r\nPrivate a As New Collection\r\nSub Main()\r\n    Dim s As String\r\n    With a\r\n        s = CStr(.Count)\r\n    End With\r\nEnd Sub\r\n";
     for (original, line, before, after) in [
         (WITH, 5, "With a", "With b"),
-        (FOR, 5, "For i", "For j"),
-        (FOR, 5, "To 3", "To 4"),
-        (HELD_EACH, 6, "Array(1, 2, 3)", "Array(4, 5, 6)"),
         (
             GLOBAL_WITH,
             6,

@@ -2850,3 +2850,82 @@ fn the_record_alone_explains_a_failed_application_object_and_a_refused_late_call
         );
     }
 }
+
+/// A synchronous host member can enter a second project on the caller's
+/// budget. Work done in the first callback must be charged before the next.
+#[test]
+fn dynamic_host_calls_lend_the_run_budget_to_typed_callbacks() {
+    use api::RuntimeProvider;
+
+    struct Callback {
+        remaining: RefCell<Vec<u64>>,
+    }
+    impl HostObjectServices for Callback {
+        fn invoke_early(
+            &self,
+            _: &EarlyMemberCall<'_>,
+            _: &mut [Variant],
+            _: &mut api::TypedContext,
+        ) -> Result<Variant, api::TypedFault> {
+            let remaining = api::with_native_callback_context(|context| {
+                let left = context.remaining_blocks;
+                for _ in 0..100 {
+                    context.step().unwrap();
+                }
+                left
+            });
+            self.remaining
+                .borrow_mut()
+                .push(remaining.unwrap_or_default());
+            Ok(Variant::empty())
+        }
+    }
+
+    let mut project = api::Project::module(
+        "Api",
+        "Public Sub Probe(ByVal app As AlphaLib.Root)\napp.Run \"One\"\napp.Run \"Two\"\nEnd Sub",
+    );
+    project
+        .references
+        .push(api::TypeLibraryReference::named("AlphaLib"));
+    let provider = Provider::with_host(Arc::new(TestHost {
+        base: HostBuilder::new().build(),
+        root: std::sync::Mutex::new(None),
+    }))
+    .with_type_libraries(Rc::new(TwoLibResolver));
+    for backend in [api::Backend::Interpreter, api::Backend::Jit]
+        .into_iter()
+        .filter(|backend| *backend != api::Backend::Jit || cfg!(feature = "jit"))
+    {
+        let session = provider.load(&project, backend, api::HOST_API_ABI).unwrap();
+        let probe = session
+            .bind("Api", "Probe", api::ProcedureKind::Sub)
+            .unwrap();
+        let callback = Rc::new(Callback {
+            remaining: RefCell::default(),
+        });
+        // SAFETY: the payload and services retain this same Rc identity.
+        let app = unsafe {
+            HostObject::new_with_services(
+                IID_ROOT,
+                vec![],
+                callback.clone(),
+                Rc::as_ptr(&callback).cast(),
+                callback.clone(),
+            )
+        };
+        session
+            .call_bound(&probe, &[Variant::from_object_ref(app.object_ref())], 1000)
+            .unwrap();
+        let remaining = callback.remaining.borrow();
+        assert_eq!(remaining.len(), 2);
+        assert!(
+            remaining[0] < 1000 && remaining[1] > 0 && remaining[1] + 100 <= remaining[0],
+            "{backend:?} remaining {remaining:?}"
+        );
+        assert!(matches!(
+            api::with_native_callback_context(|_| ()),
+            Err(api::Error::Reentry)
+        ));
+    }
+}

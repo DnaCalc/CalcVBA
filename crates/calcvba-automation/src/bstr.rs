@@ -11,11 +11,19 @@ const BSTR_UNIT_BYTES: usize = core::mem::size_of::<u16>();
 
 #[cfg(any(not(target_os = "windows"), miri))]
 thread_local! {
-    /// Whether this thread has allocated a string since [`take_built_on_thread`] last asked.
+    /// Whether VBA has built a string on this thread since [`take_built_on_thread`] last asked.
     static BUILT_ON_THREAD: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
 }
 
-/// Whether this thread has allocated a string since the last call, which forgets it.
+/// Record a VBA string operation even when the backend reuses existing storage.
+/// The next portable Declare samples this in the same way as a BSTR allocation.
+#[inline]
+pub fn record_string_build() {
+    #[cfg(any(not(target_os = "windows"), miri))]
+    BUILT_ON_THREAD.set(true);
+}
+
+/// Whether VBA built a string since the last call, which forgets it.
 ///
 /// Excel reads `Err.LastDllError` 0 after a `Declare` call that leaves the thread's last error
 /// alone when VBA built a string between `SetLastError 5` and the call, and 5 when it built
@@ -587,7 +595,7 @@ fn alloc_raw_bstr_from_bytes(bytes: &[u8]) -> Result<*mut u16, String> {
             return Err("failed to allocate BSTR payload".to_string());
         }
         crate::live_counters::bstr_allocated();
-        BUILT_ON_THREAD.set(true);
+        record_string_build();
         // SAFETY: `raw` was checked non-null above and `layout` sized it for the prefix
         // plus the payload bytes and a terminating UTF-16 NUL. The prefix write, payload
         // copy, and two terminator byte writes all stay in bounds; byte writes avoid
@@ -640,7 +648,7 @@ fn alloc_raw_bstr_from_units_pair(a: &[u16], b: &[u16]) -> Result<*mut u16, Stri
             return Err("failed to allocate BSTR payload".to_string());
         }
         crate::live_counters::bstr_allocated();
-        BUILT_ON_THREAD.set(true);
+        record_string_build();
         // SAFETY: `raw` is sized for the 4-byte prefix, `total_bytes` payload, and 2 NUL bytes.
         unsafe {
             raw.cast::<u32>().write(len_bytes);

@@ -4988,8 +4988,8 @@ impl<'h> Vm3<'h> {
                 mode,
                 coercion,
             } => {
-                let left = self.operand(lhs)?;
-                let right = self.operand(rhs)?;
+                let left = calcvba_runtime::bstr::copying_arguments(|| self.operand(lhs))?;
+                let right = calcvba_runtime::bstr::copying_arguments(|| self.operand(rhs))?;
                 let l = self.arithmetic_value(left)?;
                 let r = self.arithmetic_value(right)?;
                 self.store_arith(
@@ -8478,8 +8478,7 @@ impl<'h> Vm3<'h> {
         let call_args: Vec<_> = args.iter().map(calcvba_com::call::ComArg::value).collect();
         let host = self.exec.host;
         let site = self.code_site();
-        let result = {
-            let _events = self.event_scope();
+        let result = self.call_host_member(|| {
             outside::call_late(
                 host,
                 site,
@@ -8488,8 +8487,7 @@ impl<'h> Vm3<'h> {
                 com_call_kind(invoke_kind),
                 &call_args,
             )
-        };
-        self.take_event_abort()?;
+        })?;
         result.map_err(|e| Vm3Error::Fault(Fault::from_hal(e)))
     }
 
@@ -8549,8 +8547,7 @@ impl<'h> Vm3<'h> {
         let call_args = com_call_args(args, &cells);
         let host = self.exec.host;
         let site = self.code_site();
-        let result = {
-            let _events = self.event_scope();
+        let result = self.call_host_member(|| {
             outside::call_late(
                 host,
                 site,
@@ -8559,9 +8556,21 @@ impl<'h> Vm3<'h> {
                 com_call_kind(invoke_kind),
                 &call_args,
             )
+        })?;
+        result.map_err(|e| Vm3Error::Fault(Fault::from_hal(e)))
+    }
+
+    fn call_host_member<T>(&mut self, call: impl FnOnce() -> T) -> Result<T, Vm3Error> {
+        let steps = self.exec.steps;
+        let (result, spent) = {
+            let _events = self.event_scope();
+            steps.with_callbacks(call)
         };
         self.take_event_abort()?;
-        result.map_err(|e| Vm3Error::Fault(Fault::from_hal(e)))
+        if !self.exec.consume_execution_steps(spent) {
+            return Err(Vm3Error::BudgetExceeded);
+        }
+        Ok(result)
     }
 
     /// The code the top frame is running.
@@ -8660,11 +8669,8 @@ impl<'h> Vm3<'h> {
         let call_args = com_call_args(args, &cells);
         let host = self.exec.host;
         let site = self.code_site();
-        let result = {
-            let _events = self.event_scope();
-            outside::call_early(host, site, &object, member, &call_args)
-        };
-        self.take_event_abort()?;
+        let result =
+            self.call_host_member(|| outside::call_early(host, site, &object, member, &call_args))?;
         result.map_err(|error| Vm3Error::Fault(Fault::from_hal(error)))
     }
 

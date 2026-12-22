@@ -116,7 +116,14 @@ pub(crate) unsafe extern "C" fn rt_jit_plain_copy(
             return None;
         }
         match how {
-            TAKE => std::mem::swap(src, out),
+            TAKE => {
+                // A literal may have been materialized only for its address.
+                // Moving that temporary into a String still counts as a copy.
+                if !src.raw_bstr_ptr().is_null() {
+                    calcvba_runtime::bstr::record_string_build();
+                }
+                std::mem::swap(src, out);
+            }
             ADDRESS_LITERAL => {
                 *out = calcvba_runtime::bstr::copying_arguments(|| src.clone());
             }

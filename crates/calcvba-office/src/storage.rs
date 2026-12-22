@@ -566,8 +566,8 @@ pub(crate) fn read_project(
                     module.document_version = Some(version.into());
                 }
             } else if let Some(value) = line.strip_prefix("BaseClass=")
-                && (value == module.name
-                    || value == ansi_name
+                && (value.to_lowercase() == module.name.to_lowercase()
+                    || value.eq_ignore_ascii_case(ansi_name)
                     || other_code_page(value, &module.name, properties.codepage))
             {
                 module.kind = ModuleKind::Form;

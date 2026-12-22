@@ -4678,7 +4678,7 @@ mod tests {
                     0 => next(),
                     1 => next() & !0 << (next() % 64),
                     2 => next() | u64::MAX >> (next() % 64),
-                    _ => 1 << 63 | next() % 5,
+                    _ => (1 << 63) | (next() % 5),
                 } | 1 << 63;
                 X80 {
                     neg: next() & 1 == 1,
@@ -4695,7 +4695,7 @@ mod tests {
             );
             let (n, d) = (u128::from(a.mant) << 64, u128::from(b.mant));
             let rest = (n % d) << 62;
-            let quotient = (n / d) << 62 | rest / d | u128::from(rest % d != 0);
+            let quotient = ((n / d) << 62) | (rest / d) | u128::from(rest % d != 0);
             assert_eq!(
                 parts(a.div(b)),
                 wide(a.neg != b.neg, quotient, a.exp - b.exp - 126),

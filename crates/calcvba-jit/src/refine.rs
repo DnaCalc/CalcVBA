@@ -310,6 +310,12 @@ fn result(program: &CalcProgram, func: &CalcFunc, states: &[State], inst: &CalcI
             (lhs, rhs) if gives_double(lhs, rhs, whole_pair) => DOUBLE,
             _ => State::Anything,
         };
+    let element = |array: &CalcTy| match array {
+        CalcTy::Array(element, _) => {
+            Lane::of(element).map_or(State::Anything, |lane| State::Known(Known::Number(lane)))
+        }
+        _ => State::Anything,
+    };
     match inst {
         CalcInst::Assign { value, .. } => copied(value),
         // Refuses Null, so it leaves a number.
@@ -321,9 +327,12 @@ fn result(program: &CalcProgram, func: &CalcFunc, states: &[State], inst: &CalcI
             array: CalcOperand::Use(array),
             ..
         } => match place_ty(program, func, *array) {
-            Ok(CalcTy::Array(element, _)) if **element == CalcTy::Double => DOUBLE,
-            _ => State::Anything,
+            Ok(ty) => element(ty),
+            Err(_) => State::Anything,
         },
+        CalcInst::FieldArrayGet { object, field, .. } => {
+            own_field(program, func, object, *field).map_or(State::Anything, |own| element(&own.ty))
+        }
         CalcInst::FieldGet { object, field, .. } => {
             match own_field(program, func, object, *field).and_then(|field| Lane::of(&field.ty)) {
                 Some(lane) => State::Known(Known::Number(lane)),

@@ -3,7 +3,7 @@
 use super::*;
 use crate::code::{Literals, Lowered};
 use crate::frameless::Tables;
-use crate::inline::InlineFault;
+use crate::inline::{ArrayAt, InlineFault};
 use crate::plan::Lane;
 use calcvba_rt_abi::host_entry::ScalarType;
 use cranelift_frontend::Switch;
@@ -1140,13 +1140,41 @@ impl<'a> LowerFunc<'a> {
                 object,
                 field,
                 indices,
-            } => self.emit_field_array_get_to_slot(builder, module, *dst, object, *field, indices),
+            } => {
+                let helper = |builder: &mut FunctionBuilder<'_>, module: &mut _| {
+                    self.emit_field_array_get_to_slot(
+                        builder, module, *dst, object, *field, indices,
+                    )
+                };
+                if let [index] = &indices[..]
+                    && self.can_lower_direct_i32_operand(index)
+                {
+                    let array = ArrayAt::OwnField(object, *field);
+                    if self.emit_element_get(builder, module, *dst, array, index, helper)? {
+                        return Ok(());
+                    }
+                }
+                helper(builder, module)
+            }
             CalcInst::FieldArraySet {
                 object,
                 field,
                 indices,
                 value,
-            } => self.emit_field_array_set(builder, module, object, *field, indices, value),
+            } => {
+                let helper = |builder: &mut FunctionBuilder<'_>, module: &mut _| {
+                    self.emit_field_array_set(builder, module, object, *field, indices, value)
+                };
+                if let [index] = &indices[..]
+                    && self.can_lower_direct_i32_operand(index)
+                {
+                    let array = ArrayAt::OwnField(object, *field);
+                    if self.emit_element_set(builder, module, array, index, value, helper)? {
+                        return Ok(());
+                    }
+                }
+                helper(builder, module)
+            }
             CalcInst::WithEventsGet {
                 dst,
                 owner,
@@ -1297,7 +1325,7 @@ impl<'a> LowerFunc<'a> {
                         builder,
                         module,
                         *dst,
-                        *place,
+                        ArrayAt::Variable(*place),
                         index,
                         |builder, module| {
                             self.lower_array_get(builder, module, *dst, array, indices)
@@ -1318,7 +1346,7 @@ impl<'a> LowerFunc<'a> {
                     && self.emit_element_set(
                         builder,
                         module,
-                        *array,
+                        ArrayAt::Variable(*array),
                         index,
                         value,
                         |builder, module| {

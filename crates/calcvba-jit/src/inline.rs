@@ -36,6 +36,14 @@ pub(crate) enum InlineFault {
     FloatOverflow,
 }
 
+/// Where an array is that compiled code reads or writes itself.
+#[derive(Clone, Copy)]
+pub(crate) enum ArrayAt<'o> {
+    Variable(CalcPlace),
+    /// A field, by token, of the class member's own object.
+    OwnField(&'o CalcOperand, i32),
+}
+
 /// A number in a field of a class member's own object.
 #[derive(Clone, Copy)]
 struct OwnField {
@@ -61,6 +69,8 @@ pub(crate) struct Inline {
     headers: HashMap<CalcPlace, Variable>,
     /// The numbers in the object's own fields, by token.
     own_fields: HashMap<i32, OwnField>,
+    /// The cells of the arrays of numbers in its own fields, by token: null until first used.
+    own_arrays: HashMap<i32, (Variable, Lane)>,
     /// The host's step budget, held in a register between helper calls.
     steps: Variable,
     /// The budget is currently in memory, where a helper can charge it.
@@ -168,6 +178,7 @@ impl Inline {
         let (variables, headers) = declare_registers(builder, &plan);
         Self {
             own_fields: HashMap::new(),
+            own_arrays: HashMap::new(),
             plan,
             locals,
             temps,
@@ -241,8 +252,16 @@ impl<'a> LowerFunc<'a> {
             };
             own_fields.insert(*token, field);
         }
+        let mut own_arrays = HashMap::with_capacity(plan.own_arrays.len());
+        for (token, lane) in &plan.own_arrays {
+            let cell = builder.declare_var(pointer);
+            let unknown = builder.ins().iconst(pointer, 0);
+            builder.def_var(cell, unknown);
+            own_arrays.insert(*token, (cell, *lane));
+        }
         self.inline = Some(Inline {
             own_fields,
+            own_arrays,
             plan,
             locals,
             temps,
@@ -1234,7 +1253,17 @@ impl<'a> LowerFunc<'a> {
     // ── Array elements ──────────────────────────────────────────────────────────────────
 
     /// The element lane of an array inline code may index, if `place` is one.
-    fn element_lane(&self, place: CalcPlace) -> Result<Option<Lane>, JitError> {
+    fn element_lane(&self, array: ArrayAt<'_>) -> Result<Option<Lane>, JitError> {
+        let place = match array {
+            ArrayAt::Variable(place) => place,
+            ArrayAt::OwnField(object, field) => {
+                let own = self.inline.as_ref().and_then(|inline| {
+                    crate::refine::own_field(self.program, self.func, object, field)?;
+                    inline.own_arrays.get(&field)
+                });
+                return Ok(own.map(|(_, lane)| *lane));
+            }
+        };
         if self.inline.is_none()
             || matches!(place, CalcPlace::Temp(_))
             || (self.is_reference(place) && self.reference(place).is_none())
@@ -1252,8 +1281,8 @@ impl<'a> LowerFunc<'a> {
     fn emit_element_address(
         &self,
         builder: &mut FunctionBuilder<'_>,
-        module: &impl Module,
-        array: CalcPlace,
+        module: &mut impl Module,
+        array: ArrayAt<'_>,
         (vartype, size): (u16, u32),
         index: Value,
         other: ir::Block,
@@ -1266,11 +1295,28 @@ impl<'a> LowerFunc<'a> {
             builder.ins().brif(condition, next, &[], other, &[]);
             self.enter(builder, next);
         };
-        let (cell, offset) = if let Some(reference) = self.reference(array) {
+        let reference = match array {
+            ArrayAt::Variable(place) => self.reference(place),
+            ArrayAt::OwnField(..) => None,
+        };
+        let (cell, offset) = if let Some(reference) = reference {
             require(builder, reference.payload);
             (reference.payload, 0)
         } else {
-            let (base, offset) = self.slot_address(array)?;
+            let (base, offset) = match array {
+                ArrayAt::Variable(place) => self.slot_address(place)?,
+                ArrayAt::OwnField(object, field) => {
+                    let missing = || JitError::Compile("an array field has a cell".into());
+                    let own = self.inline_state().own_arrays.get(&field);
+                    let (variable, _) = *own.ok_or_else(missing)?;
+                    let find = plain::rt_jit_array_field_cell as *const u8;
+                    let cell = self
+                        .find_own_cell(builder, module, object, field, variable, find)?
+                        .ok_or_else(missing)?;
+                    require(builder, cell);
+                    (cell, 0)
+                }
+            };
             let held = builder.ins().load(types::I16, trusted(), base, offset);
             let typed = builder.ins().icmp_imm(
                 ir::condcodes::IntCC::Equal,
@@ -1322,7 +1368,7 @@ impl<'a> LowerFunc<'a> {
         builder: &mut FunctionBuilder<'_>,
         module: &mut M,
         dst: CalcPlace,
-        array: CalcPlace,
+        array: ArrayAt<'_>,
         index: &CalcOperand,
         through_helper: impl Fn(&mut FunctionBuilder<'_>, &mut M) -> Result<(), JitError>,
     ) -> Result<bool, JitError> {
@@ -1362,7 +1408,7 @@ impl<'a> LowerFunc<'a> {
         &self,
         builder: &mut FunctionBuilder<'_>,
         module: &mut M,
-        array: CalcPlace,
+        array: ArrayAt<'_>,
         index: &CalcOperand,
         value: &CalcOperand,
         through_helper: impl Fn(&mut FunctionBuilder<'_>, &mut M) -> Result<(), JitError>,
@@ -2101,6 +2147,21 @@ impl<'a> LowerFunc<'a> {
             return Ok(None);
         };
         let (variable, lane) = (own.cell, own.lane);
+        let find = plain::rt_jit_field_cell as *const u8;
+        let cell = self.find_own_cell(builder, module, object, field, variable, find)?;
+        Ok(cell.map(|cell| (cell, lane)))
+    }
+
+    /// The cell of a field of this member's own object, held in `variable` once `find` gave it.
+    fn find_own_cell(
+        &self,
+        builder: &mut FunctionBuilder<'_>,
+        module: &mut impl Module,
+        object: &CalcOperand,
+        field: i32,
+        variable: Variable,
+        address: *const u8,
+    ) -> Result<Option<Value>, JitError> {
         if crate::refine::own_field(self.program, self.func, object, field).is_none() {
             return Ok(None);
         }
@@ -2113,18 +2174,12 @@ impl<'a> LowerFunc<'a> {
         builder.ins().brif(known, next, &[], find, &[]);
         self.enter(builder, find);
         let token = builder.ins().iconst(types::I32, i64::from(field));
-        let found = call_address(
-            builder,
-            module,
-            plain::rt_jit_field_cell as *const u8,
-            &[object, token],
-            Some(pointer),
-        )
-        .expect("field cell");
+        let found = call_address(builder, module, address, &[object, token], Some(pointer))
+            .expect("field cell");
         builder.def_var(variable, found);
         builder.ins().jump(next, &[]);
         self.enter(builder, next);
-        Ok(Some((builder.use_var(variable), lane)))
+        Ok(Some(builder.use_var(variable)))
     }
 
     /// Go to `typed` when a field's cell exists and holds a number of its declared type.
@@ -2330,7 +2385,14 @@ impl<'a> LowerFunc<'a> {
             let size = u32::try_from(layout.size())
                 .map_err(|_| JitError::unsupported("record is too large"))?;
             let shape = (VarType::Record as u16, size);
-            let element = self.emit_element_address(builder, module, array, shape, index, other)?;
+            let element = self.emit_element_address(
+                builder,
+                module,
+                ArrayAt::Variable(array),
+                shape,
+                index,
+                other,
+            )?;
             let address = builder
                 .ins()
                 .iadd_imm(element, field_layout.offset() as i64);

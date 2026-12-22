@@ -134,6 +134,8 @@ pub(crate) struct Plan {
     /// The numbers in fields of its own object that a class member reads or writes, by token,
     /// and whether it writes them.
     pub(crate) own_fields: std::collections::BTreeMap<i32, (Lane, bool)>,
+    /// The arrays of numbers in fields of its own object that a class member uses, by token.
+    pub(crate) own_arrays: std::collections::BTreeMap<i32, Lane>,
     /// Blocks `Resume`, `Return` and fault dispatch choose at run time.
     pub(crate) runtime_targets: Vec<BlockId>,
 }
@@ -307,6 +309,16 @@ impl Plan {
                 *written |= matches!(inst, CalcInst::FieldSet { .. });
             }
         }
+        for inst in func.blocks.iter().flat_map(|block| &block.instrs) {
+            if let CalcInst::FieldArrayGet { object, field, .. }
+            | CalcInst::FieldArraySet { object, field, .. } = inst
+                && let Some(field) = own_field(program, func, object, *field)
+                && let CalcTy::Array(element, _) = &field.ty
+                && let Some(lane) = Lane::of(element)
+            {
+                plan.own_arrays.insert(field.token, lane);
+            }
+        }
         plan.keep_typed_temps(program, func);
         if !frameless {
             plan.find_observed(func);
@@ -432,7 +444,8 @@ impl Plan {
                     | CalcInst::Neg { .. }
                     | CalcInst::Div { .. }
                     | CalcInst::Pow { .. }
-                    | CalcInst::ArrayGet { .. } => true,
+                    | CalcInst::ArrayGet { .. }
+                    | CalcInst::FieldArrayGet { .. } => true,
                     CalcInst::CallExtern {
                         dst: Some(CalcPlace::Temp(temp)),
                         ..

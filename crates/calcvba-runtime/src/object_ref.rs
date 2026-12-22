@@ -1644,6 +1644,19 @@ pub fn borrow_project_field_cell(value: &Variant, token: i32) -> *mut Variant {
     }
 }
 
+/// The cell that holds a field of a project instance, null where there is none yet. It stays
+/// where it is for as long as the instance lives.
+#[inline]
+pub fn borrow_existing_project_field_cell(value: &Variant, token: i32) -> *mut Variant {
+    borrowed_project_owner(value)
+        // SAFETY: `owner` is a live `CompatObjectBase` retained by `value`.
+        .and_then(|owner| unsafe {
+            let mut fields = (*owner).fields.borrow_mut();
+            fields.get_mut(token).map(std::ptr::from_mut)
+        })
+        .unwrap_or(std::ptr::null_mut())
+}
+
 /// Where compiled code finds what it needs in a project instance, as offsets from the address
 /// in its Variant. They hold for an object with the vtable [`borrow_project_object_shape`]
 /// gave for another one.

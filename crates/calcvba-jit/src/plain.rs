@@ -662,6 +662,18 @@ pub(crate) unsafe extern "C" fn rt_jit_field_cell(
         .unwrap_or(std::ptr::null_mut())
 }
 
+/// The same for a field that is an array: null too while it has no cell.
+pub(crate) unsafe extern "C" fn rt_jit_array_field_cell(
+    object: *const Variant,
+    field: i32,
+) -> *mut Variant {
+    use calcvba_runtime::object_ref::borrow_existing_project_field_cell;
+    // SAFETY: as the contract above.
+    let object = unsafe { &*object };
+    catch_unwind(|| borrow_existing_project_field_cell(object, field))
+        .unwrap_or(std::ptr::null_mut())
+}
+
 pub(crate) unsafe extern "C" fn rt_jit_plain_field_set(
     object: *const Variant,
     field: i32,

@@ -158,3 +158,55 @@ fn objects_that_are_waiting_or_gone_match_vm3() {
          \x20   Next i\nEnd Sub\n";
     assert_jit_matches_vm3(&[("Counter", class)], main);
 }
+
+/// A member reads and writes the elements of its own array fields in place, whatever happened
+/// to the array since the member started.
+#[test]
+fn elements_of_array_fields_match_vm3() {
+    for (ty, value, fixed) in [
+        ("Double", "i / 4", false),
+        ("Single", "i / 4", true),
+        ("Long", "i * 70000", false),
+        ("Integer", "i * 9", true),
+        ("Byte", "i + 1", false),
+        ("LongLong", "i * 5000000000^", false),
+        ("Currency", "i / 8", true),
+        ("Date", "i + 0.5", false),
+        ("Boolean", "(i Mod 2 = 0)", false),
+        ("String", "\"s\" & i", false),
+        ("Variant", "i / 4", false),
+    ] {
+        let bounds = if fixed { "-1 To 6" } else { "" };
+        let resize = if fixed {
+            "Erase items"
+        } else {
+            "ReDim Preserve items(-1 To UBound(items) + 1)"
+        };
+        let make = if fixed { "" } else { "ReDim items(-1 To 6)" };
+        let class = format!(
+            "Private items({bounds}) As {ty}\nPrivate count As Long\n\
+             Public Sub Make()\n    {make}\n    count = 0\nEnd Sub\n\
+             Public Sub Fill()\n    Dim i As Long, x As {ty}\n\
+             \x20   For i = LBound(items) To UBound(items)\n\
+             \x20       x = {value}\n        items(i) = x\n        count = count + 1\n    Next i\nEnd Sub\n\
+             Private Sub Resize()\n    {resize}\nEnd Sub\n\
+             Public Function Read(ByVal at As Long, ByVal change As Boolean) As String\n\
+             \x20   Dim x As {ty}\n    x = items(at)\n    Read = x & \",\"\n\
+             \x20   If change Then Resize\n\
+             \x20   items(at) = items(at - 1)\n    x = items(at)\n\
+             \x20   Read = Read & x & \",\" & items(at + 1) & \",\" & TypeName(items(at)) & count\nEnd Function\n"
+        );
+        let main = "Public r As String\n\
+             Sub Main()\n    Dim a As New Holder, b As New Holder, i As Long, s As String\n\
+             \x20   On Error Resume Next\n\
+             \x20   r = a.Read(1, False) & Err.Number & \" \"\n    Err.Clear\n\
+             \x20   a.Fill\n    r = r & Err.Number & \" \"\n    Err.Clear\n    a.Make\n    b.Make\n\
+             \x20   For i = 1 To 3\n        a.Fill\n        b.Fill\n\
+             \x20       r = r & a.Read(i, False) & b.Read(i, True) & a.Read(i + 1, i = 2) & \" \"\n\
+             \x20       s = \"none\"\n        s = a.Read(-1, False)\n        r = r & s & Err.Number & \" \"\n\
+             \x20       Err.Clear\n        s = \"none\"\n        s = a.Read(40, False)\n\
+             \x20       r = r & s & Err.Number & Err.Description & \" \"\n        Err.Clear\n\
+             \x20   Next i\nEnd Sub\n";
+        assert_jit_matches_vm3(&[("Holder", &class)], main);
+    }
+}

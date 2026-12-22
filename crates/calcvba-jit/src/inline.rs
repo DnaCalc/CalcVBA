@@ -11,7 +11,7 @@
 
 use super::*;
 use crate::plain;
-use crate::plan::{Lane, Plan, Release};
+use crate::plan::{FieldAccess, Lane, Plan, Release, record_element};
 use calcvba_rt_abi::{EXEC_STEPS_OFFSET, ST_ABORT, StepBudget};
 use cranelift_frontend::Variable;
 use std::cell::{Cell, RefCell};
@@ -50,6 +50,8 @@ pub(crate) struct Inline {
     steps: Variable,
     /// The budget is currently in memory, where a helper can charge it.
     steps_in_memory: Cell<bool>,
+    /// The instruction being lowered; the image's program keeps it.
+    current: Cell<*const CalcInst>,
     /// Places the current instruction stored itself.
     stored: RefCell<Vec<CalcPlace>>,
     /// The program's entry procedure: the host reads its variables when it returns.
@@ -117,7 +119,7 @@ impl LowerFunc<'_> {
         module: &mut impl Module,
     ) -> Result<(), JitError> {
         let pointer = module.target_config().pointer_type();
-        let plan = Plan::new(self.func);
+        let plan = Plan::new(self.program, self.func);
         let field = |builder: &mut FunctionBuilder<'_>, offset: usize| {
             builder
                 .ins()
@@ -164,6 +166,7 @@ impl LowerFunc<'_> {
             variables,
             steps,
             steps_in_memory: Cell::new(false),
+            current: Cell::new(std::ptr::null()),
             stored: RefCell::default(),
             snapshot,
             exits: Default::default(),
@@ -182,15 +185,12 @@ impl LowerFunc<'_> {
             .take(self.func.param_count)
         {
             let array = match &local.ty {
-                CalcTy::Array(element, _) => Lane::of(element),
+                CalcTy::Array(element, _) => element_vartype(element),
                 _ => None,
             };
-            let Some(lane) = Lane::of(&local.ty).or(array) else {
+            let scalar = Lane::of(&local.ty);
+            let Some(vartype) = scalar.map(Lane::vartype).or(array) else {
                 continue;
-            };
-            let vartype = match array {
-                Some(_) => calcvba_automation::abi::VT_ARRAY | lane.vartype(),
-                None => lane.vartype(),
             };
             let place = CalcPlace::Local(calcvba_ir::LocalId(index));
             if local.param.as_ref().is_some_and(|info| info.by_ref) {
@@ -218,7 +218,7 @@ impl LowerFunc<'_> {
                     .insert(index, Reference { payload, header });
                 continue;
             }
-            if array.is_none() && lane.in_registers() {
+            if let Some(lane) = scalar.filter(|lane| lane.in_registers()) {
                 self.settle_slot(builder, module, place, lane)?;
             }
             if let Some((variable, lane)) = self.register(place) {
@@ -625,6 +625,7 @@ impl LowerFunc<'_> {
             return Ok(());
         };
         inline.stored.borrow_mut().clear();
+        inline.current.set(inst);
         if matches!(
             inst,
             CalcInst::CallProc { .. }
@@ -1137,6 +1138,51 @@ impl LowerFunc<'_> {
         })
     }
 
+    /// Run the current instruction in the general runtime helper, which reads its operands from
+    /// their slots: objects with default members, references, errors.
+    fn emit_general(
+        &self,
+        builder: &mut FunctionBuilder<'_>,
+        module: &mut impl Module,
+        how: u32,
+    ) -> Result<(), JitError> {
+        let inst = self.inline_state().current.get();
+        // SAFETY: `begin_inst` set it to an instruction of the program being lowered.
+        let current = unsafe { &*inst };
+        for operand in calcvba_ir::analysis::operands(current) {
+            let CalcOperand::Use(place) = operand else {
+                continue;
+            };
+            let ty = place_ty(self.program, self.func, *place)?;
+            if !is_m4_4_variant_descriptor_operand_ty(ty) {
+                return Err(JitError::unsupported(format!(
+                    "the general runtime path does not read {ty:?} at {place:?}"
+                )));
+            }
+            let known = matches!(place, CalcPlace::Temp(temp)
+                if self.inline_state().plan.constants.contains_key(&temp.0));
+            if (known || self.register(*place).is_some())
+                && let Some((value, lane)) = self.load_scalar(builder, module, *place)?
+            {
+                self.store_slot(builder, *place, lane, value)?;
+            }
+        }
+        self.steps_to_memory(builder);
+        let pointer = module.target_config().pointer_type();
+        let inst = builder.ins().iconst(pointer, inst as i64);
+        let how = builder.ins().iconst(types::I32, i64::from(how));
+        let status = call_address(
+            builder,
+            module,
+            plain::rt_jit_general as *const u8,
+            &[self.state, self.run, inst, how],
+            Some(types::I32),
+        )
+        .expect("general status");
+        self.return_if_not_ok(builder, status);
+        Ok(())
+    }
+
     /// Call a plain helper and, when it declines, the general one.
     fn emit_plain<M: Module>(
         &self,
@@ -1155,6 +1201,170 @@ impl LowerFunc<'_> {
         general(builder, module)?;
         self.rejoin(builder, in_memory, next);
         Ok(())
+    }
+
+    /// Call a plain helper that raises the operation's own errors: only `DECLINED` goes on to
+    /// the general one.
+    fn emit_plain_operation<M: Module>(
+        &self,
+        builder: &mut FunctionBuilder<'_>,
+        module: &mut M,
+        address: *const u8,
+        args: &[Value],
+        general: impl FnOnce(&mut FunctionBuilder<'_>, &mut M) -> Result<(), JitError>,
+    ) -> Result<(), JitError> {
+        let status = call_address(builder, module, address, args, Some(types::I32))
+            .expect("plain helper status");
+        let in_memory = self.inline_state().steps_in_memory.get();
+        let [other, declined, next] = self.branches(builder);
+        builder.ins().brif(status, other, &[], next, &[]);
+        self.enter_cold(builder, other);
+        let is_declined = builder.ins().icmp_imm(
+            ir::condcodes::IntCC::Equal,
+            status,
+            i64::from(plain::DECLINED),
+        );
+        let failure = self.failure_block(builder);
+        builder
+            .ins()
+            .brif(is_declined, declined, &[], failure, &[status.into()]);
+        self.enter_cold(builder, declined);
+        general(builder, module)?;
+        self.rejoin(builder, in_memory, next);
+        Ok(())
+    }
+
+    /// The cells of an operator's operands and result, when all have one.
+    fn operator_cells<const N: usize>(
+        &self,
+        builder: &mut FunctionBuilder<'_>,
+        module: &impl Module,
+        dst: CalcPlace,
+        operands: [&CalcOperand; N],
+    ) -> Result<Option<([Value; N], Value)>, JitError> {
+        let Some(out) = self.slot_cell(builder, dst)? else {
+            return Ok(None);
+        };
+        let mut cells = [out; N];
+        for (position, operand) in operands.into_iter().enumerate() {
+            let Some(cell) = self.operand_cell(builder, module, operand, position)? else {
+                return Ok(None);
+            };
+            cells[position] = cell;
+        }
+        Ok(Some((cells, out)))
+    }
+
+    pub(crate) fn emit_variant_compare_slot_call(
+        &self,
+        builder: &mut FunctionBuilder<'_>,
+        module: &mut impl Module,
+        dst: CalcPlace,
+        comparison: (CmpOp, StringCompareMode, calcvba_bundle::ComparisonCoercion),
+        operands: BinaryVariantOperands<'_>,
+    ) -> Result<(), JitError> {
+        let BinaryVariantOperands { lhs, rhs } = operands;
+        let cells = self.operator_cells(builder, module, dst, [lhs, rhs])?;
+        let Some(([left, right], out)) = cells else {
+            return self.emit_general(builder, module, plain::OPERATE);
+        };
+        let (op, mode, coercion) = comparison;
+        let coercion = plain::raw_comparison_coercion(coercion);
+        let how = raw_compare_op(op) | raw_string_compare_mode(mode) << 8 | coercion << 16;
+        let how = builder.ins().iconst(types::I32, i64::from(how));
+        self.emit_plain_operation(
+            builder,
+            module,
+            plain::rt_jit_plain_compare as *const u8,
+            &[self.state, left, right, out, how],
+            |builder, module| self.emit_general(builder, module, plain::OPERATE),
+        )
+    }
+
+    pub(crate) fn emit_variant_logical_slot_call(
+        &self,
+        builder: &mut FunctionBuilder<'_>,
+        module: &mut impl Module,
+        dst: CalcPlace,
+        op: LogicalOp,
+        lhs: &CalcOperand,
+        rhs: &CalcOperand,
+    ) -> Result<(), JitError> {
+        let cells = self.operator_cells(builder, module, dst, [lhs, rhs])?;
+        let Some(([left, right], out)) = cells else {
+            return self.emit_general(builder, module, plain::OPERATE);
+        };
+        let raw = builder
+            .ins()
+            .iconst(types::I32, i64::from(raw_logical_op(op)));
+        self.emit_plain_operation(
+            builder,
+            module,
+            plain::rt_jit_plain_logical as *const u8,
+            &[self.state, left, right, out, raw],
+            |builder, module| self.emit_general(builder, module, plain::OPERATE),
+        )
+    }
+
+    pub(crate) fn emit_variant_neg_slot_call(
+        &self,
+        builder: &mut FunctionBuilder<'_>,
+        module: &mut impl Module,
+        dst: CalcPlace,
+        mode: NumericMode,
+        src: &CalcOperand,
+    ) -> Result<(), JitError> {
+        let Some(([cell], out)) = self.operator_cells(builder, module, dst, [src])? else {
+            return self.emit_general(builder, module, plain::OPERATE);
+        };
+        let raw = builder
+            .ins()
+            .iconst(types::I32, i64::from(raw_numeric_mode(mode)?));
+        self.emit_plain_operation(
+            builder,
+            module,
+            plain::rt_jit_plain_neg as *const u8,
+            &[self.state, cell, out, raw],
+            |builder, module| self.emit_general(builder, module, plain::OPERATE),
+        )
+    }
+
+    pub(crate) fn emit_variant_not_slot_call(
+        &self,
+        builder: &mut FunctionBuilder<'_>,
+        module: &mut impl Module,
+        dst: CalcPlace,
+        src: &CalcOperand,
+    ) -> Result<(), JitError> {
+        let Some(([cell], out)) = self.operator_cells(builder, module, dst, [src])? else {
+            return self.emit_general(builder, module, plain::OPERATE);
+        };
+        self.emit_plain_operation(
+            builder,
+            module,
+            plain::rt_jit_plain_not as *const u8,
+            &[self.state, cell, out],
+            |builder, module| self.emit_general(builder, module, plain::OPERATE),
+        )
+    }
+
+    pub(crate) fn emit_variant_truthy_slot_call(
+        &self,
+        builder: &mut FunctionBuilder<'_>,
+        module: &mut impl Module,
+        dst: CalcPlace,
+        src: &CalcOperand,
+    ) -> Result<(), JitError> {
+        let Some(([cell], out)) = self.operator_cells(builder, module, dst, [src])? else {
+            return self.emit_general(builder, module, plain::OPERATE);
+        };
+        self.emit_plain_operation(
+            builder,
+            module,
+            plain::rt_jit_plain_truthy as *const u8,
+            &[self.state, cell, out],
+            |builder, module| self.emit_general(builder, module, plain::OPERATE),
+        )
     }
 
     pub(crate) fn emit_variant_arith_raw_slot_call(
@@ -1177,14 +1387,10 @@ impl LowerFunc<'_> {
                 module,
                 plain::rt_jit_plain_arith as *const u8,
                 &[left, right, out, op_value, mode_value],
-                |builder, module| {
-                    let operands = BinaryVariantOperands { lhs, rhs };
-                    self.emit_general_arith(builder, module, dst, op, mode, operands)
-                },
+                |builder, module| self.emit_general(builder, module, plain::OPERATE),
             );
         }
-        let operands = BinaryVariantOperands { lhs, rhs };
-        self.emit_general_arith(builder, module, dst, op, mode, operands)
+        self.emit_general(builder, module, plain::OPERATE)
     }
 
     pub(crate) fn emit_variant_concat_slot_call(
@@ -1203,10 +1409,10 @@ impl LowerFunc<'_> {
                 module,
                 plain::rt_jit_plain_concat as *const u8,
                 &[left, right, out],
-                |builder, module| self.emit_general_concat(builder, module, dst, lhs, rhs),
+                |builder, module| self.emit_general(builder, module, plain::OPERATE),
             );
         }
-        self.emit_general_concat(builder, module, dst, lhs, rhs)
+        self.emit_general(builder, module, plain::OPERATE)
     }
 
     pub(crate) fn emit_variant_numeric_coerce_slot_call(
@@ -1224,7 +1430,7 @@ impl LowerFunc<'_> {
             let args = [source, out, mode];
             let address = plain::rt_jit_plain_numeric as *const u8;
             let general = |builder: &mut FunctionBuilder<'_>, module: &mut _| {
-                self.emit_general_numeric_coerce(builder, module, dst, target, src)
+                self.emit_general(builder, module, plain::OPERATE)
             };
             // A Double already is one: copy it, with any workbook observation in its header.
             let copies = target == NumericCoerceTarget::Double
@@ -1255,7 +1461,7 @@ impl LowerFunc<'_> {
             self.inline_state().steps_in_memory.set(in_memory);
             return Ok(());
         }
-        self.emit_general_numeric_coerce(builder, module, dst, target, src)
+        self.emit_general(builder, module, plain::OPERATE)
     }
 
     /// Whether `operand` is a temporary this read may take the value of.
@@ -1279,10 +1485,10 @@ impl LowerFunc<'_> {
                 module,
                 plain::rt_jit_plain_string as *const u8,
                 &[source, out, take],
-                |builder, module| self.emit_general_string_coerce(builder, module, dst, src),
+                |builder, module| self.emit_general(builder, module, plain::OPERATE),
             );
         }
-        self.emit_general_string_coerce(builder, module, dst, src)
+        self.emit_general(builder, module, plain::OPERATE)
     }
 
     /// Assign a value to a variable that may own what it holds.
@@ -1294,7 +1500,7 @@ impl LowerFunc<'_> {
         value: &CalcOperand,
     ) -> Result<(), JitError> {
         let general = |builder: &mut FunctionBuilder<'_>, module: &mut _| {
-            self.emit_general_store(builder, module, dst, value)
+            self.emit_general(builder, module, plain::STORE)
         };
         let dst_ty = place_ty(self.program, self.func, dst)?;
         if self.inline.is_none() || !matches!(dst_ty, CalcTy::Variant | CalcTy::Str) {
@@ -1390,31 +1596,216 @@ impl LowerFunc<'_> {
             args.len() as i64,
         ]
         .map(|value| builder.ins().iconst(types::I32, value));
-        let status = call_address(
+        let address = plain::rt_jit_plain_library as *const u8;
+        let args = [self.state, numbers[0], numbers[1], table, numbers[2], out];
+        self.emit_plain_operation(builder, module, address, &args, general)?;
+        Ok(true)
+    }
+
+    // ── Fields ──────────────────────────────────────────────────────────────────────────
+
+    /// The address of a variable's slot whatever it holds, unless it is a reference.
+    fn any_cell(
+        &self,
+        builder: &mut FunctionBuilder<'_>,
+        operand: &CalcOperand,
+    ) -> Result<Option<Value>, JitError> {
+        let CalcOperand::Use(place) = operand else {
+            return Ok(None);
+        };
+        let named = matches!(place, CalcPlace::Temp(temp)
+            if self.inline_state().plan.references.contains(&temp.0));
+        if named || self.is_reference(*place) || self.register(*place).is_some() {
+            return Ok(None);
+        }
+        let (base, offset) = self.slot_address(*place)?;
+        Ok(Some(builder.ins().iadd_imm(base, i64::from(offset))))
+    }
+
+    pub(crate) fn emit_field_get_to_slot(
+        &self,
+        builder: &mut FunctionBuilder<'_>,
+        module: &mut impl Module,
+        dst: CalcPlace,
+        object: &CalcOperand,
+        field: i32,
+    ) -> Result<(), JitError> {
+        self.ensure_variant_carrier_place(dst)?;
+        let object_cell = self.any_cell(builder, object)?;
+        if let (Some(cell), Some(out)) = (object_cell, self.slot_cell(builder, dst)?) {
+            let token = builder.ins().iconst(types::I32, i64::from(field));
+            return self.emit_plain(
+                builder,
+                module,
+                plain::rt_jit_plain_field_get as *const u8,
+                &[cell, token, out],
+                |builder, module| self.emit_general(builder, module, plain::OPERATE),
+            );
+        }
+        self.emit_general(builder, module, plain::OPERATE)
+    }
+
+    pub(crate) fn emit_field_set(
+        &self,
+        builder: &mut FunctionBuilder<'_>,
+        module: &mut impl Module,
+        object: &CalcOperand,
+        field: i32,
+        value: &CalcOperand,
+    ) -> Result<(), JitError> {
+        let object_cell = self.any_cell(builder, object)?;
+        let value_cell = self.operand_cell(builder, module, value, 0)?;
+        if let (Some(cell), Some(value_cell)) = (object_cell, value_cell) {
+            let token = builder.ins().iconst(types::I32, i64::from(field));
+            return self.emit_plain(
+                builder,
+                module,
+                plain::rt_jit_plain_field_set as *const u8,
+                &[cell, token, value_cell],
+                |builder, module| self.emit_general(builder, module, plain::OPERATE),
+            );
+        }
+        self.emit_general(builder, module, plain::OPERATE)
+    }
+
+    pub(crate) fn emit_record_get_to_slot(
+        &self,
+        builder: &mut FunctionBuilder<'_>,
+        module: &mut impl Module,
+        dst: CalcPlace,
+        record: &CalcOperand,
+        index: usize,
+    ) -> Result<(), JitError> {
+        let cell = self.any_cell(builder, record)?;
+        if let (Some(cell), Some(out)) = (cell, self.slot_cell(builder, dst)?) {
+            let field = builder.ins().iconst(types::I32, index as i64);
+            return self.emit_plain(
+                builder,
+                module,
+                plain::rt_jit_plain_record_get as *const u8,
+                &[cell, field, out],
+                |builder, module| self.emit_general(builder, module, plain::OPERATE),
+            );
+        }
+        self.emit_general(builder, module, plain::OPERATE)
+    }
+
+    /// Read or write one field of an element of a UDT array in place, where the IR copies the
+    /// whole element out (and back). Answers how many instructions that covered, 0 for none.
+    pub(crate) fn emit_record_element(
+        &self,
+        builder: &mut FunctionBuilder<'_>,
+        module: &mut impl Module,
+        at: (usize, usize),
+        insts: &[CalcInst],
+    ) -> Result<usize, JitError> {
+        let uses = &self.inline_state().plan.uses;
+        let Some(access) = record_element(self.program, self.func, uses, insts) else {
+            return Ok(0);
+        };
+        let (array, index, field, used) = (access.array, access.index, access.field, access.length);
+        // The boundary analysis leaves the copies to this function.
+        let as_written = |builder: &mut FunctionBuilder<'_>, module: &mut _| {
+            for (offset, inst) in insts[..used].iter().enumerate() {
+                self.lower_block_inst(builder, module, (at.0, at.1 + offset), inst)?;
+            }
+            self.emit_temps_release(builder, module, &access.temps)
+        };
+        let layout =
+            calcvba_rt_abi::vba_record_layout_for_program_record(self.program, access.record)
+                .map_err(JitError::Compile)?;
+        let field_layout = layout
+            .fields()
+            .get(field)
+            .ok_or_else(|| JitError::Compile(format!("record field {field} out of range")))?;
+        let field_lane = field_lane(field_layout.kind());
+
+        // A scalar field is read or written directly.
+        let direct = match (field_lane, access.access) {
+            (Some(lane), FieldAccess::Read(dst)) => {
+                let variant = *place_ty(self.program, self.func, dst)? == CalcTy::Variant
+                    && self.slot_cell(builder, dst)?.is_some();
+                (variant || self.place_lane(dst)? == Some(lane)).then_some((lane, None))
+            }
+            (Some(lane), FieldAccess::Write(CalcOperand::Use(value)))
+                if self.place_lane(*value)? == Some(lane) =>
+            {
+                let value = self.load_scalar(builder, module, *value)?;
+                value.map(|(value, _)| (lane, Some(value)))
+            }
+            _ => None,
+        };
+        if let Some((lane, value)) = direct {
+            let index = self.lower_operand_i32(builder, module, index)?;
+            let in_memory = self.inline_state().steps_in_memory.get();
+            let [other, next] = self.branches(builder);
+            let size = u32::try_from(layout.size())
+                .map_err(|_| JitError::unsupported("record is too large"))?;
+            let shape = (VarType::Record as u16, size);
+            let element = self.emit_element_address(builder, module, array, shape, index, other)?;
+            let address = builder
+                .ins()
+                .iadd_imm(element, field_layout.offset() as i64);
+            match (value, access.access) {
+                (Some(value), _) => self.store_payload(builder, lane, value, address),
+                (None, FieldAccess::Read(dst)) if self.place_lane(dst)? == Some(lane) => {
+                    let value = self.load_payload(builder, lane, address, 0);
+                    self.store_scalar(builder, module, dst, lane, value)?;
+                }
+                (None, FieldAccess::Read(dst)) => {
+                    let (base, offset) = self.slot_address(dst)?;
+                    let held = builder.ins().load(types::I16, trusted(), base, offset);
+                    let free = builder.ins().icmp_imm(
+                        ir::condcodes::IntCC::UnsignedLessThan,
+                        held,
+                        i64::from(VarType::String as u16),
+                    );
+                    let write = builder.create_block();
+                    builder.ins().brif(free, write, &[], other, &[]);
+                    self.enter(builder, write);
+                    let value = self.load_payload(builder, lane, address, 0);
+                    self.store_cell(builder, base, offset, lane, value);
+                }
+                (None, FieldAccess::Write(_)) => unreachable!("a write has its value"),
+            }
+            builder.ins().jump(next, &[]);
+            self.enter_cold(builder, other);
+            as_written(builder, module)?;
+            self.rejoin(builder, in_memory, next);
+            return Ok(used);
+        }
+
+        // Any other field goes through the runtime, still without copying the element.
+        let array_cell = self.any_cell(builder, &CalcOperand::Use(array))?;
+        let other_cell = match access.access {
+            FieldAccess::Read(dst) => self.slot_cell(builder, dst)?,
+            FieldAccess::Write(value) => self.operand_cell(builder, module, value, 0)?,
+        };
+        let (Some(array_cell), Some(other_cell)) = (array_cell, other_cell) else {
+            as_written(builder, module)?;
+            return Ok(used);
+        };
+        let index = self.lower_operand_i32(builder, module, index)?;
+        let field = builder.ins().iconst(types::I32, field as i64);
+        let address = match access.access {
+            FieldAccess::Read(_) => plain::rt_jit_plain_element_get as *const u8,
+            FieldAccess::Write(_) => plain::rt_jit_plain_element_set as *const u8,
+        };
+        self.emit_plain(
             builder,
             module,
-            plain::rt_jit_plain_library as *const u8,
-            &[self.state, numbers[0], numbers[1], table, numbers[2], out],
-            Some(types::I32),
-        )
-        .expect("library status");
-        let in_memory = self.inline_state().steps_in_memory.get();
-        let [other, declined, next] = self.branches(builder);
-        builder.ins().brif(status, other, &[], next, &[]);
-        self.enter_cold(builder, other);
-        let is_declined = builder.ins().icmp_imm(
-            ir::condcodes::IntCC::Equal,
-            status,
-            i64::from(plain::DECLINED),
-        );
-        let failure = self.failure_block(builder);
-        builder
-            .ins()
-            .brif(is_declined, declined, &[], failure, &[status.into()]);
-        self.enter_cold(builder, declined);
-        general(builder, module)?;
-        self.rejoin(builder, in_memory, next);
-        Ok(true)
+            address,
+            &[array_cell, index, field, other_cell],
+            as_written,
+        )?;
+        if let FieldAccess::Read(dst) = access.access
+            && let Some((variable, lane)) = self.register(dst)
+        {
+            self.settle_slot(builder, module, dst, lane)?;
+            let value = self.load_slot(builder, dst, lane)?;
+            builder.def_var(variable, value);
+        }
+        Ok(used)
     }
 
     // ── Direct calls ────────────────────────────────────────────────────────────────────
@@ -1431,6 +1822,16 @@ impl LowerFunc<'_> {
         let slot = builder.ins().iconst(pointer, slot as i64);
         // The enter helpers fill the entry before the first call.
         let entry = builder.ins().load(pointer, trusted(), slot, 0);
+        self.emit_call_of(builder, module, entry)
+    }
+
+    fn emit_call_of(
+        &self,
+        builder: &mut FunctionBuilder<'_>,
+        module: &mut impl Module,
+        entry: Value,
+    ) -> Value {
+        let pointer = module.target_config().pointer_type();
         let mut signature = module.make_signature();
         signature.params = vec![AbiParam::new(pointer); 2];
         signature.returns.push(AbiParam::new(types::I32));
@@ -1442,8 +1843,9 @@ impl LowerFunc<'_> {
         builder.inst_results(call)[0]
     }
 
-    /// Call a procedure of this program whose ByVal arguments are all scalars and whose ByRef
-    /// arguments all name variables of the parameter's type. False for any other call.
+    /// Call a procedure of this program. Compiled code stores ByVal scalars itself; the enter
+    /// helper binds ByRef variables of the parameter's own type and copies other values. False
+    /// for a call with an omitted, `ParamArray` or converted ByRef argument.
     pub(crate) fn emit_direct_call(
         &self,
         builder: &mut FunctionBuilder<'_>,
@@ -1453,7 +1855,8 @@ impl LowerFunc<'_> {
         args: &[CalcArg],
     ) -> Result<bool, JitError> {
         let callee = &self.program.funcs[proc.0];
-        let mut references = Vec::new();
+        // Not ByVal scalars: a ByRef argument's place, or a value's cell.
+        let mut others = Vec::new();
         let mut values = Vec::new();
         for (index, arg) in args.iter().enumerate() {
             let param = &callee.locals[index];
@@ -1461,16 +1864,34 @@ impl LowerFunc<'_> {
                 return Ok(false);
             };
             match arg {
-                CalcArg::ByVal(operand) if !info.by_ref && !info.variadic => {
-                    let Some(lane) = Lane::of(&param.ty) else {
+                CalcArg::ByVal(operand) if !info.variadic => {
+                    let given = match operand {
+                        CalcOperand::Use(place) => {
+                            Lane::of(place_ty(self.program, self.func, *place)?)
+                        }
+                        CalcOperand::Const(_) => Lane::of(&param.ty),
+                    };
+                    if let Some(lane) = Lane::of(&param.ty)
+                        && given.is_some()
+                        && !info.by_ref
+                    {
+                        values.push((index, lane, operand));
+                        continue;
+                    }
+                    let object = matches!(operand, CalcOperand::Use(place)
+                        if matches!(place_ty(self.program, self.func, *place)?,
+                            CalcTy::Object(_) | CalcTy::Array(..) | CalcTy::Record(_)));
+                    let cell = if object {
+                        self.any_cell(builder, operand)?
+                    } else if others.len() < plain::MAX_LIBRARY_ARGUMENTS {
+                        self.operand_cell(builder, module, operand, others.len())?
+                    } else {
+                        None
+                    };
+                    let Some(cell) = cell else {
                         return Ok(false);
                     };
-                    if let CalcOperand::Use(place) = operand
-                        && Lane::of(place_ty(self.program, self.func, *place)?).is_none()
-                    {
-                        return Ok(false);
-                    }
-                    values.push((index, lane, operand));
+                    others.push((index, Some(cell), (0, 0)));
                 }
                 CalcArg::ByRef(place) if info.by_ref && !info.variadic => {
                     let given = place_ty(self.program, self.func, *place)?;
@@ -1479,7 +1900,7 @@ impl LowerFunc<'_> {
                     if *given != param.ty && !same_array {
                         return Ok(false);
                     }
-                    references.push((index, *place));
+                    others.push((index, None, place_addr(*place)));
                 }
                 _ => return Ok(false),
             }
@@ -1492,27 +1913,34 @@ impl LowerFunc<'_> {
                 Ok((index, lane, value))
             })
             .collect::<Result<Vec<_>, JitError>>()?;
-        let entry_size = std::mem::size_of::<JitReferenceArg>();
-        let table = if references.is_empty() {
+        let entry_size = std::mem::size_of::<JitEnterArg>();
+        let count = others.len();
+        let table = if others.is_empty() {
             builder.ins().iconst(pointer, 0)
         } else {
             let slot = builder.create_sized_stack_slot(StackSlotData::new(
                 StackSlotKind::ExplicitSlot,
-                (references.len() * entry_size) as u32,
-                2,
+                (count * entry_size) as u32,
+                3,
             ));
-            for (at, (param, place)) in references.iter().enumerate() {
-                let (area, index) = place_addr(*place);
-                for (word, value) in [*param as u32, area, index].into_iter().enumerate() {
+            for (at, (param, cell, (area, index))) in others.into_iter().enumerate() {
+                let at = at * entry_size;
+                let cell = cell.unwrap_or_else(|| builder.ins().iconst(pointer, 0));
+                let offset = at + std::mem::offset_of!(JitEnterArg, cell);
+                builder.ins().stack_store(cell, slot, offset as i32);
+                for (offset, value) in [
+                    (std::mem::offset_of!(JitEnterArg, param), param as u32),
+                    (std::mem::offset_of!(JitEnterArg, area), area),
+                    (std::mem::offset_of!(JitEnterArg, index), index),
+                ] {
                     let value = builder.ins().iconst(types::I32, i64::from(value));
-                    let offset = (at * entry_size + word * 4) as i32;
-                    builder.ins().stack_store(value, slot, offset);
+                    builder.ins().stack_store(value, slot, (at + offset) as i32);
                 }
             }
             builder.ins().stack_addr(pointer, slot, 0)
         };
         let proc_value = builder.ins().iconst(types::I32, proc.0 as i64);
-        let count = builder.ins().iconst(types::I32, references.len() as i64);
+        let count = builder.ins().iconst(types::I32, count as i64);
         let status = call_address(
             builder,
             module,
@@ -1580,6 +2008,155 @@ impl LowerFunc<'_> {
         Ok(true)
     }
 
+    /// Call a member of an object. A compiled procedure of a project class is entered here; any
+    /// other receiver or member takes the general path.
+    pub(crate) fn emit_project_member_call_to_slot(
+        &self,
+        builder: &mut FunctionBuilder<'_>,
+        module: &mut impl Module,
+        dst: Option<CalcPlace>,
+        inputs: ProjectMemberCallInputs<'_>,
+    ) -> Result<(), JitError> {
+        let mut cells = Vec::with_capacity(inputs.args.len());
+        let receiver = if inputs.args.len() <= plain::MAX_LIBRARY_ARGUMENTS {
+            self.any_cell(builder, inputs.recv)?
+        } else {
+            None
+        };
+        if receiver.is_some() {
+            for (position, arg) in inputs.args.iter().enumerate() {
+                let (operand, slot) = match arg {
+                    CalcCallArg::Operand(operand) => {
+                        (operand.clone(), (plain::NO_SLOT, plain::NO_SLOT))
+                    }
+                    CalcCallArg::ByRef(place) => (CalcOperand::Use(*place), place_addr(*place)),
+                    CalcCallArg::Omitted => {
+                        let pointer = module.target_config().pointer_type();
+                        let none = builder.ins().iconst(pointer, 0);
+                        cells.push((none, (plain::NO_SLOT, plain::NO_SLOT)));
+                        continue;
+                    }
+                    _ => break,
+                };
+                let object = matches!(&operand, CalcOperand::Use(place)
+                    if matches!(place_ty(self.program, self.func, *place)?, CalcTy::Object(_)));
+                let cell = if object {
+                    self.any_cell(builder, &operand)?
+                } else {
+                    self.operand_cell(builder, module, &operand, position)?
+                };
+                let Some(cell) = cell else {
+                    break;
+                };
+                cells.push((cell, slot));
+            }
+        }
+        let Some(receiver) = receiver.filter(|_| cells.len() == inputs.args.len()) else {
+            return self.emit_general_member_call(builder, module, dst, inputs);
+        };
+        if let Some(dst) = dst {
+            self.ensure_variant_carrier_place(dst)?;
+        }
+        let internal_receiver = matches!(
+            operand_static_ty(self.program, self.func, inputs.recv)?,
+            CalcTy::Object(ObjClass::Class(_) | ObjClass::Iface(_))
+        );
+        let kind = raw_member_invoke_kind(inputs.invoke_kind);
+        let Some(kind) = helpers::project_member_kind_from_raw(kind) else {
+            return self.emit_general_member_call(builder, module, dst, inputs);
+        };
+        let site = self.literals.site(plain::MemberSite {
+            name: if inputs.default_member {
+                String::new()
+            } else {
+                inputs.name.to_owned()
+            },
+            early: inputs
+                .early_member
+                .map_or(std::ptr::null(), std::ptr::from_ref),
+            kind,
+            public_only: !internal_receiver,
+            wants_result: dst.is_some(),
+            collection: collection_method(&inputs),
+            found: Cell::new(None),
+        });
+        let pointer = module.target_config().pointer_type();
+        let arg_size = std::mem::size_of::<plain::MemberArg>();
+        let kind = StackSlotKind::ExplicitSlot;
+        let table = builder.create_sized_stack_slot(StackSlotData::new(
+            kind,
+            (cells.len().max(1) * arg_size) as u32,
+            3,
+        ));
+        for (position, (cell, (area, index))) in cells.into_iter().enumerate() {
+            let at = position * arg_size;
+            builder.ins().stack_store(cell, table, at as i32);
+            for (offset, value) in [
+                (std::mem::offset_of!(plain::MemberArg, area), area),
+                (std::mem::offset_of!(plain::MemberArg, index), index),
+            ] {
+                let value = builder.ins().iconst(types::I32, i64::from(value));
+                builder
+                    .ins()
+                    .stack_store(value, table, (at + offset) as i32);
+            }
+        }
+        let entry = builder.create_sized_stack_slot(StackSlotData::new(
+            kind,
+            std::mem::size_of::<plain::MemberEntry>() as u32,
+            3,
+        ));
+        let site = builder.ins().iconst(pointer, site as i64);
+        let table = builder.ins().stack_addr(pointer, table, 0);
+        let count = builder.ins().iconst(types::I32, inputs.args.len() as i64);
+        let out = builder.ins().stack_addr(pointer, entry, 0);
+        let result = match dst {
+            Some(dst) => self.any_cell(builder, &CalcOperand::Use(dst))?,
+            None => None,
+        };
+        let result = result.unwrap_or_else(|| builder.ins().iconst(pointer, 0));
+        self.steps_to_memory(builder);
+        let declined = call_address(
+            builder,
+            module,
+            plain::rt_jit_enter_member as *const u8,
+            &[
+                self.run, self.state, receiver, site, table, count, out, result,
+            ],
+            Some(types::I32),
+        )
+        .expect("member status");
+        let [direct, other, general, next] = self.branches(builder);
+        builder.ins().brif(declined, other, &[], direct, &[]);
+        self.enter(builder, other);
+        let done = builder.ins().icmp_imm(
+            ir::condcodes::IntCC::Equal,
+            declined,
+            i64::from(plain::DONE),
+        );
+        builder.ins().brif(done, next, &[], general, &[]);
+        self.enter(builder, general);
+        self.emit_general_member_call(builder, module, dst, inputs)?;
+        builder.ins().jump(next, &[]);
+        self.enter(builder, direct);
+        let address = std::mem::offset_of!(plain::MemberEntry, entry) as i32;
+        let address = builder.ins().stack_load(pointer, entry, address);
+        let status = self.emit_call_of(builder, module, address);
+        let Some(dst) = dst else {
+            self.emit_leave(builder, module, status);
+            builder.ins().jump(next, &[]);
+            self.enter(builder, next);
+            return Ok(());
+        };
+        let proc = std::mem::offset_of!(plain::MemberEntry, proc) as i32;
+        let proc = builder.ins().stack_load(types::I64, entry, proc);
+        let proc = builder.ins().ireduce(types::I32, proc);
+        self.emit_leave_with_result_of(builder, module, proc, status, dst);
+        builder.ins().jump(next, &[]);
+        self.enter(builder, next);
+        Ok(())
+    }
+
     /// An operand in the register form of `lane`, converted as an argument of that type is.
     fn lower_lane_operand(
         &self,
@@ -1629,19 +2206,30 @@ impl LowerFunc<'_> {
         status: Value,
         dst: CalcPlace,
     ) -> Result<(), JitError> {
+        let proc = builder.ins().iconst(types::I32, proc.0 as i64);
+        self.emit_leave_with_result_of(builder, module, proc, status, dst);
+        Ok(())
+    }
+
+    fn emit_leave_with_result_of(
+        &self,
+        builder: &mut FunctionBuilder<'_>,
+        module: &mut impl Module,
+        proc: Value,
+        status: Value,
+        dst: CalcPlace,
+    ) {
         let (area, index) = place_addr(dst);
-        let args = [proc.0 as i64, i64::from(area), i64::from(index)]
-            .map(|value| builder.ins().iconst(types::I32, value));
+        let args = [area, index].map(|value| builder.ins().iconst(types::I32, i64::from(value)));
         let status = call_address(
             builder,
             module,
             helpers::rt_jit_direct_exit_noarg_func as *const u8,
-            &[self.run, self.state, args[0], status, args[1], args[2]],
+            &[self.run, self.state, proc, status, args[0], args[1]],
             Some(types::I32),
         )
         .expect("leave status");
         self.return_if_not_ok(builder, status);
-        Ok(())
     }
 
     // ── Statement boundaries, the step budget and cold exits ────────────────────────────
@@ -1708,25 +2296,12 @@ impl LowerFunc<'_> {
                 builder.def_var(variable, zero);
             }
         }
-        let release = inline.plan.boundaries.get(&at).unwrap_or(&Release::All);
-        let mut busy = builder.ins().load(types::I8, trusted(), inline.pending, 0);
-        match release {
+        match inline.plan.boundaries.get(&at).unwrap_or(&Release::All) {
             Release::All => return self.emit_boundary_helper(builder, module, clear_temps_from),
             Release::Nothing => {}
-            Release::IfOwning(temps) => {
-                for temp in temps {
-                    let place = CalcPlace::Temp(calcvba_ir::TempId(*temp));
-                    let (base, offset) = self.slot_address(place)?;
-                    let vartype = builder.ins().load(types::I16, trusted(), base, offset);
-                    let owns = builder.ins().icmp_imm(
-                        ir::condcodes::IntCC::UnsignedGreaterThanOrEqual,
-                        vartype,
-                        i64::from(VarType::String as u16),
-                    );
-                    busy = builder.ins().bor(busy, owns);
-                }
-            }
+            Release::Temps(temps) => self.emit_temps_release(builder, module, temps)?,
         }
+        let busy = builder.ins().load(types::I8, trusted(), inline.pending, 0);
         let in_memory = inline.steps_in_memory.get();
         let next = builder.create_block();
         let work = builder.create_block();
@@ -1736,6 +2311,54 @@ impl LowerFunc<'_> {
         if !in_memory {
             self.steps_to_register(builder);
         }
+        builder.ins().jump(next, &[]);
+        self.enter(builder, next);
+        Ok(())
+    }
+
+    /// Empty temporaries. A few Variants are tested here first: a number owns nothing.
+    fn emit_temps_release(
+        &self,
+        builder: &mut FunctionBuilder<'_>,
+        module: &mut impl Module,
+        temps: &[usize],
+    ) -> Result<(), JitError> {
+        let release = |builder: &mut FunctionBuilder<'_>, module: &mut _| {
+            let pointer = Module::target_config(module).pointer_type();
+            let list = self.literals.list(temps);
+            let list = builder.ins().iconst(pointer, list as i64);
+            let count = builder.ins().iconst(types::I32, temps.len() as i64);
+            let args = [self.inline_state().temps, list, count];
+            let address = plain::rt_jit_release_temps as *const u8;
+            call_address(builder, module, address, &args, None);
+        };
+        let variants = temps
+            .iter()
+            .all(|temp| self.func.temps[*temp] == CalcTy::Variant);
+        if temps.len() > 4 || !variants {
+            release(builder, module);
+            return Ok(());
+        }
+        let mut owns = None;
+        for temp in temps {
+            let place = CalcPlace::Temp(calcvba_ir::TempId(*temp));
+            let (base, offset) = self.slot_address(place)?;
+            let vartype = builder.ins().load(types::I16, trusted(), base, offset);
+            let one = builder.ins().icmp_imm(
+                ir::condcodes::IntCC::UnsignedGreaterThanOrEqual,
+                vartype,
+                i64::from(VarType::String as u16),
+            );
+            owns = Some(match owns {
+                Some(others) => builder.ins().bor(others, one),
+                None => one,
+            });
+        }
+        let Some(owns) = owns else { return Ok(()) };
+        let [work, next] = self.branches(builder);
+        builder.ins().brif(owns, work, &[], next, &[]);
+        self.enter(builder, work);
+        release(builder, module);
         builder.ins().jump(next, &[]);
         self.enter(builder, next);
         Ok(())
@@ -1953,6 +2576,46 @@ fn constant_scalar(builder: &mut FunctionBuilder<'_>, value: &CalcConst) -> Opti
         }
         _ => return None,
     })
+}
+
+/// The `VARTYPE` of an array cell whose elements inline code can address.
+fn element_vartype(element: &CalcTy) -> Option<u16> {
+    let element = match element {
+        CalcTy::Record(_) => VarType::Record as u16,
+        element => Lane::of(element)?.vartype(),
+    };
+    Some(calcvba_automation::abi::VT_ARRAY | element)
+}
+
+fn field_lane(kind: &calcvba_runtime::VbaRecordFieldKind) -> Option<Lane> {
+    use calcvba_runtime::VbaRecordFieldKind as Kind;
+    Some(match kind {
+        Kind::Boolean => Lane::Bool,
+        Kind::Byte => Lane::Byte,
+        Kind::Integer => Lane::Integer,
+        Kind::Long => Lane::Long,
+        Kind::LongLong => Lane::LongLong,
+        Kind::Single => Lane::Single,
+        Kind::Double => Lane::Double,
+        Kind::Currency => Lane::Currency,
+        Kind::Date => Lane::Date,
+        _ => return None,
+    })
+}
+
+/// The Collection method a member call names, as VM3 matches it.
+fn collection_method(inputs: &ProjectMemberCallInputs<'_>) -> Option<CollectionMethod> {
+    if inputs.default_member || inputs.name.is_empty() {
+        return (!inputs.args.is_empty()).then_some(CollectionMethod::Item);
+    }
+    [
+        ("Add", CollectionMethod::Add),
+        ("Item", CollectionMethod::Item),
+        ("Count", CollectionMethod::Count),
+        ("Remove", CollectionMethod::Remove),
+    ]
+    .into_iter()
+    .find_map(|(name, method)| inputs.name.eq_ignore_ascii_case(name).then_some(method))
 }
 
 fn element_size(lane: Lane) -> u32 {

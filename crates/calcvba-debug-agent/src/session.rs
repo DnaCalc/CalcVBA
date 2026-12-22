@@ -742,10 +742,7 @@ impl<'p> Session<'p> {
             pause: stop.pause,
             breakpoints,
             location,
-            error: vm.debug_error().map(|fault| ErrorInfo {
-                number: fault.code,
-                description: fault.message.to_string(),
-            }),
+            error: error_info(vm),
             watch: (stop.reason == StopReason::Watch)
                 .then(|| vm.debug_triggered_watch())
                 .flatten()
@@ -939,10 +936,7 @@ impl<'p> Session<'p> {
                             pause: stop.pause,
                             breakpoints: Vec::new(),
                             location: self.stop_location(stop.at),
-                            error: vm.debug_error().map(|fault| ErrorInfo {
-                                number: fault.code,
-                                description: fault.message.to_string(),
-                            }),
+                            error: error_info(vm),
                             watch: None,
                         }));
                     }
@@ -2838,6 +2832,19 @@ fn not_defined() -> (ErrorCode, String) {
 /// [`not_defined`] is.
 fn out_of_context() -> (ErrorCode, String) {
     (ErrorCode::OutOfContext, "<Out of context>".into())
+}
+
+/// The error the stop is at. The stop itself shows the statement, so the explanation leaves it out.
+fn error_info(vm: &Vm3<'_>) -> Option<ErrorInfo> {
+    let fault = vm.debug_error()?;
+    Some(ErrorInfo {
+        number: fault.code,
+        description: fault.message.to_string(),
+        explanation: vm.debug_outside_failure().map(|mut call| {
+            call.location = None;
+            call.to_string()
+        }),
+    })
 }
 
 /// A watch's compile error: a name its context does not define is [`NOT_DEFINED`].

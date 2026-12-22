@@ -717,7 +717,7 @@ fn check_builtin(
         })
     };
     match id {
-        CreateObject | GetObject => {
+        CreateObject | NewComObject | GetObject => {
             let moniker = (id == GetObject)
                 .then(|| args.first()?.literal())
                 .flatten()
@@ -1419,6 +1419,7 @@ mod tests {
             args: arg,
         };
         let func = |name: &str, instrs| CalcFunc {
+            lines: Default::default(),
             name: name.into(),
             kind: ProcedureKind::Sub,
             locals: Vec::new(),

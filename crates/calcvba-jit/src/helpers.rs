@@ -1,6 +1,7 @@
 //! Helper registration, Cranelift imports, and compiled-entry shims.
 
 use super::*;
+use calcvba_rt_abi::{outside, seat_fault};
 use calcvba_runtime::ObjectRefExt;
 use calcvba_runtime::collection::CollectionCursor;
 
@@ -31,7 +32,7 @@ pub(crate) struct Imports {
     pub(crate) add_ref: ClifFuncId,
     pub(crate) release: ClifFuncId,
     pub(crate) as_new_project_class_slot: ClifFuncId,
-    pub(crate) as_new_collection_slot: ClifFuncId,
+    pub(crate) as_new_extern_class_slot: ClifFuncId,
     pub(crate) as_new_com_class_slot: ClifFuncId,
     pub(crate) new_collection_slot: ClifFuncId,
     pub(crate) new_object_slot: ClifFuncId,
@@ -39,8 +40,6 @@ pub(crate) struct Imports {
     pub(crate) predeclared_set: ClifFuncId,
     pub(crate) extern_global_get_slot: ClifFuncId,
     pub(crate) extern_global_set: ClifFuncId,
-    pub(crate) field_get_slot: ClifFuncId,
-    pub(crate) field_set_slot: ClifFuncId,
     pub(crate) withevents_get_slot: ClifFuncId,
     pub(crate) withevents_set_slot: ClifFuncId,
     pub(crate) withevents_clear_owner_slot: ClifFuncId,
@@ -51,7 +50,6 @@ pub(crate) struct Imports {
     pub(crate) call_by_name_slot: ClifFuncId,
     pub(crate) project_type_name_slot: ClifFuncId,
     pub(crate) new_record_slot: ClifFuncId,
-    pub(crate) record_get_slot: ClifFuncId,
     pub(crate) record_set_slot: ClifFuncId,
     pub(crate) record_lset_slot: ClifFuncId,
     pub(crate) record_array_get_slot: ClifFuncId,
@@ -91,18 +89,9 @@ pub(crate) struct Imports {
     pub(crate) lib_invoke_slot: ClifFuncId,
     pub(crate) declare_call_slot: ClifFuncId,
     pub(crate) addr_of_slot: ClifFuncId,
-    pub(crate) arith_v_slot: ClifFuncId,
-    pub(crate) concat_v_slot: ClifFuncId,
-    pub(crate) neg_v_slot: ClifFuncId,
-    pub(crate) compare_v_slot: ClifFuncId,
     pub(crate) compare_object_is_slot: ClifFuncId,
     pub(crate) type_of_is_slot: ClifFuncId,
-    pub(crate) logical_v_slot: ClifFuncId,
-    pub(crate) not_v_slot: ClifFuncId,
-    pub(crate) truthy_v_slot: ClifFuncId,
     pub(crate) variant_changed_slot: ClifFuncId,
-    pub(crate) coerce_numeric_v_slot: ClifFuncId,
-    pub(crate) coerce_string_v_slot: ClifFuncId,
     pub(crate) coerce_fixed_string_v_slot: ClifFuncId,
     pub(crate) unbox_slot: ClifFuncId,
     pub(crate) add_currency_slot: ClifFuncId,
@@ -147,10 +136,6 @@ pub(crate) fn native_isa(
 }
 
 pub(crate) fn register_symbols(builder: &mut JITBuilder) {
-    builder.symbol(
-        "rt_execution_step",
-        calcvba_rt_abi::rt_execution_step as *const u8,
-    );
     builder.symbol("rt_jit_load_i32", rt_jit_load_i32 as *const u8);
     builder.symbol("rt_jit_load_i64", rt_jit_load_i64 as *const u8);
     builder.symbol("rt_jit_load_f32", rt_jit_load_f32 as *const u8);
@@ -190,8 +175,8 @@ pub(crate) fn register_symbols(builder: &mut JITBuilder) {
         rt_jit_as_new_com_class_slot as *const u8,
     );
     builder.symbol(
-        "rt_jit_as_new_collection_slot",
-        rt_jit_as_new_collection_slot as *const u8,
+        "rt_jit_as_new_extern_class_slot",
+        rt_jit_as_new_extern_class_slot as *const u8,
     );
     builder.symbol(
         "rt_jit_new_collection_to_slot",
@@ -216,14 +201,6 @@ pub(crate) fn register_symbols(builder: &mut JITBuilder) {
     builder.symbol(
         "rt_jit_extern_global_set",
         rt_jit_extern_global_set as *const u8,
-    );
-    builder.symbol(
-        "rt_jit_project_field_get_to_slot",
-        rt_jit_project_field_get_to_slot as *const u8,
-    );
-    builder.symbol(
-        "rt_jit_project_field_set",
-        rt_jit_project_field_set as *const u8,
     );
     builder.symbol(
         "rt_jit_withevents_get_to_slot",
@@ -261,10 +238,6 @@ pub(crate) fn register_symbols(builder: &mut JITBuilder) {
     builder.symbol(
         "rt_jit_new_record_to_slot",
         rt_jit_new_record_to_slot as *const u8,
-    );
-    builder.symbol(
-        "rt_jit_record_get_to_slot",
-        rt_jit_record_get_to_slot as *const u8,
     );
     builder.symbol("rt_jit_record_set", rt_jit_record_set as *const u8);
     builder.symbol("rt_jit_record_lset", rt_jit_record_lset as *const u8);
@@ -305,7 +278,6 @@ pub(crate) fn register_symbols(builder: &mut JITBuilder) {
     builder.symbol("rt_resume", rt_resume as *const u8);
     builder.symbol("rt_set_error_handler", rt_set_error_handler as *const u8);
     builder.symbol("rt_route_fault", rt_route_fault as *const u8);
-    builder.symbol("rt_raise_error_number", rt_raise_error_number as *const u8);
     builder.symbol("rt_jit_gosub_push", rt_jit_gosub_push as *const u8);
     builder.symbol("rt_jit_gosub_pop", rt_jit_gosub_pop as *const u8);
     builder.symbol(
@@ -366,7 +338,6 @@ pub(crate) fn register_symbols(builder: &mut JITBuilder) {
         "rt_jit_call_extern_proc_i32",
         rt_jit_call_extern_proc_i32 as *const u8,
     );
-    builder.symbol("rt_jit_call_proc_i32", rt_jit_call_proc_i32 as *const u8);
     builder.symbol(
         "rt_jit_call_proc_ref_i32",
         rt_jit_call_proc_ref_i32 as *const u8,
@@ -384,19 +355,6 @@ pub(crate) fn register_symbols(builder: &mut JITBuilder) {
         rt_jit_addr_of_to_slot as *const u8,
     );
     builder.symbol(
-        "rt_jit_arith_v_to_slot",
-        rt_jit_arith_v_to_slot as *const u8,
-    );
-    builder.symbol(
-        "rt_jit_concat_v_to_slot",
-        rt_jit_concat_v_to_slot as *const u8,
-    );
-    builder.symbol("rt_jit_neg_v_to_slot", rt_jit_neg_v_to_slot as *const u8);
-    builder.symbol(
-        "rt_jit_compare_v_to_slot",
-        rt_jit_compare_v_to_slot as *const u8,
-    );
-    builder.symbol(
         "rt_jit_compare_object_is_to_bool_slot",
         rt_jit_compare_object_is_to_bool_slot as *const u8,
     );
@@ -405,25 +363,8 @@ pub(crate) fn register_symbols(builder: &mut JITBuilder) {
         rt_jit_type_of_is_to_bool_slot as *const u8,
     );
     builder.symbol(
-        "rt_jit_logical_v_to_slot",
-        rt_jit_logical_v_to_slot as *const u8,
-    );
-    builder.symbol("rt_jit_not_v_to_slot", rt_jit_not_v_to_slot as *const u8);
-    builder.symbol(
-        "rt_jit_truthy_v_to_bool_slot",
-        rt_jit_truthy_v_to_bool_slot as *const u8,
-    );
-    builder.symbol(
         "rt_jit_variant_changed_to_bool_slot",
         rt_jit_variant_changed_to_bool_slot as *const u8,
-    );
-    builder.symbol(
-        "rt_jit_coerce_numeric_v_to_slot",
-        rt_jit_coerce_numeric_v_to_slot as *const u8,
-    );
-    builder.symbol(
-        "rt_jit_coerce_string_v_to_slot",
-        rt_jit_coerce_string_v_to_slot as *const u8,
     );
     builder.symbol(
         "rt_jit_coerce_fixed_string_v_to_slot",
@@ -441,12 +382,6 @@ pub(crate) fn register_symbols(builder: &mut JITBuilder) {
         "rt_jit_mul_currency_to_slot",
         rt_jit_mul_currency_to_slot as *const u8,
     );
-    builder.symbol("rt_add_i32", rt_add_i32 as *const u8);
-    builder.symbol("rt_sub_i32", rt_sub_i32 as *const u8);
-    builder.symbol("rt_mul_i32", rt_mul_i32 as *const u8);
-    builder.symbol("rt_currency_add", rt_currency_add as *const u8);
-    builder.symbol("rt_currency_sub", rt_currency_sub as *const u8);
-    builder.symbol("rt_currency_mul", rt_currency_mul as *const u8);
 }
 
 pub(crate) fn declare_imports(module: &mut impl Module) -> Result<Imports, JitError> {
@@ -666,9 +601,9 @@ pub(crate) fn declare_imports(module: &mut impl Module) -> Result<Imports, JitEr
             &as_new_project_class_slot_sig,
         )
         .map_err(module_err)?;
-    let as_new_collection_slot = module
+    let as_new_extern_class_slot = module
         .declare_function(
-            "rt_jit_as_new_collection_slot",
+            "rt_jit_as_new_extern_class_slot",
             Linkage::Import,
             &as_new_project_class_slot_sig,
         )
@@ -761,36 +696,6 @@ pub(crate) fn declare_imports(module: &mut impl Module) -> Result<Imports, JitEr
             "rt_jit_extern_global_set",
             Linkage::Import,
             &predeclared_set_sig,
-        )
-        .map_err(module_err)?;
-
-    let mut field_get_slot_sig = module.make_signature();
-    field_get_slot_sig.params.push(AbiParam::new(ptr_ty));
-    field_get_slot_sig.params.push(AbiParam::new(ptr_ty));
-    field_get_slot_sig.params.push(AbiParam::new(ptr_ty));
-    field_get_slot_sig.params.push(AbiParam::new(types::I32));
-    field_get_slot_sig.params.push(AbiParam::new(types::I32));
-    field_get_slot_sig.params.push(AbiParam::new(types::I32));
-    field_get_slot_sig.returns.push(AbiParam::new(types::I32));
-    let field_get_slot = module
-        .declare_function(
-            "rt_jit_project_field_get_to_slot",
-            Linkage::Import,
-            &field_get_slot_sig,
-        )
-        .map_err(module_err)?;
-
-    let mut field_set_slot_sig = module.make_signature();
-    field_set_slot_sig.params.push(AbiParam::new(ptr_ty));
-    field_set_slot_sig.params.push(AbiParam::new(ptr_ty));
-    field_set_slot_sig.params.push(AbiParam::new(ptr_ty));
-    field_set_slot_sig.params.push(AbiParam::new(types::I32));
-    field_set_slot_sig.returns.push(AbiParam::new(types::I32));
-    let field_set_slot = module
-        .declare_function(
-            "rt_jit_project_field_set",
-            Linkage::Import,
-            &field_set_slot_sig,
         )
         .map_err(module_err)?;
 
@@ -977,14 +882,6 @@ pub(crate) fn declare_imports(module: &mut impl Module) -> Result<Imports, JitEr
         record_get_slot_sig.params.push(AbiParam::new(param));
     }
     record_get_slot_sig.returns.push(AbiParam::new(types::I32));
-    let record_get_slot = module
-        .declare_function(
-            "rt_jit_record_get_to_slot",
-            Linkage::Import,
-            &record_get_slot_sig,
-        )
-        .map_err(module_err)?;
-
     let mut record_set_slot_sig = module.make_signature();
     for param in [ptr_ty, ptr_ty, types::I32, types::I32, types::I32, ptr_ty] {
         record_set_slot_sig.params.push(AbiParam::new(param));
@@ -1626,64 +1523,6 @@ pub(crate) fn declare_imports(module: &mut impl Module) -> Result<Imports, JitEr
         .declare_function("rt_jit_addr_of_to_slot", Linkage::Import, &addr_of_sig)
         .map_err(module_err)?;
 
-    let mut arith_v_slot_sig = module.make_signature();
-    arith_v_slot_sig.params.push(AbiParam::new(ptr_ty));
-    arith_v_slot_sig.params.push(AbiParam::new(ptr_ty));
-    arith_v_slot_sig.params.push(AbiParam::new(types::I32));
-    arith_v_slot_sig.params.push(AbiParam::new(types::I32));
-    arith_v_slot_sig.params.push(AbiParam::new(ptr_ty));
-    arith_v_slot_sig.params.push(AbiParam::new(types::I32));
-    arith_v_slot_sig.params.push(AbiParam::new(types::I32));
-    arith_v_slot_sig.returns.push(AbiParam::new(types::I32));
-    let arith_v_slot = module
-        .declare_function("rt_jit_arith_v_to_slot", Linkage::Import, &arith_v_slot_sig)
-        .map_err(module_err)?;
-
-    let mut concat_v_slot_sig = module.make_signature();
-    concat_v_slot_sig.params.push(AbiParam::new(ptr_ty));
-    concat_v_slot_sig.params.push(AbiParam::new(ptr_ty));
-    concat_v_slot_sig.params.push(AbiParam::new(ptr_ty));
-    concat_v_slot_sig.params.push(AbiParam::new(types::I32));
-    concat_v_slot_sig.params.push(AbiParam::new(types::I32));
-    concat_v_slot_sig.returns.push(AbiParam::new(types::I32));
-    let concat_v_slot = module
-        .declare_function(
-            "rt_jit_concat_v_to_slot",
-            Linkage::Import,
-            &concat_v_slot_sig,
-        )
-        .map_err(module_err)?;
-
-    let mut neg_v_slot_sig = module.make_signature();
-    neg_v_slot_sig.params.push(AbiParam::new(ptr_ty));
-    neg_v_slot_sig.params.push(AbiParam::new(ptr_ty));
-    neg_v_slot_sig.params.push(AbiParam::new(types::I32));
-    neg_v_slot_sig.params.push(AbiParam::new(ptr_ty));
-    neg_v_slot_sig.params.push(AbiParam::new(types::I32));
-    neg_v_slot_sig.params.push(AbiParam::new(types::I32));
-    neg_v_slot_sig.returns.push(AbiParam::new(types::I32));
-    let neg_v_slot = module
-        .declare_function("rt_jit_neg_v_to_slot", Linkage::Import, &neg_v_slot_sig)
-        .map_err(module_err)?;
-
-    let mut compare_v_slot_sig = module.make_signature();
-    compare_v_slot_sig.params.push(AbiParam::new(ptr_ty));
-    compare_v_slot_sig.params.push(AbiParam::new(ptr_ty));
-    compare_v_slot_sig.params.push(AbiParam::new(types::I32));
-    compare_v_slot_sig.params.push(AbiParam::new(types::I32));
-    compare_v_slot_sig.params.push(AbiParam::new(types::I32));
-    compare_v_slot_sig.params.push(AbiParam::new(ptr_ty));
-    compare_v_slot_sig.params.push(AbiParam::new(types::I32));
-    compare_v_slot_sig.params.push(AbiParam::new(types::I32));
-    compare_v_slot_sig.returns.push(AbiParam::new(types::I32));
-    let compare_v_slot = module
-        .declare_function(
-            "rt_jit_compare_v_to_slot",
-            Linkage::Import,
-            &compare_v_slot_sig,
-        )
-        .map_err(module_err)?;
-
     let mut compare_object_is_slot_sig = module.make_signature();
     compare_object_is_slot_sig
         .params
@@ -1730,48 +1569,6 @@ pub(crate) fn declare_imports(module: &mut impl Module) -> Result<Imports, JitEr
         )
         .map_err(module_err)?;
 
-    let mut logical_v_slot_sig = module.make_signature();
-    logical_v_slot_sig.params.push(AbiParam::new(ptr_ty));
-    logical_v_slot_sig.params.push(AbiParam::new(ptr_ty));
-    logical_v_slot_sig.params.push(AbiParam::new(types::I32));
-    logical_v_slot_sig.params.push(AbiParam::new(ptr_ty));
-    logical_v_slot_sig.params.push(AbiParam::new(types::I32));
-    logical_v_slot_sig.params.push(AbiParam::new(types::I32));
-    logical_v_slot_sig.returns.push(AbiParam::new(types::I32));
-    let logical_v_slot = module
-        .declare_function(
-            "rt_jit_logical_v_to_slot",
-            Linkage::Import,
-            &logical_v_slot_sig,
-        )
-        .map_err(module_err)?;
-
-    let mut not_v_slot_sig = module.make_signature();
-    not_v_slot_sig.params.push(AbiParam::new(ptr_ty));
-    not_v_slot_sig.params.push(AbiParam::new(ptr_ty));
-    not_v_slot_sig.params.push(AbiParam::new(ptr_ty));
-    not_v_slot_sig.params.push(AbiParam::new(types::I32));
-    not_v_slot_sig.params.push(AbiParam::new(types::I32));
-    not_v_slot_sig.returns.push(AbiParam::new(types::I32));
-    let not_v_slot = module
-        .declare_function("rt_jit_not_v_to_slot", Linkage::Import, &not_v_slot_sig)
-        .map_err(module_err)?;
-
-    let mut truthy_v_slot_sig = module.make_signature();
-    truthy_v_slot_sig.params.push(AbiParam::new(ptr_ty));
-    truthy_v_slot_sig.params.push(AbiParam::new(ptr_ty));
-    truthy_v_slot_sig.params.push(AbiParam::new(ptr_ty));
-    truthy_v_slot_sig.params.push(AbiParam::new(types::I32));
-    truthy_v_slot_sig.params.push(AbiParam::new(types::I32));
-    truthy_v_slot_sig.returns.push(AbiParam::new(types::I32));
-    let truthy_v_slot = module
-        .declare_function(
-            "rt_jit_truthy_v_to_bool_slot",
-            Linkage::Import,
-            &truthy_v_slot_sig,
-        )
-        .map_err(module_err)?;
-
     let mut variant_changed_slot_sig = module.make_signature();
     variant_changed_slot_sig.params.push(AbiParam::new(ptr_ty));
     variant_changed_slot_sig.params.push(AbiParam::new(ptr_ty));
@@ -1789,51 +1586,6 @@ pub(crate) fn declare_imports(module: &mut impl Module) -> Result<Imports, JitEr
             "rt_jit_variant_changed_to_bool_slot",
             Linkage::Import,
             &variant_changed_slot_sig,
-        )
-        .map_err(module_err)?;
-
-    let mut coerce_numeric_v_slot_sig = module.make_signature();
-    coerce_numeric_v_slot_sig.params.push(AbiParam::new(ptr_ty));
-    coerce_numeric_v_slot_sig.params.push(AbiParam::new(ptr_ty));
-    coerce_numeric_v_slot_sig
-        .params
-        .push(AbiParam::new(types::I32));
-    coerce_numeric_v_slot_sig.params.push(AbiParam::new(ptr_ty));
-    coerce_numeric_v_slot_sig
-        .params
-        .push(AbiParam::new(types::I32));
-    coerce_numeric_v_slot_sig
-        .params
-        .push(AbiParam::new(types::I32));
-    coerce_numeric_v_slot_sig
-        .returns
-        .push(AbiParam::new(types::I32));
-    let coerce_numeric_v_slot = module
-        .declare_function(
-            "rt_jit_coerce_numeric_v_to_slot",
-            Linkage::Import,
-            &coerce_numeric_v_slot_sig,
-        )
-        .map_err(module_err)?;
-
-    let mut coerce_string_v_slot_sig = module.make_signature();
-    coerce_string_v_slot_sig.params.push(AbiParam::new(ptr_ty));
-    coerce_string_v_slot_sig.params.push(AbiParam::new(ptr_ty));
-    coerce_string_v_slot_sig.params.push(AbiParam::new(ptr_ty));
-    coerce_string_v_slot_sig
-        .params
-        .push(AbiParam::new(types::I32));
-    coerce_string_v_slot_sig
-        .params
-        .push(AbiParam::new(types::I32));
-    coerce_string_v_slot_sig
-        .returns
-        .push(AbiParam::new(types::I32));
-    let coerce_string_v_slot = module
-        .declare_function(
-            "rt_jit_coerce_string_v_to_slot",
-            Linkage::Import,
-            &coerce_string_v_slot_sig,
         )
         .map_err(module_err)?;
 
@@ -1923,7 +1675,7 @@ pub(crate) fn declare_imports(module: &mut impl Module) -> Result<Imports, JitEr
         add_ref,
         release,
         as_new_project_class_slot,
-        as_new_collection_slot,
+        as_new_extern_class_slot,
         as_new_com_class_slot,
         new_collection_slot,
         new_object_slot,
@@ -1931,8 +1683,6 @@ pub(crate) fn declare_imports(module: &mut impl Module) -> Result<Imports, JitEr
         predeclared_set,
         extern_global_get_slot,
         extern_global_set,
-        field_get_slot,
-        field_set_slot,
         withevents_get_slot,
         withevents_set_slot,
         withevents_clear_owner_slot,
@@ -1943,7 +1693,6 @@ pub(crate) fn declare_imports(module: &mut impl Module) -> Result<Imports, JitEr
         call_by_name_slot,
         project_type_name_slot,
         new_record_slot,
-        record_get_slot,
         record_set_slot,
         record_lset_slot,
         record_array_get_slot,
@@ -1983,18 +1732,9 @@ pub(crate) fn declare_imports(module: &mut impl Module) -> Result<Imports, JitEr
         lib_invoke_slot,
         declare_call_slot,
         addr_of_slot,
-        arith_v_slot,
-        concat_v_slot,
-        neg_v_slot,
-        compare_v_slot,
         compare_object_is_slot,
         type_of_is_slot,
-        logical_v_slot,
-        not_v_slot,
-        truthy_v_slot,
         variant_changed_slot,
-        coerce_numeric_v_slot,
-        coerce_string_v_slot,
         coerce_fixed_string_v_slot,
         unbox_slot,
         add_currency_slot,
@@ -2683,18 +2423,10 @@ pub(crate) unsafe extern "C" fn rt_jit_as_new_project_class_slot(
         }
         // SAFETY: null was rejected and compiled code gives unique run ownership.
         let run = unsafe { &mut *run };
-        let Some(alias) =
-            current_frame_slot(run, area, index).and_then(|alias| resolve_slot_alias(run, alias))
-        else {
-            return ST_FAULT;
+        let binding = CalcAsNew::ProjectClass {
+            class: ClassId(class_index as usize),
         };
-        run.as_new_slots.insert(
-            alias,
-            CalcAsNew::ProjectClass {
-                class: ClassId(class_index as usize),
-            },
-        );
-        ST_OK
+        register_as_new_slot(run, area, index, binding)
     })
 }
 
@@ -2717,46 +2449,46 @@ pub(crate) unsafe extern "C" fn rt_jit_as_new_com_class_slot(
         };
         // SAFETY: compiled entry uniquely owns the live run outside callbacks.
         let run = unsafe { &mut *run };
-        let Some(alias) =
-            current_frame_slot(run, area, index).and_then(|alias| resolve_slot_alias(run, alias))
-        else {
-            return ST_FAULT;
+        let binding = CalcAsNew::ComClass {
+            prog_id: prog_id.to_owned(),
         };
-        run.as_new_slots.insert(
-            alias,
-            CalcAsNew::ComClass {
-                prog_id: prog_id.to_owned(),
-            },
-        );
-        ST_OK
+        register_as_new_slot(run, area, index, binding)
     })
 }
 
-pub(crate) unsafe extern "C" fn rt_jit_as_new_collection_slot(
+pub(crate) unsafe extern "C" fn rt_jit_as_new_extern_class_slot(
     run: *mut JitRun,
     area: u32,
     index: u32,
-    program_index: i32,
+    import: i32,
 ) -> i32 {
     status_guard(|| {
-        if run.is_null() {
+        if run.is_null() || import < 0 {
             return ST_FAULT;
         }
         // SAFETY: null was rejected and compiled code gives unique run ownership.
         let run = unsafe { &mut *run };
-        let Some(alias) =
-            current_frame_slot(run, area, index).and_then(|alias| resolve_slot_alias(run, alias))
-        else {
-            return ST_FAULT;
+        let binding = CalcAsNew::ExternClass {
+            import: calcvba_ir::ImportId(import as usize),
         };
-        run.as_new_slots.insert(
-            alias,
-            CalcAsNew::ComClass {
-                prog_id: format!("__jit_vba_collection:{program_index}"),
-            },
-        );
-        ST_OK
+        register_as_new_slot(run, area, index, binding)
     })
+}
+
+/// Note that a slot of the running procedure is `As New`: read while it holds Nothing, it
+/// gets its object from the project that declared it.
+fn register_as_new_slot(run: &mut JitRun, area: u32, index: u32, binding: CalcAsNew) -> i32 {
+    let Some(program) = run.frames.last().map(|frame| frame.program_index as i32) else {
+        return ST_FAULT;
+    };
+    let Some(alias) =
+        current_frame_slot(run, area, index).and_then(|alias| resolve_slot_alias(run, alias))
+    else {
+        return ST_FAULT;
+    };
+    run.as_new_slots
+        .insert(alias, AsNewSlot { program, binding });
+    ST_OK
 }
 
 pub(crate) unsafe extern "C" fn rt_jit_new_collection_to_slot(
@@ -2958,7 +2690,7 @@ pub(crate) unsafe extern "C" fn rt_jit_extern_global_get_to_slot(
         let Some(alias) = extern_global_alias(program_index, global_index) else {
             return ST_FAULT;
         };
-        let (value, binding) = {
+        let (value, as_new) = {
             // SAFETY: null was rejected; this read-only borrow ends before any activation.
             let run = unsafe { &*run };
             let Some(value) = slot_alias_ref(run, alias).cloned() else {
@@ -2967,16 +2699,16 @@ pub(crate) unsafe extern "C" fn rt_jit_extern_global_get_to_slot(
             (value, run.as_new_slots.get(&alias).cloned())
         };
         // An `As New` variable that holds Nothing gets its instance from its own program.
-        let value = match binding {
-            Some(binding) if jit_is_nothing(&value) => {
+        let value = match as_new {
+            Some(slot) if jit_is_nothing(&value) => {
                 // SAFETY: the compiled-run boundary owns the live unique state; no typed run
                 // borrow spans the activation.
-                let object =
-                    match unsafe { instantiate_as_new_for_jit(run, state, program_index, binding) }
-                    {
-                        Ok(object) => object,
-                        Err(status) => return status,
-                    };
+                let object = match unsafe {
+                    instantiate_as_new_for_jit(run, state, slot.program, slot.binding)
+                } {
+                    Ok(object) => object,
+                    Err(status) => return status,
+                };
                 // SAFETY: activation returned and no typed run borrow is live.
                 let run = unsafe { &mut *run };
                 let Some(cell) = slot_alias_mut(run, alias) else {
@@ -3341,7 +3073,9 @@ pub(crate) unsafe extern "C" fn rt_jit_withevents_set_to_slot(
             && !source.is_project_instance()
             && let Some(interface) = interface
         {
-            match host.com().advise_events(&source, &interface, key as u64) {
+            // SAFETY: the run is live and no borrow of it is held.
+            let site = unsafe { code_site(run) };
+            match outside::subscribe(host, site, &source, &interface, key as u64) {
                 Ok(connection) => {
                     // SAFETY: the host call returned; the state may be borrowed again.
                     let Some(exec) = (unsafe { jit_exec_state_mut(state) }) else {
@@ -3945,7 +3679,7 @@ pub(crate) unsafe fn invoke_project_member_with_me(
         } else {
             None
         };
-        let Some(frame) = run_ref.frames.pop() else {
+        let Some(frame) = run_ref.pop_frame() else {
             // Restore the error activation below even if the entry corrupted the stack.
             // SAFETY: the activation was entered successfully and state remains live.
             let restore_status = unsafe { rt_err_restore_activation(state, &saved_err) };
@@ -4058,7 +3792,7 @@ pub(crate) unsafe fn invoke_project_procedure_values(
         } else {
             None
         };
-        let Some(frame) = run_ref.frames.pop() else {
+        let Some(frame) = run_ref.pop_frame() else {
             // SAFETY: the activation was entered successfully and state remains live.
             let restore_status = unsafe { rt_err_restore_activation(state, &saved_err) };
             return Err(if restore_status == ST_OK {
@@ -4136,6 +3870,7 @@ pub(crate) unsafe fn invoke_project_default_member_values(
         gosub_stack: Vec::new(),
         saved_err: RtSavedErrState::default(),
         current_line: 0,
+        site: 0,
     };
     // SAFETY: the push borrow ends before entering compiled VBA or host code.
     unsafe { &mut *run }.push_frame(frame);
@@ -4160,7 +3895,7 @@ pub(crate) unsafe fn invoke_project_default_member_values(
     };
     // SAFETY: the member returned and the temporary argument frame is still topmost.
     let run_ref = unsafe { &mut *run };
-    let frame = run_ref.frames.pop().ok_or(ST_FAULT)?;
+    let frame = run_ref.pop_frame().ok_or(ST_FAULT)?;
     let result = frame.temps[values.len()].clone();
     // SAFETY: no member or host callback still borrows this completed frame.
     let cleanup = unsafe { after_jit_frame_pop(run_ref, state, &frame) };
@@ -4896,13 +4631,11 @@ unsafe fn invoke_com_member_for_jit(
         ProjectMemberKind::PropertyLet => calcvba_com::call::ComCallKind::Let,
         ProjectMemberKind::PropertySet => calcvba_com::call::ComCallKind::Set,
     };
+    // SAFETY: the run is live and no borrow of it is held.
+    let site = unsafe { code_site(run) };
     let result = match early {
-        Some(member) => host
-            .com()
-            .invoke_early_bound_object(&object, member, &call_args),
-        None => host
-            .com()
-            .invoke_object(&object, member, call_kind, &call_args),
+        Some(member) => outside::call_early(host, site, &object, member, &call_args),
+        None => outside::call_late(host, site, &object, member, call_kind, &call_args),
     };
     // SAFETY: the host call returned; the state is not borrowed.
     if let Some(status) = unsafe { crate::events::event_abort_status(state) } {
@@ -7755,7 +7488,9 @@ pub(crate) unsafe extern "C" fn rt_jit_for_each_init_variant_array(
                     exec.host
                 };
                 // A COM object's enumerator, asked for one item at a time (VM3 the same).
-                let enumerator_result = host.com().object_enumerator(&object);
+                // SAFETY: the run is live and no borrow of it is held.
+                let site = unsafe { code_site(run) };
+                let enumerator_result = outside::enumerate(host, site, &object);
                 // SAFETY: the host call returned; the state is not borrowed.
                 if let Some(status) = unsafe { crate::events::event_abort_status(state) } {
                     return status;
@@ -7854,7 +7589,7 @@ pub(crate) unsafe extern "C" fn rt_jit_for_each_next_variant_array(
             match next {
                 Ok(next) => next,
                 // SAFETY: the compiled caller passes the live, uniquely owned state.
-                Err(fault) => return unsafe { rt_raise_runtime_error_number(state, fault.number) },
+                Err(fault) => return unsafe { seat_fault(state, Fault::from_com(fault)) },
             }
         } else if let Some(state) = run.for_each.get(&iter_alias) {
             if state.position >= state.elements.len() {
@@ -8020,7 +7755,11 @@ unsafe fn arithmetic_value_for_jit(
                 };
                 exec.host
             };
-            let result = host.com().invoke_object(
+            // SAFETY: the run is live and no borrow of it is held.
+            let site = unsafe { code_site(run) };
+            let result = outside::call_late(
+                host,
+                site,
                 &object,
                 calcvba_com::call::ComMember::Id(0),
                 calcvba_com::call::ComCallKind::Get,
@@ -8721,10 +8460,12 @@ pub(crate) unsafe extern "C" fn rt_jit_coerce_fixed_string_v_to_slot(
     })
 }
 
-/// A ByRef argument of a direct call: the parameter and the caller's own slot it names.
+/// An argument of a direct call that is not a ByVal scalar: the caller's slot a ByRef parameter
+/// names or, with a `cell`, a value to convert to the parameter's type and copy.
 #[repr(C)]
 #[derive(Clone, Copy)]
-pub(crate) struct JitReferenceArg {
+pub(crate) struct JitEnterArg {
+    pub(crate) cell: *const Variant,
     pub(crate) param: u32,
     pub(crate) area: u32,
     pub(crate) index: u32,
@@ -8736,7 +8477,7 @@ pub(crate) unsafe extern "C" fn rt_jit_enter(
     run: *mut JitRun,
     state: *mut RawExecState,
     proc: u32,
-    references: *const JitReferenceArg,
+    args: *const JitEnterArg,
     count: u32,
 ) -> i32 {
     status_guard(|| {
@@ -8758,13 +8499,27 @@ pub(crate) unsafe extern "C" fn rt_jit_enter(
             Err(error) => return unsafe { frame_error_status(state, error) },
         };
         if count != 0 {
+            // SAFETY: the linked image retains its metadata for the live run.
+            let func = unsafe { &(&(*image.program).funcs)[proc as usize] };
             // SAFETY: the compiled caller writes `count` entries to its own stack.
-            let references = unsafe { std::slice::from_raw_parts(references, count as usize) };
-            for reference in references {
-                let Some(alias) = current_frame_slot(run, reference.area, reference.index) else {
+            let args = unsafe { std::slice::from_raw_parts(args, count as usize) };
+            for arg in args {
+                let param = arg.param as usize;
+                // SAFETY: null, or a cell of the caller, which outlives the copy.
+                if let Some(value) = unsafe { arg.cell.as_ref() } {
+                    // SAFETY: compiled code supplies its live execution state.
+                    let value =
+                        unsafe { coerce_call_arg_for_param(state, &func.locals[param].ty, value) };
+                    match value {
+                        Ok(value) => frame.locals[param] = value,
+                        Err(status) => return status,
+                    }
+                    continue;
+                }
+                let Some(alias) = current_frame_slot(run, arg.area, arg.index) else {
                     return ST_FAULT;
                 };
-                frame.aliases[reference.param as usize] = Some(alias);
+                frame.aliases[param] = Some(alias);
             }
         }
         // SAFETY: the live state, and storage in the frame for the caller's error state.
@@ -8788,7 +8543,7 @@ pub(crate) unsafe extern "C" fn rt_jit_direct_exit_noarg_sub(
         }
         // SAFETY: null was rejected and compiled code gives unique run ownership.
         let run = unsafe { &mut *run };
-        let Some(frame) = run.frames.pop() else {
+        let Some(frame) = run.pop_frame() else {
             return ST_FAULT;
         };
         // SAFETY: the current compiled-run boundary owns the live unique state handle;
@@ -8856,7 +8611,7 @@ pub(crate) unsafe extern "C" fn rt_jit_direct_exit_noarg_func(
         } else {
             None
         };
-        let Some(frame) = run.frames.pop() else {
+        let Some(frame) = run.pop_frame() else {
             return ST_FAULT;
         };
         // SAFETY: the current compiled-run boundary owns the live unique state handle;
@@ -9300,7 +9055,7 @@ pub(crate) unsafe extern "C" fn rt_jit_call_extern_proc_i32(
             } else {
                 None
             };
-            let Some(frame) = run_ref.frames.pop() else {
+            let Some(frame) = run_ref.pop_frame() else {
                 // SAFETY: the activation was entered successfully and state remains live.
                 let restore_status = unsafe { rt_err_restore_activation(state, &saved_err) };
                 return if restore_status == ST_OK {
@@ -9574,7 +9329,7 @@ pub(crate) unsafe extern "C" fn rt_jit_call_proc_i32(
             } else {
                 None
             };
-            let Some(frame) = run_ref.frames.pop() else {
+            let Some(frame) = run_ref.pop_frame() else {
                 // SAFETY: the activation was entered successfully and state remains live.
                 let restore_status = unsafe { rt_err_restore_activation(state, &saved_err) };
                 return if restore_status == ST_OK {
@@ -9941,15 +9696,14 @@ pub(crate) unsafe extern "C" fn rt_jit_lib_invoke_to_slot(
         if let Some(value) = answer {
             out = value;
         } else {
-            // SAFETY: null state was rejected; `argv` is one live allocation containing
-            // exactly `argv.len()` initialized Variants, and `out` is unique initialized
-            // Variant storage that does not alias the argument allocation.
+            // SAFETY: null state was rejected; `argv` and `out` are distinct initialized
+            // storage, and no run borrow is held.
             let status = unsafe {
-                rt_lib_invoke_with_policy(
+                lib_invoke(
+                    run,
                     state,
                     native_id,
-                    argv.as_ptr(),
-                    argv.len(),
+                    &argv,
                     library_flags & JIT_LIBRARY_STRING_ALIAS,
                     &mut out,
                 )

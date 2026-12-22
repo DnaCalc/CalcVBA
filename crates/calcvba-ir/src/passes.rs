@@ -226,6 +226,7 @@ mod tests {
     fn normalize_assigns_boxes_typed_to_variant() {
         let mut program = CalcProgram {
             funcs: vec![CalcFunc {
+                lines: Default::default(),
                 name: "Main".into(),
                 kind: ProcedureKind::Sub,
                 locals: vec![local("x", CalcTy::Variant), local("y", CalcTy::Long)],
@@ -256,6 +257,7 @@ mod tests {
     fn normalize_assigns_coerces_numeric_to_destination_type() {
         let mut program = CalcProgram {
             funcs: vec![CalcFunc {
+                lines: Default::default(),
                 name: "Main".into(),
                 kind: ProcedureKind::Sub,
                 locals: vec![local("x", CalcTy::Integer)],

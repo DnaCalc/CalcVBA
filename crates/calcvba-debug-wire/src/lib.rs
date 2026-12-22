@@ -534,6 +534,10 @@ pub enum StopReason {
 pub struct ErrorInfo {
     pub number: i32,
     pub description: String,
+    /// When the error came from a request about an object outside the project: the request, its
+    /// route, who decided and what the COM server answered, in one line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub explanation: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

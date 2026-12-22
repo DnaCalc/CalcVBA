@@ -67,6 +67,18 @@ impl<'a> ProcLower<'a> {
                 }
             };
             if self.source_module.is_none() {
+                if !bound.is_empty()
+                    && stmt.kind() != SyntaxKind::LabelStmt
+                    && let Some(module) = self.module
+                    && let Some((start, end)) = crate::source::statement_span(stmt)
+                {
+                    let span = SourceSpan { module, start, end };
+                    out.push(CoreStmt::Source(SourceMark {
+                        span,
+                        line: self.line_at(start),
+                        kind: StatementKind::Statement,
+                    }));
+                }
                 out.extend(bound);
                 continue;
             }
@@ -82,7 +94,9 @@ impl<'a> ProcLower<'a> {
                 && stmt.kind() != SyntaxKind::LabelStmt
                 && let Some(span) = span
             {
-                out.push(CoreStmt::Source(SourceMark { span, kind }));
+                let line =
+                    crate::source::statement_span(stmt).map_or(0, |(start, _)| self.line_at(start));
+                out.push(CoreStmt::Source(SourceMark { span, line, kind }));
             }
             out.extend(bound);
         }
@@ -97,17 +111,48 @@ impl<'a> ProcLower<'a> {
         let (Some(module), Some((start, end))) = (self.source_module, span) else {
             return Vec::new();
         };
+        let line = self.line_at(start);
         let (start, end) = self.g.own_texts.span(module, start, end);
-        self.mark_stop(SourceSpan { module, start, end }, StatementKind::Line)
+        self.mark_stop(SourceSpan { module, start, end }, line, StatementKind::Line)
+    }
+
+    /// The 1-based line a span of the module's written text starts on.
+    fn written_line_at(&self, span: calcvba_bundle::source::SourceSpan) -> u32 {
+        match self.g.own_texts.text(span.module as usize) {
+            Some(text) => calcvba_bundle::source::line_starts(text)
+                .partition_point(|&start| start <= span.start) as u32,
+            None => self.line_at(span.start),
+        }
+    }
+
+    /// The 1-based line of the module being bound that holds byte `offset`, which conditional
+    /// compilation and the compiler's own rewrites keep.
+    fn line_at(&self, offset: u32) -> u32 {
+        let Some(index) = self.module.map(|module| module as usize) else {
+            return 0;
+        };
+        let Some(lines) = self.g.module_lines.get(index) else {
+            return 0;
+        };
+        let starts = lines.get_or_init(|| {
+            self.g
+                .env
+                .modules()
+                .nth(index)
+                .map(|module| calcvba_bundle::source::line_starts(&module.syntax.text()))
+                .unwrap_or_default()
+        });
+        starts.partition_point(|&start| start <= offset) as u32
     }
 
     fn mark_stop(
         &self,
         span: calcvba_bundle::source::SourceSpan,
+        line: u32,
         kind: calcvba_bundle::source::StatementKind,
     ) -> Vec<CoreStmt> {
         vec![
-            CoreStmt::Source(calcvba_bundle::source::SourceMark { span, kind }),
+            CoreStmt::Source(calcvba_bundle::source::SourceMark { span, line, kind }),
             CoreStmt::Eval(CoreValue::Const(CoreConst::Empty)),
         ]
     }
@@ -117,7 +162,8 @@ impl<'a> ProcLower<'a> {
     fn retest_stop(&self, span: Option<calcvba_bundle::source::SourceSpan>) -> Vec<CoreStmt> {
         match (self.source_module, span) {
             (Some(_), Some(span)) => {
-                self.mark_stop(span, calcvba_bundle::source::StatementKind::Line)
+                let line = self.written_line_at(span);
+                self.mark_stop(span, line, calcvba_bundle::source::StatementKind::Line)
             }
             _ => Vec::new(),
         }
@@ -769,6 +815,9 @@ impl<'a> ProcLower<'a> {
                 let call = self.late_member_call(name, kind, recv, args);
                 Ok(Some(vec![CoreStmt::Eval(call)]))
             }
+            SyntaxKind::MemberExpr if target.member_is_bang() => {
+                self.bind_bang_assignment(target, kind, &rhs).map(Some)
+            }
             SyntaxKind::MemberExpr => {
                 let Some(member) = target.member_name_token().map(|t| t.text) else {
                     return Ok(None);
@@ -1086,6 +1135,7 @@ impl<'a> ProcLower<'a> {
                         Some(span) => vec![
                             CoreStmt::Source(calcvba_bundle::source::SourceMark {
                                 span,
+                                line: self.written_line_at(span),
                                 kind: calcvba_bundle::source::StatementKind::Assert,
                             }),
                             CoreStmt::Eval(CoreValue::Const(CoreConst::Empty)),
@@ -3234,6 +3284,7 @@ fn let_value(val: crate::Bound) -> crate::Bound {
                     | NativeImplId::Choose
                     | NativeImplId::Switch
                     | NativeImplId::CreateObject
+                    | NativeImplId::NewComObject
                     | NativeImplId::GetObject
                     | NativeImplId::AppObject
                     | NativeImplId::EvaluateForeign

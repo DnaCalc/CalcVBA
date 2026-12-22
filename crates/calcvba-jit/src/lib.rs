@@ -39,19 +39,19 @@ use calcvba_rt_abi::{
     RT_NUMERIC_CHECKED_INTEGER, RT_NUMERIC_CHECKED_LONG, RT_NUMERIC_CHECKED_LONGLONG,
     RT_NUMERIC_CHECKED_SINGLE, RT_NUMERIC_WIDENING, RT_RESUME_LABEL, RT_RESUME_NEXT,
     RT_RESUME_SAME, RT_STRING_COMPARE_BINARY, RT_STRING_COMPARE_TEXT, RawExecState,
-    RtSavedErrState, ST_FAULT, ST_HALT, ST_OK, exec_state_as_raw, rt_add_i32, rt_arith_v,
+    RtSavedErrState, ST_FAULT, ST_HALT, ST_OK, exec_state_as_raw, rt_arith_v,
     rt_clear_proc_invoker, rt_coerce_fixed_string_v, rt_coerce_numeric_v, rt_coerce_string_v,
     rt_currency_add, rt_currency_mul, rt_currency_sub, rt_div_i32, rt_div_i64, rt_erl_get,
     rt_err_clear, rt_err_clear_on_exit, rt_err_enter_activation, rt_err_i32_field,
     rt_err_restore_activation, rt_err_set_field, rt_err_string_field_utf16,
-    rt_install_proc_invoker, rt_lib_invoke_with_policy, rt_logical_v, rt_maybe_drain, rt_mul_i32,
-    rt_neg_v, rt_not_v, rt_project_new_object, rt_project_predeclared_instance,
+    rt_install_proc_invoker, rt_lib_invoke_with_policy, rt_logical_v, rt_maybe_drain, rt_neg_v,
+    rt_not_v, rt_project_new_object, rt_project_predeclared_instance,
     rt_project_set_predeclared_instance, rt_raise_array_has_no_bounds, rt_raise_error_number,
     rt_raise_expected_array, rt_raise_fixed_or_temporarily_locked_array, rt_raise_invalid_proc_ref,
     rt_raise_out_of_memory, rt_raise_out_of_stack, rt_raise_runtime_error_number,
     rt_raise_subscript_out_of_range, rt_raise_type_mismatch, rt_rem_i32, rt_rem_i64, rt_resume,
-    rt_route_fault, rt_set_error_handler, rt_sub_i32, rt_truthy_v,
-    runtime_class_descriptors_for_program, variant_changed,
+    rt_route_fault, rt_set_error_handler, rt_truthy_v, runtime_class_descriptors_for_program,
+    variant_changed,
 };
 use calcvba_runtime::{
     Decimal96, RUNTIME_CLASS_LIFECYCLE_NONE, RuntimeClassDescriptor, VarType, Variant, VbaRecord,
@@ -97,7 +97,7 @@ mod typed;
 pub use typed::TypedEntry;
 
 pub use crate::consts::JIT_NOT_IMPLEMENTED_MESSAGE;
-pub use crate::error::{JitError, JitFinalErr, JitOutcome};
+pub use crate::error::{JitDecline, JitError, JitFinalErr, JitOutcome};
 pub use crate::runtime::{CompiledImage, JitConfiguration, JitEngine, JitSession};
 
 pub(crate) use crate::admission::*;

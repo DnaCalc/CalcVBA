@@ -2270,6 +2270,7 @@ Private Sub UserForm_Activate()
     Trace = Trace & "A"
     If CloseOnActivate Then
         Unload Me
+        Me.Width = 300
         Trace = Trace & "!"
     End If
 End Sub
@@ -2295,12 +2296,12 @@ End Sub"#,
                 assert_eq!(
                     probe_form(session, owning),
                     concat!(
-                        "0I/AR",   // Load once, Show returns, DoEvents activates, Width resizes.
-                        "Q11",     // Cancel keeps Count at 1.
-                        "Q1T0",    // Unload closes it.
-                        "IQ1T0",   // Unload before the pump skips Activate.
-                        "IAQ0T0",  // Modal close box.
-                        "IAQ1T!0"  // Unload Me returns into Activate.
+                        "0I/AR",    // Load once, Show returns, DoEvents activates, Width resizes.
+                        "Q11",      // Cancel keeps Count at 1.
+                        "Q1T0",     // Unload closes it.
+                        "IQ1T0",    // Unload before the pump skips Activate.
+                        "IAQ0T0",   // Modal close box.
+                        "IAQ1TR!0"  // Unload Me returns into Activate, where Me still answers.
                     ),
                     "{backend:?} owning={owning}"
                 );
@@ -2387,4 +2388,232 @@ End Function"#,
             assert_eq!(probe_form(session, owning), "DD1");
         },
     );
+}
+
+/// DNA Calc bug dc-x5o1d, as its host failed: YahooFinance.xlam opened its DAO database with an
+/// unqualified `OpenDatabase`. First the host handed the application object's CLSID to
+/// `CreateObject` as a ProgID (429); with that mended, a chained member went out late bound and
+/// the host refused it. Each time the program's own error did not say which. The record does.
+#[test]
+fn the_record_alone_explains_a_failed_application_object_and_a_refused_late_call() {
+    use calcvba_hal::outside::{OutsideRequest, SourceBinding, route};
+
+    struct RefusingHost {
+        inner: TestHost,
+        /// Whether the application object can be had.
+        opens: bool,
+    }
+    impl HostServices for RefusingHost {
+        fn profile(&self) -> HalProfileId {
+            self.inner.profile()
+        }
+        fn descriptor(&self) -> HalDescriptor {
+            self.inner.descriptor()
+        }
+        fn policy(&self) -> &HostPolicy {
+            self.inner.policy()
+        }
+        fn console(&self) -> &dyn ConsoleHal {
+            self.inner.console()
+        }
+        fn ui(&self) -> &dyn UiInteractionHal {
+            self.inner.ui()
+        }
+        fn events(&self) -> &dyn EventPumpHal {
+            self.inner.events()
+        }
+        fn fs(&self) -> &dyn FileSystemHal {
+            self.inner.fs()
+        }
+        fn process(&self) -> &dyn ProcessEnvHal {
+            self.inner.process()
+        }
+        fn com(&self) -> &dyn ComHal {
+            self
+        }
+        fn time_locale(&self) -> &dyn TimeLocaleHal {
+            self.inner.time_locale()
+        }
+        fn dynlink(&self) -> &dyn DynamicLinkHal {
+            self.inner.dynlink()
+        }
+        fn diag(&self) -> &dyn DiagnosticsHal {
+            self.inner.diag()
+        }
+        fn typed_route_takes_outside_objects(&self) -> bool {
+            false
+        }
+    }
+    fn fault(number: i32, text: &str) -> calcvba_hal::error::HalError {
+        calcvba_hal::error::HalError::adapter_fault(
+            HalProfileId::Null,
+            CapabilityId::ComActivationDispatch,
+            "fixture",
+            text,
+        )
+        .with_host_error_code(number)
+    }
+    impl ComHal for RefusingHost {
+        fn app_object_variant(&self, class: Variant) -> HalResult<Variant> {
+            if self.opens {
+                return self.inner.app_object_variant(class);
+            }
+            // What the system answers to CLSIDFromProgID("{…}").
+            route::note_route(route::Route::SystemCom);
+            route::note_server(route::ServerAnswer {
+                hresult: Some(0x8004_01F3_u32 as i32),
+                ..Default::default()
+            });
+            Err(fault(429, "CLSIDFromProgID failed with HRESULT 0x800401F3"))
+        }
+        fn invoke_early_bound_object(
+            &self,
+            object: &ObjectRef,
+            member: &TypeLibMemberMetadata,
+            args: &[calcvba_com::call::ComArg<'_>],
+        ) -> HalResult<Variant> {
+            route::note_route(route::Route::Vtable);
+            self.inner.invoke_early_bound_object(object, member, args)
+        }
+        fn invoke_object(
+            &self,
+            _: &ObjectRef,
+            _: calcvba_com::call::ComMember<'_>,
+            _: calcvba_com::call::ComCallKind,
+            _: &[calcvba_com::call::ComArg<'_>],
+        ) -> HalResult<Variant> {
+            route::note_decider(route::Decider::Host);
+            Err(fault(5, "a late-bound COM call"))
+        }
+        fn describe_object(
+            &self,
+            object: ObjectRef,
+        ) -> HalResult<Option<calcvba_com::ComObjectDescriptor>> {
+            self.inner.describe_object(object)
+        }
+        fn object_type_name(&self, _: ObjectRef) -> HalResult<Option<String>> {
+            Ok(Some("Item".into()))
+        }
+        fn subscribe_event(
+            &self,
+            object: ObjectRef,
+            event: calcvba_com::ComMemberToken,
+        ) -> HalResult<calcvba_com::ComSubscriptionToken> {
+            self.inner.subscribe_event(object, event)
+        }
+        fn poll_event_callback(&self) -> HalResult<Option<calcvba_com::ComCallbackPayload>> {
+            Ok(None)
+        }
+        fn event_callback_subscription(
+            &self,
+            callback: calcvba_com::ComCallbackToken,
+        ) -> HalResult<calcvba_com::ComSubscriptionToken> {
+            self.inner.event_callback_subscription(callback)
+        }
+        fn event_callback_arity(
+            &self,
+            callback: calcvba_com::ComCallbackToken,
+        ) -> HalResult<usize> {
+            self.inner.event_callback_arity(callback)
+        }
+        fn resolve_typelib_reference(
+            &self,
+            request: &TypeLibResolveRequest,
+        ) -> HalResult<TypeLibResolvedIdentity> {
+            self.inner.resolve_typelib_reference(request)
+        }
+        fn load_typelib_metadata(
+            &self,
+            identity: &TypeLibResolvedIdentity,
+        ) -> HalResult<TypeLibMetadataBlob> {
+            self.inner.load_typelib_metadata(identity)
+        }
+        fn invalidate_typelib_cache(
+            &self,
+            scope: calcvba_com::TypeLibCacheScope,
+            name: Option<&str>,
+        ) -> HalResult<Variant> {
+            self.inner.invalidate_typelib_cache(scope, name)
+        }
+    }
+
+    let mut project = api::Project::module(
+        "Db",
+        "Public Sub Go()\n    Dim master As AlphaLib.Item\n    Set master = Lookup(\"A1\")\n    \
+         Dim late As Object\n    Set late = master\n    late.Name = 1\nEnd Sub\n\
+         Public Function Seven() As Long\n    Seven = 7\nEnd Function\n",
+    );
+    project.references = vec![
+        api::TypeLibraryReference::named("AlphaLib"),
+        api::TypeLibraryReference::named("BetaLib"),
+    ];
+    let mut explained = Vec::new();
+    for backend in [Backend::Interpreter, Backend::Jit]
+        .into_iter()
+        .filter(|backend| *backend != Backend::Jit || cfg!(feature = "jit"))
+    {
+        for opens in [false, true] {
+            let world = Rc::new(World::default());
+            world
+                .cells
+                .borrow_mut()
+                .insert("A1".into(), Variant::from_i32(42));
+            let root = make_object(world, NodeKind::Root);
+            let policy = calcvba_hal::PolicyHost::full(Arc::new(RefusingHost {
+                inner: TestHost {
+                    base: HostBuilder::new().build(),
+                    root: std::sync::Mutex::new(Some(Variant::from_object_ref(root.object_ref()))),
+                },
+                opens,
+            }));
+            let log = policy.audit();
+            let session = Provider::with_host(policy.into_host())
+                .with_type_libraries(Rc::new(TwoLibResolver))
+                .compile(&project)
+                .unwrap()
+                .into_session(backend)
+                .unwrap();
+            let go = session.bind("Db", "Go", ProcedureKind::Sub).unwrap();
+            // The host keeps a project that uses outside objects off the typed route.
+            let seven = session
+                .bind("Db", "Seven", ProcedureKind::Function)
+                .unwrap();
+            assert!(matches!(
+                session.bind_values(&seven, &[], api::ValueType::Long),
+                Err(calcvba_host::Error::UnsupportedSignature(_))
+            ));
+            let result = session.call_bound(&seven, &[], 1_000).unwrap();
+            assert_eq!(result.as_i32(), Some(7));
+            session.call_bound(&go, &[], 100_000).unwrap_err();
+            let failure = log.last_failure().expect("the failure is recorded");
+            let location = failure.location.as_ref().expect("a source location");
+            assert_eq!(location.module, "Db", "{backend:?}");
+            if opens {
+                assert_eq!(location.line, 6, "{backend:?}");
+                assert_eq!(failure.request, OutsideRequest::Call);
+                assert_eq!(failure.class.as_deref(), Some("Item"));
+                assert_eq!(failure.member.as_deref(), Some("Name"));
+                assert_eq!(failure.binding, Some(SourceBinding::Late));
+                assert_eq!(failure.decided_by, route::Decider::Host);
+                assert_eq!(failure.route, None);
+            } else {
+                assert_eq!(location.line, 3, "{backend:?}");
+                assert_eq!(failure.request, OutsideRequest::ApplicationObject);
+                assert_eq!(failure.class.as_deref(), Some(ROOT_CLSID));
+                assert_eq!(failure.decided_by, route::Decider::Server);
+                assert_eq!(
+                    failure.server.as_ref().and_then(|server| server.hresult),
+                    Some(0x8004_01F3_u32 as i32)
+                );
+                assert_eq!(failure.error.as_ref().map(|error| error.number), Some(429));
+            }
+            explained.push((opens, failure));
+        }
+    }
+    for (index, (opens, failure)) in explained.iter().enumerate().skip(2) {
+        assert_eq!(
+            (opens, failure),
+            (&explained[index - 2].0, &explained[index - 2].1)
+        );
+    }
 }

@@ -45,6 +45,7 @@ pub enum VarType {
 }
 
 impl VarType {
+    #[inline]
     pub const fn from_u16(value: u16) -> Option<Self> {
         match value {
             0x0000 => Some(Self::Empty),
@@ -425,6 +426,7 @@ impl VariantCore {
     /// an owning/dereferenceable [`Variant`]. Use [`Self::from_wire_bytes`] to
     /// validate untrusted raw cores; pointer-bearing owning recovery is only via
     /// unsafe [`Variant::from_trusted_wire_bytes`].
+    #[inline]
     pub const fn from_bytes(vtype: VarType, bytes: [u8; 8]) -> Self {
         Self::from_parts(vtype, 0, 0, 0, bytes)
     }

@@ -710,6 +710,7 @@ pub(super) fn link(programs: &[CalcProgram]) -> Result<CalcProgram, String> {
             block.fault_target = Some(BlockId(fail));
         }
         out.funcs.push(CalcFunc {
+            lines: Default::default(),
             name: "__NativeProjectInitializers".into(),
             kind: calcvba_bundle::ProcedureKind::Sub,
             locals: vec![],

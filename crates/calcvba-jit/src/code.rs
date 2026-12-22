@@ -4,22 +4,60 @@
 use super::*;
 use std::cell::{Cell, OnceCell, RefCell};
 
-/// The string literals of an image as cells compiled code passes by address. Nothing writes to
-/// or takes from them.
+/// Data machine code names by address. A lowering thread collects the addresses; the thread
+/// that owns the image then gives the string cells their values ([`Literals::finish`]), so every
+/// value of an image is made and released there.
 #[derive(Default)]
-pub(crate) struct Literals(RefCell<HashMap<Option<String>, Box<Variant>>>);
+pub(crate) struct Literals {
+    /// String literals as cells (`None`: `vbNullString`), Empty until finished. Compiled code
+    /// neither writes to nor takes from them.
+    cells: RefCell<HashMap<Option<String>, Box<Variant>>>,
+    /// Boxed: machine code holds their addresses while the list grows.
+    #[allow(clippy::vec_box)]
+    sites: RefCell<Vec<Box<crate::plain::MemberSite>>>,
+    lists: RefCell<std::collections::HashSet<Box<[u32]>>>,
+}
+
+/// SAFETY: a lowering thread moves its collection once, to the image's thread. Until that one
+/// finishes them the cells are Empty, and the sites hold metadata of the programs both threads
+/// borrow and no resolved member.
+unsafe impl Send for Literals {}
 
 impl Literals {
     /// The cell for a literal, or for `vbNullString` (`None`).
     pub(crate) fn cell(&self, text: Option<&str>) -> *const Variant {
-        let mut cells = self.0.borrow_mut();
-        let cell = cells.entry(text.map(str::to_owned)).or_insert_with(|| {
-            Box::new(match text {
-                Some(text) => Variant::from_string(text),
-                None => Variant::null_string(),
-            })
-        });
+        let mut cells = self.cells.borrow_mut();
+        let cell = cells
+            .entry(text.map(str::to_owned))
+            .or_insert_with(|| Box::new(Variant::empty()));
         &raw const **cell
+    }
+
+    /// Give every literal its value.
+    pub(crate) fn finish(&mut self) {
+        for (text, cell) in self.cells.get_mut() {
+            **cell = match text {
+                Some(text) => Variant::from_string(text.as_str()),
+                None => Variant::null_string(),
+            };
+        }
+    }
+
+    /// A list of temporary indices; equal lists share one copy.
+    pub(crate) fn list(&self, list: &[usize]) -> *const u32 {
+        let list: Box<[u32]> = list.iter().map(|index| *index as u32).collect();
+        let mut lists = self.lists.borrow_mut();
+        if !lists.contains(&list) {
+            lists.insert(list.clone());
+        }
+        // The box, not the set's entry, holds the numbers: they stay where they are.
+        lists.get(&list).expect("the list just added").as_ptr()
+    }
+
+    pub(crate) fn site(&self, site: crate::plain::MemberSite) -> *const crate::plain::MemberSite {
+        let mut sites = self.sites.borrow_mut();
+        sites.push(Box::new(site));
+        &raw const **sites.last().expect("the site just added")
     }
 }
 
@@ -47,7 +85,7 @@ pub(crate) struct NativeCode {
     /// frame, where the first is a thunk to a typed body.
     snapshots: Vec<Snapshot>,
     /// Named by address in the machine code.
-    _literals: Literals,
+    _literals: Vec<Literals>,
     frames: Vec<Vec<OnceCell<FrameTemplate>>>,
 }
 
@@ -64,8 +102,9 @@ impl NativeCode {
         waiting: HashMap<(usize, usize), Lowered>,
         entries: Vec<Box<[Cell<Option<JitEntryFn>>]>>,
         snapshots: Vec<Option<Lowered>>,
-        literals: Literals,
+        mut literals: Vec<Literals>,
     ) -> Self {
+        literals.iter_mut().for_each(Literals::finish);
         let frames = entries
             .iter()
             .map(|table| table.iter().map(|_| OnceCell::new()).collect())
@@ -258,6 +297,7 @@ impl JitRun {
             gosub_stack: Vec::new(),
             saved_err: RtSavedErrState::default(),
             current_line: 0,
+            site: 0,
         })
     }
 

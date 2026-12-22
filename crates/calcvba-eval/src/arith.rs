@@ -342,6 +342,111 @@ pub fn mul(l: &Variant, r: &Variant, mode: NumericMode) -> R {
     }
 }
 
+/// The binary operators [`number_pair`] answers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NumberOp {
+    Add,
+    Sub,
+    Mul,
+    Div,
+}
+
+/// The value of a String that is a short plain integer (`"-42"`); `None` for any other text,
+/// which the general conversion reads.
+#[inline]
+pub fn small_integer_text(units: &[u16]) -> Option<f64> {
+    if units.is_empty() || units.len() > 16 {
+        return None;
+    }
+    let (neg, digits) = match units[0] {
+        0x002D => (true, &units[1..]),
+        0x002B => (false, &units[1..]),
+        _ => (false, units),
+    };
+    if digits.is_empty() || digits.len() > 15 {
+        return None;
+    }
+    let mut acc: i64 = 0;
+    for &u in digits {
+        if !(0x0030..=0x0039).contains(&u) {
+            return None;
+        }
+        acc = acc * 10 + i64::from(u - 0x0030);
+    }
+    // Negate as a Double, as the general path does: "-0" is -0, not +0.
+    let magnitude = acc as f64;
+    Some(if neg { -magnitude } else { magnitude })
+}
+
+/// The common pairs of numbers, without the general promotion rules: Long with Long, Integer or
+/// Empty; Double with those; and a Double operator's operands. The answer is the one [`add`],
+/// [`sub`], [`mul`] and [`div`] give. `None`, for every other pair and for a result that
+/// overflows, means to ask them. Double arithmetic here is binary64, as theirs is.
+#[inline]
+pub fn number_pair(op: NumberOp, l: &Variant, r: &Variant, mode: NumericMode) -> Option<Variant> {
+    const EMPTY: u16 = VarType::Empty as u16;
+    const INTEGER: u16 = VarType::Integer as u16;
+    const LONG: u16 = VarType::Long as u16;
+    const DOUBLE: u16 = VarType::Double as u16;
+    const STRING: u16 = VarType::String as u16;
+    fn double(value: &Variant) -> Option<f64> {
+        match value.raw_vt() {
+            DOUBLE => value.as_f64(),
+            LONG => value.as_i32().map(f64::from),
+            INTEGER => value.as_i16().map(f64::from),
+            EMPTY => Some(0.0),
+            _ => None,
+        }
+    }
+    fn long(value: &Variant) -> Option<i32> {
+        match value.raw_vt() {
+            LONG => value.as_i32(),
+            INTEGER => value.as_i16().map(i32::from),
+            EMPTY => Some(0),
+            _ => None,
+        }
+    }
+    let doubles = |a: f64, b: f64| {
+        let value = match op {
+            NumberOp::Add => a + b,
+            NumberOp::Sub => a - b,
+            NumberOp::Mul => a * b,
+            NumberOp::Div if b != 0.0 => a / b,
+            NumberOp::Div => return None,
+        };
+        value.is_finite().then(|| Variant::from_f64(value))
+    };
+    if op == NumberOp::Div || mode == NumericMode::Checked(NumericCoerceTarget::Double) {
+        return doubles(double(l)?, double(r)?);
+    }
+    if mode != NumericMode::Widening {
+        return None;
+    }
+    let (left, right) = (l.raw_vt(), r.raw_vt());
+    let text = left == STRING || right == STRING;
+    if !text && (left == DOUBLE || right == DOUBLE) {
+        return doubles(double(l)?, double(r)?);
+    }
+    if !text && (left == LONG || right == LONG) {
+        let (a, b) = (long(l)?, long(r)?);
+        let value = match op {
+            NumberOp::Add => a.checked_add(b),
+            NumberOp::Sub => a.checked_sub(b),
+            _ => a.checked_mul(b),
+        };
+        return value.map(Variant::from_i32);
+    }
+    let number = |value: &Variant| match value.raw_vt() {
+        STRING => value.borrowed_string_units().and_then(small_integer_text),
+        EMPTY => None,
+        _ => double(value),
+    };
+    if (left == STRING) != (right == STRING) {
+        return doubles(number(l)?, number(r)?);
+    }
+    None
+}
+
 pub fn neg(v: &Variant, mode: NumericMode) -> R {
     if is_null(v) {
         return Ok(Variant::null());
@@ -841,6 +946,14 @@ fn concat_units(v: &Variant) -> std::borrow::Cow<'_, [u16]> {
 
 /// VBA `&`: `Null & Null` is `Null`; otherwise `Null` acts as `""`.
 pub fn concat(l: &Variant, r: &Variant) -> R {
+    // Two Strings of whole code units join without a copy of either.
+    if let (Some(left), Some(right)) = (l.borrowed_string_units(), r.borrowed_string_units())
+        && [l, r]
+            .iter()
+            .all(|value| value.string_byte_len().is_none_or(|bytes| bytes % 2 == 0))
+    {
+        return Ok(Variant::from_utf16_concat(left, right));
+    }
     if is_null(l) && is_null(r) {
         return Ok(Variant::null());
     }

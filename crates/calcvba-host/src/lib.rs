@@ -104,6 +104,20 @@ pub enum Error {
     Ended,
 }
 
+/// Something in a project the JIT does not compile ([`Module::jit_declines`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct JitDecline {
+    /// `None` when the refusal is about the whole project.
+    pub procedure: Option<String>,
+    /// The refused statement's module and 1-based line; `None` when a procedure as a whole is
+    /// refused.
+    pub module: Option<String>,
+    pub line: Option<u32>,
+    /// The refused instruction's name, the same wherever it occurs.
+    pub construct: Option<String>,
+    pub reason: String,
+}
+
 #[derive(Clone)]
 pub struct Module {
     program: CalcProgram,
@@ -442,6 +456,28 @@ impl Module {
         }
         total
     }
+    /// Each procedure the JIT does not compile, with the reason; empty when the module can run
+    /// on [`Backend::Jit`]. Nothing runs.
+    pub fn jit_declines(&self) -> Result<Vec<JitDecline>, Error> {
+        #[cfg(feature = "jit")]
+        return Ok(calcvba_jit::JitEngine
+            .declines(&self.programs())
+            .map_err(jit_error)?
+            .into_iter()
+            .map(|decline| {
+                let (module, line) = decline.location.map(|at| (at.module, at.line)).unzip();
+                JitDecline {
+                    procedure: decline.procedure,
+                    module,
+                    line,
+                    construct: decline.construct,
+                    reason: decline.reason,
+                }
+            })
+            .collect());
+        #[cfg(not(feature = "jit"))]
+        Err(Error::BackendUnavailable)
+    }
     fn programs(&self) -> Vec<&CalcProgram> {
         self.reference_programs
             .iter()
@@ -527,17 +563,21 @@ pub struct Session<'a> {
     typed_depth: Cell<u32>,
     typed_context: Cell<*mut calcvba_host_api::TypedContext>,
     suspended: Cell<u32>,
+    /// The run is parked at a host call that waits for its answer; `suspended` keeps every other
+    /// call out until it goes on.
+    waiting: Cell<bool>,
     object_owner: RefCell<calcvba_runtime::object_owner::RuntimeObjectOwner>,
     automatic: Rc<events::AutomaticEvents>,
     /// The debug agent's hooks while one is installed ([`OwnedSession::attach_debugger`]).
     debugger: RefCell<Option<debug::DebugHooks<'a>>>,
-    /// The project uses `End`: it has no typed entries ([`END_TYPED`]), and its document
-    /// handlers run on the session's run.
-    ends: bool,
+    /// Why the project has no typed entries ([`END_TYPED`], [`OUTSIDE_TYPED`]), if it has none:
+    /// its document event handlers then run on the session's run.
+    general_only: Option<&'static str>,
 }
 struct TypedActivation<'a> {
     _codepage: calcvba_runtime::ansi::CodepageGuard,
     _policy: calcvba_hal::capability::HostPolicyScope,
+    _wait: calcvba_hal::wait::WaitScope,
     _executing: Ref<'a, ()>,
     depth: &'a Cell<u32>,
     context: &'a Cell<*mut calcvba_host_api::TypedContext>,
@@ -560,6 +600,23 @@ const INITIALIZATION_BUDGET: u64 = 1_000_000;
 /// Why a project with `End` has no typed entries: `End` ends the run and resets the project,
 /// which the Variant entry ([`Session::call_bound`]) does and the typed entries do not.
 const END_TYPED: &str = "the project uses End, which runs through the Variant entry";
+/// Why a project that makes objects outside the host's own has no typed entries on a host that
+/// asks for it ([`HostServices::typed_route_takes_outside_objects`]).
+const OUTSIDE_TYPED: &str =
+    "the project uses outside objects, which are called through the Variant entry";
+/// Whether the code can make or get an object that is neither the host's nor CalcVBA's own.
+fn uses_outside_objects(module: &Module, host: &dyn HostServices) -> bool {
+    let predicted = module.predicted_capabilities();
+    predicted.com_progid_unknown
+        || predicted
+            .details
+            .get(&calcvba_hal::Capability::ComActivate)
+            .is_some_and(|classes| {
+                classes.iter().any(|class| {
+                    !host.is_host_class(class) && !class.eq_ignore_ascii_case("VBScript.RegExp")
+                })
+            })
+}
 impl<'a> Session<'a> {
     fn new(module: &'a Module, backend: Backend) -> Result<Self, Error> {
         PreparedCode::compile(module, backend, None)?.start(&*module.host)
@@ -606,6 +663,13 @@ impl<'a> Session<'a> {
                     .any(|block| matches!(block.terminator, calcvba_ir::CalcTerminator::Halt))
             })
         });
+        let general_only = if ends {
+            Some(END_TYPED)
+        } else if !host.typed_route_takes_outside_objects() && uses_outside_objects(module, host) {
+            Some(OUTSIDE_TYPED)
+        } else {
+            None
+        };
         let typed = module
             .program
             .funcs
@@ -613,8 +677,8 @@ impl<'a> Session<'a> {
             .map(|func| {
                 if debug {
                     Err(debug::DEBUG_TYPED.into())
-                } else if ends {
-                    Err(END_TYPED.into())
+                } else if let Some(why) = general_only {
+                    Err(why.into())
                 } else if module.programs().iter().any(|p| !p.classes.is_empty()) {
                     Err("source class sessions require owning activations".into())
                 } else {
@@ -636,8 +700,8 @@ impl<'a> Session<'a> {
                         if debug {
                             return Err(debug::DEBUG_TYPED.into());
                         }
-                        if ends {
-                            return Err(END_TYPED.into());
+                        if let Some(why) = general_only {
+                            return Err(why.into());
                         }
                         calcvba_vm3::typed::TypedInterpreter::bind_with_programs(
                             func, program, &programs,
@@ -666,8 +730,9 @@ impl<'a> Session<'a> {
             typed_depth: Cell::new(0),
             typed_context: Cell::new(std::ptr::null_mut()),
             suspended: Cell::new(0),
+            waiting: Cell::new(false),
             debugger: RefCell::new(None),
-            ends,
+            general_only,
         })
     }
     /// Reinitialize globals/Static/Err using retained code. Bound handles stay valid, and a
@@ -951,6 +1016,7 @@ impl<'a> Session<'a> {
                 self.module,
             )),
             _policy: self.host.enter_policy(),
+            _wait: calcvba_hal::wait::scope(false),
             _executing: executing,
             depth: &self.typed_depth,
             context: &self.typed_context,
@@ -1336,6 +1402,7 @@ impl<'a> Session<'a> {
         operations: u64,
     ) -> Result<i32, Error> {
         let _object_scope = self.object_owner.borrow().enter();
+        let _wait = calcvba_hal::wait::scope(false);
         let result = frame.resume(
             &self.programs,
             &self.owning_typed,
@@ -1428,6 +1495,7 @@ impl<'a> Session<'a> {
         let _codepage =
             calcvba_runtime::ansi::enter_codepage(effective_codepage(self.host, self.module));
         let _object_scope = self.object_owner.borrow().enter();
+        let _wait = calcvba_hal::wait::scope(false);
         self.validate(handle)?;
         if self.suspended.get() != 0 {
             return Err(Error::Reentry);
@@ -1480,6 +1548,104 @@ impl<'a> Session<'a> {
         drop(_executing);
         self.end_run()?;
         Err(Error::Ended)
+    }
+    /// [`Self::call_bound`] where a host call may park the run (`calcvba_hal::wait`). On VM3 only:
+    /// a JIT session finishes the call, and none of its host calls may wait (dc-3uddm).
+    pub fn call_bound_waiting(
+        &self,
+        handle: &BoundProcedure,
+        args: &[Variant],
+        max_steps: u64,
+    ) -> Result<calcvba_host_api::CallProgress, Error> {
+        let Executable::Interpreter(state) = &self.executable else {
+            return self
+                .call_bound(handle, args, max_steps)
+                .map(calcvba_host_api::CallProgress::Returned);
+        };
+        self.run_waiting(|| {
+            self.validate(handle)?;
+            if self.suspended.get() != 0 {
+                return Err(Error::Reentry);
+            }
+            let args = self.dynamic_arguments(handle, args)?;
+            let mut state = state.try_borrow_mut().map_err(|_| Error::Reentry)?;
+            state.set_execution_budget(max_steps);
+            state.debug_take_terminated();
+            state.take_ended();
+            Ok(state.begin_function_values(handle.id, args.into_owned()))
+        })
+    }
+    /// Go on with the parked run: the host call it waits on is made again.
+    pub fn resume_waiting(&self) -> Result<calcvba_host_api::CallProgress, Error> {
+        let Executable::Interpreter(state) = &self.executable else {
+            return Err(Error::Reentry);
+        };
+        if !self.waiting.get() {
+            return Err(Error::Reentry);
+        }
+        self.run_waiting(|| {
+            let mut state = state.try_borrow_mut().map_err(|_| Error::Reentry)?;
+            Ok(state.resume_function_values())
+        })
+    }
+    /// Give up the parked run, if any.
+    pub fn cancel_waiting(&self) {
+        let Executable::Interpreter(state) = &self.executable else {
+            return;
+        };
+        if !self.waiting.get() {
+            return;
+        }
+        let _codepage =
+            calcvba_runtime::ansi::enter_codepage(effective_codepage(self.host, self.module));
+        let _object_scope = self.object_owner.borrow().enter();
+        let _wait = calcvba_hal::wait::scope(false);
+        if let Ok(_executing) = self.executing.try_borrow_mut()
+            && let Ok(mut state) = state.try_borrow_mut()
+        {
+            state.cancel_function_values();
+            self.waiting.set(false);
+            self.suspended.set(0);
+        }
+    }
+    fn run_waiting(
+        &self,
+        run: impl FnOnce() -> Result<Result<calcvba_vm3::CallProgress, calcvba_vm3::Vm3Error>, Error>,
+    ) -> Result<calcvba_host_api::CallProgress, Error> {
+        use calcvba_host_api::CallProgress;
+        let _codepage =
+            calcvba_runtime::ansi::enter_codepage(effective_codepage(self.host, self.module));
+        let _object_scope = self.object_owner.borrow().enter();
+        let executing = self
+            .executing
+            .try_borrow_mut()
+            .map_err(|_| Error::Reentry)?;
+        let progress = run()?;
+        let waiting = matches!(progress, Ok(calcvba_vm3::CallProgress::Waiting));
+        self.waiting.set(waiting);
+        self.suspended.set(u32::from(waiting));
+        if waiting {
+            return Ok(CallProgress::Waiting);
+        }
+        let Executable::Interpreter(state) = &self.executable else {
+            unreachable!("a resumable run is VM3's")
+        };
+        let (ended, terminated) = {
+            let mut state = state.try_borrow_mut().map_err(|_| Error::Reentry)?;
+            (state.take_ended(), state.debug_take_terminated())
+        };
+        if terminated {
+            return Err(Error::Ended);
+        }
+        if ended {
+            drop(executing);
+            self.end_run()?;
+            return Err(Error::Ended);
+        }
+        match progress.map_err(vm_error)? {
+            calcvba_vm3::CallProgress::Finished(value) => Ok(CallProgress::Returned(value)),
+            calcvba_vm3::CallProgress::Waiting => unreachable!("returned above"),
+        }
     }
     /// After a run that `End` ended, with the VM released: reset the project's module-level and
     /// Static variables and close the files `Open` opened (the End statement page; Excel ww23).

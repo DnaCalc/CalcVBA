@@ -70,6 +70,7 @@ pub mod library;
 pub mod native_callback;
 pub mod native_export;
 pub mod object_types;
+pub mod outside;
 pub mod stack_budget;
 
 /// Coerce an array subscript or ReDim bound to a VBA Long.
@@ -1081,6 +1082,7 @@ unsafe fn read_in<'a, T>(
 }
 
 /// Decode the numeric regime compiled code passes.
+#[inline]
 pub fn numeric_mode_from_raw(raw: u32) -> Result<NumericMode, Fault> {
     let mode = match raw {
         RT_NUMERIC_WIDENING => NumericMode::Widening,

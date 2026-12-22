@@ -145,6 +145,17 @@ pub trait HostServices {
     fn permits_com_activation(&self) -> bool {
         self.policy().allow_com_activation
     }
+    /// Whether a session may call objects outside this host's own on its typed route, through
+    /// [`ComHal::prepare_dynamic_object`]. A host that answers `false` has a project that makes
+    /// such objects run on the general route throughout.
+    fn typed_route_takes_outside_objects(&self) -> bool {
+        true
+    }
+    /// The log that keeps this host's requests about objects outside the project
+    /// ([`crate::outside`]).
+    fn audit_log(&self) -> Option<&crate::AuditHandle> {
+        None
+    }
     fn project_catalog(&self) -> Option<&dyn ProjectCatalogHal> {
         None
     }
@@ -364,7 +375,38 @@ pub trait ConsoleHal {
     }
 }
 
+/// The arguments of VBA's `MsgBox`; one the call omits is `Empty`.
+#[derive(Debug, Clone)]
+pub struct MsgBoxCall {
+    pub prompt: Variant,
+    pub buttons: Variant,
+    pub title: Variant,
+    pub help_file: Variant,
+    pub context: Variant,
+}
+
+/// The arguments of VBA's `InputBox`; one the call omits is `Empty`.
+#[derive(Debug, Clone)]
+pub struct InputBoxCall {
+    pub prompt: Variant,
+    pub title: Variant,
+    pub default: Variant,
+    /// Twips from the left and top of the screen.
+    pub position: [Variant; 2],
+    pub help_file: Variant,
+    pub context: Variant,
+}
+
 pub trait UiInteractionHal {
+    /// VBA's `MsgBox`. A host that shows no title or help needs only [`Self::msg_box_variant`].
+    fn msg_box(&self, call: MsgBoxCall) -> HalResult<Variant> {
+        self.msg_box_variant(call.prompt, call.buttons)
+    }
+    /// VBA's `InputBox`. A host that shows no title or help needs only
+    /// [`Self::input_box_variant`].
+    fn input_box(&self, call: InputBoxCall) -> HalResult<Variant> {
+        self.input_box_variant(call.prompt, call.default)
+    }
     /// Deterministically implements `MsgBox` interaction or a policy/capability error.
     fn msg_box_variant(&self, _prompt: Variant, _style: Variant) -> HalResult<Variant> {
         variant_companion_not_overridden(CapabilityId::UiInteraction, "msg_box_variant")

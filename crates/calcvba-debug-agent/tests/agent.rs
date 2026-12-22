@@ -289,11 +289,20 @@ fn debug_closure_with_budget<T: Send + 'static>(
     steps: Option<u64>,
     script: impl FnOnce(&mut Adapter) -> T + Send + 'static,
 ) -> (T, RunOutcome) {
+    let services = NullHostServices::new(HostPolicy::default());
+    debug_closure_on(&services, projects, steps, script)
+}
+
+fn debug_closure_on<T: Send + 'static>(
+    services: &dyn calcvba_hal::HostServices,
+    projects: Projects,
+    steps: Option<u64>,
+    script: impl FnOnce(&mut Adapter) -> T + Send + 'static,
+) -> (T, RunOutcome) {
     let units = compile_closure(projects);
     let programs: Vec<&CalcProgram> = units.iter().map(|(_, program, _)| program).collect();
     let maps: Vec<Option<&SourceMap>> = units.iter().map(|(_, _, map)| Some(map)).collect();
-    let services = NullHostServices::new(HostPolicy::default());
-    let mut vm = Vm3::link(&programs, &services).unwrap();
+    let mut vm = Vm3::link(&programs, services).unwrap();
     if let Some(steps) = steps {
         vm.set_execution_budget(steps);
     }
@@ -2955,6 +2964,76 @@ fn an_unhandled_error_stops_at_its_statement_when_error_trapping_asks() {
     });
     assert_eq!(log, "Error line 4 error 11 Division by zero");
     assert_eq!(outcome, RunOutcome::Terminated);
+}
+
+/// The errors `source` stops at under Break on All Errors, with the explanation each carries, on
+/// a host of `mode`. Each stop is skipped with Set Next Statement to the lines in `skip_to`.
+fn explained_stops(
+    mode: calcvba_hal::PolicyMode,
+    source: &'static str,
+    skip_to: &'static [u32],
+) -> Vec<(i32, Option<String>)> {
+    let services = calcvba_hal::PolicyHost::with_mode(
+        Arc::new(NullHostServices::new(HostPolicy::default())),
+        mode,
+    )
+    .into_host();
+    let modules: Modules = Box::leak(Box::new([("Mod1", ModuleKind::Procedural, source)]));
+    let projects: Projects = Box::leak(Box::new([("Proj", modules)]));
+    let (stops, outcome) = debug_closure_on(&*services, projects, None, move |adapter| {
+        assert_eq!(
+            adapter.call(Command::SetErrorTrapping {
+                trapping: calcvba_debug_wire::ErrorTrapping::BreakOnAllErrors,
+            }),
+            Ok(Reply::Done)
+        );
+        assert_eq!(adapter.call(Command::ConfigurationDone), Ok(Reply::Done));
+        let mut stops = Vec::new();
+        for &line in skip_to {
+            let Event::Stopped(stopped) = adapter.event() else {
+                panic!("stopped")
+            };
+            let module = stopped.location.unwrap().module;
+            let error = stopped.error.expect("error info");
+            stops.push((error.number, error.explanation));
+            assert_eq!(
+                adapter.call(Command::SetNextStatement {
+                    module,
+                    revision: None,
+                    line,
+                    column: None,
+                }),
+                Ok(Reply::Done)
+            );
+            let Event::Stopped(moved) = adapter.event() else {
+                panic!("moved")
+            };
+            assert_eq!(moved.reason, StopReason::Goto);
+            assert_eq!(adapter.call(Command::Continue), Ok(Reply::Done));
+        }
+        stops
+    });
+    assert_eq!(outcome, RunOutcome::Completed);
+    stops
+}
+
+/// dc-63dlo: an error stop about an object outside the project says who decided. An error of the
+/// project's own has no such record, also when an outside object failed with that number before.
+#[test]
+fn an_error_stop_explains_an_outside_object_and_no_other_error() {
+    const SOURCE: &str = "Sub Main()\r\n    Dim o As Object\r\n    Set o = CreateObject(\"No.Such.Class\")\r\n    Err.Raise 429\r\n    Err.Raise 1000\r\n    Set o = Nothing\r\nEnd Sub\r\n";
+    for (mode, decided) in [
+        (calcvba_hal::PolicyMode::Full, "decided by CalcVBA"),
+        (calcvba_hal::PolicyMode::Safe, "decided by the policy"),
+    ] {
+        let stops = explained_stops(mode, SOURCE, &[4, 5, 6]);
+        let numbers: Vec<i32> = stops.iter().map(|stop| stop.0).collect();
+        assert_eq!(numbers, [429, 429, 1000], "{stops:?}");
+        let explanation = stops[0].1.as_deref().expect("the outside object's record");
+        assert!(explanation.contains("No.Such.Class"), "{explanation}");
+        assert!(explanation.contains(decided), "{explanation}");
+        assert_eq!((&stops[1].1, &stops[2].1), (&None, &None));
+    }
 }
 
 /// Stay stopped until the host's pump has run a few times: how often it runs in a given time

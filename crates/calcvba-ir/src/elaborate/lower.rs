@@ -66,7 +66,7 @@ use crate::inst::{CalcAsNew, CalcBlock, CalcInst, CalcTerminator, ErrorHandler};
 use crate::passes::normalize_assigns;
 use crate::program::{
     CalcClass, CalcClassAsNewField, CalcClassField, CalcClassMethod, CalcFunc, CalcGlobal,
-    CalcLocal, CalcParamInfo, CalcProgram,
+    CalcLocal, CalcParamInfo, CalcProgram, FuncLines,
 };
 use crate::source_map::{FuncSource, HeldBlock, HeldKind, SourceMap, SourceStatement};
 use crate::ty::{ArrayShape, CalcTy, ClassId, IfaceId, ObjClass, RecordLayoutId};
@@ -885,8 +885,22 @@ fn elaborate_proc(
     let mut block_statement = std::mem::take(&mut lo.block_statement);
     let statements = std::mem::take(&mut lo.source_statements);
     let held_blocks = std::mem::take(&mut lo.held_blocks);
-    let func = lo.finish_proc(proc)?;
+    let statement_lines = std::mem::take(&mut lo.statement_lines);
+    let mut func = lo.finish_proc(proc)?;
     block_statement.resize(func.blocks.len(), None);
+    if !proc.module.is_empty() {
+        func.lines = FuncLines {
+            module: proc.module.clone(),
+            blocks: block_statement
+                .iter()
+                .map(|statement| {
+                    statement
+                        .and_then(|statement| statement_lines.get(statement as usize).copied())
+                        .unwrap_or(0)
+                })
+                .collect(),
+        };
+    }
     Ok((func, (statements, block_statement, held_blocks)))
 }
 
@@ -992,6 +1006,8 @@ struct Lowerer<'a> {
     cur_statement: Option<u32>,
     /// Per finished block, the source statement it belongs to.
     block_statement: Vec<Option<u32>>,
+    /// Parallel to `source_statements`: the line each starts on.
+    statement_lines: Vec<u32>,
 }
 
 struct LowererInputs<'a> {
@@ -1049,6 +1065,7 @@ impl<'a> Lowerer<'a> {
             class_typed_globals: inputs.class_typed_globals,
             class_field_types: inputs.class_field_types,
             source_statements: Vec::new(),
+            statement_lines: Vec::new(),
             cur_statement: None,
             block_statement: Vec::new(),
         }
@@ -1387,6 +1404,7 @@ impl<'a> Lowerer<'a> {
             return_local: proc.return_local.map(|l| LocalId(l.0)),
             blocks,
             entry: BlockId(0),
+            lines: FuncLines::default(),
         };
         apply_escape_analysis(&mut func);
         Ok(func)
@@ -1428,6 +1446,7 @@ impl<'a> Lowerer<'a> {
                     self.held_blocks[open].temps.1 = self.next_temp as u32;
                 }
                 self.cur_statement = Some(self.source_statements.len() as u32);
+                self.statement_lines.push(mark.line);
                 self.source_statements.push(SourceStatement {
                     span: mark.span,
                     entry: self.cur,
@@ -4693,6 +4712,7 @@ mod tests {
 
     fn sub(name: &str, locals: Vec<CoreLocal>, body: Vec<CoreStmt>) -> CoreProc {
         CoreProc {
+            module: String::new(),
             name: name.to_string(),
             kind: ProcedureKind::Sub,
             params: Vec::new(),
@@ -4787,6 +4807,7 @@ mod tests {
     #[test]
     fn optional_param_metadata_elaborates_and_round_trips() {
         let proc = CoreProc {
+            module: String::new(),
             name: "UseOptional".to_string(),
             kind: ProcedureKind::Sub,
             params: vec![CoreParam {
@@ -5151,6 +5172,7 @@ mod tests {
             procs: vec![
                 sub("Main", locals, body),
                 CoreProc {
+                    module: String::new(),
                     name: "Value".into(),
                     kind: ProcedureKind::PropertyGet,
                     params: vec![CoreParam {
@@ -5499,6 +5521,7 @@ mod tests {
             target_type_name: target_type_name.to_string(),
         };
         let proc = CoreProc {
+            module: String::new(),
             name: "Main".to_string(),
             kind: ProcedureKind::Sub,
             params: vec![CoreParam {

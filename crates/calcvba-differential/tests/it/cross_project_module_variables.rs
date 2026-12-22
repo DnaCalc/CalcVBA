@@ -125,3 +125,61 @@ fn referenced_module_variables_are_shared_under_vm3_and_the_jit() {
         );
     }
 }
+
+/// `As New` of a type outside the project, the VBA library's Collection and a referenced
+/// project's class, in a class field and in a variable.
+#[test]
+fn a_class_field_as_new_of_an_outside_type_is_made_on_first_use() {
+    let class = |name: &str, source: &str| ModuleUnit {
+        module_kind: ModuleKind::Class,
+        ..module(name, source)
+    };
+    let counter = || {
+        let mut unit = class(
+            "Counter",
+            "Private n As Long\n\
+             Private Sub Class_Initialize()\n    n = 10\nEnd Sub\n\
+             Public Function Bump() As Long\n    n = n + 1: Bump = n\nEnd Function\n",
+        );
+        unit.attributes.vb_exposed = true;
+        unit.attributes.vb_creatable = true;
+        unit
+    };
+    let holder = "Private items As New Collection\n\
+                  Private far As New Lib.Counter\n\
+                  Public Function Use() As String\n\
+                      items.Add 1: items.Add 2\n\
+                      far.Bump\n\
+                      Use = items.Count & \"|\" & far.Bump()\n\
+                      Set items = Nothing: Set far = Nothing\n\
+                      Use = Use & \"|\" & items.Count & \"|\" & far.Bump()\n\
+                  End Function\n";
+    let main = "Public result As String\n\
+                Sub Main()\n    Dim h As New Holder\n    Dim near As New Lib.Counter\n\
+                    result = h.Use() & \"|\" & near.Bump()\nEnd Sub\n";
+    let closure = [
+        manifest("Lib", vec![counter()], Vec::new()),
+        manifest(
+            "App",
+            vec![module("Main", main), class("Holder", holder)],
+            vec![ReferencedProjectManifest {
+                conditional_constants: Default::default(),
+                project_name: "Lib".to_string(),
+                conditional_compilation_target: None,
+                project_kind: ProjectKind::Library,
+                modules: vec![counter()],
+            }],
+        ),
+    ];
+    for executor in [Executor::Vm3, Executor::Jit] {
+        let outcome = run_project_closure(executor, &closure);
+        assert!(outcome.unsupported.is_none(), "{executor:?}: {outcome:?}");
+        let values = outcome
+            .result
+            .unwrap_or_else(|error| panic!("{executor:?}: {error}"));
+        assert!(
+            values.contains(&Canon::Str("2|12|0|11|11".into())),
+            "{executor:?}: {values:?}"
+        );
+    }
+}

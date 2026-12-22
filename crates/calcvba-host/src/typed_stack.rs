@@ -244,7 +244,7 @@ impl TypedStack {
             calcvba_lib::ContextFreeInvokeError::Library(error) => error.code,
             calcvba_lib::ContextFreeInvokeError::ContextRequired => 5,
         })?;
-        if native == N::CreateObject {
+        if matches!(native, N::CreateObject | N::NewComObject) {
             let object = result.as_object_ref().ok_or(13)?;
             let object = host.com().prepare_dynamic_object(object).map_err(|_| 429)?;
             return Ok(calcvba_runtime::Variant::from_object_ref(

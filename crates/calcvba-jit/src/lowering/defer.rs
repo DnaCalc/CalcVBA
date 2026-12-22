@@ -335,9 +335,22 @@ impl LowerFunc<'_> {
             }
             CalcInst::Pow { dst, .. } => self.is_lane(*dst, Lane::Double)?,
             // Reads any number, plainly or in the general helper; the plain result is a Double.
-            CalcInst::Real { dst, to, .. } => match Lane::of(self.ty(*dst)?) {
-                Some(Lane::Double) => true,
-                lane => lane.is_some() && *to != NumericCoerceTarget::Double,
+            CalcInst::Real {
+                dst, to, failed, ..
+            } => {
+                let number = match failed {
+                    Some(failed) => self.is_lane(*failed, Lane::Long)?,
+                    None => true,
+                };
+                number
+                    && match Lane::of(self.ty(*dst)?) {
+                        Some(Lane::Double) => true,
+                        lane => lane.is_some() && *to != NumericCoerceTarget::Double,
+                    }
+            }
+            CalcInst::RaiseNumber { number } => match number {
+                CalcOperand::Use(place) => self.is_lane(*place, Lane::Long)?,
+                CalcOperand::Const(_) => false,
             },
             CalcInst::Concat { dst, .. } => matches!(
                 self.ty(*dst)?,

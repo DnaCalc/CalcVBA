@@ -2011,11 +2011,24 @@ fn a_procedure_with_a_floating_expression_waits() {
         quiet: false,
         steps: vec![RealStep::LoadDouble, RealStep::LoadDouble, RealStep::Add],
         operands: vec![CalcOperand::Use(d), CalcOperand::Use(d)],
+        failed: None,
     }];
-    program.funcs.push(uncalled);
+    // The same when the error is raised after the store.
+    let mut late = uncalled.clone();
+    late.name = "Late".into();
+    late.temps = vec![CalcTy::Long];
+    let number = CalcPlace::Temp(TempId(0));
+    let CalcInst::Real { failed, .. } = &mut late.blocks[0].instrs[0] else {
+        unreachable!()
+    };
+    *failed = Some(number);
+    late.blocks[0].instrs.push(CalcInst::RaiseNumber {
+        number: CalcOperand::Use(number),
+    });
+    program.funcs.extend([uncalled, late]);
     assert_eq!(verify_program(&program), Ok(()));
     let compiled = JitEngine.compile_image(&[&program]).expect("compile");
-    assert_eq!(compiled.code.unlowered(0), [1]);
+    assert_eq!(compiled.code.unlowered(0), [1, 2]);
 }
 
 #[test]

@@ -1,29 +1,45 @@
 # VBA performance against Excel
 
-## Linux, December 22: Doubles in registers, calls without a frame
+## Linux, December 22: after the first parts of steps 1, 3, 4, 5 and 7
 
-Steps 1 and 3 of [JIT_SPEED.md](JIT_SPEED.md), as far as they are done: the JIT works out which
-intermediate results are Doubles and keeps them in registers, divides and takes square roots
-inline, and calls procedures and class members that only use numbers without a frame. One cloud container
-(4 virtual CPUs, other builds running), one run each, median of five calls:
+[JIT_SPEED.md](JIT_SPEED.md) says what each step does. One cloud container (4 virtual CPUs), JIT
+before at the start of the campaign and now at 31ed99a, median of five calls. The figures for now are
+the median of three rounds, those for before are one round. The last six programs are new.
 
-| Workload | JIT before ms | JIT now ms | Now / before |
-| --- | ---: | ---: | ---: |
-| LoopDouble | 29.16 | 1.36 | 0.05× |
-| ArrayScan | 0.38 | 0.15 | 0.40× |
-| ArraySort | 1.58 | 1.31 | 0.83× |
-| UdtArray | 2.50 | 1.76 | 0.70× |
-| ClassCalls | 12.04 | 0.33 | 0.03× |
-| LateClassCalls | 12.29 | 0.38 | 0.03× |
-| Dict | 60.72 | 32.72 | 0.54× |
-| Recursion | 3.70 | 0.10 | 0.03× |
-| SampleInvoices | 9.70 | 0.29 | 0.03× |
-| SampleLoads | 10.27 | 0.26 | 0.03× |
+| Workload | Size | VM3 now ms | JIT before ms | JIT now ms | JIT now / before |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| LoopLong | 500,000 | 20.19 | 1.74 | 1.67 | 0.96× |
+| LoopDouble | 300,000 | 27.20 | 29.16 | 1.40 | 0.05× |
+| StrBuild | 20,000 | 8.92 | 9.89 | 1.78 | 0.18× |
+| StrFuncs | 20,000 | 14.67 | 15.47 | 10.48 | 0.68× |
+| ArrayScan | 20,000 | 1.33 | 0.38 | 0.15 | 0.40× |
+| ArraySort | 4,096 | 8.41 | 1.58 | 1.35 | 0.85× |
+| Coll | 5,000 | 2.43 | 1.88 | 1.57 | 0.83× |
+| Dict | 2,000 | 52.65 | 60.72 | 16.90 | 0.28× |
+| UdtArray | 50,000 | 6.35 | 2.50 | 0.84 | 0.34× |
+| ClassCalls | 50,000 | 13.61 | 12.04 | 0.34 | 0.03× |
+| LateClassCalls | 50,000 | 13.46 | 12.29 | 0.39 | 0.03× |
+| WorksheetSum | 5,000 | 2.57 | 2.29 | 1.68 | 0.73× |
+| FileLines | 1,000 | 1.51 | 3.18 | 1.36 | 0.43× |
+| Recursion | 21 | 7.46 | 3.70 | 0.10 | 0.03× |
+| VariantMix | 100,000 | 21.77 | 12.42 | 8.62 | 0.69× |
+| Amort | 2,000 | 23.94 | 18.25 | 13.78 | 0.75× |
+| SampleInvoices | 20,000 | 15.21 | 9.70 | 0.27 | 0.03× |
+| SampleLoads | 20,000 | 17.61 | 10.27 | 0.27 | 0.03× |
+| ModuleState | 100,000 | 21.73 | 8.60 | 0.64 | 0.07× |
+| MatrixMultiply | 60 | 49.56 | 42.20 | 1.04 | 0.02× |
+| VariantGrid | 10,000 | 34.42 | 8,774 | 4.62 | 0.001× |
+| SelectCases | 200,000 | 24.23 | 7.90 | 0.87 | 0.11× |
+| ErrorResume | 20,000 | 2.94 | 1.09 | 1.09 | 1.00× |
+| CharScan | 5,000 | 48.37 | 14.50 | 1.03 | 0.07× |
 
-Dict is CalcVBA's own Dictionary class, written in VBA and used where Windows has none to offer.
-The other workloads take about the time they did, and every checksum is the same. Windows and
-Excel have not been timed again. The arithmetic is still ordinary binary64, so LoopDouble's last
-bits still differ from Excel's (dc-tey4.12).
+Both engines return the same checksum bits on every workload, and the first 18 still return the
+ones they did. VariantGrid was slow in both engines because `UBound` copied the array. Dict is
+CalcVBA's own Dictionary class, written in VBA and used where Windows has none to offer. Windows
+and Excel have not been timed again. The arithmetic is still ordinary binary64, so LoopDouble's
+last bits still differ from Excel's (dc-tey4.12).
+
+Link-time optimisation (`lto = "thin"`) made no difference to these figures.
 
 ## Linux, December 22: the JIT before and after inline code
 

@@ -115,12 +115,9 @@ fn is_missing_arg(v: &Variant) -> bool {
 
 fn fold_string_variant(v: &Variant) -> Option<String> {
     let units = v.borrowed_string_units()?;
-    if units.iter().all(|&u| u < 0x80) {
-        let mut folded = String::with_capacity(units.len());
-        for &u in units {
-            folded.push((u as u8).to_ascii_lowercase() as char);
-        }
-        Some(folded)
+    if units.iter().all(|&unit| unit < 0x80) {
+        let bytes = units.iter().map(|&unit| (unit as u8).to_ascii_lowercase());
+        String::from_utf8(bytes.collect()).ok()
     } else {
         Some(fold_key(&String::from_utf16_lossy(units)))
     }

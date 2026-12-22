@@ -16,6 +16,8 @@ use calcvba_rt_abi::{EXEC_STEPS_OFFSET, ST_ABORT, StepBudget};
 use cranelift_frontend::Variable;
 use std::cell::{Cell, RefCell};
 
+mod variants;
+
 const SLOT_SIZE: usize = std::mem::size_of::<Variant>();
 const PAYLOAD: i32 = calcvba_automation::abi::PAYLOAD_OFFSET as i32;
 
@@ -468,29 +470,13 @@ impl<'a> LowerFunc<'a> {
         src: &CalcOperand,
         general: impl FnOnce(&mut FunctionBuilder<'_>, &mut M) -> Result<(), JitError>,
     ) -> Result<(), JitError> {
-        use ir::condcodes::FloatCC;
         let value = if self.operand_lane(src)? == Some(Lane::Single) {
             let single = self.lower_operand_f32(builder, module, src)?;
             builder.ins().fpromote(types::F64, single)
         } else {
             self.lower_operand_f64(builder, module, src)?
         };
-        let rounded = builder.ins().nearest(value);
-        let (least, greatest) = match lane {
-            Lane::Integer => (f64::from(i16::MIN), f64::from(i16::MAX)),
-            _ => (f64::from(i32::MIN), f64::from(i32::MAX)),
-        };
-        let least = builder.ins().f64const(least);
-        let greatest = builder.ins().f64const(greatest);
-        // Both are false for a NaN.
-        let above = builder
-            .ins()
-            .fcmp(FloatCC::GreaterThanOrEqual, rounded, least);
-        let below = builder
-            .ins()
-            .fcmp(FloatCC::LessThanOrEqual, rounded, greatest);
-        let fits = builder.ins().band(above, below);
-        let whole = builder.ins().fcvt_to_sint_sat(types::I32, rounded);
+        let (whole, fits) = variants::round_to_whole(builder, value, lane);
         if self.frameless().is_some() {
             self.store_scalar(builder, module, dst, lane, whole)?;
             let not = builder.ins().icmp_imm(ir::condcodes::IntCC::Equal, fits, 0);
@@ -1841,6 +1827,26 @@ impl<'a> LowerFunc<'a> {
         comparison: (CmpOp, StringCompareMode, calcvba_bundle::ComparisonCoercion),
         operands: BinaryVariantOperands<'_>,
     ) -> Result<(), JitError> {
+        let general = |builder: &mut FunctionBuilder<'_>, module: &mut _| {
+            self.emit_plain_variant_compare_slot_call(builder, module, dst, comparison, operands)
+        };
+        let pair = [operands.lhs, operands.rhs];
+        if comparison.2 != calcvba_bundle::ComparisonCoercion::String
+            && self.emit_number_compare(builder, module, dst, comparison.0, pair, general)?
+        {
+            return Ok(());
+        }
+        general(builder, module)
+    }
+
+    fn emit_plain_variant_compare_slot_call(
+        &self,
+        builder: &mut FunctionBuilder<'_>,
+        module: &mut impl Module,
+        dst: CalcPlace,
+        comparison: (CmpOp, StringCompareMode, calcvba_bundle::ComparisonCoercion),
+        operands: BinaryVariantOperands<'_>,
+    ) -> Result<(), JitError> {
         let BinaryVariantOperands { lhs, rhs } = operands;
         let cells = self.operator_cells(builder, module, dst, [lhs, rhs])?;
         let Some(([left, right], out)) = cells else {
@@ -1933,6 +1939,22 @@ impl<'a> LowerFunc<'a> {
         dst: CalcPlace,
         src: &CalcOperand,
     ) -> Result<(), JitError> {
+        let general = |builder: &mut FunctionBuilder<'_>, module: &mut _| {
+            self.emit_plain_variant_truthy_slot_call(builder, module, dst, src)
+        };
+        if self.emit_number_truthy(builder, module, dst, src, general)? {
+            return Ok(());
+        }
+        general(builder, module)
+    }
+
+    fn emit_plain_variant_truthy_slot_call(
+        &self,
+        builder: &mut FunctionBuilder<'_>,
+        module: &mut impl Module,
+        dst: CalcPlace,
+        src: &CalcOperand,
+    ) -> Result<(), JitError> {
         let Some(([cell], out)) = self.operator_cells(builder, module, dst, [src])? else {
             return self.emit_general(builder, module, plain::OPERATE);
         };
@@ -1946,6 +1968,25 @@ impl<'a> LowerFunc<'a> {
     }
 
     pub(crate) fn emit_variant_arith_raw_slot_call(
+        &self,
+        builder: &mut FunctionBuilder<'_>,
+        module: &mut impl Module,
+        dst: CalcPlace,
+        op: u32,
+        mode: u32,
+        operands: BinaryVariantOperands<'_>,
+    ) -> Result<(), JitError> {
+        let general = |builder: &mut FunctionBuilder<'_>, module: &mut _| {
+            self.emit_plain_variant_arith_raw_slot_call(builder, module, dst, op, mode, operands)
+        };
+        let pair = [operands.lhs, operands.rhs];
+        if self.emit_number_arith(builder, module, dst, (op, mode), pair, general)? {
+            return Ok(());
+        }
+        general(builder, module)
+    }
+
+    fn emit_plain_variant_arith_raw_slot_call(
         &self,
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
@@ -2013,43 +2054,37 @@ impl<'a> LowerFunc<'a> {
                 self.emit_general(builder, module, plain::OPERATE)
             });
         }
+        let general = |builder: &mut FunctionBuilder<'_>, module: &mut _| {
+            self.emit_plain_variant_numeric_coerce_slot_call(builder, module, dst, target, src)
+        };
+        let lane = lane.or((target == NumericCoerceTarget::Double).then_some(Lane::Double));
+        if let Some(lane) = lane
+            && self.emit_number_conversion(builder, module, dst, lane, src, general)?
+        {
+            return Ok(());
+        }
+        general(builder, module)
+    }
+
+    fn emit_plain_variant_numeric_coerce_slot_call(
+        &self,
+        builder: &mut FunctionBuilder<'_>,
+        module: &mut impl Module,
+        dst: CalcPlace,
+        target: NumericCoerceTarget,
+        src: &CalcOperand,
+    ) -> Result<(), JitError> {
         let source = self.operand_cell(builder, module, src, 0)?;
         if let (Some(source), Some(out)) = (source, self.slot_cell(builder, dst)?) {
             let mode = raw_numeric_target(target)?;
             let mode = builder.ins().iconst(types::I32, i64::from(mode));
-            let args = [source, out, mode];
-            let address = plain::rt_jit_plain_numeric as *const u8;
-            let general = |builder: &mut FunctionBuilder<'_>, module: &mut _| {
-                self.emit_general(builder, module, plain::OPERATE)
-            };
-            // A Double already is one: copy it, with any workbook observation in its header.
-            let copies = target == NumericCoerceTarget::Double
-                && matches!(src, CalcOperand::Use(place) if self.register(*place).is_none())
-                && self.place_lane(dst)? == Some(Lane::Double);
-            if !copies {
-                return self.emit_plain(builder, module, address, &args, general);
-            }
-            let in_memory = self.inline_state().steps_in_memory.get();
-            let [direct, convert, next] = self.branches(builder);
-            let header = builder.ins().load(types::I64, trusted(), source, 0);
-            let vartype = builder.ins().ireduce(types::I16, header);
-            let typed = builder.ins().icmp_imm(
-                ir::condcodes::IntCC::Equal,
-                vartype,
-                i64::from(Lane::Double.vartype()),
+            return self.emit_plain(
+                builder,
+                module,
+                plain::rt_jit_plain_numeric as *const u8,
+                &[source, out, mode],
+                |builder, module| self.emit_general(builder, module, plain::OPERATE),
             );
-            builder.ins().brif(typed, direct, &[], convert, &[]);
-            self.enter(builder, convert);
-            self.emit_plain(builder, module, address, &args, general)?;
-            builder.ins().jump(next, &[]);
-            self.enter(builder, direct);
-            let value = builder.ins().load(types::I64, trusted(), source, PAYLOAD);
-            builder.ins().store(trusted(), header, out, 0);
-            builder.ins().store(trusted(), value, out, PAYLOAD);
-            builder.ins().jump(next, &[]);
-            self.enter(builder, next);
-            self.inline_state().steps_in_memory.set(in_memory);
-            return Ok(());
         }
         self.emit_general(builder, module, plain::OPERATE)
     }

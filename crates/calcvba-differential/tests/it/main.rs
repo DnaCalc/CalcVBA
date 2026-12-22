@@ -72,6 +72,7 @@ mod jit_portable_vm3_parity;
 mod jit_project_objects;
 mod jit_udt_class_aggregates;
 mod jit_unary_variant;
+mod jit_variant_numbers;
 mod jit_windows_vm3_parity;
 mod language_rows_excel;
 mod late_bound_conversions_excel;

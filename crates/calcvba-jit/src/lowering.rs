@@ -743,6 +743,7 @@ pub(crate) struct LoweredVariantOperand {
     pub(crate) index: Value,
 }
 
+#[derive(Clone, Copy)]
 pub(crate) struct BinaryVariantOperands<'a> {
     pub(crate) lhs: &'a CalcOperand,
     pub(crate) rhs: &'a CalcOperand,
@@ -6218,6 +6219,11 @@ impl<'a> LowerFunc<'a> {
             {
                 return Ok(());
             }
+            if let [operand] = plain[..]
+                && self.emit_type_question(builder, module, dst, native_impl, operand, general)?
+            {
+                return Ok(());
+            }
             // A conversion of a number does what an assignment to its type does.
             if self.inline.is_some()
                 && let [operand] = plain[..]
@@ -6471,6 +6477,11 @@ impl<'a> LowerFunc<'a> {
             let general = |builder: &mut FunctionBuilder<'_>, module: &mut _| {
                 self.emit_general_builtin(builder, module, Some(dst), native_impl, args)
             };
+            if let [operand] = plain[..]
+                && self.emit_type_question(builder, module, dst, native_impl, operand, general)?
+            {
+                return Ok(());
+            }
             if self.emit_library_call(builder, module, dst, native_impl, 0, &plain, general)? {
                 return Ok(());
             }

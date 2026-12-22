@@ -1845,6 +1845,7 @@ impl<'a> Lowerer<'a> {
                     None => self.lower_value(source)?.0,
                 };
                 let iter = self.new_temp(CalcTy::Variant);
+                self.start_loop_state(iter);
                 self.emit(CalcInst::ForEachInit {
                     iter: CalcPlace::Temp(iter),
                     source: src,
@@ -2194,6 +2195,16 @@ impl<'a> Lowerer<'a> {
         Ok(self.truthy_cond(cond))
     }
 
+    /// Only the loop state survives an edit. Scratch values used to compute
+    /// the bounds or source may differ in number and type in the new header.
+    fn start_loop_state(&mut self, first: TempId) {
+        if let Some(&open) = self.open_held.last()
+            && Some(self.held_blocks[open].statement) == self.cur_statement
+        {
+            self.held_blocks[open].temps.0 = first.0 as u32;
+        }
+    }
+
     fn lower_for_range(
         &mut self,
         var: &coreir::CorePlace,
@@ -2247,6 +2258,7 @@ impl<'a> Lowerer<'a> {
         let end_op = self.checked_for_bound(&counter_ty, end_op, &mut end_ty);
         let step_op = self.checked_for_bound(&counter_ty, step_op, &mut step_ty);
         let limit = self.new_temp(end_ty.clone());
+        self.start_loop_state(limit);
         self.emit(CalcInst::Assign {
             dst: CalcPlace::Temp(limit),
             value: end_op,

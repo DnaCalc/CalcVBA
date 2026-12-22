@@ -130,6 +130,11 @@ struct DocumentModule {
     host_type: String,
     class: usize,
 }
+impl DocumentModule {
+    fn is_user_form(&self) -> bool {
+        self.host_type.eq_ignore_ascii_case("MSForms.UserForm")
+    }
+}
 impl Module {
     pub fn load(module_name: &str, source: &str) -> Result<Self, Error> {
         Self::load_with_portability(module_name, source, portability::Mode::Native)
@@ -771,7 +776,7 @@ impl<'a> Session<'a> {
                 .iter()
                 .find(|d| d.class == class)
                 .ok_or(Error::ArgumentMismatch)?;
-            self.attach_document(&document.name, &source)?;
+            self.bind_document(&document.name, &source, !document.is_user_form())?;
         }
         Ok(())
     }
@@ -1554,7 +1559,7 @@ fn vm_error(error: calcvba_vm3::Vm3Error) -> Error {
     match error {
         calcvba_vm3::Vm3Error::BudgetExceeded => Error::BudgetExceeded,
         calcvba_vm3::Vm3Error::VbaCompile(message) => Error::Compile(message),
-        calcvba_vm3::Vm3Error::Fault(f) => runtime_error(f),
+        calcvba_vm3::Vm3Error::Fault(f) | calcvba_vm3::Vm3Error::EventAbort(f) => runtime_error(f),
         other => Error::Backend(other.to_string()),
     }
 }

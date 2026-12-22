@@ -219,10 +219,13 @@ impl TypedStack {
                 )?;
             }
         }
-        if let Some(result) =
-            calcvba_rt_abi::host_entry::host_form_lifecycle(native, &values, context)
-        {
-            return result.map_err(|fault| fault.number);
+        if matches!(native, N::Load | N::Unload) {
+            let events = self.automatic.state.borrow().clone();
+            if let Some(result) =
+                calcvba_rt_abi::host_entry::form_statement(&events, native, &values, context)
+            {
+                return result.map_err(|fault| fault.number);
+            }
         }
         if calcvba_lib::is_contextual(native) {
             let args = calcvba_host_api::with_native_call(context, || {
@@ -939,7 +942,12 @@ impl TypedStack {
                 CalcInst::Predeclared { dst, class } => {
                     let classes = self.classes.as_ref().ok_or(5)?;
                     // SAFETY: the canonical singleton map is leased by this stack.
-                    let value = unsafe { classes.predeclared(current, class.0) }.ok_or(91)?;
+                    let value = match unsafe { classes.predeclared(current, class.0) } {
+                        Some(value) => value,
+                        // SAFETY: the stack retains the session, with no live map borrows.
+                        None => unsafe { classes.load_user_form(current, class.0, context) }
+                            .map_err(|e| e.code)?,
+                    };
                     self.frames
                         .last_mut()
                         .ok_or(5)?

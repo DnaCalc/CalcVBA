@@ -132,16 +132,37 @@ impl Default for LibContext {
     }
 }
 
+/// A live view of this session's UserForms collection. The host can update it
+/// during callbacks without retaining a borrow of the library.
+#[derive(Clone)]
+pub struct UserForms(calcvba_runtime::ObjectRef);
+
 impl LibContext {
-    /// A form the host loaded joins `UserForms`, after the forms already loaded.
     pub fn form_loaded(&mut self, form: &calcvba_runtime::ObjectRef) {
-        let forms = self
-            .user_forms
-            .get_or_insert_with(objects::new_user_forms)
-            .as_object_ref()
-            .expect("UserForms object");
+        self.user_forms().loaded(form);
+    }
+
+    pub fn form_unloaded(&mut self, form: &calcvba_runtime::ObjectRef) {
+        if self.user_forms.is_some() {
+            self.user_forms().unloaded(form);
+        }
+    }
+
+    pub fn user_forms(&mut self) -> UserForms {
+        UserForms(
+            self.user_forms
+                .get_or_insert_with(objects::new_user_forms)
+                .as_object_ref()
+                .expect("UserForms object"),
+        )
+    }
+}
+
+impl UserForms {
+    /// A form the host loaded joins UserForms in load order.
+    pub fn loaded(&self, form: &calcvba_runtime::ObjectRef) {
         let identity = form.is_identity();
-        forms.with_native_collection(|forms| {
+        self.0.with_native_collection(|forms| {
             if !forms.values().iter().any(|f| {
                 f.as_object_ref()
                     .is_some_and(|f| f.is_identity() == identity)
@@ -152,12 +173,9 @@ impl LibContext {
     }
 
     /// A form the host unloaded leaves `UserForms`.
-    pub fn form_unloaded(&mut self, form: &calcvba_runtime::ObjectRef) {
-        let Some(forms) = self.user_forms.as_ref().and_then(Variant::as_object_ref) else {
-            return;
-        };
+    pub fn unloaded(&self, form: &calcvba_runtime::ObjectRef) {
         let identity = form.is_identity();
-        forms.with_native_collection(|forms| {
+        self.0.with_native_collection(|forms| {
             if let Some(index) = forms.values().iter().position(|f| {
                 f.as_object_ref()
                     .is_some_and(|f| f.is_identity() == identity)
@@ -710,13 +728,18 @@ pub fn invoke_contextual(
             Ok(ctx.err_object.get_or_insert_with(objects::new_err).clone())
         }
         NativeImplId::UserForms => {
-            if !args.is_empty() {
-                return Err(LibError::new(9, "Subscript out of range"));
+            let forms = ctx.user_forms.get_or_insert_with(objects::new_user_forms);
+            match args {
+                [] => Ok(forms.clone()),
+                [index] => {
+                    let forms = forms.as_object_ref().expect("UserForms object");
+                    objects::user_form_item(
+                        &forms.native_collection_snapshot().unwrap_or_default(),
+                        index,
+                    )
+                }
+                _ => Err(LibError::new(9, "Subscript out of range")),
             }
-            Ok(ctx
-                .user_forms
-                .get_or_insert_with(objects::new_user_forms)
-                .clone())
         }
         NativeImplId::Calendar => Ok(vi32(i32::from(calendar == CalendarMode::Hijri))),
         NativeImplId::CalendarLet => {

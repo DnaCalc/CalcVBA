@@ -669,7 +669,7 @@ impl HostServices for TestHost {
         self.base.ui()
     }
     fn events(&self) -> &dyn EventPumpHal {
-        self.base.events()
+        self
     }
     fn fs(&self) -> &dyn FileSystemHal {
         self.base.fs()
@@ -697,6 +697,25 @@ impl HostServices for TestHost {
     }
     fn project_mutation(&self) -> Option<&dyn ProjectMutationHal> {
         self.base.project_mutation()
+    }
+}
+
+impl EventPumpHal for TestHost {
+    fn do_events_variant(&self) -> HalResult<Variant> {
+        let root = self.root.lock().unwrap().clone();
+        if let Some(object) = root
+            .and_then(|v| v.as_object_ref())
+            .and_then(|o| HostObject::from_object_ref(&o))
+            && let Some(form) = object
+                .payload()
+                .and_then(|p| p.downcast_ref::<FormWindow>())
+        {
+            if form.pending.replace(false) {
+                form.fire("Activate", &mut []);
+            }
+            return Ok(Variant::from_i16(0));
+        }
+        self.base.events().do_events_variant()
     }
 }
 
@@ -1857,9 +1876,59 @@ impl TypeLibResolver for FormsResolver {
                 *name = "UserForm".into();
             }
         }
-        for event in &mut blob.events {
-            if event.coclass.as_deref() == Some("SheetDoc") {
-                event.coclass = Some("UserForm".into());
+        if let Some(event) = blob.events.first().cloned() {
+            blob.events = [
+                "Initialize",
+                "Activate",
+                "Deactivate",
+                "Resize",
+                "QueryClose",
+                "Terminate",
+            ]
+            .into_iter()
+            .enumerate()
+            .map(|(index, name)| {
+                let token = 1600 + index as i32;
+                let types = if name == "QueryClose" {
+                    vec![P::ByRefInteger; 2]
+                } else {
+                    vec![]
+                };
+                TypeLibEventMetadata {
+                    name: name.into(),
+                    token,
+                    callback_arity: types.len() as _,
+                    parameter_types: types,
+                    parameter_iids: vec![],
+                    dispatch_member_id: Some(token),
+                    coclass: Some("UserForm".into()),
+                    ..event.clone()
+                }
+            })
+            .collect();
+            for member in [
+                disp_member(
+                    IID_SHEET,
+                    "Show",
+                    200,
+                    K::Method,
+                    &[("Modal", P::Variant, false, D::Required)],
+                    None,
+                    false,
+                ),
+                disp_member(
+                    IID_SHEET,
+                    "Width",
+                    201,
+                    K::PropertyPut,
+                    &[("Value", P::Single, false, D::Required)],
+                    None,
+                    false,
+                ),
+            ] {
+                blob.member_name_to_token
+                    .push((member.name.clone(), member.token));
+                blob.members.push(member);
             }
         }
         Some(blob)
@@ -1936,6 +2005,388 @@ fn user_forms_lists_the_forms_the_host_has_loaded() {
             "{backend:?}: {value:?}"
         );
     }
+}
+
+fn with_form(
+    source: &str,
+    form: &str,
+    check: impl Fn(
+        &mut calcvba_host::OwnedSession,
+        Backend,
+        bool,
+        &Arc<TestHost>,
+        &calcvba_host::Module,
+    ),
+) {
+    let mut project = api::Project::module("Api", source);
+    project.modules.push(api::SourceModule {
+        name: "Panel".into(),
+        source: form.into(),
+    });
+    project.references = vec![
+        api::TypeLibraryReference::named("MSForms"),
+        api::TypeLibraryReference::named("AlphaLib"),
+    ];
+    let host = Arc::new(TestHost {
+        base: HostBuilder::new().profile(HalProfileId::Windows).build(),
+        root: std::sync::Mutex::new(None),
+    });
+    let module = Provider::with_host(host.clone())
+        .with_type_libraries(Rc::new(FormsResolver))
+        .with_document_modules(vec![("Panel".into(), "MSForms.UserForm".into())])
+        .compile(&project)
+        .unwrap();
+    for backend in [Backend::Interpreter, Backend::Jit]
+        .into_iter()
+        .filter(|backend| *backend != Backend::Jit || cfg!(feature = "jit"))
+    {
+        for owning in [false, true] {
+            let mut session = module.clone().into_session(backend).unwrap();
+            check(&mut session, backend, owning, &host, &module);
+        }
+    }
+}
+
+fn probe_form(session: &calcvba_host::OwnedSession, owning: bool) -> String {
+    let probe = session
+        .bind("Api", "Probe", ProcedureKind::Function)
+        .unwrap();
+    if owning {
+        session
+            .bind_values(&probe, &[], api::ValueType::String)
+            .unwrap();
+        let mut context = api::TypedContext {
+            remaining_blocks: 10_000,
+        };
+        let value = session.call_values(&probe, &[], &mut context).unwrap();
+        let api::Value::String(text) = value else {
+            panic!("{value:?}")
+        };
+        text.as_str().to_string()
+    } else {
+        session
+            .call_bound(&probe, &[], 10_000)
+            .unwrap()
+            .as_bstr()
+            .unwrap()
+            .to_string()
+    }
+}
+
+#[test]
+fn user_forms_direct_index_returns_the_loaded_default_instance() {
+    with_form(
+        r#"Option Explicit
+Public Function Probe() As String
+    Dim f As Object
+    Set f = UserForms(0)
+    If f Is Panel Then Probe = "first"
+    On Error Resume Next
+    Set f = UserForms(1)
+    Probe = Probe & Err.Number
+End Function"#,
+        "Public Marker As Long\n",
+        |session, backend, owning, _, _| {
+            let source = make_object(Rc::new(World::default()), NodeKind::Sheet("Panel".into()));
+            session.attach_document("Panel", &source).unwrap();
+            assert_eq!(
+                probe_form(session, owning),
+                "first9",
+                "{backend:?} owning={owning}"
+            );
+        },
+    );
+}
+
+#[test]
+fn unload_retires_the_default_instance_and_reload_starts_fresh() {
+    with_form(
+        r#"Option Explicit
+Public Function Probe() As String
+    Dim old As Object, forms As Object
+    Set forms = UserForms
+    Load Panel
+    Set old = Panel
+    Panel.Marker = 17
+    Probe = forms.Count
+    Unload Panel
+    Probe = Probe & forms.Count
+    Load Panel
+    If old Is Panel Then Probe = Probe & "reused"
+    Probe = Probe & forms.Count & Panel.Marker
+    Unload Panel
+    Probe = Probe & forms.Count
+End Function"#,
+        "Public Marker As Long\n",
+        |session, backend, owning, _, _| {
+            let source = make_object(Rc::new(World::default()), NodeKind::Sheet("Panel".into()));
+            session.attach_document("Panel", &source).unwrap();
+            assert_eq!(
+                probe_form(session, owning),
+                "10100",
+                "{backend:?} owning={owning}"
+            );
+        },
+    );
+}
+
+// A windowless form host. The host chooses when to notify VBA, including
+// deferring modeless activation until its event pump runs (smc7, Excel 20625).
+#[derive(Default)]
+struct FormWindow {
+    callbacks: RefCell<BTreeMap<String, EventCallback>>,
+    pending: Cell<bool>,
+}
+
+impl FormWindow {
+    fn object(self: &Rc<Self>) -> HostObject {
+        // SAFETY: the retained window supplies its identity and every service.
+        unsafe {
+            HostObject::new_with_services(
+                IID_SHEET,
+                vec![],
+                self.clone(),
+                Rc::as_ptr(self).cast(),
+                self.clone(),
+            )
+        }
+    }
+
+    fn fire(&self, name: &str, args: &mut [api::Value]) {
+        let callback = self.callbacks.borrow()[name].clone();
+        callback(args).unwrap();
+    }
+}
+
+impl HostObjectServices for FormWindow {
+    fn subscribe_event(
+        &self,
+        event: &EventDescriptor,
+        callback: EventCallback,
+    ) -> Result<EventSubscription, i32> {
+        self.callbacks
+            .borrow_mut()
+            .insert(event.name.clone(), callback);
+        Ok(EventSubscription::new(()))
+    }
+
+    fn invoke_dynamic(
+        &self,
+        call: &api::object::DynamicMemberCall,
+        _: &mut [Variant],
+        context: &mut api::TypedContext,
+    ) -> Result<Variant, api::TypedFault> {
+        if call.name.as_deref() == Some("Load") {
+            let callback = self.callbacks.borrow()["Initialize"].clone();
+            api::with_native_call(context, || callback(&mut [])).map_err(|number| {
+                api::TypedFault {
+                    number,
+                    description: "Initialize failed".into(),
+                    source: None,
+                    help_file: None,
+                    help_context: None,
+                }
+            })?;
+            return Ok(Variant::empty());
+        }
+        Ok(api::with_native_call(context, || {
+            match call.name.as_deref() {
+                Some("Unload") => {
+                    let mut args = [0, 1].map(|n| api::Value::Variant(Variant::from_i16(n)));
+                    self.fire("QueryClose", &mut args);
+                    let api::Value::Variant(cancel) = &args[0] else {
+                        panic!()
+                    };
+                    if cancel.as_i16().unwrap() != 0 {
+                        return Variant::from_bool(false);
+                    }
+                    self.pending.set(false);
+                    self.fire("Terminate", &mut []);
+                    Variant::empty()
+                }
+                _ => panic!("unexpected form call"),
+            }
+        }))
+    }
+
+    fn invoke_early(
+        &self,
+        call: &EarlyMemberCall<'_>,
+        args: &mut [Variant],
+        context: &mut api::TypedContext,
+    ) -> Result<Variant, api::TypedFault> {
+        match call.name {
+            "Show" if args[0].as_i16() == Some(1) => api::with_native_call(context, || {
+                self.fire("Activate", &mut []);
+                let mut args = [0, 0].map(|n| api::Value::Variant(Variant::from_i16(n)));
+                self.fire("QueryClose", &mut args);
+                self.fire("Terminate", &mut []);
+            }),
+            "Show" => self.pending.set(true),
+            "Width" => api::with_native_call(context, || self.fire("Resize", &mut [])),
+            _ => panic!("unexpected member {}", call.name),
+        }
+        Ok(Variant::empty())
+    }
+}
+
+#[test]
+fn form_handlers_run_on_the_active_call_and_cancel_close_by_ref() {
+    with_form(
+        r#"Option Explicit
+Public Trace As String
+Public Veto As Boolean
+Public CloseOnActivate As Boolean
+Public Function Probe() As String
+    CloseOnActivate = False
+    Trace = CStr(UserForms.Count)
+    Load Panel
+    Load Panel
+    Panel.Show 0
+    Trace = Trace & "/"
+    VBA.Interaction.DoEvents
+    Panel.Width = 300
+    Veto = True
+    Unload Panel
+    Trace = Trace & UserForms.Count
+    Veto = False
+    Unload Panel
+    Trace = Trace & UserForms.Count
+    Panel.Show 0
+    Unload Panel
+    DoEvents
+    Trace = Trace & UserForms.Count
+    Panel.Show 1
+    Trace = Trace & UserForms.Count
+    CloseOnActivate = True
+    Panel.Show 0
+    DoEvents
+    Probe = Trace & UserForms.Count
+End Function"#,
+        r#"Private Sub UserForm_Initialize()
+    Trace = Trace & "I"
+End Sub
+Private Sub UserForm_Activate()
+    Trace = Trace & "A"
+    If CloseOnActivate Then
+        Unload Me
+        Trace = Trace & "!"
+    End If
+End Sub
+Private Sub UserForm_QueryClose(Cancel As Integer, CloseMode As Integer)
+    Trace = Trace & "Q" & CloseMode
+    If Veto Then Cancel = True
+End Sub
+Private Sub UserForm_Deactivate()
+    Trace = Trace & "D"
+End Sub
+Private Sub UserForm_Resize()
+    Trace = Trace & "R"
+End Sub
+Private Sub UserForm_Terminate()
+    Trace = Trace & "T"
+End Sub"#,
+        |session, backend, owning, host, module| {
+            let window = Rc::new(FormWindow::default());
+            let source = window.object();
+            *host.root.lock().unwrap() = Some(Variant::from_object_ref(source.object_ref()));
+            session.register_user_form("Panel", &source).unwrap();
+            let check = |session: &calcvba_host::OwnedSession| {
+                assert_eq!(
+                    probe_form(session, owning),
+                    concat!(
+                        "0I/AR",   // Load once, Show returns, DoEvents activates, Width resizes.
+                        "Q11",     // Cancel keeps Count at 1.
+                        "Q1T0",    // Unload closes it.
+                        "IQ1T0",   // Unload before the pump skips Activate.
+                        "IAQ0T0",  // Modal close box.
+                        "IAQ1T!0"  // Unload Me returns into Activate.
+                    ),
+                    "{backend:?} owning={owning}"
+                );
+            };
+            check(session);
+            session.reset().unwrap();
+            check(session);
+            session.reload(module.clone()).unwrap();
+            check(session);
+        },
+    );
+}
+
+#[test]
+fn failed_form_initialization_removes_the_half_loaded_instance() {
+    with_form(
+        r#"Public Sub OpenForm()
+    Load Panel
+End Sub
+Public Function Probe() As String
+    Probe = CStr(UserForms.Count)
+End Function"#,
+        "Private Sub UserForm_Initialize()\n    Err.Raise 1234\nEnd Sub\n",
+        |session, backend, owning, _, _| {
+            let window = Rc::new(FormWindow::default());
+            let source = window.object();
+            session.register_user_form("Panel", &source).unwrap();
+            let open = session.bind("Api", "OpenForm", ProcedureKind::Sub).unwrap();
+            let error = if owning {
+                session
+                    .bind_values(&open, &[], api::ValueType::Void)
+                    .unwrap();
+                session
+                    .call_values(
+                        &open,
+                        &[],
+                        &mut api::TypedContext {
+                            remaining_blocks: 10_000,
+                        },
+                    )
+                    .unwrap_err()
+            } else {
+                session.call_bound(&open, &[], 10_000).unwrap_err()
+            };
+            assert!(
+                matches!(error, calcvba_host::Error::Runtime { number: 1234, .. }),
+                "{backend:?} owning={owning} {error:?}"
+            );
+            assert_eq!(
+                probe_form(session, owning),
+                "0",
+                "{backend:?} owning={owning}"
+            );
+        },
+    );
+}
+
+#[test]
+fn closing_without_a_terminate_handler_retires_the_form_and_its_callbacks() {
+    with_form(
+        r#"Public Trace As String
+Public Function Probe() As String
+    Probe = Trace & UserForms.Count
+End Function"#,
+        "Private Sub UserForm_Deactivate()\n    Trace = Trace & \"D\"\nEnd Sub\n",
+        |session, backend, owning, _, _| {
+            let window = Rc::new(FormWindow::default());
+            let source = window.object();
+            session.attach_document("Panel", &source).unwrap();
+            let old = window.callbacks.borrow()["Deactivate"].clone();
+            old(&mut []).unwrap();
+            assert_eq!(probe_form(session, owning), "D1");
+            // The host closed the window without a VBA Unload statement.
+            session.user_form_closed("Panel", &source).unwrap();
+            old(&mut []).unwrap();
+            assert_eq!(
+                probe_form(session, owning),
+                "D0",
+                "{backend:?} owning={owning}"
+            );
+            session.attach_document("Panel", &source).unwrap();
+            old(&mut []).unwrap();
+            window.fire("Deactivate", &mut []);
+            assert_eq!(probe_form(session, owning), "DD1");
+        },
+    );
 }
 
 /// DNA Calc bug dc-x5o1d, as its host failed: YahooFinance.xlam opened its DAO database with an

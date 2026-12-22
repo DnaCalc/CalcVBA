@@ -20,6 +20,7 @@ pub use aggregate::array_flat_index;
 pub mod collection;
 mod iteration;
 mod member;
+pub use crate::forms::form_statement;
 pub use member::host_form_lifecycle;
 pub mod value;
 

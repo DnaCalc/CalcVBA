@@ -28,6 +28,59 @@ impl OwnedSession {
         self.cell
             .with_dependent(|_, session| session.attach_document(module, source))
     }
+    /// Register the host for a UserForm that is not yet loaded. First use of
+    /// its default instance subscribes the handlers and calls the host's Load.
+    /// The host raises the lifecycle events and returns Boolean False from
+    /// Unload when QueryClose vetoes it. Use attach_document for a loaded form.
+    pub fn register_user_form(&self, module: &str, source: &api::HostObject) -> Result<(), Error> {
+        self.ensure_event_dispatcher();
+        self.cell
+            .with_dependent(|_, session| session.bind_document(module, source, false))
+    }
+
+    /// Report a host-initiated close after any Terminate callback. This also
+    /// releases a form with no Terminate procedure, even during a modal Show.
+    /// The host stays registered for the next reference to the form.
+    pub fn user_form_closed(&self, module: &str, source: &api::HostObject) -> Result<(), Error> {
+        self.cell.with_dependent(|_, session| {
+            let unit = session.module.reference_programs.len();
+            let class = session
+                .module
+                .documents
+                .iter()
+                .find(|d| d.name.eq_ignore_ascii_case(module) && d.is_user_form())
+                .ok_or_else(|| Error::UnknownProcedure(module.into()))?
+                .class;
+            if !session
+                .automatic
+                .documents
+                .borrow()
+                .get(&(unit, class))
+                .is_some_and(|host| host.same_identity(source))
+            {
+                return Err(Error::ArgumentMismatch);
+            }
+            let state = session.automatic.state.borrow().clone();
+            let form = state
+                .borrow()
+                .forms
+                .get(&(unit, class))
+                .cloned()
+                .ok_or(Error::ArgumentMismatch)?;
+            let id = document_binding(class)?;
+            let owner = state
+                .borrow()
+                .bindings
+                .iter()
+                .find(|(key, _)| key.0 == unit && key.2 == id)
+                .and_then(|(_, binding)| binding.owner.clone());
+            if let Some(owner) = owner {
+                (form.retire)(&owner);
+            }
+            Ok(())
+        })
+    }
+
     /// Stop delivery from this host document. A later attachment may supply a
     /// replacement identity; detaching does not synthesize a host event.
     pub fn detach_document(&self, module: &str) -> Result<(), Error> {
@@ -170,13 +223,20 @@ impl Session<'_> {
         // SAFETY: this same-thread session retains the canonical singleton map.
         let owner =
             unsafe { classes.predeclared(unit, document.class) }.and_then(|v| v.as_object_ref());
+        let form = self
+            .automatic
+            .state
+            .borrow()
+            .borrow_mut()
+            .forms
+            .remove(&(unit, document.class));
         if let Some(owner) = owner {
-            if let Some(library) = self.form_library(document) {
-                // SAFETY: the session's library state; no execution is running (checked above).
-                unsafe { (*library).form_unloaded(&owner) };
+            if let Some(form) = form {
+                (form.retire)(&owner);
+            } else {
+                self.automatic.clear_owner(unit, &owner);
+                owner.project_field_set(calcvba_bundle::HOST_DOCUMENT_FIELD, Variant::nothing());
             }
-            self.automatic.clear_owner(unit, &owner);
-            owner.project_field_set(calcvba_bundle::HOST_DOCUMENT_FIELD, Variant::nothing());
         }
         self.automatic
             .documents
@@ -516,6 +576,15 @@ impl Session<'_> {
         module: &str,
         source: &api::HostObject,
     ) -> Result<(), Error> {
+        self.bind_document(module, source, true)
+    }
+
+    pub(crate) fn bind_document(
+        &self,
+        module: &str,
+        source: &api::HostObject,
+        loaded: bool,
+    ) -> Result<(), Error> {
         if self.typed_depth.get() != 0 || self.suspended.get() != 0 {
             return Err(Error::Reentry);
         }
@@ -560,17 +629,24 @@ impl Session<'_> {
         let source = source
             .resolve_interface(iid)
             .map_err(|_| Error::ArgumentMismatch)?;
-        if let Some(old) = self
+        let class = document.class;
+        let form = document.is_user_form();
+        if !loaded && !form {
+            return Err(Error::ArgumentMismatch);
+        }
+        let registered = self
             .automatic
             .documents
             .borrow()
-            .get(&(unit, document.class))
-        {
-            return if old.same_identity(&source) {
-                Ok(())
-            } else {
-                Err(Error::ArgumentMismatch)
-            };
+            .get(&(unit, class))
+            .cloned();
+        if let Some(old) = &registered {
+            if !old.same_identity(&source) {
+                return Err(Error::ArgumentMismatch);
+            }
+            if !loaded || !form {
+                return Ok(());
+            }
         }
         let classes = match &self.executable {
             Executable::Interpreter(state) => state.borrow_mut().typed_class_context(),
@@ -578,59 +654,128 @@ impl Session<'_> {
             Executable::Jit(_, state) => state.borrow_mut().typed_class_context(),
         }
         .ok_or_else(|| Error::Compile("missing document class".into()))?;
-        // SAFETY: canonical singleton maps and allocator remain leased by the session.
-        let owner =
-            unsafe { classes.predeclared(unit, document.class) }.and_then(|v| v.as_object_ref());
-        let owner = match owner {
-            Some(owner) => owner,
-            // SAFETY: allocate exactly the compiler's document class in this owner.
-            None => unsafe { classes.allocate(unit, document.class, false) }
-                .map_err(|n| self.typed_error(n))?,
-        };
-        owner.project_field_set(
-            calcvba_bundle::HOST_DOCUMENT_FIELD,
-            Variant::from_object_ref(source.object_ref()),
-        );
-        // SAFETY: same retained canonical singleton map; no borrow crosses subscription.
-        unsafe {
-            classes.set_predeclared(
-                unit,
-                document.class,
-                Variant::from_object_ref(owner.clone()),
-            )
-        }
-        .map_err(|n| self.typed_error(n))?;
-        let binding = document_binding(document.class)?;
-        self.automatic
-            .set(
-                unit,
-                owner.clone(),
-                binding,
-                Variant::from_object_ref(source.object_ref()),
-                self.programs[unit],
-                (!in_frames).then_some(&self.owning_typed[unit][..]),
-            )
+        let forms = form.then(|| self.user_forms());
+        if loaded {
+            // SAFETY: the session leases the canonical maps and allocator.
+            let owner =
+                match unsafe { classes.predeclared(unit, class) }.and_then(|v| v.as_object_ref()) {
+                    Some(_) if registered.is_some() => return Ok(()),
+                    Some(owner) => owner,
+                    // SAFETY: allocate the compiler's document class on the owner thread.
+                    None => unsafe { classes.allocate(unit, class, false) }
+                        .map_err(|n| self.typed_error(n))?,
+                };
+            // SAFETY: no singleton map borrow crosses subscription.
+            unsafe {
+                classes.set_predeclared(unit, class, Variant::from_object_ref(owner.clone()))
+            }
             .map_err(|n| self.typed_error(n))?;
+            self.subscribe_document(unit, class, &owner, &source, form)
+                .map_err(|n| self.typed_error(n))?;
+            if let Some(forms) = &forms {
+                forms.loaded(&owner);
+            }
+        }
+        if let Some(forms) = forms {
+            let weak = self.automatic.session.borrow().clone();
+            let host = source.clone();
+            let collection = forms.clone();
+            let bind: calcvba_rt_abi::automatic_events::BindForm = Rc::new(move |owner| {
+                let cell = weak.upgrade().ok_or(5)?;
+                cell.with_dependent(|_, session| {
+                    session.subscribe_document(unit, class, owner, &host, true)?;
+                    collection.loaded(owner);
+                    Ok(())
+                })
+            });
+            let defaults = classes.default_instances();
+            let events = Rc::downgrade(&self.automatic);
+            let retire = Rc::new(move |owner: &calcvba_runtime::ObjectRef| {
+                let Some(events) = events.upgrade() else {
+                    return;
+                };
+                if !defaults.is_alive() {
+                    return;
+                }
+                // SAFETY: the originating session is live and this same-thread callback
+                // runs outside all map borrows. A late Terminate cannot evict a replacement.
+                if unsafe { defaults.clear_predeclared_if_same(unit, class, owner) } {
+                    forms.unloaded(owner);
+                    owner
+                        .project_field_set(calcvba_bundle::HOST_DOCUMENT_FIELD, Variant::nothing());
+                    events.clear_owner(unit, owner);
+                }
+            });
+            let terminate = self.programs[unit]
+                .event_routes
+                .iter()
+                .find(|route| {
+                    route.document_class == Some(class)
+                        && route
+                            .native
+                            .as_ref()
+                            .is_some_and(|native| native.name.eq_ignore_ascii_case("Terminate"))
+                })
+                .map(|route| route.handler);
+            let registration = calcvba_rt_abi::automatic_events::FormRegistration {
+                bind,
+                retire,
+                terminate,
+            };
+            self.automatic
+                .state
+                .borrow()
+                .borrow_mut()
+                .forms
+                .insert((unit, class), Rc::new(registration));
+        }
         self.automatic
             .documents
             .borrow_mut()
-            .insert((unit, document.class), source);
-        if let Some(library) = self.form_library(document) {
-            // SAFETY: the session's library state; no execution is running (checked above).
-            unsafe { (*library).form_loaded(&owner) };
-        }
+            .insert((unit, class), source);
         Ok(())
     }
-    /// The library state whose `UserForms` lists `document`, when it is a UserForm the host
-    /// loads and unloads by attaching and detaching it.
-    fn form_library(&self, document: &DocumentModule) -> Option<*mut calcvba_lib::LibContext> {
-        if !document.host_type.eq_ignore_ascii_case("MSForms.UserForm") {
-            return None;
+
+    fn subscribe_document(
+        &self,
+        unit: usize,
+        class: usize,
+        owner: &calcvba_runtime::ObjectRef,
+        host: &api::HostObject,
+        form: bool,
+    ) -> Result<(), i32> {
+        let program = self.programs[unit];
+        if form {
+            // A fresh instance starts with declared field values even on the
+            // dynamic route, where an absent field would otherwise read Empty.
+            for field in &program.classes[class].fields {
+                if owner.project_field_get(field.token).is_none() {
+                    let value = calcvba_rt_abi::coerce_declared_value(&Variant::empty(), &field.ty)
+                        .map_err(|e| e.code)?;
+                    if value.vtype() != calcvba_runtime::VarType::Empty {
+                        owner.project_field_set(field.token, value);
+                    }
+                }
+            }
         }
-        Some(match &self.executable {
+        let source = Variant::from_object_ref(host.object_ref());
+        owner.project_field_set(calcvba_bundle::HOST_DOCUMENT_FIELD, source.clone());
+        self.automatic.set(
+            unit,
+            owner.clone(),
+            document_binding(class).map_err(number)?,
+            source,
+            program,
+            (!self.handlers_on_run()).then_some(&self.owning_typed[unit][..]),
+        )
+    }
+    fn user_forms(&self) -> calcvba_lib::UserForms {
+        let library = match &self.executable {
             Executable::Interpreter(state) => state.borrow_mut().typed_library_raw(),
             #[cfg(feature = "jit")]
             Executable::Jit(_, state) => state.borrow_mut().typed_library_raw(),
-        })
+        };
+        // SAFETY: attachment is exclusive and no reference to the library escapes.
+        unsafe { (*library).user_forms() }
     }
 }

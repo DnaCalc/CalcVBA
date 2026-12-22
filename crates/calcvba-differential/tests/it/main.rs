@@ -35,6 +35,7 @@ mod err_property_writes_vm3;
 mod exact_carrier_compare_vm3;
 mod excel_host_parity;
 mod excel_review_rows_dc_a7niy;
+mod extended_precision_excel;
 mod financial_exact;
 mod financial_vm3;
 mod fixed_array_erase_vm3;

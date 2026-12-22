@@ -1,0 +1,158 @@
+{
+ "cases": [
+  {
+   "id": "VPrecBase",
+   "entry": "VPrecBase.Run",
+   "cell": "=Run()",
+   "modules": [
+    {
+     "name": "VPrecCore",
+     "kind": 1,
+     "path": "VPrecCore.bas"
+    },
+    {
+     "name": "VPrecBox",
+     "kind": 2,
+     "path": "VPrecBox.cls"
+    },
+    {
+     "name": "VPrecBase",
+     "kind": 1,
+     "path": "VPrecBase.bas"
+    }
+   ]
+  },
+  {
+   "id": "VPrecStore",
+   "entry": "VPrecStore.Run",
+   "cell": "=Run()",
+   "modules": [
+    {
+     "name": "VPrecCore",
+     "kind": 1,
+     "path": "VPrecCore.bas"
+    },
+    {
+     "name": "VPrecBox",
+     "kind": 2,
+     "path": "VPrecBox.cls"
+    },
+    {
+     "name": "VPrecStore",
+     "kind": 1,
+     "path": "VPrecStore.bas"
+    }
+   ]
+  },
+  {
+   "id": "VPrecCall",
+   "entry": "VPrecCall.Run",
+   "cell": "=Run()",
+   "modules": [
+    {
+     "name": "VPrecCore",
+     "kind": 1,
+     "path": "VPrecCore.bas"
+    },
+    {
+     "name": "VPrecBox",
+     "kind": 2,
+     "path": "VPrecBox.cls"
+    },
+    {
+     "name": "VPrecCall",
+     "kind": 1,
+     "path": "VPrecCall.bas"
+    }
+   ]
+  },
+  {
+   "id": "VPrecTest",
+   "entry": "VPrecTest.Run",
+   "cell": "=Run()",
+   "modules": [
+    {
+     "name": "VPrecCore",
+     "kind": 1,
+     "path": "VPrecCore.bas"
+    },
+    {
+     "name": "VPrecBox",
+     "kind": 2,
+     "path": "VPrecBox.cls"
+    },
+    {
+     "name": "VPrecTest",
+     "kind": 1,
+     "path": "VPrecTest.bas"
+    }
+   ]
+  },
+  {
+   "id": "VPrecConv",
+   "entry": "VPrecConv.Run",
+   "cell": "=Run()",
+   "modules": [
+    {
+     "name": "VPrecCore",
+     "kind": 1,
+     "path": "VPrecCore.bas"
+    },
+    {
+     "name": "VPrecBox",
+     "kind": 2,
+     "path": "VPrecBox.cls"
+    },
+    {
+     "name": "VPrecConv",
+     "kind": 1,
+     "path": "VPrecConv.bas"
+    }
+   ]
+  },
+  {
+   "id": "VPrecMixed",
+   "entry": "VPrecMixed.Run",
+   "cell": "=Run()",
+   "modules": [
+    {
+     "name": "VPrecCore",
+     "kind": 1,
+     "path": "VPrecCore.bas"
+    },
+    {
+     "name": "VPrecBox",
+     "kind": 2,
+     "path": "VPrecBox.cls"
+    },
+    {
+     "name": "VPrecMixed",
+     "kind": 1,
+     "path": "VPrecMixed.bas"
+    }
+   ]
+  },
+  {
+   "id": "VPrecDeep",
+   "entry": "VPrecDeep.Run",
+   "cell": "=Run()",
+   "modules": [
+    {
+     "name": "VPrecCore",
+     "kind": 1,
+     "path": "VPrecCore.bas"
+    },
+    {
+     "name": "VPrecBox",
+     "kind": 2,
+     "path": "VPrecBox.cls"
+    },
+    {
+     "name": "VPrecDeep",
+     "kind": 1,
+     "path": "VPrecDeep.bas"
+    }
+   ]
+  }
+ ]
+}

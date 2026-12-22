@@ -350,6 +350,12 @@ pub struct RuntimeRecordMemberLayout {
 }
 
 impl RuntimeClassDescriptor {
+    /// Whether the class is the engine's own implementation of a COM class
+    /// (`Scripting.Dictionary`): its calls fail with the numbers the COM server gives.
+    pub fn is_com_class(&self) -> bool {
+        self.runtime_type_name.is_some()
+    }
+
     /// Look up the record layout registered for a procedure parameter (or return value when
     /// `parameter` is `None`), matching scalar vs array (`is_array`).
     pub fn record_member_layout(

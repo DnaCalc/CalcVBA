@@ -7798,6 +7798,7 @@ impl<'h> Vm3<'h> {
         &self,
         target_prog: usize,
         proc: FuncId,
+        com_class: bool,
         args: &[CalcCallArg],
     ) -> Result<Vec<CalcArg>, Vm3Error> {
         let callee = self
@@ -7831,7 +7832,7 @@ impl<'h> Vm3<'h> {
             })
             .collect::<Vec<_>>();
         Ok(
-            calcvba_rt_abi::order_project_arguments(callee, actuals, |arg| {
+            calcvba_rt_abi::order_project_arguments(callee, com_class, actuals, |arg| {
                 matches!(arg, CalcArg::Omitted)
             })
             .map_err(Vm3Error::Fault)?
@@ -8048,7 +8049,8 @@ impl<'h> Vm3<'h> {
                 let proc = FuncId(proc);
                 // ByRef args alias the caller's place (write-back); named arguments reorder by
                 // the callee parameter names before the frame is seeded.
-                let proc_args = self.project_call_args(obj_bundle, proc, args)?;
+                let com_class = object.class_descriptor().is_com_class();
+                let proc_args = self.project_call_args(obj_bundle, proc, com_class, args)?;
                 // Run the method body in the object's program (target_prog = obj_bundle).
                 self.run_proc_with_me(obj_bundle, proc, me, &proc_args)
             }
@@ -9042,9 +9044,12 @@ impl<'h> Vm3<'h> {
                 })
             });
         }
-        if let Some(class) =
-            calcvba_rt_abi::object_types::builtin_dictionary_class(self.cur_program(), id, argv)
-        {
+        if let Some(class) = calcvba_rt_abi::object_types::builtin_dictionary_class(
+            self.cur_program(),
+            self.exec.host,
+            id,
+            argv,
+        ) {
             return self.new_project_instance(class);
         }
         if id == NativeImplId::TypeName
@@ -10958,6 +10963,7 @@ mod tests {
             .project_call_args(
                 0,
                 FuncId(1),
+                false,
                 &[CalcCallArg::Named {
                     name: "x".into(),
                     value: CalcOperand::Const(CalcConst::I32(21)),

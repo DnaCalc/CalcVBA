@@ -9,6 +9,9 @@ const K: &str = "Option Explicit\n\
 Public Sub Bump(n As Long)\n    n = n + 1\nEnd Sub\n\
 Public Property Get Number() As Variant\n    Number = 41\nEnd Property\n\
 Public Sub Bump2(a As Long, b As Variant)\n    a = a + 10\n    b = b & \"!\"\nEnd Sub\n";
+const COUNTS: &str = "Public Function Two(ByVal a As Variant, ByVal b As Variant) As String\n\
+    Two = TypeName(a) & TypeName(b)\nEnd Function\n\
+Public Function None() As Variant\n    None = Array(\"a\", \"b\")\nEnd Function\n";
 const COPY: &str = "Public Sub Change(ByVal n As Long)\n    n = n + 1\nEnd Sub\n";
 
 fn result(executor: Executor, body: &str) -> String {
@@ -19,6 +22,7 @@ fn result(executor: Executor, body: &str) -> String {
             ("Main", Procedural, main.as_str()),
             ("K", Class, K),
             ("CopyOnly", Class, COPY),
+            ("Counts", Class, COUNTS),
         ],
         "VBAProject",
     );
@@ -140,5 +144,21 @@ fn property_value_to_static_byref_long_parameter_is_a_private_copy() {
          Sub Main()\n    Dim o As Object\n    Set o = New K\n    \
          result = AddOne(o.Number) & \"|\" & o.Number\nEnd Sub\n",
         "42|41",
+    );
+}
+
+/// Excel 16.0.20625 (dc-jp0gj): a required Variant argument left empty is an Error value, one
+/// that is not there at all is 449, one too many is 450, and an index on a member that takes no
+/// argument is 451.
+#[test]
+fn a_late_call_with_a_wrong_count_of_arguments_fails_as_in_excel() {
+    both(
+        "Private Function N() As String\n    N = \"|\" & Err.Number & \" \": Err.Clear\nEnd Function\n\
+         Sub Main()\n    Dim o As Object, r As String\n    Set o = New Counts\n    \
+         On Error Resume Next\n    \
+         r = r & o.Two(, 2)\n    r = r & N()\n    r = r & o.Two(1)\n    r = r & N()\n    \
+         r = r & o.Two(1, 2, 3)\n    r = r & N()\n    r = r & o.None(1)\n    r = r & N()\n    \
+         r = r & o.None()(1)\n    r = r & N()\n    result = r\nEnd Sub\n",
+        "ErrorInteger|0 |449 |450 |451 b|0 ",
     );
 }

@@ -789,7 +789,7 @@ pub const fn intrinsic_entry(id: NativeImplId) -> IntrinsicEntry {
         ComReleaseEventCallback => e(ComReleaseEventCallback, &[], variadic(0), SpecialForm),
         AppObject => e(AppObject, &[], sig(1, 1), SpecialForm),
         NewComObject => e(NewComObject, &[], sig(1, 1), SpecialForm),
-        EvaluateForeign => e(EvaluateForeign, &[], sig(2, 2), SpecialForm),
+        EvaluateForeign => e(EvaluateForeign, &[], variadic(2), SpecialForm),
 
         // ── Diagnostics ──
         DebugPrint => e(DebugPrint, &[], variadic(0), DebugMember),

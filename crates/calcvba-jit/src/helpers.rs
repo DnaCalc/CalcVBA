@@ -3608,8 +3608,12 @@ pub(crate) unsafe fn invoke_project_member_with_me(
         } else {
             None
         };
+        let com_class = me
+            .as_object_ref()
+            .is_some_and(|object| object.class_descriptor().is_com_class());
         // SAFETY: descriptors and function metadata remain live for preparation.
-        let ordered_args = unsafe { order_project_member_call_args(state, func, args, names) }?;
+        let ordered_args =
+            unsafe { order_project_member_call_args(state, func, com_class, args, names) }?;
         let Some(caller_frame) = run_ref.frames.len().checked_sub(1) else {
             return Err(ST_FAULT);
         };
@@ -9944,12 +9948,16 @@ pub(crate) unsafe extern "C" fn rt_jit_lib_invoke_to_slot(
             .get(native_id as usize)
             .copied()
         {
+            // SAFETY: the enclosing JIT boundary owns the live state; the borrow ends here.
+            let Some(host) = (unsafe { jit_exec_state_mut(state) }).map(|exec| exec.host) else {
+                return ST_FAULT;
+            };
             // SAFETY: the compiled caller owns the live run; only immutable metadata is read.
             let builtin =
                 current_program_image(unsafe { &*run }).and_then(|(program_index, image)| {
                     // SAFETY: each program image remains live and immutable throughout the run.
                     let program = unsafe { &*image.program };
-                    calcvba_rt_abi::object_types::builtin_dictionary_class(program, id, &argv)
+                    calcvba_rt_abi::object_types::builtin_dictionary_class(program, host, id, &argv)
                         .map(|class| (program_index, class))
                 });
             if let Some((program_index, class)) = builtin {

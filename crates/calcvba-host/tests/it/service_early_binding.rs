@@ -2929,3 +2929,79 @@ fn dynamic_host_calls_lend_the_run_budget_to_typed_callbacks() {
         ));
     }
 }
+
+/// `ThisWorkbook` passed ByRef As Workbook is the variable that holds the workbook: once the
+/// procedure sets its parameter to Nothing, the module's name holds nothing, in the next run too
+/// (Excel 16.0.20625, dc-1m71t).
+#[test]
+fn a_document_passed_byref_is_the_callers_variable() {
+    let mut project = api::Project::module(
+        "Api",
+        r#"
+Private Sub Look(sheet As AlphaLib.SheetDoc)
+End Sub
+Private Sub Forget(sheet As AlphaLib.SheetDoc)
+    Set sheet = Nothing
+End Sub
+Public Function Use() As String
+    Look Doc1
+    Use = Doc1.Name
+End Function
+Public Function Clear() As String
+    Forget Doc1
+    On Error Resume Next
+    Clear = Doc1.Name
+    Clear = Clear & Err.Number
+End Function
+Public Function After() As String
+    On Error Resume Next
+    After = Doc1.Name
+    After = After & Err.Number
+End Function
+"#,
+    );
+    project.modules.push(api::SourceModule {
+        name: "Doc1".into(),
+        source: String::new(),
+    });
+    project.references = vec![
+        api::TypeLibraryReference::named("AlphaLib"),
+        api::TypeLibraryReference::named("BetaLib"),
+    ];
+    let host = Arc::new(TestHost {
+        base: HostBuilder::new().build(),
+        root: Default::default(),
+    });
+    let module = Provider::with_host(host)
+        .with_type_libraries(Rc::new(TwoLibResolver))
+        .with_document_modules(vec![("Doc1".into(), "AlphaLib.SheetDoc".into())])
+        .compile(&project)
+        .unwrap();
+    for backend in [Backend::Interpreter, Backend::Jit]
+        .into_iter()
+        .filter(|backend| *backend != Backend::Jit || cfg!(feature = "jit"))
+    {
+        for typed in [true, false] {
+            let session = module.clone().into_session(backend).unwrap();
+            let world = Rc::new(World::default());
+            let sheet = make_object(world, NodeKind::Sheet("Main".into()));
+            session.attach_document("Doc1", &sheet).unwrap();
+            for (name, expected) in [("Use", "Main"), ("Clear", "91"), ("After", "91")] {
+                let bound = session.bind("Api", name, ProcedureKind::Function).unwrap();
+                let value = if typed {
+                    let mut budget = api::TypedContext {
+                        remaining_blocks: 100_000,
+                    };
+                    session
+                        .call_values(&bound, &[], &mut budget)
+                        .unwrap()
+                        .into()
+                } else {
+                    session.call_bound(&bound, &[], 100_000).unwrap()
+                };
+                let place = format!("{name} {backend:?}, typed {typed}");
+                assert_eq!(value.as_bstr().unwrap().as_str(), expected, "{place}");
+            }
+        }
+    }
+}

@@ -42,6 +42,39 @@ End Sub
     }
 }
 
+/// Excel 16.0.20625 (dc-8bgdx): the empty name and this computer's create the object; another
+/// computer, or "localhost", fails. Both texts end in a line break.
+#[test]
+fn create_object_takes_only_this_computer_as_its_server() {
+    let source = r#"
+Option Explicit
+Public result As String
+Private Function Made(ByVal server As Variant) As String
+    Dim o As Object
+    On Error Resume Next
+    Set o = CreateObject("Scripting.Dictionary", server)
+    Made = TypeName(o) & Err.Number & Err.Description & ";"
+End Function
+Sub Main()
+    result = Made("") & Made(vbNullString) & Made(Environ("COMPUTERNAME"))
+    result = result & Made("localhost") & Made("no-such-computer") & Made(5)
+End Sub
+"#;
+    for executor in [Executor::Vm3, Executor::Jit] {
+        let outcome = run(executor, source);
+        let values = outcome
+            .result
+            .unwrap_or_else(|e| panic!("{executor:?}: {e}"));
+        let away = "Nothing-2147023174The RPC server is unavailable.\r\n;";
+        assert!(
+            values.contains(&Canon::Str(format!(
+                "Dictionary0;Dictionary0;Dictionary0;Nothing-2147221164Class not registered\r\n;{away}{away}"
+            ))),
+            "{executor:?}: {values:?}"
+        );
+    }
+}
+
 #[test]
 fn project_creation_functions_shadow_library_names_even_for_dictionary_literals() {
     let source = r#"

@@ -264,7 +264,7 @@ native_impl_ids! {
     /// `appobject` coclass, or a host-injected coclass), by CLSID or ProgID.
     AppObject,
     /// `EvaluateForeign(object, text)`: a foreign name `[text]`, the object's
-    /// `DISPID_EVALUATE` member called with the text.
+    /// `DISPID_EVALUATE` member called with the text. More arguments are error 450.
     EvaluateForeign,
     /// Variant date conversion: Null is returned and conversion failures raise 13.
     CVDate,

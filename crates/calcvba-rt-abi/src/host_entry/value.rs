@@ -9,20 +9,7 @@ use calcvba_ir::{CalcConst, CalcInst, CalcOperand, CalcPlace};
 use calcvba_runtime::{VarType, Variant};
 
 pub fn to_variant(value: Value) -> Variant {
-    match value {
-        Value::Empty => Variant::empty(),
-        Value::Long(v) => Variant::from_i32(v),
-        Value::Double(v) => Variant::from_f64(v),
-        Value::Boolean(v) => Variant::from_bool(v),
-        Value::String(v) => Variant::from_string(v),
-        Value::Variant(v) => v,
-        Value::Object(Some(v)) => Variant::from_object_ref(v.object_ref()),
-        Value::Object(None) => Variant::nothing(),
-        Value::RuntimeObject(v) => Variant::from_object_ref(v),
-        Value::Record(v) => Variant::from_vba_record(v),
-        Value::Array(Some(v)) => Variant::from_safearray(v),
-        Value::Array(None) => Variant::unallocated_array(12),
-    }
+    value.into()
 }
 pub fn from_variant(ty: ScalarType, value: Variant) -> Result<Value, i32> {
     use calcvba_bundle::NumericCoerceTarget as N;
@@ -444,6 +431,14 @@ pub unsafe extern "C" fn evaluate(
                         value
                     };
                     (*dst, value)
+                }
+                CalcInst::VariantChanged {
+                    dst,
+                    current,
+                    original,
+                } => {
+                    let changed = crate::variant_changed(&read(current)?, &read(original)?);
+                    (*dst, Variant::from_bool(changed))
                 }
                 CalcInst::CompareObjectIs { dst, lhs, rhs } => {
                     // Is never resolves an object's default member. Check both

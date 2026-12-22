@@ -1105,6 +1105,22 @@ impl<'a> ProcLower<'a> {
         let forced_by_val = expr.kind() == SyntaxKind::ParenExpr;
         if by_ref
             && !forced_by_val
+            && let Some(param) = param
+            && let Ok((place @ CorePlace::Predeclared { .. }, place_ty)) = self.bind_place(expr)
+            && self
+                .g
+                .is_document_host(&place_ty, &self.g.resolve_udt_type(param.ty.clone()))
+        {
+            // `ThisWorkbook` passed ByRef As Workbook is the variable that holds the workbook:
+            // after `Set book = Nothing`, `ThisWorkbook.Name` is error 91, in the next run too
+            // (Excel 16.0.20625, dc-1m71t).
+            return Ok(CoreArg::ByRef(CorePlace::Field {
+                object: Box::new(CoreValue::Load(place)),
+                field: calcvba_bundle::HOST_DOCUMENT_FIELD,
+            }));
+        }
+        if by_ref
+            && !forced_by_val
             && !self.is_object_default_member_index_expr(expr)
             && let Ok((place, place_ty)) = self.bind_place(expr)
             && !self.byref_variant_takes_temporary(param, &place, &place_ty)
@@ -1218,7 +1234,7 @@ impl<'a> ProcLower<'a> {
                 && !generic_object(&actual))
     }
 
-    /// Whether the argument is a class's default instance (`ThisWorkbook`, `UserForm1`) and the
+    /// Whether the argument is a class's default instance (`UserForm1`) and the
     /// parameter an object of another type. Such a name is no variable, so its reference is
     /// converted and copied; a variable of the class would be a type mismatch.
     fn is_default_instance_of_another_type(
@@ -4092,11 +4108,24 @@ impl<'a> ProcLower<'a> {
         allow_statement_only_sub: bool,
     ) -> Result<Bound, BindError> {
         if let Some(foreign) = self.foreign_member(&recv, member)? {
-            return match arglist {
-                None => Ok(foreign),
-                Some(_) => Err(BindError::Unsupported(format!(
+            // The evaluation takes only the text. Excel 16.0.20625, dc-8bgdx: an index after
+            // `sheet.[A1:B2]` does not compile on a type that declares the evaluation, and is
+            // error 450 at run time on an untyped receiver.
+            return match (arglist, foreign.value) {
+                (Some(arglist), CoreValue::Call { callee, mut args })
+                    if self.is_late_bound_receiver(&recv.ty) =>
+                {
+                    let index = self.bind_positional_values(arglist)?;
+                    args.extend(index.into_iter().map(CoreArg::ByVal));
+                    Ok(value_bound(CoreValue::Call { callee, args }, foreign.ty))
+                }
+                (Some(_), _) if self.declares_evaluate(&recv.ty) => {
+                    Err(BindError::WrongNumberOfArgumentsOrInvalidPropertyAssignment)
+                }
+                (Some(_), _) => Err(BindError::Unsupported(format!(
                     "arguments to the foreign name `{member}`"
                 ))),
+                (None, value) => Ok(Bound { value, ..foreign }),
             };
         }
         let member = crate::unbracket_identifier(member);
@@ -4598,11 +4627,14 @@ impl<'a> ProcLower<'a> {
     /// resolve: an untyped `Variant`, or a plain `Object`. A missing member on a
     /// known project, referenced-project, host, or COM type stays an error.
     /// Whether a member `ty` does not declare is called late, by name: an untyped or foreign
-    /// receiver, or an extensible interface (`Application.Sum`, as in VBA). Otherwise it is
-    /// the compile error "Method or data member not found".
+    /// receiver, or an extensible interface (`Application.Sum`, as in VBA), as the engine's own
+    /// `Scripting.Dictionary` has (Excel 16.0.20625, dc-jp0gj). Otherwise it is the compile
+    /// error "Method or data member not found".
     pub(crate) fn binds_unknown_member_late(&self, ty: &VarTypeRef) -> bool {
         self.is_late_bound_receiver(ty)
-            || matches!(ty, VarTypeRef::Object(name) if self.g.env.is_extensible_object_type(name))
+            || matches!(ty, VarTypeRef::Object(name)
+                if self.g.env.is_extensible_object_type(name)
+                    || calcvba_symbol::scripting::is_engine_dictionary(self.g.manifest, name))
     }
 
     /// The receiver of an application object's member (`Range` is `AppObject(Global).Range`),
@@ -4646,6 +4678,16 @@ impl<'a> ProcLower<'a> {
         )
     }
 
+    /// Whether the interface `ty` (a document module's host interface) has a `DISPID_EVALUATE`
+    /// member.
+    fn declares_evaluate(&self, ty: &VarTypeRef) -> bool {
+        let VarTypeRef::Object(name) = ty else {
+            return false;
+        };
+        let name = self.g.document_host_type(ty).unwrap_or(name);
+        self.g.env.declares_evaluate_member(name)
+    }
+
     /// `recv.[text]` as VBA binds it (probes global10, tw11): late bound, always the
     /// receiver's evaluation of `text`; early bound, the member named `text` when the
     /// interface has one, else the evaluation when the interface declares a `DISPID_EVALUATE`
@@ -4674,10 +4716,10 @@ impl<'a> ProcLower<'a> {
         if self.resolve_member(&recv.ty, member, None).is_some() {
             return Ok(None);
         }
-        let declares_evaluate = |ty: &VarTypeRef| matches!(ty, VarTypeRef::Object(name) if self.g.env.declares_evaluate_member(name));
         if let Some(host) = self.g.document_host_type(&recv.ty) {
             let host = VarTypeRef::Object(host.into());
-            if self.resolve_member(&host, member, None).is_some() || !declares_evaluate(&host) {
+            if self.resolve_member(&host, member, None).is_some() || !self.declares_evaluate(&host)
+            {
                 return Ok(None);
             }
             let document = CoreValue::Load(CorePlace::Field {
@@ -4686,7 +4728,7 @@ impl<'a> ProcLower<'a> {
             });
             return Ok(Some(self.evaluate_foreign(document, text)));
         }
-        if self.binds_unknown_member_late(&recv.ty) || declares_evaluate(&recv.ty) {
+        if self.binds_unknown_member_late(&recv.ty) || self.declares_evaluate(&recv.ty) {
             return Ok(Some(self.evaluate_foreign(recv.value.clone(), text)));
         }
         Ok(None)

@@ -37,6 +37,15 @@ pub fn runtime_type_name(module: &ModuleUnit) -> Option<&'static str> {
         .then_some("Dictionary")
 }
 
+/// Whether the type `name` is the engine's injected Dictionary.
+pub fn is_engine_dictionary(manifest: &SymbolProjectManifest, name: &str) -> bool {
+    name.eq_ignore_ascii_case(CLASS_NAME)
+        && manifest
+            .modules
+            .iter()
+            .any(|module| runtime_type_name(module).is_some())
+}
+
 /// The Dictionary class, as VBA source.
 pub const DICTIONARY_CLASS_SOURCE: &str = r#"Option Explicit
 Private pKeys() As Variant

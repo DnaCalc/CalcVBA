@@ -1977,13 +1977,7 @@ impl Lower<'_> {
         from: &VarTypeRef,
         to: &VarTypeRef,
     ) -> CoreValue {
-        let unqualified = |name: &str| name.rsplit('.').next().unwrap_or(name).to_string();
-        let is_host = self.document_host_type(from).is_some_and(|host| {
-            matches!(to, VarTypeRef::Object(name)
-                if name.eq_ignore_ascii_case(host)
-                    || (!name.contains('.') && unqualified(host).eq_ignore_ascii_case(name)))
-        });
-        if !is_host {
+        if !self.is_document_host(from, to) {
             return value;
         }
         CoreValue::Load(CorePlace::Field {
@@ -1991,6 +1985,17 @@ impl Lower<'_> {
             field: calcvba_bundle::HOST_DOCUMENT_FIELD,
         })
     }
+
+    /// Whether `from` is a document module and `to` its host type.
+    pub(crate) fn is_document_host(&self, from: &VarTypeRef, to: &VarTypeRef) -> bool {
+        let unqualified = |name: &str| name.rsplit('.').next().unwrap_or(name).to_string();
+        self.document_host_type(from).is_some_and(|host| {
+            matches!(to, VarTypeRef::Object(name)
+                if name.eq_ignore_ascii_case(host)
+                    || (!name.contains('.') && unqualified(host).eq_ignore_ascii_case(name)))
+        })
+    }
+
     fn document_host_type(&self, ty: &VarTypeRef) -> Option<&str> {
         let VarTypeRef::Object(name) = ty else {
             return None;

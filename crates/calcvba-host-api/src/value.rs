@@ -161,6 +161,25 @@ pub enum Value {
     Record(VbaRecord),
     Array(Option<SafeArray>),
 }
+/// The value as VBA's untyped cell holds it.
+impl From<Value> for Variant {
+    fn from(value: Value) -> Self {
+        match value {
+            Value::Empty => Self::empty(),
+            Value::Long(v) => Self::from_i32(v),
+            Value::Double(v) => Self::from_f64(v),
+            Value::Boolean(v) => Self::from_bool(v),
+            Value::String(v) => Self::from_string(v),
+            Value::Variant(v) => v,
+            Value::Object(Some(v)) => Self::from_object_ref(v.object_ref()),
+            Value::Object(None) => Self::nothing(),
+            Value::RuntimeObject(v) => Self::from_object_ref(v),
+            Value::Record(v) => Self::from_vba_record(v),
+            Value::Array(Some(v)) => Self::from_safearray(v),
+            Value::Array(None) => Self::unallocated_array(12),
+        }
+    }
+}
 impl Value {
     pub fn has_interface(&self, iid: InterfaceId) -> bool {
         match self {

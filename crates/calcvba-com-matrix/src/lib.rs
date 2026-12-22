@@ -500,7 +500,7 @@ fn dictionary_cells(binding: Binding, cells: &mut Vec<Cell>) {
     rows.row(
         "method, one argument missing",
         &b.call("Add", "\"a\""),
-        late(b, "|449"),
+        late(b, "|450"),
     );
     rows.row(
         "method, one argument too many",
@@ -510,12 +510,8 @@ fn dictionary_cells(binding: Binding, cells: &mut Vec<Cell>) {
     rows.row(
         "method, an argument left out",
         &b.call("Add", "\"a\", "),
-        match b {
-            Binding::CallByName => Expected::CompileError,
-            _ => Expected::AskExcel(
-                "d.Add \"a\", with the second argument left empty after the comma",
-            ),
-        },
+        // A comma with nothing after it is a syntax error.
+        Expected::CompileError,
     );
     // A method takes a variable by reference and Dictionary does not change it.
     rows.row(
@@ -553,12 +549,7 @@ fn dictionary_cells(binding: Binding, cells: &mut Vec<Cell>) {
     rows.row(
         "property Let of a read-only property",
         &b.put("Count", "3"),
-        match b {
-            Binding::Early => Expected::CompileError,
-            _ => Expected::AskExcel(
-                "d.Count = 3, Count being read-only, on Object, Variant and CallByName",
-            ),
-        },
+        late(b, "|450"),
     );
     rows.row(
         "property Let, write-only, with an argument",
@@ -597,21 +588,18 @@ fn dictionary_cells(binding: Binding, cells: &mut Vec<Cell>) {
         rows.row(
             "array result indexed without parentheses",
             &format!("{add}\nGo = d.Keys(0)"),
-            Expected::AskExcel("d.Keys(0), Keys taking no argument"),
+            // Early, the compiler sees that `Keys` takes no argument and indexes its result.
+            answer(if b.is_early() { "a|0" } else { "|451" }),
         );
         rows.row(
             "method, the first argument left out",
             "d.Add , 1",
-            Expected::AskExcel("d.Add , 1"),
+            late(b, "|0"),
         );
         rows.row(
             "array result indexed at once",
             &format!("{add}\nGo = d.Keys()(0)"),
-            if b.is_early() {
-                answer("a|0")
-            } else {
-                Expected::AskExcel("d.Keys()(0) through Object and Variant")
-            },
+            answer("a|0"),
         );
         rows.row(
             "For Each",
@@ -661,19 +649,20 @@ fn dictionary_cells(binding: Binding, cells: &mut Vec<Cell>) {
         answer("|0"),
     );
     rows.row(
+        // The Dictionary interface is extensible: early binding compiles these too.
         "unknown member",
         &b.call("NoSuchMember", ""),
-        late(b, "|438"),
+        answer("|438"),
     );
     rows.row(
         "unknown property Get",
         &format!("Go = {}", b.get("NoSuchMember")),
-        late(b, "|438"),
+        answer("|438"),
     );
     rows.row(
         "unknown property Let",
         &b.put("NoSuchMember", "1"),
-        late(b, "|438"),
+        answer("|438"),
     );
     let declare = b.declare(Server::Dictionary);
     if b != Binding::Variant {

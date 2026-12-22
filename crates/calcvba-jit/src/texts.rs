@@ -60,7 +60,7 @@ fn count_uses(func: &CalcFunc) -> Vec<(usize, usize)> {
 
 /// The positions of the blocks a jump back encloses: where the loops are, as blocks stand in
 /// the order of the source.
-fn loops(func: &CalcFunc) -> Vec<bool> {
+pub(crate) fn loops(func: &CalcFunc) -> Vec<bool> {
     let position: HashMap<BlockId, usize> = func
         .blocks
         .iter()

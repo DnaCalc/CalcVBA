@@ -97,6 +97,7 @@ mod refine;
 mod stack_guard;
 mod texts;
 mod typed;
+mod views;
 pub use typed::TypedEntry;
 
 pub use crate::consts::JIT_NOT_IMPLEMENTED_MESSAGE;

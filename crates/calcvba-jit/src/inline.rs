@@ -30,6 +30,14 @@ struct Reference {
     header: Value,
 }
 
+/// Where an array's descriptor puts an element.
+struct Element {
+    address: Value,
+    data: Value,
+    /// The lower bound and the count of each dimension, the last one first.
+    bounds: Vec<(Value, Value)>,
+}
+
 /// The faults inline code raises itself.
 #[derive(Clone, Copy)]
 pub(crate) enum InlineFault {
@@ -96,6 +104,7 @@ pub(crate) struct Inline {
     /// Set while lowering a procedure's frameless form.
     pub(crate) frameless: Option<crate::frameless::Frameless>,
     pub(crate) texts: Vec<crate::texts::Text>,
+    pub(crate) views: Vec<crate::views::View>,
 }
 
 /// Accesses to live engine storage never trap and are aligned.
@@ -203,6 +212,7 @@ impl Inline {
             addresses: Cell::new(None),
             frameless: Some(frameless),
             texts: Vec::new(),
+            views: Vec::new(),
         }
     }
     pub(crate) fn steps_in_memory(&self) -> bool {
@@ -253,6 +263,10 @@ impl<'a> LowerFunc<'a> {
             let buffer = builder.ins().iadd_imm(locals, i64::from(offset));
             texts.push(crate::texts::Text::declare(builder, *local, buffer));
         }
+        let views = crate::views::find(self.program, self.func)
+            .iter()
+            .map(|viewed| crate::views::View::declare(builder, pointer, viewed))
+            .collect();
         let mut own_fields = HashMap::with_capacity(plan.own_fields.len());
         for (token, (lane, written)) in &plan.own_fields {
             let cell = builder.declare_var(pointer);
@@ -297,6 +311,7 @@ impl<'a> LowerFunc<'a> {
             addresses: Cell::new(None),
             frameless: None,
             texts,
+            views,
         });
 
         for (index, local) in self
@@ -1286,10 +1301,89 @@ impl<'a> LowerFunc<'a> {
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
         array: ArrayAt<'_>,
-        (vartype, size): (u16, u32),
+        shape: (u16, u32),
         subscripts: &[Value],
         other: ir::Block,
     ) -> Result<Value, JitError> {
+        let view = match array {
+            ArrayAt::Variable(place) => self.view(place, subscripts.len()),
+            ArrayAt::OwnField(..) => None,
+        };
+        let Some(view) = view else {
+            let element =
+                self.emit_described_element(builder, module, array, shape, subscripts, other)?;
+            return Ok(element.address);
+        };
+        let pointer = module.target_config().pointer_type();
+        let [unknown, found] = self.branches(builder);
+        let address = builder.append_block_param(found, pointer);
+        let bounds = view.bounds(builder);
+        let position = self.emit_position(builder, pointer, &bounds, subscripts, unknown)?;
+        let data = view.data(builder);
+        let distance = builder.ins().imul_imm(position, i64::from(shape.1));
+        let known = builder.ins().iadd(data, distance);
+        builder.ins().jump(found, &[known.into()]);
+        self.enter_cold(builder, unknown);
+        let element =
+            self.emit_described_element(builder, module, array, shape, subscripts, other)?;
+        view.keep(builder, element.data, &element.bounds);
+        builder.ins().jump(found, &[element.address.into()]);
+        self.enter(builder, found);
+        Ok(address)
+    }
+
+    /// The number of elements before the one at `subscripts`, inside `bounds`. These name the
+    /// last dimension first, and the elements of the first one lie next to each other: from the
+    /// last to the first, step over the smaller dimensions.
+    fn emit_position(
+        &self,
+        builder: &mut FunctionBuilder<'_>,
+        pointer: ir::Type,
+        bounds: &[(Value, Value)],
+        subscripts: &[Value],
+        other: ir::Block,
+    ) -> Result<Value, JitError> {
+        let widen = |builder: &mut FunctionBuilder<'_>, value: Value| {
+            if pointer == types::I32 {
+                value
+            } else {
+                builder.ins().uextend(pointer, value)
+            }
+        };
+        let mut position = None;
+        for (&(lower, count), &subscript) in bounds.iter().zip(subscripts.iter().rev()) {
+            // The last subscript is itself a Long, so one below the lower bound wraps past
+            // `count`.
+            let offset = builder.ins().isub(subscript, lower);
+            let inside = builder
+                .ins()
+                .icmp(ir::condcodes::IntCC::UnsignedLessThan, offset, count);
+            let [next] = self.branches(builder);
+            builder.ins().brif(inside, next, &[], other, &[]);
+            self.enter(builder, next);
+            let offset = widen(builder, offset);
+            position = Some(match position {
+                None => offset,
+                Some(outer) => {
+                    let count = widen(builder, count);
+                    let outer = builder.ins().imul(outer, count);
+                    builder.ins().iadd(outer, offset)
+                }
+            });
+        }
+        position.ok_or_else(|| JitError::Compile("an element has a subscript".into()))
+    }
+
+    /// The same from the array's descriptor.
+    fn emit_described_element(
+        &self,
+        builder: &mut FunctionBuilder<'_>,
+        module: &mut impl Module,
+        array: ArrayAt<'_>,
+        (vartype, size): (u16, u32),
+        subscripts: &[Value],
+        other: ir::Block,
+    ) -> Result<Element, JitError> {
         use calcvba_automation::abi::VT_ARRAY;
         use calcvba_automation::safe_array::layout;
         let pointer = module.target_config().pointer_type();
@@ -1340,54 +1434,26 @@ impl<'a> LowerFunc<'a> {
                 .ins()
                 .icmp_imm(ir::condcodes::IntCC::Equal, rank, subscripts.len() as i64);
         require(builder, same);
-        let widen = |builder: &mut FunctionBuilder<'_>, value: Value| {
-            if pointer == types::I32 {
-                value
-            } else {
-                builder.ins().uextend(pointer, value)
-            }
-        };
-        // The descriptor names the last dimension first, and the elements of the first one lie
-        // next to each other: from the last to the first, step over the smaller dimensions.
-        let mut position = None;
-        for (entry, &subscript) in subscripts.iter().rev().enumerate() {
-            let entry = entry * layout::BOUND_SIZE;
-            let lower = builder.ins().load(
-                types::I32,
-                trusted(),
-                descriptor,
-                field(layout::LOWER_BOUND + entry),
-            );
-            let count = builder.ins().load(
-                types::I32,
-                trusted(),
-                descriptor,
-                field(layout::COUNT + entry),
-            );
-            // The last subscript is itself a Long, so one below the lower bound wraps past
-            // `count`.
-            let offset = builder.ins().isub(subscript, lower);
-            let inside = builder
-                .ins()
-                .icmp(ir::condcodes::IntCC::UnsignedLessThan, offset, count);
-            require(builder, inside);
-            let offset = widen(builder, offset);
-            position = Some(match position {
-                None => offset,
-                Some(outer) => {
-                    let count = widen(builder, count);
-                    let outer = builder.ins().imul(outer, count);
-                    builder.ins().iadd(outer, offset)
-                }
-            });
+        let mut bounds = Vec::with_capacity(subscripts.len());
+        for entry in 0..subscripts.len() {
+            let mut bound = |offset: usize| {
+                let offset = field(offset + entry * layout::BOUND_SIZE);
+                builder
+                    .ins()
+                    .load(types::I32, trusted(), descriptor, offset)
+            };
+            bounds.push((bound(layout::LOWER_BOUND), bound(layout::COUNT)));
         }
-        let missing = || JitError::Compile("an element has a subscript".into());
-        let position = position.ok_or_else(missing)?;
+        let position = self.emit_position(builder, pointer, &bounds, subscripts, other)?;
         let data = builder
             .ins()
             .load(pointer, trusted(), descriptor, field(layout::DATA));
         let distance = builder.ins().imul_imm(position, i64::from(size));
-        Ok(builder.ins().iadd(data, distance))
+        Ok(Element {
+            address: builder.ins().iadd(data, distance),
+            data,
+            bounds,
+        })
     }
 
     /// Read `array(indices)` of a scalar element type into a variable of that type. False when
@@ -3434,6 +3500,7 @@ impl<'a> LowerFunc<'a> {
     /// Put the budget where a helper that runs VBA code charges it.
     pub(crate) fn steps_to_memory(&self, builder: &mut FunctionBuilder<'_>) {
         let Some(inline) = &self.inline else { return };
+        self.forget_shared_views(builder);
         if !inline.steps_in_memory.replace(true) {
             let left = builder.use_var(inline.steps);
             builder

@@ -196,3 +196,113 @@ fn bounds_of_every_kind_of_value_match_vm3() {
         assert_jit_matches_vm3(&source);
     }
 }
+
+/// A loop keeps where an array's elements are in registers: whatever replaces the array has to
+/// end that.
+#[test]
+fn a_loop_sees_an_array_that_is_replaced_under_it() {
+    let source = r#"
+Public r As String
+Private g() As Long, busy As Object
+
+Private Sub Bigger(a() As Long, ByVal n As Long)
+    ReDim Preserve a(n To 2 * n + 5)
+End Sub
+
+Private Function Sum(a() As Long) As Long
+    Dim i As Long
+    For i = LBound(a) To UBound(a)
+        Sum = Sum + a(i)
+    Next i
+End Function
+
+Private Sub Shared1(a() As Long, b() As Long)
+    Dim i As Long, k As Long
+    For i = 1 To 6
+        a(i) = i
+        b(i) = b(i) * 10 + a(i)
+        If i = 3 Then ReDim a(1 To 9)
+        r = r & a(i) & "," & b(i) & " "
+        If i = 5 Then Erase g
+        On Error Resume Next
+        a(i + 1) = 7: r = r & Err.Number & ";": Err.Clear
+    Next i
+End Sub
+
+Private Sub Local1()
+    Dim a() As Long, b() As Long, d(1 To 4) As Long, i As Long, k As Long
+    On Error Resume Next
+    For k = 1 To 4
+        a(k) = 5: r = r & Err.Number & " ": Err.Clear
+        ReDim a(k To k + 3)
+        For i = k To k + 4
+            a(i) = i * k: r = r & Err.Number & " ": Err.Clear
+        Next i
+        b = a
+        For i = k To k + 3
+            b(i) = b(i) + 1: d(i) = b(i): r = r & Err.Number & " ": Err.Clear
+        Next i
+        r = r & Sum(a) & "/" & Sum(b) & "/" & Sum(d) & " "
+        a = d
+        a(1) = a(1) + 100: a(2) = a(1) - d(1): r = r & a(1) & "," & a(2) & "," & d(1) & " "
+        Erase d
+        r = r & d(2) & " "
+        If k = 3 Then Erase a
+        Bigger b, k + 1
+        b(k + 1) = 3: r = r & b(k + 1) & " " & UBound(b) & " " & b(k) & Err.Number & " ": Err.Clear
+    Next k
+End Sub
+
+Private Sub Global1()
+    Dim i As Long
+    On Error Resume Next
+    For i = 1 To 6
+        g(i) = i * 2
+        r = r & g(i) & Err.Number & " ": Err.Clear
+        Change i
+        g(i) = g(i) + 1
+        r = r & g(i) & Err.Number & " ": Err.Clear
+    Next i
+End Sub
+
+Private Sub Change(ByVal i As Long)
+    If i Mod 2 = 0 Then ReDim g(0 To i) Else If i = 5 Then Erase g
+End Sub
+
+Private Sub Table1(t() As Double, ByVal n As Long)
+    Dim i As Long, k As Long, x As Double
+    For i = 1 To n
+        For k = 0 To n - 1
+            t(i, k) = i * 10 + k
+            x = x + t(i, k) - t(1, k)
+        Next k
+        If i = 2 Then ReDim Preserve t(1 To n, 0 To n + 1)
+        t(i, n) = x
+    Next i
+    r = r & x & " " & t(n, n) & " " & t(1, 0) & " " & UBound(t, 2) & " "
+    On Error Resume Next
+    For i = n To n + 1
+        For k = n To n + 2
+            t(i, k) = 4: r = r & Err.Number & " ": Err.Clear
+            x = t(k, i): r = r & Err.Number & " ": Err.Clear
+        Next k
+    Next i
+End Sub
+
+Sub Main()
+    Dim t() As Double
+    ReDim g(1 To 8)
+    g(2) = 4
+    Shared1 g, g
+    r = r & "|"
+    Local1
+    r = r & "|"
+    ReDim g(1 To 3)
+    Global1
+    r = r & "|"
+    ReDim t(1 To 3, 0 To 3)
+    Table1 t, 3
+End Sub
+"#;
+    assert_jit_matches_vm3(source);
+}

@@ -9,6 +9,7 @@ mod array_copy_assignment_vm3;
 mod array_introspection_vm3;
 mod array_perf_diagnose;
 mod bang_assignment;
+mod bang_with_block;
 mod bounds_dimension_coercion;
 mod call_argument_binding_vm3;
 mod cdec_conversion_vm3;

@@ -694,3 +694,21 @@ fn windows_and_office_libraries_are_native_on_windows_only() {
         }
     }
 }
+
+/// The report reads a workbook with the compiler's parser: `!name` starts a statement wherever
+/// one can start (dc-z07hc), and a name may begin with any letter.
+#[test]
+fn a_bang_member_in_a_with_block_is_no_parse_error() {
+    use calcvba_symbol::portability::check_source;
+    let source = "Sub Store(rs As Object, items As Object)\n\
+With rs\n.AddNew\n!Date = Now\n!Code = !Other + 1\nSet !Field = items\n!Code.Value = 1\n\
+![Two Words] = 2\n!A!B = 3: !Name = 4\n10 !Open = 5\nhere: !Close = 6\n\
+If !A Then !B = 1 Else !C = 2\nSelect Case !A\nCase 1: !B = 1\nCase Else: !B = 2\nEnd Select\n\
+!\u{c9}lan = 7: items!\u{c9}lan = !\u{c9}lan\nDebug.Print !A; !B, !C\nStore !A, !B\n.Update\n\
+End With\nDim x!\nx! = 1\nEnd Sub\n";
+    for host in [Host::Windows, Host::Linux] {
+        let report = check_source("Main", source, host).unwrap();
+        assert!(report.parse_errors.is_empty(), "{:?}", report.parse_errors);
+        assert!(report.analysis_complete);
+    }
+}

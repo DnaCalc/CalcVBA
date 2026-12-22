@@ -28,12 +28,13 @@ No row the runtime atlas holds is sensitive to it either.
 
 ## Running
 
-Run `scripts/run-excel-modules-job.ps1` on `spec.json`, then `spec-deepest.json` (deep
-expressions VBA might refuse), then
+`run-windows.ps1` submits everything to DnaCalc's Excel session host: `spec.json`, the runtime
+atlas's unanswered sets, then `spec-deepest.json` (deep expressions VBA might refuse). Then
 
-    python3 -I gen.py save <spec results.json> <deepest results.json>
+    python3 -I gen.py save <run>/precision/results.json <run>/deepest/results.json
+    python3 -I ../../vba-runtime-atlas/atlas.py save <run>/atlas
 
-which writes `excel.tsv` and prints each answer beside the readings it fits. Every case is also
+The first writes `excel.tsv` and prints each answer beside the readings it fits. Every case is also
 answered from a worksheet cell (`=Run()`), in case a formula runs with another precision setting.
 On any host, `cargo test -p calcvba-differential --test it extended_precision_excel::` runs the
 modules on VM3 and the JIT; `known-differences.txt` names the cases that differ.

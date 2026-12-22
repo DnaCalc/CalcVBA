@@ -897,8 +897,13 @@ impl<'a> LowerFunc<'a> {
                     continue;
                 }
                 let at = (position, index);
+                let rest = &block.instrs[index..];
                 let used = self
-                    .emit_record_element(builder, module, at, &block.instrs[index..])
+                    .emit_record_element(builder, module, at, rest)
+                    .and_then(|used| match used {
+                        0 => self.emit_char_test(builder, module, at, rest),
+                        _ => Ok(used),
+                    })
                     .map_err(|error| Refused {
                         at: refused_at(block.id, inst, &error),
                         error,
@@ -1948,7 +1953,15 @@ impl<'a> LowerFunc<'a> {
                     BinaryVariantOperands { lhs, rhs },
                 ),
                 CalcTy::Bool => {
-                    if self.operand_is_static_string_source(lhs)?
+                    let is_variant = |operand: &CalcOperand| match operand {
+                        CalcOperand::Use(place) => {
+                            self.place_ty(*place).map(|ty| *ty == CalcTy::Variant)
+                        }
+                        CalcOperand::Const(_) => Ok(false),
+                    };
+                    if is_variant(lhs)?
+                        || is_variant(rhs)?
+                        || self.operand_is_static_string_source(lhs)?
                         || self.operand_is_static_string_source(rhs)?
                         || self.operand_is_object_source(lhs)?
                         || self.operand_is_object_source(rhs)?
@@ -6213,6 +6226,12 @@ impl<'a> LowerFunc<'a> {
             let general = |builder: &mut FunctionBuilder<'_>, module: &mut _| {
                 self.emit_general_extern(builder, module, Some(dst), import, args)
             };
+            if native_impl == NativeImplId::Len
+                && let [text] = plain[..]
+                && self.emit_text_length(builder, module, dst, text, general)?
+            {
+                return Ok(());
+            }
             // A conversion of a number does what an assignment to its type does.
             if self.inline.is_some()
                 && let [operand] = plain[..]

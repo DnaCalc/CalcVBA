@@ -11,7 +11,7 @@
 
 use super::*;
 use crate::plain;
-use crate::plan::{FieldAccess, Lane, Plan, Release, record_element};
+use crate::plan::{CharTest, FieldAccess, Lane, Plan, Release, char_at, record_element};
 use calcvba_rt_abi::{EXEC_STEPS_OFFSET, ST_ABORT, StepBudget};
 use cranelift_frontend::Variable;
 use std::cell::{Cell, RefCell};
@@ -293,6 +293,9 @@ impl<'a> LowerFunc<'a> {
         {
             let array = match &local.ty {
                 CalcTy::Array(element, _) => element_vartype(element),
+                CalcTy::Str if local.param.as_ref().is_some_and(|info| info.by_ref) => {
+                    Some(VarType::String as u16)
+                }
                 _ => None,
             };
             let scalar = Lane::of(&local.ty);
@@ -2331,6 +2334,167 @@ impl<'a> LowerFunc<'a> {
             );
         }
         self.emit_general(builder, module, plain::OPERATE)
+    }
+
+    /// The address and the number of characters of the text in a String variable. Control goes to
+    /// `other` when it holds no string, or one with half a character.
+    fn emit_text(
+        &self,
+        builder: &mut FunctionBuilder<'_>,
+        pointer: ir::Type,
+        text: CalcPlace,
+        other: ir::Block,
+    ) -> Result<(Value, Value), JitError> {
+        let require = |builder: &mut FunctionBuilder<'_>, condition: Value| {
+            let next = builder.create_block();
+            builder.ins().brif(condition, next, &[], other, &[]);
+            self.enter(builder, next);
+        };
+        let address = if let Some(reference) = self.reference(text) {
+            require(builder, reference.payload);
+            builder.ins().load(pointer, trusted(), reference.payload, 0)
+        } else {
+            let (base, offset) = self.slot_address(text)?;
+            let held = builder.ins().load(types::I16, trusted(), base, offset);
+            let string = i64::from(VarType::String as u16);
+            let typed = builder
+                .ins()
+                .icmp_imm(ir::condcodes::IntCC::Equal, held, string);
+            require(builder, typed);
+            builder
+                .ins()
+                .load(pointer, trusted(), base, offset + PAYLOAD)
+        };
+        require(builder, address);
+        // A BSTR has its length in bytes in front of the text.
+        let bytes = builder.ins().load(types::I32, trusted(), address, -4);
+        let half = builder.ins().band_imm(bytes, 1);
+        let whole = builder.ins().icmp_imm(ir::condcodes::IntCC::Equal, half, 0);
+        require(builder, whole);
+        Ok((address, builder.ins().ushr_imm(bytes, 1)))
+    }
+
+    /// Whether a place is a String variable [`Self::emit_text`] can read.
+    fn is_text(&self, place: CalcPlace) -> Result<bool, JitError> {
+        let named = matches!(place, CalcPlace::Temp(temp) if self.names_a_variable(temp));
+        Ok(self.inline.is_some()
+            && self.frameless().is_none()
+            && !named
+            && *self.declared_ty(place)? == CalcTy::Str
+            && (!self.is_reference(place) || self.reference(place).is_some()))
+    }
+
+    /// `Len` of a String variable. False when the helper has to do it all.
+    pub(crate) fn emit_text_length<M: Module>(
+        &self,
+        builder: &mut FunctionBuilder<'_>,
+        module: &mut M,
+        dst: CalcPlace,
+        text: &CalcOperand,
+        general: impl Fn(&mut FunctionBuilder<'_>, &mut M) -> Result<(), JitError>,
+    ) -> Result<bool, JitError> {
+        let CalcOperand::Use(text) = text else {
+            return Ok(false);
+        };
+        if self.place_lane(dst)? != Some(Lane::Long)
+            || self.is_reference(dst)
+            || !self.is_text(*text)?
+        {
+            return Ok(false);
+        }
+        let pointer = module.target_config().pointer_type();
+        let in_memory = self.inline_state().steps_in_memory.get();
+        let [other, next] = self.branches(builder);
+        let (_, length) = self.emit_text(builder, pointer, *text, other)?;
+        self.store_scalar(builder, module, dst, Lane::Long, length)?;
+        builder.ins().jump(next, &[]);
+        self.enter_cold(builder, other);
+        general(builder, module)?;
+        self.settle_slot(builder, module, dst, Lane::Long)?;
+        self.reload(builder, dst)?;
+        self.rejoin(builder, in_memory, next);
+        Ok(true)
+    }
+
+    /// Look at one character of a string without making a string of it. Answers how many
+    /// instructions that covered, 0 for none.
+    pub(crate) fn emit_char_test(
+        &self,
+        builder: &mut FunctionBuilder<'_>,
+        module: &mut impl Module,
+        at: (usize, usize),
+        insts: &[CalcInst],
+    ) -> Result<usize, JitError> {
+        use ir::condcodes::IntCC;
+        let Some(inline) = &self.inline else {
+            return Ok(0);
+        };
+        let Some(access) = char_at(self.program, self.func, &inline.plan.uses, insts) else {
+            return Ok(0);
+        };
+        let lane = match access.test {
+            CharTest::Code { .. } => Lane::Integer,
+            CharTest::Equals { .. } => Lane::Bool,
+        };
+        if self.place_lane(access.dst)? != Some(lane)
+            || self.is_reference(access.dst)
+            || !self.is_text(access.text)?
+            || !self.can_lower_direct_i32_operand(access.index)
+        {
+            return Ok(0);
+        }
+        let pointer = module.target_config().pointer_type();
+        let index = self.lower_operand_i32(builder, module, access.index)?;
+        let in_memory = inline.steps_in_memory.get();
+        let [other, next] = self.branches(builder);
+        let (address, length) = self.emit_text(builder, pointer, access.text, other)?;
+        // The first character is 1: a position before it wraps past the length.
+        let position = builder.ins().iadd_imm(index, -1);
+        let inside = builder
+            .ins()
+            .icmp(IntCC::UnsignedLessThan, position, length);
+        let found = builder.create_block();
+        builder.ins().brif(inside, found, &[], other, &[]);
+        self.enter(builder, found);
+        let position = if pointer == types::I32 {
+            position
+        } else {
+            builder.ins().uextend(pointer, position)
+        };
+        let distance = builder.ins().ishl_imm(position, 1);
+        let address = builder.ins().iadd(address, distance);
+        let unit = builder.ins().load(types::I16, trusted(), address, 0);
+        let value = match access.test {
+            CharTest::Code { ascii_only } => {
+                if ascii_only {
+                    let ascii = builder.ins().icmp_imm(IntCC::UnsignedLessThan, unit, 128);
+                    let code = builder.create_block();
+                    builder.ins().brif(ascii, code, &[], other, &[]);
+                    self.enter(builder, code);
+                }
+                builder.ins().sextend(types::I32, unit)
+            }
+            CharTest::Equals {
+                unit: wanted,
+                negated,
+            } => {
+                let condition = if negated {
+                    IntCC::NotEqual
+                } else {
+                    IntCC::Equal
+                };
+                let wanted = i64::from(wanted.cast_signed());
+                builder.ins().icmp_imm(condition, unit, wanted)
+            }
+        };
+        self.store_scalar(builder, module, access.dst, lane, value)?;
+        builder.ins().jump(next, &[]);
+        self.enter_cold(builder, other);
+        for (offset, inst) in insts[..2].iter().enumerate() {
+            self.lower_block_inst(builder, module, (at.0, at.1 + offset), inst)?;
+        }
+        self.rejoin(builder, in_memory, next);
+        Ok(2)
     }
 
     /// Read or write one field of an element of a UDT array in place, where the IR copies the

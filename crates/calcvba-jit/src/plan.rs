@@ -828,6 +828,111 @@ pub(crate) fn record_element<'a>(
     })
 }
 
+/// One character of a string, taken with `Mid$(text, index, 1)` only to look at it.
+pub(crate) struct CharAt<'a> {
+    pub(crate) text: CalcPlace,
+    pub(crate) index: &'a CalcOperand,
+    pub(crate) dst: CalcPlace,
+    pub(crate) test: CharTest,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum CharTest {
+    /// `AscW`, or `Asc`, which gives the same code for ASCII only.
+    Code { ascii_only: bool },
+    /// A comparison by code with a literal of one character.
+    Equals { unit: u16, negated: bool },
+}
+
+/// Recognize the two instructions `insts` starts with.
+pub(crate) fn char_at<'a>(
+    program: &CalcProgram,
+    func: &CalcFunc,
+    uses: &[(usize, usize)],
+    insts: &'a [CalcInst],
+) -> Option<CharAt<'a>> {
+    let library = |import: &calcvba_ir::ImportId| {
+        resolve_vba_library_import(program, *import)
+            .ok()
+            .map(|(_, id, _)| id)
+    };
+    let [
+        CalcInst::CallExtern {
+            dst: Some(CalcPlace::Temp(taken)),
+            import,
+            args,
+        },
+        user,
+        ..,
+    ] = insts
+    else {
+        return None;
+    };
+    let [
+        CalcArg::ByVal(CalcOperand::Use(text)),
+        CalcArg::ByVal(index),
+        CalcArg::ByVal(CalcOperand::Const(length)),
+    ] = &args[..]
+    else {
+        return None;
+    };
+    if uses[taken.0] != (1, 1)
+        || const_integer(length) != Some(1)
+        || matches!(length, CalcConst::Bool(_))
+        || *place_ty(program, func, *text).ok()? != CalcTy::Str
+        || library(import) != Some(NativeImplId::Mid)
+    {
+        return None;
+    }
+    let taken = CalcOperand::temp(*taken);
+    let (dst, test) = match user {
+        CalcInst::CallExtern {
+            dst: Some(dst),
+            import,
+            args,
+        } if matches!(&args[..], [CalcArg::ByVal(from)] if *from == taken) => {
+            let ascii_only = match library(import)? {
+                NativeImplId::AscW => false,
+                NativeImplId::Asc => true,
+                _ => return None,
+            };
+            (*dst, CharTest::Code { ascii_only })
+        }
+        CalcInst::Compare {
+            dst,
+            op: op @ (CmpOp::Eq | CmpOp::Ne),
+            lhs,
+            rhs,
+            mode: calcvba_bundle::StringCompareMode::Binary,
+            ..
+        } => {
+            let (CalcOperand::Const(CalcConst::Str(literal)), other) = (if *lhs == taken {
+                (rhs, lhs)
+            } else {
+                (lhs, rhs)
+            }) else {
+                return None;
+            };
+            let mut units = literal.encode_utf16();
+            let (Some(unit), None) = (units.next(), units.next()) else {
+                return None;
+            };
+            if *other != taken {
+                return None;
+            }
+            let negated = *op == CmpOp::Ne;
+            (*dst, CharTest::Equals { unit, negated })
+        }
+        _ => return None,
+    };
+    Some(CharAt {
+        text: *text,
+        index,
+        dst,
+        test,
+    })
+}
+
 fn const_integer(value: &CalcConst) -> Option<i64> {
     match value {
         CalcConst::Bool(value) => Some(-i64::from(*value)),

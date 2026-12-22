@@ -101,6 +101,8 @@ the benchmark checksums. Each records its figures in [VBA_PERFORMANCE.md](VBA_PE
    with typed arguments. Append to a string in place when nothing else can see it, which turns
    StrBuild from quadratic to linear. Read and write files in blocks. *Done when* StrFuncs, StrBuild,
    Dict and FileLines are ahead of Excel.
+   Done on 22 December: `CInt`, `CLng` and `CDbl` of a number, `Len` of a String, and
+   `Mid$(text, index, 1)` that is only compared with one character or passed to `Asc` or `AscW`.
 6. **No wait for the first call** (dc-467vw, dc-17aqo.7). Translate only what runs. Then start in
    VM3 and compile on another thread the procedures and loops that prove hot. Both engines use the
    same cells for variables, so a loop can change engine at a statement boundary. *Done when* no
@@ -108,6 +110,7 @@ the benchmark checksums. Each records its figures in [VBA_PERFORMANCE.md](VBA_PE
 7. **Loops over arrays.** Check the bounds once before a loop whose index range is known, read the
    array's address and size once, and tell Cranelift that variables and array data never overlap.
    *Done when* ArrayScan and ArraySort are at least three times as fast as Excel.
+   Done on 22 December: a class reads and writes the elements of its own array fields in place.
 8. **Specialize procedures on their arguments.** A procedure called with the same constants, or a
    worksheet function called from thousands of cells, gets a version for that use. This meets the
    engine's own plan for partial evaluation: a formula and the VBA function it calls could become

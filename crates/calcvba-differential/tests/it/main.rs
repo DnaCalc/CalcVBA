@@ -57,6 +57,7 @@ mod implicit_local_excel;
 mod integer_literal_carrier_vm3;
 mod isarray_unallocated_vm3;
 mod jit_bundle_only_references;
+mod jit_characters;
 mod jit_conformance_sweep;
 mod jit_double_expressions;
 mod jit_float_overflow_parity;

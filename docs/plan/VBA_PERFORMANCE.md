@@ -14,11 +14,13 @@ inline, and calls procedures and class members that only use numbers without a f
 | ArraySort | 1.58 | 1.31 | 0.83× |
 | UdtArray | 2.50 | 1.76 | 0.70× |
 | ClassCalls | 12.04 | 0.33 | 0.03× |
-| LateClassCalls | 12.29 | 8.24 | 0.67× |
+| LateClassCalls | 12.29 | 0.38 | 0.03× |
+| Dict | 60.72 | 32.72 | 0.54× |
 | Recursion | 3.70 | 0.10 | 0.03× |
 | SampleInvoices | 9.70 | 0.29 | 0.03× |
 | SampleLoads | 10.27 | 0.26 | 0.03× |
 
+Dict is CalcVBA's own Dictionary class, written in VBA and used where Windows has none to offer.
 The other workloads take about the time they did, and every checksum is the same. Windows and
 Excel have not been timed again. The arithmetic is still ordinary binary64, so LoopDouble's last
 bits still differ from Excel's (dc-tey4.12).

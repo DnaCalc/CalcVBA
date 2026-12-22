@@ -458,7 +458,13 @@ impl<'p> CompiledImage<'p> {
             programs: program_images.as_ptr(),
             program_count: program_images.len(),
             current: CurrentSlots {
-                pending: exec.object_owner.pending_flag(),
+                // Forms can lose their last VBA reference without reaching
+                // refcount zero. Registration is fixed for this run.
+                pending: if exec.events.automatic.borrow().forms.is_empty() {
+                    exec.object_owner.pending_flag()
+                } else {
+                    &true
+                },
                 ..CurrentSlots::default()
             },
             spare: Vec::new(),

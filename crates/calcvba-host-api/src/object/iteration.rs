@@ -54,6 +54,17 @@ impl HostEnumerator {
 /// Optional capabilities supplied by an object library. Engine code knows no
 /// native pointers or application member names through this contract.
 pub trait HostObjectServices {
+    /// Create a distinct unloaded window for New or UserForms.Add. The runtime
+    /// installs the instance's subscriptions before asking the window to Load.
+    fn new_user_form(&self) -> Result<HostObject, i32> {
+        Err(361)
+    }
+    /// A shown modeless window keeps its instance alive after the last VBA
+    /// reference goes away. This query must not run VBA or pump messages.
+    fn user_form_visible(&self) -> bool {
+        false
+    }
+
     fn subscribe_event(
         &self,
         _descriptor: &super::EventDescriptor,

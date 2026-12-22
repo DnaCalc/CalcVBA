@@ -4062,13 +4062,34 @@ pub(crate) unsafe fn invoke_project_member_to_slot_for_jit(
                 Err(status) => return status,
             }
         }
-        // SAFETY: argument evaluation is complete; this call cannot re-enter the host.
+        // SAFETY: argument evaluation is complete. Release this borrow before Load.
         let Some(exec) = (unsafe { jit_exec_state_mut(state) }) else {
             return ST_FAULT;
         };
-        let value = match calcvba_rt_abi::invoke_library_object(
-            exec, &object, name, kind, &argv, &arg_names,
-        ) {
+        let result = if calcvba_lib::objects::is_user_forms(&object)
+            && name.eq_ignore_ascii_case("Add")
+        {
+            let classes = exec.typed_class_context();
+            let target = classes
+                .as_ref()
+                .ok_or_else(|| Fault::standard(424))
+                .and_then(|c| c.user_form_class(&argv));
+            match target {
+                Err(fault) => Err(fault),
+                Ok((unit, class)) => {
+                    let mut value = Variant::empty();
+                    // SAFETY: the state borrow ended and the output is leased across Load.
+                    let status = unsafe { rt_project_new_object(state, unit, class, &mut value) };
+                    if status != ST_OK {
+                        return status;
+                    }
+                    Ok(value)
+                }
+            }
+        } else {
+            calcvba_rt_abi::invoke_library_object(exec, &object, name, kind, &argv, &arg_names)
+        };
+        let value = match result {
             Ok(value) => value,
             Err(error) => {
                 let error = if from_call_by_name {

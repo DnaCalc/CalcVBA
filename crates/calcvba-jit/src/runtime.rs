@@ -824,6 +824,13 @@ pub(crate) struct CurrentSlots {
     /// before its first one, in a frame that only holds values for a call, and in a procedure
     /// that cannot ask anything of an object.
     pub(crate) site: u64,
+    /// [`JitFrame::stack_used`] of the frame pushed last.
+    pub(crate) stack_used: u64,
+    /// Below this address the thread's native stack is nearly used up.
+    pub(crate) native_low: usize,
+    /// The `stack_used` of the frame whose frameless call gave up and now runs in the ordinary
+    /// form. The calls below it stay ordinary, so nothing is tried twice; the maximum otherwise.
+    pub(crate) gave_up_at: u64,
 }
 
 /// A function and one of its blocks as [`CurrentSlots::site`] holds them.
@@ -840,6 +847,9 @@ impl Default for CurrentSlots {
             globals: std::ptr::null_mut(),
             pending: &raw const NOTHING_PENDING,
             site: 0,
+            stack_used: 0,
+            native_low: crate::stack_guard::native_stack_limit(),
+            gave_up_at: u64::MAX,
         }
     }
 }
@@ -857,6 +867,7 @@ impl JitRun {
 
     pub(crate) fn push_frame(&mut self, mut frame: JitFrame) {
         frame.stack_used = self.stack_used().saturating_add(frame.stack_used);
+        self.current.stack_used = frame.stack_used;
         self.current.locals = frame.locals.as_mut_ptr();
         self.current.temps = frame.temps.as_mut_ptr();
         self.current.globals = if frame.program_index < self.global_count {
@@ -872,6 +883,7 @@ impl JitRun {
     pub(crate) fn pop_frame(&mut self) -> Option<JitFrame> {
         let frame = self.frames.pop()?;
         self.current.site = frame.site;
+        self.current.stack_used = self.stack_used();
         Some(frame)
     }
 }

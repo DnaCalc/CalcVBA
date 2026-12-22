@@ -2,7 +2,8 @@
 
 use super::*;
 use crate::code::{Literals, Lowered};
-use crate::inline::InlineFault;
+use crate::frameless::Tables;
+use crate::inline::{ArrayAt, InlineFault};
 use crate::plan::Lane;
 use calcvba_rt_abi::host_entry::ScalarType;
 use cranelift_frontend::Switch;
@@ -17,6 +18,7 @@ pub(crate) struct Compiler<'p> {
     scalar_finish: ClifFuncId,
     /// The addresses compiled calls load, filled as procedures get their machine code.
     entries: Vec<Box<[std::cell::Cell<Option<JitEntryFn>>]>>,
+    frameless_entries: Vec<Box<[std::cell::Cell<usize>]>>,
     lowered: HashMap<(usize, usize), Lowered>,
     snapshots: Vec<Option<Lowered>>,
     literals: Vec<Literals>,
@@ -111,6 +113,10 @@ impl<'p> Compiler<'p> {
             scalar_start,
             scalar_finish,
             entries: crate::code::NativeCode::entry_tables(programs),
+            frameless_entries: programs
+                .iter()
+                .map(|program| program.funcs.iter().map(|_| Default::default()).collect())
+                .collect(),
             lowered: HashMap::new(),
             snapshots: programs.iter().map(|_| None).collect(),
             literals: Vec::new(),
@@ -141,6 +147,7 @@ impl<'p> Compiler<'p> {
                 module,
                 compiler.lowered,
                 compiler.entries,
+                compiler.frameless_entries,
                 compiler.snapshots,
                 compiler.literals,
             ),
@@ -155,6 +162,11 @@ impl<'p> Compiler<'p> {
         configuration: &JitConfiguration,
         declines: &mut Vec<JitDecline>,
     ) -> Result<(), JitError> {
+        let candidates: Vec<Vec<bool>> = self
+            .programs
+            .iter()
+            .map(|program| crate::frameless::candidates(program))
+            .collect();
         let mut bodies = Vec::new();
         for program_index in 0..self.programs.len() {
             for index in 0..self.programs[program_index].funcs.len() {
@@ -170,7 +182,7 @@ impl<'p> Compiler<'p> {
                         program_index,
                         index,
                         id,
-                        snapshot: false,
+                        form: Form::Ordinary,
                     });
                     continue;
                 }
@@ -190,29 +202,80 @@ impl<'p> Compiler<'p> {
                         program_index,
                         index,
                         id,
-                        snapshot: true,
+                        form: Form::Snapshot,
                     });
                 }
             }
         }
-        let tables: Vec<usize> = self
+        for (program_index, candidates) in candidates.iter().enumerate() {
+            for (index, candidate) in candidates.iter().enumerate() {
+                if *candidate {
+                    bodies.push(Body {
+                        program_index,
+                        index,
+                        id: self.clif_ids[program_index][index],
+                        form: Form::Frameless,
+                    });
+                }
+            }
+        }
+        let tables: Vec<Tables> = self
             .entries
             .iter()
-            .map(|table| table.as_ptr() as usize)
+            .zip(&self.frameless_entries)
+            .map(|(entries, frameless)| Tables {
+                entries: entries.as_ptr() as usize,
+                frameless: frameless.as_ptr() as usize,
+            })
             .collect();
-        for (body, lowered) in
-            lower_bodies(&self.programs, configuration, &tables, &bodies, declines)?
-                .into_iter()
-                .flat_map(|batch| {
-                    self.literals.push(batch.literals);
-                    batch.lowered
-                })
+        let shared = Shared {
+            programs: &self.programs,
+            tables: &tables,
+            candidates: &candidates,
+        };
+        let mut frameless = HashMap::new();
+        for (body, lowered) in lower_bodies(shared, configuration, &bodies, declines)?
+            .into_iter()
+            .flat_map(|batch| {
+                self.literals.push(batch.literals);
+                batch.lowered
+            })
         {
-            if body.snapshot {
-                self.snapshots[body.program_index] = Some(lowered);
-            } else {
-                self.lowered
-                    .insert((body.program_index, body.index), lowered);
+            let at = (body.program_index, body.index);
+            match body.form {
+                Form::Ordinary => {
+                    self.lowered.insert(at, lowered);
+                }
+                Form::Snapshot => self.snapshots[body.program_index] = Some(lowered),
+                Form::Frameless => {
+                    frameless.insert(at, lowered.function);
+                }
+            }
+        }
+        // A procedure that always ends up calling one without a frameless form has none either.
+        loop {
+            let missing: Vec<_> = frameless
+                .keys()
+                .copied()
+                .filter(|(program, index)| {
+                    crate::frameless::callees(&self.programs[*program].funcs[*index])
+                        .any(|callee| !frameless.contains_key(&(*program, callee)))
+                })
+                .collect();
+            if missing.is_empty() {
+                break;
+            }
+            for at in missing {
+                frameless.remove(&at);
+            }
+        }
+        for (at, function) in frameless {
+            let id = self
+                .module
+                .declare_anonymous_function(&function.signature)
+                .map_err(module_err)?;
+            if let Some(lowered) = self.lowered.get_mut(&at) {
+                lowered.frameless = Some((id, function));
             }
         }
         Ok(())
@@ -251,6 +314,8 @@ impl<'p> Compiler<'p> {
                 func,
                 imports: self.imports,
                 entries: self.entries[program_index].as_ptr().cast(),
+                frameless_entries: std::ptr::null(),
+                candidates: &[],
                 literals: &literals,
                 blocks: HashMap::new(),
                 static_proc_refs: HashMap::new(),
@@ -335,6 +400,7 @@ impl<'p> Compiler<'p> {
             id: self.clif_ids[program_index][index],
             name: func.name.clone(),
             function: std::mem::replace(&mut ctx.func, ir::Function::new()),
+            frameless: None,
         })
     }
 }
@@ -345,8 +411,17 @@ struct Body {
     program_index: usize,
     index: usize,
     id: ClifFuncId,
+    form: Form,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Form {
+    /// The one every procedure has.
+    Ordinary,
     /// The entry procedure's second form ([`crate::code::NativeCode::snapshot`]).
-    snapshot: bool,
+    Snapshot,
+    /// See [`crate::frameless`]. A procedure without one is no refusal.
+    Frameless,
 }
 
 /// What one thread lowered, and the procedures it could not.
@@ -395,12 +470,20 @@ fn construct_name(what: &impl std::fmt::Debug) -> String {
 /// Fewer bodies than this for each thread are not worth starting one.
 const BODIES_PER_THREAD: usize = 12;
 
+/// What every lowering thread reads.
+#[derive(Clone, Copy)]
+struct Shared<'a> {
+    programs: &'a [&'a CalcProgram],
+    /// By program.
+    tables: &'a [Tables],
+    candidates: &'a [Vec<bool>],
+}
+
 /// Lower `bodies` on as many threads as pay off. The first refused procedure, in program order,
 /// decides the error whichever thread found it; `declines` gets each refused procedure.
 fn lower_bodies(
-    programs: &[&CalcProgram],
+    shared: Shared<'_>,
     configuration: &JitConfiguration,
-    tables: &[usize],
     bodies: &[Body],
     declines: &mut Vec<JitDecline>,
 ) -> Result<Vec<Batch>, JitError> {
@@ -417,7 +500,7 @@ fn lower_bodies(
             .step_by(threads)
             .copied()
             .collect();
-        lower_batch(programs, configuration, tables, &mine)
+        lower_batch(shared, configuration, &mine)
     };
     let mut batches: Vec<Batch> = if threads == 1 {
         vec![share(0)]
@@ -443,16 +526,16 @@ fn lower_bodies(
     if refused.is_empty() {
         return Ok(batches);
     }
-    refused.sort_by_key(|(body, _)| (body.program_index, body.index, body.snapshot));
+    refused.sort_by_key(|(body, _)| (body.program_index, body.index, body.form));
     for (body, Refused { error, at }) in &refused {
         // The entry procedure's second form repeats the first one's refusal.
-        if body.snapshot {
+        if body.form != Form::Ordinary {
             continue;
         }
         let JitError::Unsupported(message) = error else {
             continue;
         };
-        let func = &programs[body.program_index].funcs[body.index];
+        let func = &shared.programs[body.program_index].funcs[body.index];
         let location = at
             .as_ref()
             .and_then(|at| func.lines.at(at.block))
@@ -474,12 +557,7 @@ fn lower_bodies(
 
 /// Lower procedures with a module of this thread's own. It only names the runtime imports,
 /// which it declares first and so under the same numbers as the image's module.
-fn lower_batch(
-    programs: &[&CalcProgram],
-    configuration: &JitConfiguration,
-    tables: &[usize],
-    bodies: &[Body],
-) -> Batch {
+fn lower_batch(shared: Shared<'_>, configuration: &JitConfiguration, bodies: &[Body]) -> Batch {
     let mut batch = Batch {
         lowered: Vec::with_capacity(bodies.len()),
         literals: Literals::default(),
@@ -501,25 +579,29 @@ fn lower_batch(
         let function = match lower_body(
             &mut module,
             imports,
-            programs,
-            tables[body.program_index] as *const JitEntryFn,
+            shared,
             &batch.literals,
             *body,
             &mut func_ctx,
         ) {
             Ok(function) => function,
             Err(error) => {
-                batch.refused.push((*body, error));
+                if body.form != Form::Frameless {
+                    batch.refused.push((*body, error));
+                }
                 // The builder left its unfinished function there.
                 func_ctx = FunctionBuilderContext::new();
                 continue;
             }
         };
-        let name = programs[body.program_index].funcs[body.index].name.clone();
+        let name = shared.programs[body.program_index].funcs[body.index]
+            .name
+            .clone();
         let lowered = Lowered {
             id: body.id,
             name,
             function,
+            frameless: None,
         };
         batch.lowered.push((*body, lowered));
     }
@@ -529,26 +611,34 @@ fn lower_batch(
 fn lower_body(
     module: &mut JITModule,
     imports: Imports,
-    programs: &[&CalcProgram],
-    entries: *const JitEntryFn,
+    shared: Shared<'_>,
     literals: &Literals,
     body: Body,
     func_ctx: &mut FunctionBuilderContext,
 ) -> Result<ir::Function, Refused> {
+    let programs = shared.programs;
     let program_index = body.program_index;
     let program = programs[program_index];
     let func = &program.funcs[body.index];
+    let frameless = body.form == Form::Frameless;
     validate_func_shape(func)?;
+    let signature = if frameless {
+        LowerFunc::frameless_signature(func)?
+    } else {
+        entry_signature(module)
+    };
     let mut function = ir::Function::with_name_signature(
         UserFuncName::user(program_index as u32, body.id.as_u32()),
-        entry_signature(module),
+        signature,
     );
+    let uses_frame;
 
     {
         let mut builder = FunctionBuilder::new(&mut function, func_ctx);
         let entry = builder.create_block();
         builder.switch_to_block(entry);
         builder.append_block_params_for_function_params(entry);
+        // A frameless body replaces both.
         let run = builder.block_params(entry)[0];
         let state = builder.block_params(entry)[1];
 
@@ -570,7 +660,9 @@ fn lower_body(
             program,
             func,
             imports,
-            entries,
+            entries: shared.tables[program_index].entries as *const JitEntryFn,
+            frameless_entries: shared.tables[program_index].frameless as *const usize,
+            candidates: &shared.candidates[program_index],
             literals,
             blocks,
             static_proc_refs: collect_static_proc_refs(program, func),
@@ -579,14 +671,22 @@ fn lower_body(
             state,
             current_fault_target: None,
             runtime_dispatch: None,
-            site: can_ask_an_object(program, func).then_some(body.index),
+            site: (!frameless && can_ask_an_object(program, func)).then_some(body.index),
             inline: None,
         };
-        lower.begin_inline(&mut builder, module)?;
+        if frameless {
+            lower.begin_frameless(&mut builder, module, entry)?;
+        } else {
+            lower.begin_inline(&mut builder, module)?;
+        }
         builder.ins().jump(first, &[]);
         lower.define_blocks(&mut builder, module)?;
         builder.seal_all_blocks();
+        uses_frame = lower.uses_frame(builder.func);
         builder.finalize();
+    }
+    if uses_frame {
+        return Err(JitError::unsupported("a frameless procedure has no frame").into());
     }
     Ok(function)
 }
@@ -599,6 +699,10 @@ pub(crate) struct LowerFunc<'a> {
     pub(crate) imports: Imports,
     /// This program's entry table.
     pub(crate) entries: *const JitEntryFn,
+    /// Its frameless entries, null until they have machine code, and the procedures that may
+    /// get one.
+    pub(crate) frameless_entries: *const usize,
+    pub(crate) candidates: &'a [bool],
     pub(crate) literals: &'a Literals,
     pub(crate) blocks: HashMap<BlockId, ir::Block>,
     pub(crate) static_proc_refs: HashMap<CalcPlace, ProcRefStaticTarget>,
@@ -793,8 +897,13 @@ impl<'a> LowerFunc<'a> {
                     continue;
                 }
                 let at = (position, index);
+                let rest = &block.instrs[index..];
                 let used = self
-                    .emit_record_element(builder, module, at, &block.instrs[index..])
+                    .emit_record_element(builder, module, at, rest)
+                    .and_then(|used| match used {
+                        0 => self.emit_char_test(builder, module, at, rest),
+                        _ => Ok(used),
+                    })
                     .map_err(|error| Refused {
                         at: refused_at(block.id, inst, &error),
                         error,
@@ -1036,13 +1145,41 @@ impl<'a> LowerFunc<'a> {
                 object,
                 field,
                 indices,
-            } => self.emit_field_array_get_to_slot(builder, module, *dst, object, *field, indices),
+            } => {
+                let helper = |builder: &mut FunctionBuilder<'_>, module: &mut _| {
+                    self.emit_field_array_get_to_slot(
+                        builder, module, *dst, object, *field, indices,
+                    )
+                };
+                if let [index] = &indices[..]
+                    && self.can_lower_direct_i32_operand(index)
+                {
+                    let array = ArrayAt::OwnField(object, *field);
+                    if self.emit_element_get(builder, module, *dst, array, index, helper)? {
+                        return Ok(());
+                    }
+                }
+                helper(builder, module)
+            }
             CalcInst::FieldArraySet {
                 object,
                 field,
                 indices,
                 value,
-            } => self.emit_field_array_set(builder, module, object, *field, indices, value),
+            } => {
+                let helper = |builder: &mut FunctionBuilder<'_>, module: &mut _| {
+                    self.emit_field_array_set(builder, module, object, *field, indices, value)
+                };
+                if let [index] = &indices[..]
+                    && self.can_lower_direct_i32_operand(index)
+                {
+                    let array = ArrayAt::OwnField(object, *field);
+                    if self.emit_element_set(builder, module, array, index, value, helper)? {
+                        return Ok(());
+                    }
+                }
+                helper(builder, module)
+            }
             CalcInst::WithEventsGet {
                 dst,
                 owner,
@@ -1193,7 +1330,7 @@ impl<'a> LowerFunc<'a> {
                         builder,
                         module,
                         *dst,
-                        *place,
+                        ArrayAt::Variable(*place),
                         index,
                         |builder, module| {
                             self.lower_array_get(builder, module, *dst, array, indices)
@@ -1214,7 +1351,7 @@ impl<'a> LowerFunc<'a> {
                     && self.emit_element_set(
                         builder,
                         module,
-                        *array,
+                        ArrayAt::Variable(*array),
                         index,
                         value,
                         |builder, module| {
@@ -1817,7 +1954,15 @@ impl<'a> LowerFunc<'a> {
                     BinaryVariantOperands { lhs, rhs },
                 ),
                 CalcTy::Bool => {
-                    if self.operand_is_static_string_source(lhs)?
+                    let is_variant = |operand: &CalcOperand| match operand {
+                        CalcOperand::Use(place) => {
+                            self.place_ty(*place).map(|ty| *ty == CalcTy::Variant)
+                        }
+                        CalcOperand::Const(_) => Ok(false),
+                    };
+                    if is_variant(lhs)?
+                        || is_variant(rhs)?
+                        || self.operand_is_static_string_source(lhs)?
                         || self.operand_is_static_string_source(rhs)?
                         || self.operand_is_object_source(lhs)?
                         || self.operand_is_object_source(rhs)?
@@ -5995,9 +6140,33 @@ impl<'a> LowerFunc<'a> {
         for (index, arg) in args.iter().enumerate() {
             validate_static_scalar_call_arg(callee, index, arg)?;
         }
+        let frameless =
+            self.emit_frameless_call(builder, module, dst, proc, args, |builder, module| {
+                self.lower_ordinary_call(builder, module, dst, proc, args)
+            })?;
+        if frameless {
+            return Ok(());
+        }
+        if self.frameless().is_some() {
+            return Err(JitError::unsupported(
+                "a frameless procedure calls only others",
+            ));
+        }
+        self.lower_ordinary_call(builder, module, dst, proc, args)
+    }
+
+    fn lower_ordinary_call(
+        &self,
+        builder: &mut FunctionBuilder<'_>,
+        module: &mut impl Module,
+        dst: Option<CalcPlace>,
+        proc: FuncId,
+        args: &[CalcArg],
+    ) -> Result<(), JitError> {
         if self.emit_direct_call(builder, module, dst, proc, args)? {
             return Ok(());
         }
+        let callee = &self.program.funcs[proc.0];
         let lowered_args = self.lower_static_call_args(builder, module, callee, args)?;
         let args_ptr = self.emit_call_arg_descriptors(builder, module, &lowered_args)?;
 
@@ -6058,6 +6227,30 @@ impl<'a> LowerFunc<'a> {
             let general = |builder: &mut FunctionBuilder<'_>, module: &mut _| {
                 self.emit_general_extern(builder, module, Some(dst), import, args)
             };
+            if native_impl == NativeImplId::Len
+                && let [text] = plain[..]
+                && self.emit_text_length(builder, module, dst, text, general)?
+            {
+                return Ok(());
+            }
+            // A conversion of a number does what an assignment to its type does.
+            if self.inline.is_some()
+                && let [operand] = plain[..]
+                && let Some(lane) = crate::refine::conversion(native_impl)
+            {
+                if self.rounds_inline(dst, lane, operand)? {
+                    return self.emit_round(builder, module, dst, lane, operand, general);
+                }
+                let given = self.operand_lane(operand)?;
+                if self.place_lane(dst)? == Some(lane)
+                    && !self.is_reference(dst)
+                    && crate::refine::holds_exactly(lane, given)
+                {
+                    let value = self.lower_lane_operand(builder, module, lane, operand)?;
+                    self.store_scalar(builder, module, dst, lane, value)?;
+                    return Ok(());
+                }
+            }
             if native_impl == NativeImplId::Sqr
                 && let [operand] = plain[..]
                 && matches!(self.place_ty(dst)?, CalcTy::Double)

@@ -5,7 +5,7 @@
 //! and what each statement boundary has to release.
 
 use super::*;
-use crate::refine::Refined;
+use crate::refine::{Refined, own_field};
 use calcvba_ir::analysis::{escape_facts, operands, written_places};
 use calcvba_ir::inst::terminator_operands;
 use std::collections::HashSet;
@@ -66,6 +66,20 @@ impl Lane {
         vartype as u16
     }
 
+    pub(crate) fn ty(self) -> &'static CalcTy {
+        match self {
+            Self::Bool => &CalcTy::Bool,
+            Self::Byte => &CalcTy::Byte,
+            Self::Integer => &CalcTy::Integer,
+            Self::Long => &CalcTy::Long,
+            Self::LongLong => &CalcTy::LongLong,
+            Self::Single => &CalcTy::Single,
+            Self::Double => &CalcTy::Double,
+            Self::Currency => &CalcTy::Currency,
+            Self::Date => &CalcTy::Date,
+        }
+    }
+
     /// The machine type of a value of this lane: a Boolean is 0 or 1, the narrow integers are
     /// already widened to 32 bits.
     pub(crate) fn register(self) -> ir::Type {
@@ -117,6 +131,11 @@ pub(crate) struct Plan {
     pub(crate) boundaries: HashMap<(usize, usize), Release>,
     /// The procedure has an `On Error GoTo label` or `Resume Next`, so a fault can stay in it.
     pub(crate) handles_errors: bool,
+    /// The numbers in fields of its own object that a class member reads or writes, by token,
+    /// and whether it writes them.
+    pub(crate) own_fields: std::collections::BTreeMap<i32, (Lane, bool)>,
+    /// The arrays of numbers in fields of its own object that a class member uses, by token.
+    pub(crate) own_arrays: std::collections::BTreeMap<i32, Lane>,
     /// Blocks `Resume`, `Return` and fault dispatch choose at run time.
     pub(crate) runtime_targets: Vec<BlockId>,
 }
@@ -239,14 +258,14 @@ impl Facts {
 }
 
 impl Plan {
-    pub(crate) fn new(program: &CalcProgram, func: &CalcFunc) -> Self {
+    /// `frameless` puts every variable of a number in a register: in that form none is shared.
+    pub(crate) fn new(program: &CalcProgram, func: &CalcFunc, frameless: bool) -> Self {
         let mut plan = Self::default();
         let escaped = escape_facts(func);
         for (index, local) in func.locals.iter().enumerate() {
             let by_ref = local.param.as_ref().is_some_and(|info| info.by_ref);
             if let Some(lane) = Lane::of(&local.ty)
-                && !escaped.locals[index]
-                && !by_ref
+                && (frameless || !escaped.locals[index] && !by_ref)
             {
                 plan.registers
                     .insert(CalcPlace::Local(calcvba_ir::LocalId(index)), lane);
@@ -264,7 +283,7 @@ impl Plan {
         for (index, ty) in func.temps.iter().enumerate() {
             let ty = plan.refined.ty(index).unwrap_or(ty);
             if let Some(lane) = Lane::of(ty)
-                && !escaped.temps[index]
+                && (frameless || !escaped.temps[index])
             {
                 plan.registers
                     .insert(CalcPlace::Temp(calcvba_ir::TempId(index)), lane);
@@ -280,8 +299,30 @@ impl Plan {
                 plan.registers.remove(&CalcPlace::Temp(*temp));
             }
         }
+        for inst in func.blocks.iter().flat_map(|block| &block.instrs) {
+            if let CalcInst::FieldGet { object, field, .. }
+            | CalcInst::FieldSet { object, field, .. } = inst
+                && let Some(field) = own_field(program, func, object, *field)
+                && let Some(lane) = Lane::of(&field.ty)
+            {
+                let (_, written) = plan.own_fields.entry(field.token).or_insert((lane, false));
+                *written |= matches!(inst, CalcInst::FieldSet { .. });
+            }
+        }
+        for inst in func.blocks.iter().flat_map(|block| &block.instrs) {
+            if let CalcInst::FieldArrayGet { object, field, .. }
+            | CalcInst::FieldArraySet { object, field, .. } = inst
+                && let Some(field) = own_field(program, func, object, *field)
+                && let CalcTy::Array(element, _) = &field.ty
+                && let Some(lane) = Lane::of(element)
+            {
+                plan.own_arrays.insert(field.token, lane);
+            }
+        }
         plan.keep_typed_temps(program, func);
-        plan.find_observed(func);
+        if !frameless {
+            plan.find_observed(func);
+        }
         plan.count_uses(func);
         for block in &func.blocks {
             for index in 0..block.instrs.len() {
@@ -405,7 +446,8 @@ impl Plan {
                     | CalcInst::Neg { .. }
                     | CalcInst::Div { .. }
                     | CalcInst::Pow { .. }
-                    | CalcInst::ArrayGet { .. } => true,
+                    | CalcInst::ArrayGet { .. }
+                    | CalcInst::FieldArrayGet { .. } => true,
                     CalcInst::CallExtern {
                         dst: Some(CalcPlace::Temp(temp)),
                         ..
@@ -788,6 +830,111 @@ pub(crate) fn record_element<'a>(
     })
 }
 
+/// One character of a string, taken with `Mid$(text, index, 1)` only to look at it.
+pub(crate) struct CharAt<'a> {
+    pub(crate) text: CalcPlace,
+    pub(crate) index: &'a CalcOperand,
+    pub(crate) dst: CalcPlace,
+    pub(crate) test: CharTest,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum CharTest {
+    /// `AscW`, or `Asc`, which gives the same code for ASCII only.
+    Code { ascii_only: bool },
+    /// A comparison by code with a literal of one character.
+    Equals { unit: u16, negated: bool },
+}
+
+/// Recognize the two instructions `insts` starts with.
+pub(crate) fn char_at<'a>(
+    program: &CalcProgram,
+    func: &CalcFunc,
+    uses: &[(usize, usize)],
+    insts: &'a [CalcInst],
+) -> Option<CharAt<'a>> {
+    let library = |import: &calcvba_ir::ImportId| {
+        resolve_vba_library_import(program, *import)
+            .ok()
+            .map(|(_, id, _)| id)
+    };
+    let [
+        CalcInst::CallExtern {
+            dst: Some(CalcPlace::Temp(taken)),
+            import,
+            args,
+        },
+        user,
+        ..,
+    ] = insts
+    else {
+        return None;
+    };
+    let [
+        CalcArg::ByVal(CalcOperand::Use(text)),
+        CalcArg::ByVal(index),
+        CalcArg::ByVal(CalcOperand::Const(length)),
+    ] = &args[..]
+    else {
+        return None;
+    };
+    if uses[taken.0] != (1, 1)
+        || const_integer(length) != Some(1)
+        || matches!(length, CalcConst::Bool(_))
+        || *place_ty(program, func, *text).ok()? != CalcTy::Str
+        || library(import) != Some(NativeImplId::Mid)
+    {
+        return None;
+    }
+    let taken = CalcOperand::temp(*taken);
+    let (dst, test) = match user {
+        CalcInst::CallExtern {
+            dst: Some(dst),
+            import,
+            args,
+        } if matches!(&args[..], [CalcArg::ByVal(from)] if *from == taken) => {
+            let ascii_only = match library(import)? {
+                NativeImplId::AscW => false,
+                NativeImplId::Asc => true,
+                _ => return None,
+            };
+            (*dst, CharTest::Code { ascii_only })
+        }
+        CalcInst::Compare {
+            dst,
+            op: op @ (CmpOp::Eq | CmpOp::Ne),
+            lhs,
+            rhs,
+            mode: calcvba_bundle::StringCompareMode::Binary,
+            ..
+        } => {
+            let (CalcOperand::Const(CalcConst::Str(literal)), other) = (if *lhs == taken {
+                (rhs, lhs)
+            } else {
+                (lhs, rhs)
+            }) else {
+                return None;
+            };
+            let mut units = literal.encode_utf16();
+            let (Some(unit), None) = (units.next(), units.next()) else {
+                return None;
+            };
+            if *other != taken {
+                return None;
+            }
+            let negated = *op == CmpOp::Ne;
+            (*dst, CharTest::Equals { unit, negated })
+        }
+        _ => return None,
+    };
+    Some(CharAt {
+        text: *text,
+        index,
+        dst,
+        test,
+    })
+}
+
 fn const_integer(value: &CalcConst) -> Option<i64> {
     match value {
         CalcConst::Bool(value) => Some(-i64::from(*value)),
@@ -830,4 +977,19 @@ fn runtime_targets(func: &CalcFunc, handles_errors: bool) -> Vec<BlockId> {
     found.sort_unstable_by_key(|block| block.0);
     found.dedup();
     found
+}
+
+/// The lane of a number or Boolean constant.
+pub(crate) fn const_lane(value: &CalcConst) -> Option<Lane> {
+    Some(match value {
+        CalcConst::Bool(_) => Lane::Bool,
+        CalcConst::I16(_) => Lane::Integer,
+        CalcConst::I32(_) => Lane::Long,
+        CalcConst::I64(_) => Lane::LongLong,
+        CalcConst::F32(_) => Lane::Single,
+        CalcConst::F64(_) => Lane::Double,
+        CalcConst::Currency(_) => Lane::Currency,
+        CalcConst::Date(_) => Lane::Date,
+        _ => return None,
+    })
 }

@@ -82,8 +82,8 @@ the benchmark checksums. Each records its figures in [VBA_PERFORMANCE.md](VBA_PE
    tests that have one possible answer, and keep Double, Single, Date and Currency values in
    registers. The rules come from `calcvba-eval` and a test compares each with what it returns.
    *Done when* LoopDouble's loop calls no helper but the arithmetic Excel's precision needs.
-   Done for temporaries on 22 December (`refine.rs`); declared fields of classes and the other
-   mathematical functions are still to do.
+   Done for temporaries and for the number fields of a class's own object on 22 December
+   (`refine.rs`); the other mathematical functions are still to do.
 2. **Exact Double expressions inline** (dc-tey4.12, dc-3xpyp), in one of the two ways above.
    *Done when* the extended-precision cases match Excel and LoopDouble is at least twice as fast as
    Excel.
@@ -91,6 +91,9 @@ the benchmark checksums. Each records its figures in [VBA_PERFORMANCE.md](VBA_PE
    passed and returned in registers, then small procedures inlined. Recursion depth, `Err`, `Erl`
    and `Class_Terminate` keep their order. *Done when* Recursion, SampleLoads, SampleInvoices and
    ClassCalls are at least twice as fast as Excel.
+   Done on 22 December for procedures that only compute with numbers and for class members that
+   only use numbers, in variables and in fields of their own object (`frameless.rs`). Still to do:
+   procedures with other variables, members that call other members, and inlining.
 4. **Real Variants.** Test the two type tags inline for the common pairs of numbers. Where a loop
    keeps a Variant at one type, compile the loop for that type behind one test. *Done when*
    VariantMix is at least three times as fast as Excel.
@@ -98,6 +101,8 @@ the benchmark checksums. Each records its figures in [VBA_PERFORMANCE.md](VBA_PE
    with typed arguments. Append to a string in place when nothing else can see it, which turns
    StrBuild from quadratic to linear. Read and write files in blocks. *Done when* StrFuncs, StrBuild,
    Dict and FileLines are ahead of Excel.
+   Done on 22 December: `CInt`, `CLng` and `CDbl` of a number, `Len` of a String, and
+   `Mid$(text, index, 1)` that is only compared with one character or passed to `Asc` or `AscW`.
 6. **No wait for the first call** (dc-467vw, dc-17aqo.7). Translate only what runs. Then start in
    VM3 and compile on another thread the procedures and loops that prove hot. Both engines use the
    same cells for variables, so a loop can change engine at a statement boundary. *Done when* no
@@ -105,6 +110,7 @@ the benchmark checksums. Each records its figures in [VBA_PERFORMANCE.md](VBA_PE
 7. **Loops over arrays.** Check the bounds once before a loop whose index range is known, read the
    array's address and size once, and tell Cranelift that variables and array data never overlap.
    *Done when* ArrayScan and ArraySort are at least three times as fast as Excel.
+   Done on 22 December: a class reads and writes the elements of its own array fields in place.
 8. **Specialize procedures on their arguments.** A procedure called with the same constants, or a
    worksheet function called from thousands of cells, gets a version for that use. This meets the
    engine's own plan for partial evaluation: a formula and the VBA function it calls could become

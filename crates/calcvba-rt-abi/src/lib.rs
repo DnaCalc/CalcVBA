@@ -22,8 +22,9 @@ pub use class_descriptor::{
 };
 pub use default_member::{
     ClassOperandPick, ObjectMemberRoute, VBA_COLLECTION_ROUTE_KEY, class_operand_pick,
-    collection_member_name, object_member_route, object_receiver, project_has_default_get,
-    read_default_value, resolve_project_default_member,
+    collection_member_name, has_no_default_value, let_goes_through_getter, may_have_default_value,
+    object_member_route, object_receiver, project_has_default_get, read_default_value,
+    resolve_project_default_member,
 };
 pub use library_object::{invoke_library_object, normalize_call_by_name_err_fault};
 pub use termination::drain_terminations;

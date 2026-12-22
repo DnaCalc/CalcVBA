@@ -20,7 +20,11 @@ thread_local! {
 /// True when fewer than [`RESERVE_BYTES`] of the current thread's native stack remain.
 pub(crate) fn native_stack_nearly_exhausted() -> bool {
     let marker = 0u8;
-    let here = std::ptr::addr_of!(marker) as usize;
+    (std::ptr::addr_of!(marker) as usize) < native_stack_limit()
+}
+
+/// The address below which the current thread's native stack is nearly used up; 0 when unknown.
+pub(crate) fn native_stack_limit() -> usize {
     let low = STACK_LOW.with(|cell| match cell.get() {
         Some(low) => low,
         None => {
@@ -29,7 +33,7 @@ pub(crate) fn native_stack_nearly_exhausted() -> bool {
             low
         }
     });
-    low != 0 && here.saturating_sub(low) < RESERVE_BYTES
+    if low == 0 { 0 } else { low + RESERVE_BYTES }
 }
 
 #[cfg(target_os = "linux")]

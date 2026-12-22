@@ -97,7 +97,7 @@ pub fn exp(x: f64) -> f64 {
     if x > MAX_ARG {
         return f64::INFINITY;
     }
-    if x <= ZERO_LIMIT {
+    if x < ZERO_LIMIT {
         return 0.0;
     }
     if x < ONE_SUBNORMAL_LIMIT {

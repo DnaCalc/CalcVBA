@@ -2463,6 +2463,18 @@ pub fn resolve_typelib_identity_from_registry(
     ))
 }
 
+/// Whether this machine has a class registered under `prog_id`; `None` where there is no
+/// registry to ask. Nothing is created.
+pub fn class_is_registered(prog_id: &str) -> Option<bool> {
+    #[cfg(target_os = "windows")]
+    return Some(registered_clsid_from_prog_id(prog_id).is_ok());
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = prog_id;
+        None
+    }
+}
+
 #[cfg(target_os = "windows")]
 pub(crate) fn registered_clsid_from_prog_id(
     prog_id: &str,

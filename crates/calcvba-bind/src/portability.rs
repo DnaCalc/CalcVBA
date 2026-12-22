@@ -4,6 +4,7 @@
 //! and mode enforcement rules as the source analyzer in `calcvba_symbol::portability`.
 
 mod effects;
+mod outside;
 mod values;
 
 use std::collections::HashMap;
@@ -65,8 +66,7 @@ pub fn check_source_projects(
     }
 
     let mut report = calcvba_symbol::portability::check_project(projects, host)?;
-    if report.analysis_complete
-        && let Ok(units) = crate::bind_projects_with_source_procedures(projects, &SourceTypes)
+    if let Ok(units) = crate::bind_projects_with_source_procedures(projects, &SourceTypes)
         && let Ok(mut programs) = units
             .iter()
             .map(|unit| calcvba_ir::elaborate::elaborate(&unit.core))
@@ -76,17 +76,8 @@ pub fn check_source_projects(
             program.mac_dialect = calcvba_symbol::portability::is_mac_dialect(project);
         }
         let programs: Vec<_> = programs.iter().collect();
-        let bound = check_programs(&programs, host, BrowserServices::default());
-        let mut originals = HashMap::new();
-        let mut offset = 0;
-        for (unit, program) in units.iter().zip(&programs) {
-            originals.extend(
-                unit.procedures
-                    .iter()
-                    .map(|proc| (offset + proc.index, proc)),
-            );
-            offset += program.funcs.len();
-        }
+        let bound = check_bound_projects(&units, &programs, host, BrowserServices::default());
+        let originals = source_names(&units, &programs);
         report.procedures = bound
             .procedures
             .into_iter()
@@ -99,8 +90,58 @@ pub fn check_source_projects(
             })
             .collect();
         report.effects_complete = bound.effects_complete;
+        report.outside = bound.outside;
     }
     Ok(report)
+}
+
+/// The source procedure each function of a bound closure comes from; none for the ones the
+/// engine supplies.
+fn source_names<'a>(
+    units: &'a [crate::BoundSourceProject],
+    programs: &[&CalcProgram],
+) -> HashMap<usize, &'a crate::ModuleProcedure> {
+    let mut names = HashMap::new();
+    let mut offset = 0;
+    for (unit, program) in units.iter().zip(programs) {
+        names.extend(
+            unit.procedures
+                .iter()
+                .map(|proc| (offset + proc.index, proc)),
+        );
+        offset += program.funcs.len();
+    }
+    names
+}
+
+/// [`check_programs`] for the elaborated `programs` of `units`, in the same order. `outside`
+/// names the source's modules and procedures and leaves out the engine's own code;
+/// `procedures` has one row for each function.
+pub fn check_bound_projects(
+    units: &[crate::BoundSourceProject],
+    programs: &[&CalcProgram],
+    host: Host,
+    browser: BrowserServices,
+) -> Report {
+    let names = source_names(units, programs);
+    let mut refused = HashMap::new();
+    let mut offset = 0;
+    for (unit, program) in units.iter().zip(programs) {
+        refused.extend(
+            unit.refused
+                .iter()
+                .map(|(index, why)| (offset + index, why.as_str())),
+        );
+        offset += program.funcs.len();
+    }
+    check_programs_of(programs, host, browser, &|index, _, _| {
+        let original = names.get(&index)?;
+        Some(SourceFunction {
+            module: original.module.clone(),
+            name: original.name.clone(),
+            refused: refused.get(&index).copied(),
+        })
+    })
 }
 
 /// Enforce `mode` against a compiled `.oxi` image before linking or execution.
@@ -121,6 +162,34 @@ pub fn enforce_image(
 
 /// Inspect a slice of elaborated [`OxProgram`]s against the portability matrix.
 pub fn check_programs(programs: &[&CalcProgram], host: Host, browser: BrowserServices) -> Report {
+    check_programs_of(programs, host, browser, &|_, module, name| {
+        Some(SourceFunction {
+            module: module.to_owned(),
+            name: name.to_owned(),
+            refused: None,
+        })
+    })
+}
+
+/// What the source says of a function.
+struct SourceFunction<'a> {
+    module: String,
+    name: String,
+    /// Why the compiler set its body aside ([`crate::BoundSourceProject::refused`]).
+    refused: Option<&'a str>,
+}
+
+/// Finds a function in the source by its place in the closure and the names it has in its
+/// program.
+type SourceName<'a> = dyn Fn(usize, &str, &str) -> Option<SourceFunction<'a>> + 'a;
+
+/// [`check_programs`], where `source` names each function; `None` for one the engine supplies.
+fn check_programs_of(
+    programs: &[&CalcProgram],
+    host: Host,
+    browser: BrowserServices,
+    source: &SourceName<'_>,
+) -> Report {
     let mut report = Report::new(host);
     let library = calcvba_bundle::vba_library_bundle();
     let offsets: Vec<_> = programs
@@ -132,6 +201,7 @@ pub fn check_programs(programs: &[&CalcProgram], host: Host, browser: BrowserSer
         })
         .collect();
     let mut graph = Vec::new();
+    let mut uses = outside::Uses::new(host, browser);
 
     for (unit, program) in programs.iter().enumerate() {
         let project = if program.unit_name.is_empty() {
@@ -212,6 +282,7 @@ pub fn check_programs(programs: &[&CalcProgram], host: Host, browser: BrowserSer
                         Some(prog_id.clone()),
                         None,
                     );
+                    uses.field(program, project, &class.name, prog_id);
                 }
             }
         }
@@ -318,10 +389,35 @@ pub fn check_programs(programs: &[&CalcProgram], host: Host, browser: BrowserSer
             }
             let flow = values::Flow::new(program, library, func);
             let entries = flow.entries(&procedure);
+            let known = source(offsets[unit] + index, module, &procedure.name);
+            if let Some(why) = known.as_ref().and_then(|known| known.refused)
+                && let Some(entry) = procedure.blocks.get_mut(procedure.entry)
+            {
+                let effect = PortabilityEffect {
+                    feature: "Procedure the compiler refuses".into(),
+                    detail: Some(why.to_owned()),
+                    verdict: Support::Reject,
+                };
+                entry.may.insert(effect.clone());
+                entry.must.insert(effect);
+            }
+            let reader = known.map(|known| {
+                outside::Reader::new(
+                    program,
+                    library,
+                    func,
+                    (project.to_owned(), known.module, known.name),
+                    procedure.dynamic_control,
+                )
+            });
             for ((block, footprint), mut values) in
                 func.blocks.iter().zip(&mut procedure.blocks).zip(entries)
             {
+                let line = func.lines.at(block.id).map(|(_, line)| line);
                 for inst in &block.instrs {
+                    if let Some(reader) = &reader {
+                        uses.read(reader, inst, &values, line);
+                    }
                     let start = report.findings.len();
                     check_inst(
                         &mut report,
@@ -437,6 +533,7 @@ pub fn check_programs(programs: &[&CalcProgram], host: Host, browser: BrowserSer
 
     report.procedures = effects::solve(graph);
     report.effects_complete = true;
+    report.outside = uses.finish();
     report
 }
 

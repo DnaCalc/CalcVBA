@@ -1,6 +1,6 @@
 use calcvba_office::{ModuleKind, OfficeFile, Project};
 use std::{
-    io::{Cursor, Read},
+    io::{Cursor, Read, Write},
     path::PathBuf,
 };
 fn stream(cfb: &mut cfb::CompoundFile<Cursor<Vec<u8>>>, name: &str) -> Vec<u8> {
@@ -123,4 +123,28 @@ fn generated_form_pair_preserves_the_vbe_designer_storage_and_source() {
     assert!(source.contains("Café form"));
     assert!(source.contains("OleObjectBlob"));
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// PROJECT and the module directory can spell a form's name in different case: a public workbook
+/// in the DNA Calc corpus (477fa079) does. VBA names ignore case, so it is the same form.
+#[test]
+fn a_form_whose_project_line_differs_in_case_is_still_a_form() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/formats");
+    let office = OfficeFile::open(root.join("FormsWorkbook.xlsm")).unwrap();
+    let blob = office.project.to_bin().unwrap();
+    let mut cfb = cfb::CompoundFile::open(Cursor::new(blob)).unwrap();
+    let text = String::from_utf8(stream(&mut cfb, "/PROJECT")).unwrap();
+    let changed = text.replace("BaseClass=ExampleForm", "BaseClass=EXAMPLEForm");
+    assert_ne!(changed, text);
+    cfb.create_stream("/PROJECT")
+        .unwrap()
+        .write_all(changed.as_bytes())
+        .unwrap();
+    let project = Project::read_bin(&cfb.into_inner().into_inner()).unwrap();
+    let form = project
+        .modules
+        .iter()
+        .find(|module| module.name == "ExampleForm")
+        .unwrap();
+    assert_eq!(form.kind, ModuleKind::Form);
 }

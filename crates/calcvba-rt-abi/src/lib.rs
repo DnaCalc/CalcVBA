@@ -413,10 +413,8 @@ impl ExecState<'_> {
         self.programs
             .get(program)?
             .program
-            .event_routes
-            .iter()
-            .filter(|route| route.binding == binding)
-            .find_map(|route| route.native.as_ref()?.connection_point_iid.clone())
+            .com_event_interface(binding)
+            .map(str::to_owned)
     }
 
     /// Records an advised WithEvents sink.
@@ -752,6 +750,18 @@ impl StepBudget {
         } else {
             None
         }
+    }
+
+    /// Lend the current limit to typed callbacks during a synchronous host call.
+    /// Return the amount used, since a reentrant procedure on the running executor
+    /// can also spend steps during the call. No executor borrow may span it.
+    pub fn with_callbacks<T>(self, call: impl FnOnce() -> T) -> (T, u64) {
+        let start = self.limit().unwrap_or(u64::MAX);
+        let mut context = calcvba_host_api::TypedContext {
+            remaining_blocks: start,
+        };
+        let result = calcvba_host_api::with_native_call(&mut context, call);
+        (result, start.saturating_sub(context.remaining_blocks))
     }
 
     /// Whether `steps` more entries may run.

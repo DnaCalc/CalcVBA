@@ -2,6 +2,20 @@ use crate::ObjectRefExt;
 use crate::bstr::BStr;
 use crate::variant::{VarType, Variant};
 
+/// A Currency (scaled by 10,000) as a Double, rounded once, as CDbl and a store convert it (Excel,
+/// the atlas's arith-shape). Variant arithmetic instead rounds the scaled integer to a Double first.
+pub fn currency_to_f64(scaled: i64) -> f64 {
+    const EXTRA_BITS: u32 = 40;
+    if scaled.unsigned_abs() <= 1 << 53 {
+        return scaled as f64 / 10_000.0;
+    }
+    let numerator = u128::from(scaled.unsigned_abs()) << EXTRA_BITS;
+    // The last bit stands for a remainder, so the conversion to f64 rounds correctly.
+    let quotient = (numerator / 10_000) | u128::from(!numerator.is_multiple_of(10_000));
+    let magnitude = quotient as f64 / (1u64 << EXTRA_BITS) as f64;
+    if scaled < 0 { -magnitude } else { magnitude }
+}
+
 /// Recognize VBA's Boolean string literals for `CBool` and the implicit Boolean
 /// Let-coercion: exactly `"True"` or `"False"`, ASCII case-insensitive. The match is
 /// strict — surrounding whitespace is *not* tolerated (live VBA raises Type mismatch on

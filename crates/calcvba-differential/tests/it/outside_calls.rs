@@ -186,4 +186,125 @@ mod portable {
         assert_eq!(log.dropped_calls, 45);
         assert_eq!(log.calls.last().map(|call| call.seq), Some(301));
     }
+
+    /// The report made before a run says of each request what the record of the run says: where
+    /// it is, how it was bound, the route it took and the error it raised.
+    #[test]
+    fn the_report_agrees_with_the_run() {
+        use calcvba_symbol::portability::{
+            Host, OutsideRequest as Said, OutsideRoute, OutsideUse, source_manifest,
+        };
+
+        let programs = [
+            FILES,
+            "Sub Main()\n    On Error Resume Next\n    Dim o As Object, p As Object\n    \
+             Set o = CreateObject(\"No.Such.Class\")\n    \
+             Set o = CreateObject(\"Outlook.\" & \"Application\")\n    \
+             Set p = GetObject(, \"Word.Application\")\n    \
+             Set p = GetObject(\"\", \"Scripting.FileSystemObject\")\n    \
+             Set p = GetObject(\"\", \"No.Such.Class\")\n    \
+             Set p = GetObject(\"/no/such/file.docx\")\n    \
+             Set p = GetObject(\"winmgmts:\")\n    \
+             Set p = GetObject(\"new:{1C3B4210-F441-11CE-B9EA-00AA006B1A69}\")\nEnd Sub\n",
+            "Sub Main()\n    Dim re As Object, m As Variant, n As Long\n    \
+             Set re = CreateObject(\"VBScript.RegExp\")\n    re.Pattern = \"a\"\n    \
+             re.Global = True\n    For Each m In re.Execute(\"aaa\")\n        \
+             n = n + m.Length\n    Next m\n    Dim st As Object\n    \
+             Set st = CreateObject(\"ADODB.Stream\")\n    st.Type = 2\n    st.Open\n    \
+             st.WriteText Data:=\"x\"\n    st.Position = 0\n    n = n + Len(st.ReadText())\n    \
+             CallByName st, \"Close\", 1\nEnd Sub\n",
+            "Sub Main()\n    Dim name As String, o As Object, x As Object\n    \
+             name = Mid$(\"xSystem.Collections.ArrayList\", 2)\n    \
+             Set o = CreateObject(name)\n    o.Add 1\n    \
+             Set x = CreateObject(\"MSXML2.DOMDocument.6.0\")\n    \
+             Debug.Print x.loadXML(\"<a/>\")\n    Set x = o\n    Debug.Print x.Count\nEnd Sub\n",
+        ];
+        let mut compared = 0;
+        for source in programs {
+            let report = calcvba_bind::portability::check_source_projects(
+                &[source_manifest("Main", source)],
+                Host::current(),
+            )
+            .expect("a report");
+            assert!(report.effects_complete, "{source}");
+            let log = both(PolicyMode::Full, CallRecording::All, source);
+            for call in &log.calls {
+                let (_, line) = at(call);
+                let request = match call.request {
+                    OutsideRequest::Create => Said::Create,
+                    OutsideRequest::Get => Said::Get,
+                    OutsideRequest::ApplicationObject => Said::ApplicationObject,
+                    OutsideRequest::Call => Said::Call,
+                    OutsideRequest::Enumerate => Said::Enumerate,
+                    OutsideRequest::Subscribe => Said::Subscribe,
+                };
+                let said: Vec<&OutsideUse> = report
+                    .outside
+                    .iter()
+                    .filter(|said| {
+                        said.request == request
+                            && said.sites.iter().any(|site| site.line == Some(line))
+                            && (said.member.is_none()
+                                || request == Said::Call && said.member == call.member)
+                    })
+                    .collect();
+                let [said] = said[..] else {
+                    // An enumeration of what another call gives has no class to report.
+                    assert_eq!(request, Said::Enumerate, "{call}: {said:?}");
+                    continue;
+                };
+                compared += 1;
+                assert_eq!(
+                    said.early,
+                    call.binding.map(|binding| binding == SourceBinding::Early),
+                    "{call}: {said:?}"
+                );
+                assert_eq!(
+                    said.arguments.len(),
+                    call.arguments.len(),
+                    "{call}: {said:?}"
+                );
+                if let Some(route) = said.route {
+                    assert_eq!(route, OutsideRoute::PortableClass, "{call}: {said:?}");
+                    assert_eq!(call.route, Some(Route::PortableClass), "{call}: {said:?}");
+                }
+                if said.support.is_some() {
+                    assert_eq!(
+                        said.error,
+                        call.error.as_ref().map(|error| error.number),
+                        "{call}: {said:?}"
+                    );
+                }
+            }
+        }
+        assert!(compared >= 24, "{compared} requests compared");
+    }
+
+    #[test]
+    fn a_late_call_has_a_class_only_when_every_assignment_gives_it_the_same_one() {
+        use calcvba_symbol::portability::{Host, source_manifest};
+
+        let source = "Sub Main(given As Object)\n    On Error Resume Next\n    \
+            Dim a As Object, b As Object, c As Object\n    \
+            Set a = CreateObject(\"Word.Application\")\n    a.Quit\n    Set a = Nothing\n    \
+            Set b = CreateObject(\"Word.Application\")\n    \
+            Set b = CreateObject(\"Excel.Application\")\n    b.Quit\n    \
+            Set c = given\n    c.Quit\n    given.Quit\nEnd Sub\n";
+        let report = calcvba_bind::portability::check_source_projects(
+            &[source_manifest("Main", source)],
+            Host::Windows,
+        )
+        .expect("a report");
+        let class = |line| {
+            let said = report
+                .outside
+                .iter()
+                .find(|said| said.sites.iter().any(|site| site.line == Some(line)))
+                .expect("a call");
+            assert!(said.sites[0].handles_errors);
+            said.class.as_deref()
+        };
+        assert_eq!(class(5), Some("Word.Application"));
+        assert_eq!([class(9), class(11), class(12)], [None; 3]);
+    }
 }

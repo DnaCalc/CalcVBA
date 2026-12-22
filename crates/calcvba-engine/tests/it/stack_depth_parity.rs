@@ -67,3 +67,19 @@ fn runaway_recursion_reaches_excel_depth_for_each_frame_shape() {
         "Excel error 28 differences: {mismatches:?}"
     );
 }
+
+/// wh1 (Excel 16.0.20625 x64 via Application.Run) measured 1919 for
+/// every length in two sessions. ww32 reached 1918 for 64 elements.
+/// Keep the original depth calibration and test length independence.
+#[test]
+fn fixed_double_array_length_does_not_change_recursion_depth() {
+    for (backend, config) in [("VM3", HostConfig::vm3()), ("JIT", HostConfig::jit())] {
+        let answers = [16, 32, 64, 128, 256].map(|size| {
+            let procedure = format!(
+                "Private Function Recurse(ByVal n As Long) As Long\nDim buf(1 To {size}) As Double\nDepth = n\nRecurse = Recurse(n + 1)\nEnd Function"
+            );
+            depth_and_error(config.clone(), &procedure)
+        });
+        assert_eq!(answers, [(1918, 28); 5], "{backend}");
+    }
+}

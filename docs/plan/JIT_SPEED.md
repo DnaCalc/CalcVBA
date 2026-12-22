@@ -112,7 +112,8 @@ the benchmark checksums. Each records its figures in [VBA_PERFORMANCE.md](VBA_PE
    ClassCalls are at least twice as fast as Excel.
    Done on 22 December for procedures that only compute with numbers and for class members that
    only use numbers, in variables, in fields of their own object and in module-level variables
-   (`frameless.rs`). Still to do: procedures with other variables, members that call other members, and inlining.
+   (`frameless.rs`). Any other procedure reuses the memory of its last frame, and a call clears only
+   the variables that can own something (`code.rs`). Still to do: procedures with other variables, members that call other members, and inlining.
 4. **Real Variants.** Test the two type tags inline for the common pairs of numbers. Where a loop
    keeps a Variant at one type, compile the loop for that type behind one test. *Done when*
    VariantMix is at least three times as fast as Excel.
@@ -129,6 +130,8 @@ the benchmark checksums. Each records its figures in [VBA_PERFORMANCE.md](VBA_PE
    reads no further than its line. Text, mathematical and financial functions are called
    directly (`calcvba_lib::pure_body`), and `refine.rs` knows the type each gives. They still take
    and return Variants; the date functions that need the calendar go through the general entry.
+   Dates near ours and the extended precision of the financial functions no longer divide 128-bit
+   numbers.
 6. **No wait for the first call** (dc-467vw, dc-17aqo.7). Translate only what runs. Then start in
    VM3 and compile on another thread the procedures and loops that prove hot. Both engines use the
    same cells for variables, so a loop can change engine at a statement boundary. *Done when* no
@@ -138,7 +141,9 @@ the benchmark checksums. Each records its figures in [VBA_PERFORMANCE.md](VBA_PE
    *Done when* ArrayScan and ArraySort are at least three times as fast as Excel.
    Done on 22 December: elements of arrays with several dimensions, of arrays held in a Variant and
    of a class's own array fields are read and written in place, and `UBound` no longer copies the
-   array. In a loop the array's address and bounds stay in registers (`views.rs`); each access still
+   array. The elements may be numbers, texts or Variants. `ReDim Preserve` moves the elements that
+   stay instead of copying them, in both engines, and resizes a class's own array where it is. In a
+   loop the array's address and bounds stay in registers (`views.rs`); each access still
    compares its index with them.
 8. **Specialize procedures on their arguments.** A procedure called with the same constants, or a
    worksheet function called from thousands of cells, gets a version for that use. This meets the

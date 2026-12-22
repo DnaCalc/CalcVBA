@@ -15611,3 +15611,27 @@ fn jit_code_with_a_frame_larger_than_a_page_runs_on_a_fresh_thread() {
         .expect("join");
     assert_eq!(answer, 7);
 }
+
+#[test]
+fn the_first_refused_procedure_is_reported_whichever_thread_lowers_it() {
+    let mut program = straight_line_program();
+    let body = program.funcs[0].clone();
+    program.funcs = (0..60)
+        .map(|index| {
+            let mut func = body.clone();
+            func.name = format!("Proc{index}");
+            if index == 41 || index == 23 || index == 58 {
+                // A `For Each` cursor is always a temporary: this shape is refused.
+                func.blocks[0].instrs.push(CalcInst::ForEachEnd {
+                    iter: CalcPlace::Local(calcvba_ir::LocalId(0)),
+                });
+            }
+            func
+        })
+        .collect();
+    for _ in 0..8 {
+        let refused = JitEngine.compile_image(&[&program]).map(drop);
+        let message = refused.expect_err("refused").to_string();
+        assert!(message.contains("Proc23:"), "{message}");
+    }
+}

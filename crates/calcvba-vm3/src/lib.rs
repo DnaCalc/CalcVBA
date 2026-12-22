@@ -2007,9 +2007,9 @@ impl<'h> Vm3<'h> {
                             try_vm!(self.write_packed_bool(top, cur_prog, dst, b));
                         } else {
                             let l =
-                                try_vm!(self.eval_packed_arith_value(top, cur_prog, &code, lhs));
+                                try_vm!(self.eval_packed_compare_value(top, cur_prog, &code, lhs));
                             let r =
-                                try_vm!(self.eval_packed_arith_value(top, cur_prog, &code, rhs));
+                                try_vm!(self.eval_packed_compare_value(top, cur_prog, &code, rhs));
                             let out = arith::compare_declared(&l, &r, mode, cmp_op(op), coercion);
                             try_vm!(self.store_packed_arith(top, cur_prog, dst, out));
                         }
@@ -2031,10 +2031,10 @@ impl<'h> Vm3<'h> {
                             Some(b) => b,
                             None => {
                                 let l = try_vm!(
-                                    self.eval_packed_arith_value(top, cur_prog, &code, data.lhs)
+                                    self.eval_packed_compare_value(top, cur_prog, &code, data.lhs)
                                 );
                                 let r = try_vm!(
-                                    self.eval_packed_arith_value(top, cur_prog, &code, data.rhs)
+                                    self.eval_packed_compare_value(top, cur_prog, &code, data.rhs)
                                 );
                                 let cmp_val = try_vm!(
                                     arith::compare_declared(
@@ -3113,6 +3113,23 @@ impl<'h> Vm3<'h> {
         op: PackedOp,
     ) -> Result<Variant, Vm3Error> {
         let v = self.eval_packed_op(top, cur_prog, code, op)?;
+        if v.raw_vt() == 9 || v.raw_vt() == 13 {
+            self.arithmetic_value(v)
+        } else {
+            Ok(v)
+        }
+    }
+
+    /// An operand of a comparison. Its copy is not a string VBA built (`Err.LastDllError` asks).
+    fn eval_packed_compare_value(
+        &mut self,
+        top: usize,
+        cur_prog: usize,
+        code: &CompiledFunc,
+        op: PackedOp,
+    ) -> Result<Variant, Vm3Error> {
+        let copy = || self.eval_packed_op(top, cur_prog, code, op);
+        let v = calcvba_runtime::bstr::copying_arguments(copy)?;
         if v.raw_vt() == 9 || v.raw_vt() == 13 {
             self.arithmetic_value(v)
         } else {

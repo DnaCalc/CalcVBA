@@ -348,3 +348,42 @@ fn cross_project_set_predeclared_nothing_resets_owning_default_slot() {
 
     assert_contains_string(run_project_closure(Executor::Vm3, &[lib, app]), "10");
 }
+
+/// A default instance named as the argument of a ByRef parameter of another object type
+/// (`SheetExists(ThisWorkbook, name)` with `book As Workbook`) is no variable, so the callee gets
+/// a copy of the reference.
+#[test]
+fn a_default_instance_is_passed_to_a_byref_parameter_of_another_object_type() {
+    for executor in [Executor::Vm3, Executor::Jit] {
+        let app = project(
+            "App",
+            vec![
+                proc_module(
+                    "Main",
+                    "Public result As Variant\n\
+                     Private Function Count(s As Shape) As Long\n\
+                     \x20   Count = s.Sides\n\
+                     \x20   Set s = Nothing\n\
+                     End Function\n\
+                     Sub Main()\n\
+                     \x20   result = Count(Square) & \"|\" & Count(Square) & \"|\" & TypeName(Square)\n\
+                     End Sub\n",
+                ),
+                module(
+                    "Shape",
+                    Class,
+                    "Public Property Get Sides() As Long\nEnd Property\n",
+                ),
+                predeclared_class_module(
+                    "Square",
+                    "Implements Shape\n\
+                     Private Property Get Shape_Sides() As Long\n\
+                     \x20   Shape_Sides = 4\n\
+                     End Property\n",
+                ),
+            ],
+            vec![],
+        );
+        assert_contains_string(run_project_closure(executor, &[app]), "4|4|Square");
+    }
+}

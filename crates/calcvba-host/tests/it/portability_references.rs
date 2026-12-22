@@ -234,6 +234,60 @@ End Function
     }
 }
 
+/// `RegExp` without its library's name is still the referenced VBScript_RegExp_55 class when the
+/// project also references a library this host lacks or serves only in part.
+#[test]
+#[cfg(target_os = "linux")]
+fn an_unqualified_regexp_resolves_beside_an_unavailable_library() {
+    use calcvba_host::portability::Mode;
+    use calcvba_host_api::RuntimeProvider;
+
+    let mut project = api::Project::module(
+        "Main",
+        r#"Option Explicit
+Private Function First(re As RegExp, text As String) As String
+    Dim found As MatchCollection
+    Dim m As Match
+    Set found = re.Execute(text)
+    Set m = found(0)
+    First = m.Value
+End Function
+Public Function Matches() As String
+    Dim re As New RegExp
+    Dim other As RegExp
+    re.Pattern = "a+"
+    Set other = New RegExp
+    other.Pattern = "t"
+    Matches = First(re, "caat") & First(other, "caat")
+End Function
+"#,
+    );
+    for (name, guid) in [
+        ("Scripting", "{420B2830-E718-11CF-893D-00A0C9054228}"),
+        (
+            "VBScript_RegExp_55",
+            "{3F4DACA7-160D-11D2-A8E9-00104B365C9F}",
+        ),
+        ("MissingControls", "{11111111-2222-3333-4444-555555555555}"),
+    ] {
+        let mut reference = api::TypeLibraryReference::named(name);
+        reference.libid = Some(guid.into());
+        project.references.push(reference);
+    }
+    let provider = Provider::default().with_portability_mode(Mode::WindowsFaithful);
+    for backend in [api::Backend::Interpreter, api::Backend::Jit] {
+        let session = provider.load(&project, backend, api::HOST_API_ABI).unwrap();
+        let matches = session
+            .bind("Main", "Matches", api::ProcedureKind::Function)
+            .unwrap();
+        assert_eq!(
+            session.call_bound(&matches, &[], 10_000).unwrap(),
+            api::Variant::from_string("aat"),
+            "{backend:?}"
+        );
+    }
+}
+
 #[cfg(target_os = "linux")]
 mod types_only {
     use super::*;

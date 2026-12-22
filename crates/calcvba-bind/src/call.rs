@@ -1068,6 +1068,7 @@ impl<'a> ProcLower<'a> {
             && !self.is_object_default_member_index_expr(expr)
             && let Ok((place, place_ty)) = self.bind_place(expr)
             && !self.byref_variant_takes_temporary(param, &place, &place_ty)
+            && !self.is_default_instance_of_another_type(param, &place, &place_ty)
             // `obj.field` reaches the field through the object's interface: passed ByRef it
             // is a copy the callee's writes never reach (Excel: `IncL kk.n` leaves `kk.n`).
             && !(expr.kind() == SyntaxKind::MemberExpr
@@ -1175,6 +1176,24 @@ impl<'a> ProcLower<'a> {
             || (generic_object(&expected)
                 && matches!(&actual, VarTypeRef::Object(_))
                 && !generic_object(&actual))
+    }
+
+    /// Whether the argument is a class's default instance (`ThisWorkbook`, `UserForm1`) and the
+    /// parameter an object of another type. Such a name is no variable, so its reference is
+    /// converted and copied; a variable of the class would be a type mismatch.
+    fn is_default_instance_of_another_type(
+        &self,
+        param: Option<&Param>,
+        place: &CorePlace,
+        actual: &VarTypeRef,
+    ) -> bool {
+        matches!(
+            place,
+            CorePlace::Predeclared { .. } | CorePlace::PredeclaredExtern { .. }
+        ) && param.is_some_and(|param| {
+            let expected = self.g.resolve_udt_type(param.ty.clone());
+            matches!(expected, VarTypeRef::Object(_)) && expected != *actual
+        })
     }
 
     fn ensure_byref_type_compatible(

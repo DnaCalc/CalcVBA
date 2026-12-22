@@ -786,6 +786,11 @@ impl<'a> ProcLower<'a> {
                 let Some(sym) = binding.symbol else {
                     return Ok(None);
                 };
+                if kind == ProjectMemberKind::PropertyLet
+                    && self.is_get_only_object_property(sym, name)
+                {
+                    return self.bind_call_result_default_let(target, kind, &rhs);
+                }
                 let signature = self.project_property_accessor_signature(sym, kind, name)?;
                 let mut args = self.bind_property_put_proc_args(None, &signature, sym)?;
                 let put = CoreArg::ByVal(property_put_value(&signature, val, &rhs));
@@ -830,6 +835,11 @@ impl<'a> ProcLower<'a> {
                     let Some(sym) = binding.symbol else {
                         return Ok(None);
                     };
+                    if kind == ProjectMemberKind::PropertyLet
+                        && self.is_get_only_object_property(sym, member)
+                    {
+                        return self.bind_call_result_default_let(target, kind, &rhs);
+                    }
                     let signature = self.project_property_accessor_signature(sym, kind, member)?;
                     let mut args = self.bind_property_put_proc_args(None, &signature, sym)?;
                     let put = CoreArg::ByVal(property_put_value(&signature, val, &rhs));
@@ -963,17 +973,10 @@ impl<'a> ProcLower<'a> {
                                     },
                                 symbol: Some(property),
                                 ..
-                            }) if kind == ProjectMemberKind::PropertyLet => {
-                                let signature = self.project_property_accessor_signature(
-                                    property,
-                                    ProjectMemberKind::PropertyGet,
-                                    member,
-                                )?;
-                                if matches!(signature.return_type, Some(VarTypeRef::Object(_))) {
-                                    // Let on a get-only object property writes the returned
-                                    // object's default member, as for a read-only COM getter.
-                                    return self.bind_call_result_default_let(target, kind, &rhs);
-                                }
+                            }) if kind == ProjectMemberKind::PropertyLet
+                                && self.is_get_only_object_property(property, member) =>
+                            {
+                                return self.bind_call_result_default_let(target, kind, &rhs);
                             }
                             _ => {}
                         }
@@ -989,6 +992,16 @@ impl<'a> ProcLower<'a> {
             }
             _ => Ok(None),
         }
+    }
+
+    /// Whether `property` has a Property Get that returns an object and no Property Let. A Let on
+    /// it writes the returned object's default member, as for a read-only COM getter.
+    fn is_get_only_object_property(&self, property: SymbolId, name: &str) -> bool {
+        self.project_property_accessor_signature(property, ProjectMemberKind::PropertyLet, name)
+            .is_err()
+            && self
+                .project_property_accessor_signature(property, ProjectMemberKind::PropertyGet, name)
+                .is_ok_and(|get| matches!(get.return_type, Some(VarTypeRef::Object(_))))
     }
 
     fn bind_com_property_assignment(

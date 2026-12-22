@@ -382,7 +382,6 @@ receivers! {
     vm3_late_bag: Vm3 "Bag" "Object";
     vm3_variant_bag: Vm3 "Bag" "Variant";
     vm3_early_recordset: Vm3 "Rs" "Rs";
-    jit_early_bag: Jit "Bag" "Bag";
     jit_late_bag: Jit "Bag" "Object";
     jit_early_recordset: Jit "Rs" "Rs";
 }

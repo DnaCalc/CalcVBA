@@ -119,7 +119,8 @@ the benchmark checksums. Each records its figures in [VBA_PERFORMANCE.md](VBA_PE
    VariantMix is at least three times as fast as Excel.
    The first half is done on 22 December (`inline/variants.rs`): arithmetic, comparisons, conditions
    and conversions of a Double, Long, Integer or Empty in a Variant. A loop compiled for one type is
-   still to do.
+   still to do. A number or a text goes into a Variant variable with one `Box`, in every
+   engine, without a temporary.
 5. **Library functions and strings.** Call `Len`, `Mid$`, `Asc`, `Chr$`, `InStr`, `Sqr` and the like
    with typed arguments. Append to a string in place when nothing else can see it, which turns
    StrBuild from quadratic to linear. Read and write files in blocks. *Done when* StrFuncs, StrBuild,

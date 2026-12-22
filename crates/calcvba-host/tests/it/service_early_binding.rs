@@ -1988,6 +1988,9 @@ fn the_record_alone_explains_a_failed_application_object_and_a_refused_late_call
         fn diag(&self) -> &dyn DiagnosticsHal {
             self.inner.diag()
         }
+        fn typed_route_takes_outside_objects(&self) -> bool {
+            false
+        }
     }
     fn fault(number: i32, text: &str) -> calcvba_hal::error::HalError {
         calcvba_hal::error::HalError::adapter_fault(
@@ -2085,7 +2088,8 @@ fn the_record_alone_explains_a_failed_application_object_and_a_refused_late_call
     let mut project = api::Project::module(
         "Db",
         "Public Sub Go()\n    Dim master As AlphaLib.Item\n    Set master = Lookup(\"A1\")\n    \
-         Dim late As Object\n    Set late = master\n    late.Name = 1\nEnd Sub\n",
+         Dim late As Object\n    Set late = master\n    late.Name = 1\nEnd Sub\n\
+         Public Function Seven() As Long\n    Seven = 7\nEnd Function\n",
     );
     project.references = vec![
         api::TypeLibraryReference::named("AlphaLib"),
@@ -2118,6 +2122,16 @@ fn the_record_alone_explains_a_failed_application_object_and_a_refused_late_call
                 .into_session(backend)
                 .unwrap();
             let go = session.bind("Db", "Go", ProcedureKind::Sub).unwrap();
+            // The host keeps a project that uses outside objects off the typed route.
+            let seven = session
+                .bind("Db", "Seven", ProcedureKind::Function)
+                .unwrap();
+            assert!(matches!(
+                session.bind_values(&seven, &[], api::ValueType::Long),
+                Err(calcvba_host::Error::UnsupportedSignature(_))
+            ));
+            let result = session.call_bound(&seven, &[], 1_000).unwrap();
+            assert_eq!(result.as_i32(), Some(7));
             session.call_bound(&go, &[], 100_000).unwrap_err();
             let failure = log.last_failure().expect("the failure is recorded");
             let location = failure.location.as_ref().expect("a source location");

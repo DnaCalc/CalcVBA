@@ -526,9 +526,9 @@ pub struct Session<'a> {
     automatic: Rc<events::AutomaticEvents>,
     /// The debug agent's hooks while one is installed ([`OwnedSession::attach_debugger`]).
     debugger: RefCell<Option<debug::DebugHooks<'a>>>,
-    /// The project uses `End`: it has no typed entries ([`END_TYPED`]), and its document
-    /// handlers run on the session's run.
-    ends: bool,
+    /// Why the project has no typed entries ([`END_TYPED`], [`OUTSIDE_TYPED`]), if it has none:
+    /// its document event handlers then run on the session's run.
+    general_only: Option<&'static str>,
 }
 struct TypedActivation<'a> {
     _codepage: calcvba_runtime::ansi::CodepageGuard,
@@ -555,6 +555,23 @@ const INITIALIZATION_BUDGET: u64 = 1_000_000;
 /// Why a project with `End` has no typed entries: `End` ends the run and resets the project,
 /// which the Variant entry ([`Session::call_bound`]) does and the typed entries do not.
 const END_TYPED: &str = "the project uses End, which runs through the Variant entry";
+/// Why a project that makes objects outside the host's own has no typed entries on a host that
+/// asks for it ([`HostServices::typed_route_takes_outside_objects`]).
+const OUTSIDE_TYPED: &str =
+    "the project uses outside objects, which are called through the Variant entry";
+/// Whether the code can make or get an object that is neither the host's nor CalcVBA's own.
+fn uses_outside_objects(module: &Module, host: &dyn HostServices) -> bool {
+    let predicted = module.predicted_capabilities();
+    predicted.com_progid_unknown
+        || predicted
+            .details
+            .get(&calcvba_hal::Capability::ComActivate)
+            .is_some_and(|classes| {
+                classes.iter().any(|class| {
+                    !host.is_host_class(class) && !class.eq_ignore_ascii_case("VBScript.RegExp")
+                })
+            })
+}
 impl<'a> Session<'a> {
     fn new(module: &'a Module, backend: Backend) -> Result<Self, Error> {
         PreparedCode::compile(module, backend, None)?.start(&*module.host)
@@ -601,6 +618,13 @@ impl<'a> Session<'a> {
                     .any(|block| matches!(block.terminator, calcvba_ir::CalcTerminator::Halt))
             })
         });
+        let general_only = if ends {
+            Some(END_TYPED)
+        } else if !host.typed_route_takes_outside_objects() && uses_outside_objects(module, host) {
+            Some(OUTSIDE_TYPED)
+        } else {
+            None
+        };
         let typed = module
             .program
             .funcs
@@ -608,8 +632,8 @@ impl<'a> Session<'a> {
             .map(|func| {
                 if debug {
                     Err(debug::DEBUG_TYPED.into())
-                } else if ends {
-                    Err(END_TYPED.into())
+                } else if let Some(why) = general_only {
+                    Err(why.into())
                 } else if module.programs().iter().any(|p| !p.classes.is_empty()) {
                     Err("source class sessions require owning activations".into())
                 } else {
@@ -631,8 +655,8 @@ impl<'a> Session<'a> {
                         if debug {
                             return Err(debug::DEBUG_TYPED.into());
                         }
-                        if ends {
-                            return Err(END_TYPED.into());
+                        if let Some(why) = general_only {
+                            return Err(why.into());
                         }
                         calcvba_vm3::typed::TypedInterpreter::bind_with_programs(
                             func, program, &programs,
@@ -662,7 +686,7 @@ impl<'a> Session<'a> {
             typed_context: Cell::new(std::ptr::null_mut()),
             suspended: Cell::new(0),
             debugger: RefCell::new(None),
-            ends,
+            general_only,
         })
     }
     /// Reinitialize globals/Static/Err using retained code. Bound handles stay valid, and a

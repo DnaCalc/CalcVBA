@@ -707,6 +707,9 @@ impl HostServices for PolicyHost {
     fn process(&self) -> &dyn ProcessEnvHal {
         self
     }
+    fn typed_route_takes_outside_objects(&self) -> bool {
+        self.inner.typed_route_takes_outside_objects()
+    }
     fn audit_log(&self) -> Option<&AuditHandle> {
         Some(&self.audit)
     }

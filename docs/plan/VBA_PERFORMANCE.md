@@ -1,24 +1,29 @@
 # VBA performance against Excel
 
-## Linux, December 22: Doubles in registers
+## Linux, December 22: Doubles in registers, calls without a frame
 
-Step 1 of [JIT_SPEED.md](JIT_SPEED.md): the JIT works out which intermediate results are Doubles
-and keeps them in registers, and divides and takes square roots inline. One cloud container
+Steps 1 and 3 of [JIT_SPEED.md](JIT_SPEED.md), as far as they are done: the JIT works out which
+intermediate results are Doubles and keeps them in registers, divides and takes square roots
+inline, and calls procedures and class members that only use numbers without a frame. One cloud container
 (4 virtual CPUs, other builds running), one run each, median of five calls:
 
 | Workload | JIT before ms | JIT now ms | Now / before |
 | --- | ---: | ---: | ---: |
-| LoopDouble | 29.16 | 1.44 | 0.05× |
-| ArrayScan | 0.38 | 0.13 | 0.34× |
-| ArraySort | 1.58 | 1.38 | 0.87× |
-| UdtArray | 2.50 | 1.85 | 0.74× |
-| ClassCalls | 12.04 | 10.90 | 0.90× |
-| SampleInvoices | 9.70 | 5.29 | 0.55× |
-| SampleLoads | 10.27 | 5.71 | 0.56× |
+| LoopDouble | 29.16 | 1.36 | 0.05× |
+| ArrayScan | 0.38 | 0.15 | 0.40× |
+| ArraySort | 1.58 | 1.31 | 0.83× |
+| UdtArray | 2.50 | 1.76 | 0.70× |
+| ClassCalls | 12.04 | 0.33 | 0.03× |
+| LateClassCalls | 12.29 | 0.38 | 0.03× |
+| Dict | 60.72 | 32.72 | 0.54× |
+| Recursion | 3.70 | 0.10 | 0.03× |
+| SampleInvoices | 9.70 | 0.29 | 0.03× |
+| SampleLoads | 10.27 | 0.26 | 0.03× |
 
-The other workloads are within 7% and every checksum is the same. Windows and Excel have not been
-timed again. The arithmetic is still ordinary binary64, so LoopDouble's last bits still differ
-from Excel's (dc-tey4.12).
+Dict is CalcVBA's own Dictionary class, written in VBA and used where Windows has none to offer.
+The other workloads take about the time they did, and every checksum is the same. Windows and
+Excel have not been timed again. The arithmetic is still ordinary binary64, so LoopDouble's last
+bits still differ from Excel's (dc-tey4.12).
 
 ## Linux, December 22: the JIT before and after inline code
 

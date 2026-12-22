@@ -25,6 +25,11 @@ conformance/com/office/excel/excel_unsupported_event_sink_boundary.bas	err(VBA e
 conformance/com/office/excel/excel_workbook_range_smoke.bas	err(bind: Sub or Function not defined: DispatchInvoke) raised=false err=FinalErr { number: 0, source: "", description: "", last_dll_error: 0 }
 conformance/divergences/for_loop.bas	ok[Raw { tag: 2, bytes: [5, 0, 0, 0, 0, 0, 0, 0], reserved: [0, 0, 0] }] raised=false err=FinalErr { number: 0, source: "", description: "", last_dll_error: 0 }
 conformance/divergences/if_statement.bas	ok[Raw { tag: 2, bytes: [1, 0, 0, 0, 0, 0, 0, 0], reserved: [0, 0, 0] }] raised=false err=FinalErr { number: 0, source: "", description: "", last_dll_error: 0 }
+conformance/excel-measurements/extended-precision/VOrderCalls.bas	err(bind: Variable not defined: gOut) raised=false err=FinalErr { number: 0, source: "", description: "", last_dll_error: 0 }
+conformance/excel-measurements/extended-precision/VOrderCore.bas	ok[Str(""), Float { tag: 5, bits: 0 }] raised=false err=FinalErr { number: 0, source: "", description: "", last_dll_error: 0 }
+conformance/excel-measurements/extended-precision/VOrderDepths.bas	err(bind: Variable not defined: gOut) raised=false err=FinalErr { number: 0, source: "", description: "", last_dll_error: 0 }
+conformance/excel-measurements/extended-precision/VOrderRest.bas	err(bind: Variable not defined: gOut) raised=false err=FinalErr { number: 0, source: "", description: "", last_dll_error: 0 }
+conformance/excel-measurements/extended-precision/VOrderValues.bas	err(bind: Variable not defined: gOut) raised=false err=FinalErr { number: 0, source: "", description: "", last_dll_error: 0 }
 conformance/excel-measurements/extended-precision/VPrecBase.bas	err(bind: Variable not defined: gOut) raised=false err=FinalErr { number: 0, source: "", description: "", last_dll_error: 0 }
 conformance/excel-measurements/extended-precision/VPrecCall.bas	err(bind: Variable not defined: gOut) raised=false err=FinalErr { number: 0, source: "", description: "", last_dll_error: 0 }
 conformance/excel-measurements/extended-precision/VPrecConv.bas	err(bind: Variable not defined: gOut) raised=false err=FinalErr { number: 0, source: "", description: "", last_dll_error: 0 }

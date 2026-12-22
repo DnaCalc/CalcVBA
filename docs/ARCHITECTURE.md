@@ -140,6 +140,15 @@ an activation is validated.
   direct calls and statement boundaries. Errors leave through cold blocks that
   call the shared runtime. A procedure without `On Error` has one exit for all
   of them. Each block charges the host's step budget as VM3 does.
+- `frameless.rs` gives a Function a second form without a frame when all its
+  variables are numbers or Booleans and it writes nothing its caller can see.
+  Arguments and result are in registers. It has no effect until it returns: on
+  an error, or at the end of the step budget or the stack, it gives up and the
+  caller runs the ordinary form from the start. A procedure's first call is
+  ordinary and generates both forms. A class member has one too when it only
+  uses numbers, in variables and in fields of its own object: it reads the
+  fields as it starts and writes them as it returns. A call site takes it when
+  the object has the class that the site's last ordinary call found.
 - `plain.rs` holds helpers for ordinary values (numbers, strings, Empty, Null)
   that take the variables' own cells and use the shared `calcvba-eval` and
   `calcvba-lib` functions. They decline objects, references and arrays, and

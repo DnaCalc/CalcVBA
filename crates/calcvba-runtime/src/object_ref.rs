@@ -1039,6 +1039,9 @@ const DENSE_FIELD_LIMIT: usize = 64;
 pub(crate) struct ProjectFieldStore {
     dense: Vec<Option<Box<Variant>>>,
     overflow: BTreeMap<i32, Box<Variant>>,
+    /// The address and length of `dense`, for compiled code ([`project_object_layout`]).
+    cells: usize,
+    cell_count: usize,
 }
 
 impl ProjectFieldStore {
@@ -1049,6 +1052,13 @@ impl ProjectFieldStore {
     fn clear(&mut self) {
         self.dense.clear();
         self.overflow.clear();
+        self.publish();
+    }
+
+    /// Call after `dense` changed its length.
+    fn publish(&mut self) {
+        self.cells = self.dense.as_ptr() as usize;
+        self.cell_count = self.dense.len();
     }
 
     #[inline]
@@ -1085,6 +1095,7 @@ impl ProjectFieldStore {
             }
             if self.dense.len() <= index {
                 self.dense.resize_with(index + 1, || None);
+                self.publish();
             }
             self.dense[index] = Some(Box::new(value));
             return;
@@ -1104,6 +1115,7 @@ impl ProjectFieldStore {
         {
             if self.dense.len() <= index {
                 self.dense.resize_with(index + 1, || None);
+                self.publish();
             }
             let cell = self.dense[index].get_or_insert_with(|| Box::new(default()));
             return &mut **cell as *mut Variant;
@@ -1613,6 +1625,75 @@ pub fn borrow_project_field_get_into(value: &Variant, token: i32, dst: &mut Vari
         }
     }
     true
+}
+
+/// The cell that holds a field of a project instance, made with the field's default if it does
+/// not exist yet; null if `value` is not a non-null project instance. The cell stays where it
+/// is for as long as the instance lives.
+#[inline]
+pub fn borrow_project_field_cell(value: &Variant, token: i32) -> *mut Variant {
+    let Some(owner) = borrowed_project_owner(value) else {
+        return std::ptr::null_mut();
+    };
+    // SAFETY: `owner` is a live `CompatObjectBase` retained by `value`; the pointer addresses
+    // the boxed cell, not the store, so later inserts do not move it.
+    unsafe {
+        (*owner).fields.borrow_mut().cell_ptr(token, || {
+            compat_field_default(owner, token).unwrap_or_else(Variant::empty)
+        })
+    }
+}
+
+/// The cell that holds a field of a project instance, null where there is none yet. It stays
+/// where it is for as long as the instance lives.
+#[inline]
+pub fn borrow_existing_project_field_cell(value: &Variant, token: i32) -> *mut Variant {
+    borrowed_project_owner(value)
+        // SAFETY: `owner` is a live `CompatObjectBase` retained by `value`.
+        .and_then(|owner| unsafe {
+            let mut fields = (*owner).fields.borrow_mut();
+            fields.get_mut(token).map(std::ptr::from_mut)
+        })
+        .unwrap_or(std::ptr::null_mut())
+}
+
+/// Where compiled code finds what it needs in a project instance, as offsets from the address
+/// in its Variant. They hold for an object with the vtable [`borrow_project_object_shape`]
+/// gave for another one.
+#[derive(Clone, Copy, Debug)]
+pub struct ProjectObjectLayout {
+    /// The address of its [`RuntimeClassDescriptor`].
+    pub class: usize,
+    /// The program that declares its class, 32 bits.
+    pub program: usize,
+    /// The address of a table with the address of each field's cell, by token; null where the
+    /// instance has no cell yet.
+    pub cells: usize,
+    /// The length of that table.
+    pub cell_count: usize,
+}
+
+pub fn project_object_layout() -> ProjectObjectLayout {
+    let store = RefCell::new(ProjectFieldStore::new());
+    let inside = store.as_ptr() as usize - (&raw const store) as usize;
+    let fields = std::mem::offset_of!(CompatObjectBase, fields) + inside;
+    ProjectObjectLayout {
+        class: std::mem::offset_of!(CompatObjectBase, class_descriptor),
+        program: std::mem::offset_of!(CompatObjectBase, identity)
+            + std::mem::offset_of!(RuntimeObjectIdentity, bundle_id),
+        cells: fields + std::mem::offset_of!(ProjectFieldStore, cells),
+        cell_count: fields + std::mem::offset_of!(ProjectFieldStore, cell_count),
+    }
+}
+
+/// The addresses of the vtable and the class descriptor of a project instance a Variant holds
+/// by its first interface. Both live as long as the process.
+pub fn borrow_project_object_shape(value: &Variant) -> Option<(usize, usize)> {
+    let owner = borrowed_project_owner(value)?;
+    // SAFETY: `owner` is a live `CompatObjectBase` retained by `value`.
+    let (vtable, class) = unsafe { ((*owner).unknown.vtbl, (*owner).class_descriptor) };
+    std::ptr::eq(owner.cast(), value.core().pointer())
+        .then_some((vtable as usize, std::ptr::from_ref(class) as usize))
 }
 
 /// Write a project instance field directly on a borrowed `Variant` (no AddRef/Release);

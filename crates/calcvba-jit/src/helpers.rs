@@ -8127,7 +8127,7 @@ unsafe fn store_operator_answer(
     store_slot(state, slot, value)
 }
 
-/// Run a [`CalcInst::Real`] on operands in their slots.
+/// Run a [`CalcInst::Real`] or [`CalcInst::RaiseNumber`] on operands in their slots.
 pub(crate) unsafe extern "C" fn rt_jit_real_to_slot(
     state: *mut RawExecState,
     run: *mut JitRun,
@@ -8138,13 +8138,28 @@ pub(crate) unsafe extern "C" fn rt_jit_real_to_slot(
             return ST_FAULT;
         }
         // SAFETY: an instruction of a program the image retains.
+        let inst = unsafe { &*inst };
+        if let CalcInst::RaiseNumber { number } = inst {
+            // SAFETY: null was rejected; the shared borrow ends with the value it reads.
+            let run = unsafe { &*run };
+            let desc = plain::operand_descriptor(number);
+            let number = variant_operand_value_from_compiled_desc!(run, desc)
+                .and_then(|number| number.as_i32());
+            return match number {
+                Some(0) => ST_OK,
+                // SAFETY: the enclosing JIT boundary validated `state`.
+                Some(number) => unsafe { rt_raise_runtime_error_number(state, number) },
+                None => ST_FAULT,
+            };
+        }
         let CalcInst::Real {
             dst,
             to,
             quiet,
             steps,
             operands,
-        } = (unsafe { &*inst })
+            failed,
+        } = inst
         else {
             return ST_FAULT;
         };
@@ -8159,15 +8174,24 @@ pub(crate) unsafe extern "C" fn rt_jit_real_to_slot(
             raw.push(calcvba_eval::real::operand(step, &value));
         }
         match calcvba_eval::real::evaluate_values(steps, raw, *to, *quiet) {
-            Ok((value, overflow)) => {
+            Ok((value, error)) => {
                 let (area, index) = place_addr(*dst);
                 // SAFETY: null was rejected and no operand borrow of `run` remains.
                 let status = unsafe { store_operator_answer(state, run, area, index, value) };
-                if status == ST_OK && overflow {
-                    // SAFETY: the enclosing JIT boundary validated `state`.
-                    return unsafe { rt_raise_runtime_error_number(state, 6) };
+                if status != ST_OK {
+                    return status;
                 }
-                status
+                if let Some(failed) = failed {
+                    let (area, index) = place_addr(*failed);
+                    let number = Variant::from_i32(error.unwrap_or(0));
+                    // SAFETY: as above.
+                    return unsafe { store_operator_answer(state, run, area, index, number) };
+                }
+                match error {
+                    // SAFETY: the enclosing JIT boundary validated `state`.
+                    Some(number) => unsafe { rt_raise_runtime_error_number(state, number) },
+                    None => ST_OK,
+                }
             }
             // SAFETY: as above.
             Err(error) => unsafe { rt_raise_runtime_error_number(state, error.code) },

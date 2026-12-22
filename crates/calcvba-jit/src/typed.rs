@@ -1344,6 +1344,7 @@ impl ScalarLower<'_> {
                 dst,
                 steps,
                 operands,
+                failed,
                 ..
             } => {
                 let size = 8 * operands.len().max(1) as u32;
@@ -1363,7 +1364,7 @@ impl ScalarLower<'_> {
                 let slot = self.layout.slot(*dst).expect("admitted destination");
                 let ty = self.layout.slots[slot];
                 // An error before the store leaves the destination as it was.
-                let result = b.create_sized_stack_slot(StackSlotData::new(kind, 8, 3));
+                let result = b.create_sized_stack_slot(StackSlotData::new(kind, 16, 3));
                 let before = self.load_slot(b, slot, ty);
                 b.ins().stack_store(before, result, 0);
                 let pointer = value::plain_real as *const u8;
@@ -1382,6 +1383,16 @@ impl ScalarLower<'_> {
                 let value = b.ins().stack_load(machine_type(ty), result, 0);
                 self.store_slot(b, slot, ty, value);
                 self.check_status(b, status);
+                if let Some(failed) = failed {
+                    let number = b.ins().stack_load(types::I32, result, 8);
+                    let slot = self.layout.slot(*failed).expect("admitted destination");
+                    self.store_slot(b, slot, ScalarType::Long, number);
+                }
+                return;
+            }
+            CalcInst::RaiseNumber { number } => {
+                let number = self.operand(b, number, ScalarType::Long);
+                self.check_status(b, number);
                 return;
             }
             CalcInst::Div { dst, lhs, rhs } => {

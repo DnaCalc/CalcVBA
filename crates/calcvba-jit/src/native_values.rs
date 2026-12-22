@@ -2156,13 +2156,14 @@ impl Values<'_> {
             quiet,
             steps,
             operands,
+            failed,
         } = inst
         {
             let index = layout.slot(*dst).unwrap();
             // As `cvb_value_real` reads it.
             let mut plan = vec![
                 raw_numeric_target(*to).expect("numeric target"),
-                u32::from(*quiet),
+                u32::from(*quiet) | if failed.is_some() { 2 } else { 0 },
                 steps.len() as u32,
                 operands.len() as u32,
             ];
@@ -2172,12 +2173,17 @@ impl Values<'_> {
             let plan = data(module, b, bytes, 4);
             let cells = b.create_sized_stack_slot(StackSlotData::new(
                 StackSlotKind::ExplicitSlot,
-                (operands.len().max(1) * 8) as u32,
+                ((operands.len() + 1) * 8) as u32,
                 3,
             ));
             for (i, operand) in operands.iter().enumerate() {
                 let cell = self.cell(module, b, operand);
                 b.ins().stack_store(cell, cells, (i * 8) as i32);
+            }
+            if let Some(failed) = failed {
+                let number = self.address(b, layout.slot(*failed).unwrap());
+                b.ins()
+                    .stack_store(number, cells, (operands.len() * 8) as i32);
             }
             let cells = b.ins().stack_addr(types::I64, cells, 0);
             let out = self.address(b, index);

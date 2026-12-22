@@ -1821,6 +1821,7 @@ impl<'a> LowerFunc<'a> {
                 )
             }
             CalcInst::Real { .. } => self.emit_real(builder, module, inst),
+            CalcInst::RaiseNumber { number } => self.emit_raise_number(builder, module, number),
             CalcInst::Pow { dst, lhs, rhs } => {
                 self.ensure_double_place(*dst)?;
                 self.emit_variant_arith_raw_slot_call(

@@ -4,7 +4,7 @@
 # Every group names its owning bead. Linux, Excel answers vra1-r1, wfx1-r1, wfx1-r2
 # (2026-12-09) and vprec1-r1 (2026-12-22, all Excel 16.0.20625); counts are VM3/JIT rows per set.
 # dc-759hh.3: a signalling NaN, which Excel refuses to read out of a Double field (error 6) and CalcVBA
-# copies. maths-edges 26/26; most of typed-shape :D; conv-edges .7 .195 .383. probe-cells.17 is a NaN Single.
+# copies. maths-edges 22/22; most of typed-shape :D; conv-edges .7 .195 .383.
 vm3 conv-edges conv-edges.5158
 vm3 conv-edges conv-edges.5180
 jit conv-edges conv-edges.5158
@@ -28,10 +28,6 @@ vm3 maths-edges maths-edges.199
 vm3 maths-edges maths-edges.215
 vm3 maths-edges maths-edges.231
 vm3 maths-edges maths-edges.247
-vm3 maths-edges maths-edges.259
-vm3 maths-edges maths-edges.260
-vm3 maths-edges maths-edges.261
-vm3 maths-edges maths-edges.262
 vm3 maths-edges maths-edges.263
 vm3 maths-edges maths-edges.279
 vm3 maths-edges maths-edges.295
@@ -54,10 +50,6 @@ jit maths-edges maths-edges.199
 jit maths-edges maths-edges.215
 jit maths-edges maths-edges.231
 jit maths-edges maths-edges.247
-jit maths-edges maths-edges.259
-jit maths-edges maths-edges.260
-jit maths-edges maths-edges.261
-jit maths-edges maths-edges.262
 jit maths-edges maths-edges.263
 jit maths-edges maths-edges.279
 jit maths-edges maths-edges.295
@@ -78,10 +70,6 @@ vm3 typed-shape typed-shape.7413
 vm3 typed-shape typed-shape.7441
 vm3 typed-shape typed-shape.7469
 vm3 typed-shape typed-shape.7497
-vm3 typed-shape typed-shape.7521
-vm3 typed-shape typed-shape.7522
-vm3 typed-shape typed-shape.7523
-vm3 typed-shape typed-shape.7524
 vm3 typed-shape typed-shape.7525
 vm3 typed-shape typed-shape.7609
 vm3 typed-shape typed-shape.7633
@@ -114,10 +102,6 @@ jit typed-shape typed-shape.7413
 jit typed-shape typed-shape.7441
 jit typed-shape typed-shape.7469
 jit typed-shape typed-shape.7497
-jit typed-shape typed-shape.7521
-jit typed-shape typed-shape.7522
-jit typed-shape typed-shape.7523
-jit typed-shape typed-shape.7524
 jit typed-shape typed-shape.7525
 jit typed-shape typed-shape.7609
 jit typed-shape typed-shape.7633
@@ -139,8 +123,6 @@ vm3 conv-edges conv-edges.383
 jit conv-edges conv-edges.7
 jit conv-edges conv-edges.195
 jit conv-edges conv-edges.383
-vm3 probe-cells probe-cells.17
-jit probe-cells probe-cells.17
 vm3 typed-shape typed-shape.7077
 vm3 typed-shape typed-shape.7105
 vm3 typed-shape typed-shape.7133

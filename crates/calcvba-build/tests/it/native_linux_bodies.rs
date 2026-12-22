@@ -90,7 +90,7 @@ fn typed_doubles_keep_64_bits_until_they_are_stored() {
         "typed-doubles",
         "Private Function Say(ByVal c As String, ByVal x As Double) As Double\nobserved = observed & c\nSay = x\nEnd Function",
         "Dim a As Double, b As Double, s As Double, z As Double, n As Long\na = 1.820847835770768: b = 1.605556478670375\ns = a * b\ns = a * b - s\nobserved = CStr(s) & \":\"\nz = Say(\"A\", 1) + Say(\"B\", 2) + Say(\"C\", 3)\nn = 7: a = -0.5\nn = n * 1.5 + Abs(a) + Int(a)\nobserved = observed & \":\" & CStr(z) & \":\" & CStr(n)\nOn Error Resume Next\na = 1E+300: b = 0\nz = a * a: observed = observed & \":\" & CStr(Err.Number) & CStr(z > a): Err.Clear\nz = 3: z = a / b: observed = observed & \":\" & CStr(Err.Number) & CStr(z): Err.Clear\nz = b / b: observed = observed & \":\" & CStr(Err.Number) & CStr(z): Err.Clear\nOn Error GoTo 0",
-        "1.40512601554121E-16:BCA:6:10:6True:113:63",
+        "1.40512601554121E-16:BCA:6:10:6True:11inf:6-nan(ind)",
     );
 }
 

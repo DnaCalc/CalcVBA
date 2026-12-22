@@ -118,6 +118,9 @@ impl Refined {
                         let old = states[temp.0];
                         let given = match written.len() {
                             1 => result(program, func, &states, inst),
+                            _ if matches!(inst, CalcInst::Real { dst, .. } if dst == place) => {
+                                result(program, func, &states, inst)
+                            }
                             _ => State::Anything,
                         };
                         // The IR may declare a type of its own for the result.

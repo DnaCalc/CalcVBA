@@ -458,9 +458,10 @@ pub unsafe extern "C" fn cvb_value_binary(
     })
 }
 
-/// Evaluate a typed floating expression. `plan` holds the result's type, whether it is a
-/// comparison's operand, the number of steps and of operands, then the steps and the operands'
-/// kinds; `cells` the operands' addresses.
+/// Evaluate a typed floating expression. `plan` holds the result's type, flags (1: it is a
+/// comparison's operand, 2: the error number waits instead of being raised), the number of steps
+/// and of operands, then the steps and the operands' kinds; `cells` the operands' addresses, and
+/// the one of the Long for a waiting error number.
 ///
 /// # Safety
 /// The plan is one the compiler wrote, and the cells have its kinds and remain live for the call.
@@ -475,7 +476,7 @@ pub unsafe extern "C" fn cvb_value_real(
     super::values::boundary(|| {
         // SAFETY: the operands are read into private values before anything is written.
         unsafe {
-            let [to, quiet, steps, operands] = *plan.cast::<[u32; 4]>();
+            let [to, how, steps, operands] = *plan.cast::<[u32; 4]>();
             let (steps, operands) = (steps as usize, operands as usize);
             let steps: Vec<_> = std::slice::from_raw_parts(plan.add(4), steps)
                 .iter()
@@ -488,13 +489,19 @@ pub unsafe extern "C" fn cvb_value_real(
                 let value = read(context, *cells.add(i), kinds[i])?;
                 raw.push(calcvba_eval::real::operand(step, &value));
             }
-            let error = match calcvba_eval::real::evaluate_values(&steps, raw, to, quiet != 0) {
-                Ok((value, overflow)) => {
+            let error = match calcvba_eval::real::evaluate_values(&steps, raw, to, how & 1 != 0) {
+                Ok((value, error)) => {
                     write(context, out, kind, &value)?;
-                    if !overflow {
+                    if how & 2 != 0 {
+                        // The error waits in a Long for the store that follows.
+                        let failed = (*cells.add(operands)).cast_mut().cast::<i32>();
+                        failed.write(error.unwrap_or(0));
                         return Ok(());
                     }
-                    calcvba_eval::arith::ArithError::overflow()
+                    let Some(number) = error else {
+                        return Ok(());
+                    };
+                    calcvba_eval::real::stored_error(number)
                 }
                 Err(error) => error,
             };

@@ -274,6 +274,7 @@ pub fn operands(inst: &CalcInst) -> Vec<&CalcOperand> {
         } => [object, value].into_iter().chain(indices).collect(),
         CalcInst::ArrayLiteral { values, .. } => values.iter().collect(),
         CalcInst::Real { operands, .. } => operands.iter().collect(),
+        CalcInst::RaiseNumber { number } => vec![number],
         CalcInst::ArrayRedim {
             upper_bounds,
             lower_bounds,
@@ -323,6 +324,7 @@ pub fn written_places(inst: &CalcInst) -> Vec<CalcPlace> {
         | CalcInst::FieldSet { .. }
         | CalcInst::FieldArraySet { .. }
         | CalcInst::ErrFieldSet { .. }
+        | CalcInst::RaiseNumber { .. }
         | CalcInst::SetErrorHandler(_)
         | CalcInst::ClearErr
         | CalcInst::ClearErrOnExit
@@ -341,7 +343,6 @@ pub fn written_places(inst: &CalcInst) -> Vec<CalcPlace> {
         | CalcInst::VariantChanged { dst, .. }
         | CalcInst::Arith { dst, .. }
         | CalcInst::Div { dst, .. }
-        | CalcInst::Real { dst, .. }
         | CalcInst::Pow { dst, .. }
         | CalcInst::Neg { dst, .. }
         | CalcInst::Concat { dst, .. }
@@ -379,6 +380,7 @@ pub fn written_places(inst: &CalcInst) -> Vec<CalcPlace> {
         | CalcInst::ReleaseRef { src: dst }
         | CalcInst::ErrFieldGet { dst, .. }
         | CalcInst::ErlGet { dst } => vec![*dst],
+        CalcInst::Real { dst, failed, .. } => std::iter::once(*dst).chain(*failed).collect(),
         CalcInst::ForEachNext {
             iter,
             item,

@@ -210,3 +210,47 @@ fn elements_of_array_fields_match_vm3() {
         assert_jit_matches_vm3(&[("Holder", &class)], main);
     }
 }
+
+/// A result that fails reaches its field, element or record before the error does.
+#[test]
+fn a_failed_result_is_stored_before_its_error_as_on_vm3() {
+    for ty in ["Double", "Single", "Date"] {
+        for expression in [
+            "x * y",
+            "x / y",
+            "x / (y - y)",
+            "x + y * x",
+            "(x / y) ^ -x",
+            "1 / (x / (y - y))",
+        ] {
+            let class = format!(
+                "Private held As {ty}\nPrivate older As {ty}\nPrivate calls As Long\n\
+                 Public Sub Take(ByVal x As Double, ByVal y As Double)\n\
+                 \x20   calls = calls + 1\n    held = {expression}\n    calls = calls + 100\n\
+                 \x20   older = held * held\n    calls = calls + 1000\nEnd Sub\n\
+                 Public Property Get Before() As {ty}\n    Before = older\nEnd Property\n\
+                 Public Property Get Value() As {ty}\n    Value = held\nEnd Property\n\
+                 Public Property Get Count() As Long\n    Count = calls\nEnd Property\n"
+            );
+            let main = format!(
+                "Public r As String\nPublic v0 As {ty}, v1 As {ty}, v2 As {ty}\n\
+                 Private Type Pair\n    d As {ty}\nEnd Type\n\
+                 Sub Main()\n    Dim a As New Cell, e(1 To 6) As {ty}, p As Pair\n\
+                 \x20   Dim i As Long, x As Double, y As Double\n    On Error Resume Next\n\
+                 \x20   For i = 1 To 6\n\
+                 \x20       x = Choose(i, 3, 1E+300, 1, 0, -2, 1E+20)\n\
+                 \x20       y = Choose(i, 2, 1E+300, 0, 0, 1E-300, 1E+20)\n\
+                 \x20       Err.Clear\n        a.Take x, y\n        v0 = a.Value\n\
+                 \x20       r = r & Err.Number & \"/\" & a.Count & \"/\" & a.Before & \" \"\n\
+                 \x20       Err.Clear\n        e(i) = {expression}\n        v1 = e(i)\n\
+                 \x20       r = r & Err.Number & \" \"\n\
+                 \x20       Err.Clear\n        e(i + 6) = {expression}\n\
+                 \x20       r = r & Err.Number & \" \"\n\
+                 \x20       Err.Clear\n        p.d = {expression}\n        v2 = p.d\n\
+                 \x20       r = r & Err.Number & (v0 = v1) & (v1 = v2) & (v2 = 0) & \"; \"\n\
+                 \x20   Next i\nEnd Sub\n"
+            );
+            assert_jit_matches_vm3(&[("Cell", &class)], &main);
+        }
+    }
+}

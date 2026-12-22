@@ -333,6 +333,7 @@ impl<'p> TypedInterpreter<'p> {
                 dst,
                 steps,
                 operands,
+                failed,
                 ..
             } => {
                 let mut raw = [0; PLAIN_REAL_OPERANDS];
@@ -357,7 +358,16 @@ impl<'p> TypedInterpreter<'p> {
                 };
                 // SAFETY: `frame` owns all admitted slots for this procedure.
                 unsafe { frame.write(*dst, bits)? };
-                return if stored.overflow { Err(6) } else { Ok(()) };
+                let number = stored.error.unwrap_or(0);
+                if let Some(failed) = failed {
+                    // SAFETY: as above.
+                    return unsafe { frame.write(*failed, ScalarBits::long(number)) };
+                }
+                return if number == 0 { Ok(()) } else { Err(number) };
+            }
+            CalcInst::RaiseNumber { number } => {
+                let number = frame.read(number, ScalarType::Long)?.as_long();
+                return if number == 0 { Ok(()) } else { Err(number) };
             }
             CalcInst::Div { dst, lhs, rhs } => {
                 let a = frame.read(lhs, ScalarType::Double)?.as_double();

@@ -647,6 +647,7 @@ pub fn compile_native_scalars(
                     | CalcInst::Pow { .. }
                     | CalcInst::Div { .. }
                     | CalcInst::Real { .. }
+                    | CalcInst::RaiseNumber { .. }
                     | CalcInst::Neg { .. }
                     | CalcInst::Compare { .. }
                     | CalcInst::Logical { .. }

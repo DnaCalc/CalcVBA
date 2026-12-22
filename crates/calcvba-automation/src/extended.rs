@@ -290,7 +290,7 @@ impl Extended {
         const INFINITY: u32 = 0x7F80_0000;
         let sign = u32::from(self.sign_exp >> 15) << 31;
         if self.is_nan() {
-            return f32::NAN;
+            return f32::from_bits(sign | INFINITY | (1 << 22) | ((self.mant << 1) >> 41) as u32);
         }
         if self.is_special() {
             return f32::from_bits(sign | INFINITY);

@@ -179,7 +179,7 @@ pub fn is_plain_real(inst: &CalcInst, layout: &ScalarLayout) -> bool {
 }
 
 /// Evaluate a [`is_plain_real`] instruction over its operands: a Double's bits for `LoadDouble`,
-/// otherwise a sign-extended integer. A stored result may still raise Overflow.
+/// otherwise a sign-extended integer. A stored result may still have an error to raise.
 pub fn evaluate_plain_real(
     inst: &CalcInst,
     operands: &[u64],
@@ -194,11 +194,12 @@ pub fn evaluate_plain_real(
 }
 
 /// [`evaluate_plain_real`] for compiled code: writes the result to `out`, if there is one, and
-/// answers the error number or 0.
+/// answers the error number or 0. An error that waits for a
+/// [`RaiseNumber`](CalcInst::RaiseNumber) goes into the second word of `out` instead.
 ///
 /// # Safety
 /// `inst` is a retained [`is_plain_real`] instruction, `operands` has a value for each of its
-/// operands and `out` is writable.
+/// operands and `out` is writable, for two words if the instruction keeps its error number.
 pub unsafe extern "C" fn plain_real(
     inst: *const CalcInst,
     operands: *const u64,
@@ -206,14 +207,25 @@ pub unsafe extern "C" fn plain_real(
 ) -> i32 {
     // SAFETY: the caller's contract.
     unsafe {
-        let CalcInst::Real { operands: list, .. } = &*inst else {
+        let CalcInst::Real {
+            operands: list,
+            failed,
+            ..
+        } = &*inst
+        else {
             return 5;
         };
         let operands = std::slice::from_raw_parts(operands, list.len());
         match evaluate_plain_real(&*inst, operands) {
             Ok(stored) => {
                 *out = stored.raw;
-                if stored.overflow { 6 } else { 0 }
+                let number = stored.error.unwrap_or(0);
+                if failed.is_some() {
+                    *out.add(1) = number as u64;
+                    0
+                } else {
+                    number
+                }
             }
             Err(code) => code,
         }
@@ -393,7 +405,8 @@ pub unsafe extern "C" fn evaluate(
             })()
             .map_or_else(|e| e, |()| 0);
         }
-        let mut overflowed = false;
+        // The error of a result that is stored first.
+        let mut stored_error = None;
         let result = (|| -> Result<(CalcPlace, Value), i32> {
             let (dst, result) = match inst {
                 CalcInst::Assign { dst, value } => (*dst, read(value)?),
@@ -581,15 +594,16 @@ pub unsafe extern "C" fn evaluate(
                     quiet,
                     steps,
                     operands,
+                    ..
                 } => {
                     let mut raw = Vec::with_capacity(operands.len());
                     for (step, operand) in calcvba_eval::real::loads(steps).zip(operands) {
                         raw.push(calcvba_eval::real::operand(step, &read_value(operand)?));
                     }
-                    let (value, overflow) =
+                    let (value, error) =
                         calcvba_eval::real::evaluate_values(steps, raw, *to, *quiet)
                             .map_err(|e| e.code)?;
-                    overflowed = overflow;
+                    stored_error = error;
                     (*dst, value)
                 }
                 CalcInst::Neg { dst, src, mode } => (
@@ -654,8 +668,19 @@ pub unsafe extern "C" fn evaluate(
                 if status != 0 {
                     return status;
                 }
-                if overflowed {
-                    return 6;
+                if let CalcInst::Real {
+                    failed: Some(failed),
+                    ..
+                } = inst
+                {
+                    let number = ScalarBits::long(stored_error.unwrap_or(0));
+                    let slot = layout.slot(*failed).expect("admitted destination");
+                    // SAFETY: a Long owns nothing, and the slot is one of this frame's.
+                    return unsafe { write_slot(raw, slot, ScalarType::Long, &number) }
+                        .map_or_else(|e| e, |()| 0);
+                }
+                if let Some(number) = stored_error {
+                    return number;
                 }
                 if matches!(inst, CalcInst::Arith { .. } | CalcInst::Div { .. })
                     && match &value {

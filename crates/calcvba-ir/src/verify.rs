@@ -1701,13 +1701,18 @@ fn verify_inst_places(
             check_operand(fi, bi, site, lhs, locals, globals, temps, errors);
             check_operand(fi, bi, site, rhs, locals, globals, temps, errors);
         }
+        CalcInst::RaiseNumber { number } => {
+            check_operand(fi, bi, site, number, locals, globals, temps, errors);
+        }
         CalcInst::Real {
             dst,
             steps,
             operands,
+            failed,
             ..
         } => {
             check_place(fi, bi, site, dst, locals, globals, temps, errors);
+            check_opt_place(fi, bi, site, failed, locals, globals, temps, errors);
             for operand in operands {
                 check_operand(fi, bi, site, operand, locals, globals, temps, errors);
             }

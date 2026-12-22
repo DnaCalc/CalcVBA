@@ -3,11 +3,12 @@
 //! error. Resuming makes the same call again, and the host then answers it.
 //!
 //! A call made directly by the outermost procedures of a run that the host started as resumable can
-//! wait, and so can one in an event handler that the host delivers with [`deliver`]. When such a
-//! handler parks, the host call that raised the event parks its own run in turn, and delivers the
-//! handler again with [`Delivery::Resume`] when that call is made again. Every other nested entry
-//! (a worksheet function, another project's macro, `Application.Run`) runs on the host's own
-//! stack, which cannot be parked, so it enters with waiting refused.
+//! wait, and so can one in an event handler, or in a procedure of the same project
+//! (`Application.Run`), that the host delivers with [`deliver`]. When such a handler parks, the host
+//! call that raised the event parks its own run in turn, and delivers the handler again with
+//! [`Delivery::Resume`] when that call is made again. Every other nested entry (a worksheet
+//! function, another project's macro) runs on the host's own stack, which cannot be parked, so it
+//! enters with waiting refused.
 
 use std::cell::Cell;
 
@@ -19,7 +20,7 @@ thread_local! {
     static PAUSED: Cell<bool> = const { Cell::new(false) };
 }
 
-/// An event handler that may park.
+/// An event handler or a nested procedure that may park.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Delivery {
     Start,

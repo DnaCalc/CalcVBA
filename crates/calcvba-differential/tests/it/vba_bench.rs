@@ -140,6 +140,7 @@ fn vba_bench() {
     let module = Module::load_project(&manifests[0], &CatalogTypeLibResolver)
         .expect("bind benchmark project")
         .with_host(host);
+    let load_ms = start.elapsed().as_secs_f64() * 1000.0;
     let session = module.prepare(backend).expect("prepare benchmark project");
     let procedure = session
         .bind("B_Work", &workload, ProcedureKind::Function)
@@ -153,7 +154,11 @@ fn vba_bench() {
             .expect("Double checksum")
             .to_bits()
     };
+    // A JIT may generate code on first entry. Keep that work in the cold total.
+    let first = Instant::now();
     let expected = run();
+    let first_ms = first.elapsed().as_secs_f64() * 1000.0;
+    println!("COLD\t{load_ms:.6}\t{first_ms:.6}");
     let mut samples = [0.0; REPS];
     for ms in &mut samples {
         let before = Instant::now();

@@ -944,8 +944,38 @@ fn concat_units(v: &Variant) -> std::borrow::Cow<'_, [u16]> {
     }
 }
 
+/// Append the decimal digits of a Long directly to a UTF-16 prefix. Both
+/// engines can build a numbered key with just the result BSTR allocation.
+#[inline]
+pub fn concat_long(prefix: &[u16], n: i32) -> Variant {
+    let mut buf = [0u16; 11];
+    let neg = n < 0;
+    let mut mag = n.unsigned_abs();
+    let mut pos = buf.len();
+    loop {
+        pos -= 1;
+        buf[pos] = u16::from(b'0' + (mag % 10) as u8);
+        mag /= 10;
+        if mag == 0 {
+            break;
+        }
+    }
+    if neg {
+        pos -= 1;
+        buf[pos] = u16::from(b'-');
+    }
+    Variant::from_utf16_concat(prefix, &buf[pos..])
+}
+
 /// VBA `&`: `Null & Null` is `Null`; otherwise `Null` acts as `""`.
 pub fn concat(l: &Variant, r: &Variant) -> R {
+    if r.raw_vt() == VarType::Long as u16
+        && let Some(left) = l.borrowed_string_units()
+        && l.string_byte_len().is_some_and(|bytes| bytes % 2 == 0)
+        && let Some(n) = r.as_i32()
+    {
+        return Ok(concat_long(left, n));
+    }
     // Two Strings of whole code units join without a copy of either.
     if let (Some(left), Some(right)) = (l.borrowed_string_units(), r.borrowed_string_units())
         && [l, r]
@@ -1690,6 +1720,21 @@ pub fn coerce_fixed_string(v: &Variant, len: usize) -> R {
 mod tests {
     use super::*;
     use calcvba_runtime::safe_array::SafeArray;
+
+    #[test]
+    fn numbered_keys_keep_the_prefix_and_the_full_long_range() {
+        for n in [i32::MIN, -1, 0, 42, i32::MAX] {
+            let prefix = [0xd800, 0, 0x6b];
+            let key = concat(&Variant::from_utf16_units(&prefix), &Variant::from_i32(n)).unwrap();
+            let expected: Vec<_> = prefix
+                .into_iter()
+                .chain(n.to_string().encode_utf16())
+                .collect();
+            assert_eq!(key.borrowed_string_units(), Some(expected.as_slice()));
+        }
+        let odd = concat(&Variant::from_bstr_bytes(&[65]), &Variant::from_i32(9)).unwrap();
+        assert_eq!(odd.borrowed_string_bytes(), Some([65, 57, 0].as_slice()));
+    }
 
     /// Arithmetic on Nothing is "Object variable not set" (91). An object the runtime did not
     /// make has no identity number of the runtime's and is no Nothing: reaching arithmetic

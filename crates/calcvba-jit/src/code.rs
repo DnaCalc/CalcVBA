@@ -212,8 +212,43 @@ pub(crate) struct FrameTemplate {
     cost: u64,
     local_types: std::rc::Rc<[CalcTy]>,
     temp_types: std::rc::Rc<[CalcTy]>,
-    locals: Vec<Variant>,
-    temps: Vec<Variant>,
+    locals: InitialSlots,
+    temps: InitialSlots,
+}
+
+/// Classify the immutable defaults once. An object variable starts as Nothing,
+/// so a method's implicit Me parameter need not force per-cell cloning.
+struct InitialSlots {
+    cells: Vec<Variant>,
+    plain: bool,
+}
+
+impl InitialSlots {
+    fn new(cells: Vec<Variant>) -> Self {
+        let plain = cells.iter().all(|cell| {
+            Variant::raw_vt_is_trivial_copy(cell.raw_vt())
+                || (cell.raw_vt() == VarType::Object as u16 && cell.as_object_ref().is_none())
+        });
+        Self { cells, plain }
+    }
+
+    #[inline]
+    fn initialize(&self, slots: &mut Vec<Variant>) {
+        debug_assert!(slots.is_empty());
+        if !self.plain {
+            slots.extend_from_slice(&self.cells);
+            return;
+        }
+        let len = self.cells.len();
+        slots.reserve(len);
+        // SAFETY: the immutable template contains only bitwise-copyable scalars
+        // and null object pointers, so neither copy owns a resource. The spare
+        // vector is distinct, cleared on return and has room for all len cells.
+        unsafe {
+            std::ptr::copy_nonoverlapping(self.cells.as_ptr(), slots.as_mut_ptr(), len);
+            slots.set_len(len);
+        }
+    }
 }
 
 impl FrameTemplate {
@@ -222,22 +257,24 @@ impl FrameTemplate {
             cost: calcvba_rt_abi::stack_budget::frame_cost(func),
             local_types: func.locals.iter().map(|local| local.ty.clone()).collect(),
             temp_types: func.temps.iter().cloned().collect(),
-            locals: func
-                .locals
-                .iter()
-                .map(|local| {
-                    default_slot_value_with_array_element(
-                        program,
-                        &local.ty,
-                        local.array_element.as_ref(),
-                    )
-                })
-                .collect::<Result<_, _>>()?,
-            temps: func
-                .temps
-                .iter()
-                .map(|ty| default_slot_value(program, ty))
-                .collect::<Result<_, _>>()?,
+            locals: InitialSlots::new(
+                func.locals
+                    .iter()
+                    .map(|local| {
+                        default_slot_value_with_array_element(
+                            program,
+                            &local.ty,
+                            local.array_element.as_ref(),
+                        )
+                    })
+                    .collect::<Result<_, _>>()?,
+            ),
+            temps: InitialSlots::new(
+                func.temps
+                    .iter()
+                    .map(|ty| default_slot_value(program, ty))
+                    .collect::<Result<_, _>>()?,
+            ),
         })
     }
 }
@@ -280,9 +317,9 @@ impl JitRun {
             return Err(None);
         }
         let mut spare = self.spare.pop().unwrap_or_default();
-        spare.locals.extend_from_slice(&template.locals);
-        spare.temps.extend_from_slice(&template.temps);
-        spare.aliases.resize(template.locals.len(), None);
+        template.locals.initialize(&mut spare.locals);
+        template.temps.initialize(&mut spare.temps);
+        spare.aliases.resize(template.locals.cells.len(), None);
         Ok(JitFrame {
             stack_used: template.cost,
             program_index,
@@ -334,5 +371,30 @@ impl JitProgramImage {
             }
             None => Err(JitError::Runtime("procedure not compiled".into())),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reused_slots_start_with_the_callees_defaults_and_own_their_strings() {
+        let method = InitialSlots::new(vec![Variant::nothing(), Variant::from_i32(0)]);
+        let strings = InitialSlots::new(vec![Variant::from_string("initial")]);
+        assert!(method.plain);
+        assert!(!strings.plain);
+        let mut slots = Vec::new();
+        method.initialize(&mut slots);
+        slots[1].set_i32(42);
+        slots.clear();
+        strings.initialize(&mut slots);
+        assert_ne!(slots[0].raw_bstr_ptr(), strings.cells[0].raw_bstr_ptr());
+        assert_eq!(slots[0].as_bstr().unwrap().to_string(), "initial");
+        slots.clear();
+        method.initialize(&mut slots);
+        assert!(slots[0].as_object_ref().is_none());
+        assert_eq!(slots[0].raw_vt(), VarType::Object as u16);
+        assert_eq!(slots[1].as_i32(), Some(0));
     }
 }

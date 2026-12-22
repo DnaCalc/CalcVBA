@@ -1932,12 +1932,8 @@ impl<'h> Vm3<'h> {
                         } else {
                             let val =
                                 try_vm!(self.eval_packed_arith_value(top, cur_prog, &code, src));
-                            try_vm!(self.store_packed_arith(
-                                top,
-                                cur_prog,
-                                dst,
-                                arith::neg(&val, mode)
-                            ));
+                            let out = try_vm!(arith::neg(&val, mode).map_err(arith_fault));
+                            try_vm!(self.write_packed_place(top, cur_prog, dst, out));
                         }
                     }
                     VmOp::Concat {
@@ -2309,8 +2305,11 @@ impl<'h> Vm3<'h> {
                                 let val = try_vm!(
                                     self.eval_packed_arith_value(top, cur_prog, &code, src)
                                 );
-                                let out = arith::coerce_numeric(&val, target);
-                                try_vm!(self.store_packed_arith(top, cur_prog, dst, out));
+                                // A conversion copies an infinity or NaN; only arithmetic overflows.
+                                let out = try_vm!(
+                                    arith::coerce_numeric(&val, target).map_err(arith_fault)
+                                );
+                                try_vm!(self.write_packed_place(top, cur_prog, dst, out));
                             }
                         }
                     }
@@ -4743,7 +4742,7 @@ impl<'h> Vm3<'h> {
             CalcInst::Neg { dst, src, mode } => {
                 let value = self.operand(src)?;
                 let v = self.arithmetic_value(value)?;
-                self.store_arith(dst, arith::neg(&v, *mode))?;
+                self.store(dst, arith::neg(&v, *mode).map_err(arith_fault)?)?;
             }
             CalcInst::Concat { dst, lhs, rhs } => {
                 let left = self.operand(lhs)?;
@@ -4816,7 +4815,8 @@ impl<'h> Vm3<'h> {
                     // A widen-to-Variant carries no value change.
                     CalcCoerceTarget::ImplicitVariant => Ok(v),
                 };
-                self.store_arith(dst, out)?;
+                // A conversion copies an infinity or NaN; only arithmetic overflows.
+                self.store(dst, out.map_err(arith_fault)?)?;
             }
             // A compiled VBA procedure call (intra-unit). The `AddressOf`-reference
             // `CallProcRef` is M3-7.

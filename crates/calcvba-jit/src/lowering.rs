@@ -1272,7 +1272,9 @@ impl<'a> LowerFunc<'a> {
                 ))),
             },
             CalcInst::Div { dst, lhs, rhs } => {
-                self.ensure_double_place(*dst)?;
+                if !matches!(place_ty(self.program, self.func, *dst)?, CalcTy::Variant) {
+                    self.ensure_double_place(*dst)?;
+                }
                 self.emit_variant_arith_raw_slot_call(
                     builder,
                     module,

@@ -3023,8 +3023,10 @@ impl ScalarLayout {
                 }
                 Ok(())
             }
+            // A Variant operand gives a Variant quotient (Single, Double, Decimal or Null).
             CalcInst::Div { dst, lhs, rhs }
-                if self.slots[self.slot(*dst)?] == ScalarType::Double =>
+                if self.slots[self.slot(*dst)?] == ScalarType::Double
+                    || (self.owning && self.slots[self.slot(*dst)?] == ScalarType::Variant) =>
             {
                 if self.owning {
                     self.operand_type(lhs)?;

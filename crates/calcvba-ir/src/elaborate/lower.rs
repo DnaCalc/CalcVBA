@@ -1549,10 +1549,28 @@ impl<'a> Lowerer<'a> {
                                     | NumericMode::Checked(NumericCoerceTarget::Double)
                             ))
                     {
-                        let (l, _) = self.lower_value(lhs)?;
-                        let (r, _) = self.lower_value(rhs)?;
+                        let (mut l, l_ty) = self.lower_value(lhs)?;
+                        let (mut r, r_ty) = self.lower_value(rhs)?;
+                        if *op == CoreBinOp::Div && (l_ty.is_variant() || r_ty.is_variant()) {
+                            let quotient = self.new_temp(CalcTy::Variant);
+                            self.emit(CalcInst::Div {
+                                dst: CalcPlace::Temp(quotient),
+                                lhs: l,
+                                rhs: r,
+                            });
+                            self.store_to_place(place, CalcOperand::temp(quotient))?;
+                            self.finish_to(CalcTerminator::Jump(s_next), s_next);
+                            return Ok(());
+                        }
                         let dst = self.simple_place(place)?;
                         if *op == CoreBinOp::Div {
+                            // Typed Single operands: the quotient reaches the Double without being
+                            // rounded to Single first, as Excel stores `sA + 1` and `sA * 2`
+                            // (numeric-mode-matrix, store.Double.add1.Single1).
+                            if *num == NumericMode::Checked(NumericCoerceTarget::Single) {
+                                l = self.widened_to_double(l);
+                                r = self.widened_to_double(r);
+                            }
                             self.emit(CalcInst::Div {
                                 dst,
                                 lhs: l,
@@ -3040,6 +3058,17 @@ impl<'a> Lowerer<'a> {
         Ok((CalcOperand::temp(t), ty))
     }
 
+    /// `operand` converted into a new Double temp.
+    fn widened_to_double(&mut self, operand: CalcOperand) -> CalcOperand {
+        let wide = self.new_temp(CalcTy::Double);
+        self.emit(CalcInst::Coerce {
+            dst: CalcPlace::Temp(wide),
+            src: operand,
+            target: CalcCoerceTarget::Numeric(NumericCoerceTarget::Double),
+        });
+        CalcOperand::temp(wide)
+    }
+
     fn lower_binary(
         &mut self,
         op: CoreBinOp,
@@ -3065,6 +3094,8 @@ impl<'a> Lowerer<'a> {
             {
                 CalcTy::Single
             }
+            // A Variant operand can make the quotient a Single, a Decimal or Null.
+            CoreBinOp::Div if l_ty.is_variant() || r_ty.is_variant() => CalcTy::Variant,
             CoreBinOp::Div | CoreBinOp::Pow => CalcTy::Double,
             CoreBinOp::Concat => CalcTy::Str,
             CoreBinOp::Eq
@@ -3098,6 +3129,8 @@ impl<'a> Lowerer<'a> {
                 });
             }
             CoreBinOp::Div if ty == CalcTy::Single => {
+                l = self.widened_to_double(l);
+                r = self.widened_to_double(r);
                 let wide = self.new_temp(CalcTy::Double);
                 self.emit(CalcInst::Div {
                     dst: CalcPlace::Temp(wide),

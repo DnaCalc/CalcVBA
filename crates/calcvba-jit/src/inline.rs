@@ -2336,6 +2336,41 @@ impl<'a> LowerFunc<'a> {
         }
     }
 
+    /// Read the module-level variables a frameless body uses. One that does not hold a plain
+    /// number of its declared type is left to the ordinary form.
+    pub(crate) fn take_globals(
+        &mut self,
+        builder: &mut FunctionBuilder<'_>,
+        run: Value,
+        pointer: ir::Type,
+    ) -> Result<(), JitError> {
+        let globals = self.inline_state().plan.globals.clone();
+        if globals.is_empty() {
+            return Ok(());
+        }
+        let offset = std::mem::offset_of!(JitRun, current.globals) as i32;
+        let base = builder.ins().load(pointer, trusted(), run, offset);
+        for (id, (lane, _)) in globals {
+            let offset = slot_offset(id)?;
+            let header = builder.ins().load(types::I32, trusted(), base, offset);
+            let other = builder.ins().icmp_imm(
+                ir::condcodes::IntCC::NotEqual,
+                header,
+                i64::from(lane.vartype()),
+            );
+            self.give_up_if(builder, other);
+            let held = self.load_payload(builder, lane, base, offset + PAYLOAD);
+            let (variable, _) = self
+                .register(CalcPlace::Global(calcvba_ir::GlobalId(id)))
+                .expect("a frameless body has its variables in registers");
+            builder.def_var(variable, held);
+        }
+        if let Some(inline) = &mut self.inline {
+            inline.globals = base;
+        }
+        Ok(())
+    }
+
     /// Where a frameless body keeps a field.
     fn own_field_value(
         &self,
@@ -3620,6 +3655,14 @@ impl<'a> LowerFunc<'a> {
                 if let Some(value) = field.value.filter(|_| field.written) {
                     let (cell, value) = (builder.use_var(field.cell), builder.use_var(value));
                     self.store_cell(builder, cell, 0, field.lane, value);
+                }
+            }
+            for (id, (lane, written)) in &self.inline_state().plan.globals {
+                let place = CalcPlace::Global(calcvba_ir::GlobalId(*id));
+                if let Some((variable, _)) = self.register(place).filter(|_| *written) {
+                    let value = builder.use_var(variable);
+                    let globals = self.inline_state().globals;
+                    self.store_cell(builder, globals, slot_offset(*id)?, *lane, value);
                 }
             }
             let mut returned = vec![self.steps_left(builder)];

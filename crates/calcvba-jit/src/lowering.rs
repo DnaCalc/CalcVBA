@@ -1963,8 +1963,16 @@ impl<'a> LowerFunc<'a> {
                     }
                     let lhs_float_lane = self.compare_float_lane(lhs)?;
                     let rhs_float_lane = self.compare_float_lane(rhs)?;
+                    // A Double holds every Integer and Long exactly.
+                    let double_and_whole = self.inline.is_some()
+                        && matches!(
+                            (self.operand_lane(lhs)?, self.operand_lane(rhs)?),
+                            (Some(Lane::Double), Some(Lane::Integer | Lane::Long))
+                                | (Some(Lane::Integer | Lane::Long), Some(Lane::Double))
+                        );
                     if lhs_float_lane != rhs_float_lane
                         && (lhs_float_lane.is_some() || rhs_float_lane.is_some())
+                        && !double_and_whole
                     {
                         return self.emit_variant_compare_slot_call(
                             builder,
@@ -1991,7 +1999,15 @@ impl<'a> LowerFunc<'a> {
                         );
                     }
                     let cmp = if lhs_float_lane.is_some() || rhs_float_lane.is_some() {
-                        match (lhs_float_lane, rhs_float_lane) {
+                        let lanes = if double_and_whole {
+                            (
+                                Some(FloatCompareLane::Double),
+                                Some(FloatCompareLane::Double),
+                            )
+                        } else {
+                            (lhs_float_lane, rhs_float_lane)
+                        };
+                        match lanes {
                             (Some(FloatCompareLane::Single), Some(FloatCompareLane::Single)) => {
                                 let lhs = self.lower_operand_f32(builder, module, lhs)?;
                                 let rhs = self.lower_operand_f32(builder, module, rhs)?;
@@ -4472,7 +4488,9 @@ impl<'a> LowerFunc<'a> {
             Lane::LongLong => NumericCoerceTarget::LongLong,
             _ => NumericCoerceTarget::Long,
         };
-        if mode != NumericMode::Checked(target) {
+        // `\` and `Mod` give the wider type of two whole numbers, which `refine` found.
+        let found = mode == NumericMode::Widening && matches!(op, ArithOp::IntDiv | ArithOp::Mod);
+        if mode != NumericMode::Checked(target) && !found {
             return Err(JitError::unsupported(format!(
                 "JIT lowers only checked {lane:?} arithmetic, got {op:?} {mode:?}"
             )));

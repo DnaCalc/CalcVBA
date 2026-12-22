@@ -136,3 +136,31 @@ fn conversions_and_questions_match_vm3() {
         \x20   Next i\nEnd Sub\n";
     assert_jit_matches_vm3(source);
 }
+
+/// A Double against an Integer or Long, also one that is not a number.
+#[test]
+fn a_double_compares_with_whole_numbers_as_vm3_does() {
+    let ops = ["=", "<>", "<", "<=", ">", ">="];
+    let tests: String = ops
+        .iter()
+        .flat_map(|op| {
+            [
+                format!("d {op} n"),
+                format!("l {op} d"),
+                format!("d {op} 2"),
+                format!("-1 {op} d"),
+            ]
+        })
+        .map(|test| format!("        t = \"-\": t = ({test}): If {test} Then t = t & 1\n        r = r & t & Err.Number & \" \": Err.Clear\n"))
+        .collect();
+    assert_jit_matches_vm3(&format!(
+        "Public r As String\nPrivate Function Above(ByVal d As Double) As Boolean\n    Above = d > 2\nEnd Function\n\
+         Sub Main()\n    Dim d As Double, n As Integer, l As Long, i As Long, big As Double, t As String\n\
+         \x20   On Error Resume Next\n    big = 1E+308\n    For i = 0 To 6\n\
+         \x20       n = i - 2: l = 2147483647 - i\n\
+         \x20       Select Case i\n        Case 0: d = 2\n        Case 1: d = 2.5\n        Case 2: d = -1\n\
+         \x20       Case 3: d = 2147483644.5\n        Case 4: d = 2147483643\n        Case 5: d = 3\n\
+         \x20       Case 6: d = big * 10: d = d - d\n        End Select\n        Err.Clear\n\
+         \x20       r = r & Above(d) & \" \"\n{tests}    Next i\nEnd Sub\n"
+    ));
+}

@@ -45,9 +45,9 @@ enum Operand {
     Double,
     /// Integer or Long: every Double can hold one, and the pair's result is a Double when the
     /// other operand is one.
-    Whole,
+    Whole(Lane),
     /// Another declared number.
-    Number,
+    Number(Lane),
     Text,
     False,
     /// A temporary nothing reached has written yet.
@@ -148,7 +148,7 @@ impl Refined {
                         cond,
                         then_blk,
                         else_blk,
-                    } => match operand(func, &states, cond) {
+                    } => match operand(program, func, &states, cond) {
                         Operand::Unwritten => {}
                         Operand::False => next.push(*else_blk),
                         _ => next.extend([*then_blk, *else_blk]),
@@ -259,22 +259,28 @@ pub(crate) fn holds_exactly(lane: Lane, given: Option<Lane>) -> bool {
     )
 }
 
-fn operand(func: &CalcFunc, states: &[State], operand: &CalcOperand) -> Operand {
-    let of_type = |ty: &CalcTy| match ty {
-        CalcTy::Double => Operand::Double,
-        CalcTy::Integer | CalcTy::Long => Operand::Whole,
-        ty if Lane::of(ty).is_some() => Operand::Number,
-        CalcTy::Str => Operand::Text,
+fn operand(
+    program: &CalcProgram,
+    func: &CalcFunc,
+    states: &[State],
+    operand: &CalcOperand,
+) -> Operand {
+    let of_type = |ty: &CalcTy| match (Lane::of(ty), ty) {
+        (Some(Lane::Double), _) => Operand::Double,
+        (Some(lane @ (Lane::Integer | Lane::Long)), _) => Operand::Whole(lane),
+        (Some(lane), _) => Operand::Number(lane),
+        (None, CalcTy::Str) => Operand::Text,
         _ => Operand::Anything,
     };
     match operand {
         CalcOperand::Const(CalcConst::F64(_)) => Operand::Double,
-        CalcOperand::Const(CalcConst::I16(_) | CalcConst::I32(_)) => Operand::Whole,
+        CalcOperand::Const(CalcConst::I16(_)) => Operand::Whole(Lane::Integer),
+        CalcOperand::Const(CalcConst::I32(_)) => Operand::Whole(Lane::Long),
         CalcOperand::Const(CalcConst::Bool(false)) => Operand::False,
         CalcOperand::Const(CalcConst::Str(_)) => Operand::Text,
         CalcOperand::Const(_) => Operand::Anything,
         CalcOperand::Use(CalcPlace::Local(id)) => of_type(&func.locals[id.0].ty),
-        CalcOperand::Use(CalcPlace::Global(_)) => Operand::Anything,
+        CalcOperand::Use(CalcPlace::Global(id)) => of_type(&program.globals[id.0].ty),
         CalcOperand::Use(CalcPlace::Temp(temp)) => match states[temp.0] {
             State::Unwritten => Operand::Unwritten,
             State::Known(Known::Number(lane)) => of_type(lane.ty()),
@@ -282,8 +288,8 @@ fn operand(func: &CalcFunc, states: &[State], operand: &CalcOperand) -> Operand 
             State::Known(Known::Text) => Operand::Text,
             // `/` leaves Null in a Double temporary when an operand is Null; the other
             // operators of this pass only look at temporaries it follows itself.
-            State::Anything => match func.temps[temp.0] {
-                CalcTy::Integer | CalcTy::Long => Operand::Whole,
+            State::Anything => match &func.temps[temp.0] {
+                ty @ (CalcTy::Integer | CalcTy::Long) => of_type(ty),
                 _ => Operand::Anything,
             },
         },
@@ -294,23 +300,34 @@ fn operand(func: &CalcFunc, states: &[State], operand: &CalcOperand) -> Operand 
 /// and where the IR asks for a Double (`whole_pair`).
 fn gives_double(lhs: Operand, rhs: Operand, whole_pair: bool) -> bool {
     match (lhs, rhs) {
-        (Operand::Double, Operand::Double | Operand::Whole) | (Operand::Whole, Operand::Double) => {
-            true
-        }
-        (Operand::Whole, Operand::Whole) => whole_pair,
+        (Operand::Double, Operand::Double | Operand::Whole(_))
+        | (Operand::Whole(_), Operand::Double) => true,
+        (Operand::Whole(_), Operand::Whole(_)) => whole_pair,
         _ => false,
+    }
+}
+
+/// The type of `\`, `Mod` and the logical operators on two numbers of these types, or their
+/// error.
+fn wider(lhs: Lane, rhs: Lane) -> Lane {
+    if lhs == Lane::Integer && rhs == Lane::Integer {
+        Lane::Integer
+    } else {
+        Lane::Long
     }
 }
 
 /// What an instruction leaves in the temporary it writes.
 fn result(program: &CalcProgram, func: &CalcFunc, states: &[State], inst: &CalcInst) -> State {
-    let of = |value: &CalcOperand| operand(func, states, value);
+    let of = |value: &CalcOperand| operand(program, func, states, value);
+    let number = |lane: Lane| State::Known(Known::Number(lane));
     let copied = |value: &CalcOperand| match of(value) {
         Operand::Unwritten => State::Unwritten,
         Operand::Double => DOUBLE,
+        Operand::Whole(lane) | Operand::Number(lane) => number(lane),
         Operand::False => State::Known(Known::False),
         Operand::Text => State::Known(Known::Text),
-        _ => State::Anything,
+        Operand::Anything => State::Anything,
     };
     let double_pair =
         |lhs: &CalcOperand, rhs: &CalcOperand, whole_pair: bool| match (of(lhs), of(rhs)) {
@@ -349,12 +366,14 @@ fn result(program: &CalcProgram, func: &CalcFunc, states: &[State], inst: &CalcI
         }
         CalcInst::CallProc { proc, .. } => {
             let callee = &program.funcs[proc.0];
-            match callee.return_local {
-                Some(id) if callee.locals[id.0].ty == CalcTy::Double => DOUBLE,
-                _ => State::Anything,
-            }
+            let returned = callee.return_local.map(|id| &callee.locals[id.0].ty);
+            returned.and_then(Lane::of).map_or(State::Anything, number)
         }
-        CalcInst::Neg { src, .. } if of(src) != Operand::Whole => copied(src),
+        CalcInst::Neg { src, .. } => match of(src) {
+            Operand::Unwritten => State::Unwritten,
+            Operand::Double => DOUBLE,
+            _ => State::Anything,
+        },
         CalcInst::Box { src, .. } => copied(src),
         CalcInst::Truthy { src, .. } => match of(src) {
             Operand::Unwritten => State::Unwritten,
@@ -376,6 +395,32 @@ fn result(program: &CalcProgram, func: &CalcFunc, states: &[State], inst: &CalcI
             ..
         } => double_pair(lhs, rhs, true),
         CalcInst::Div { lhs, rhs, .. } => double_pair(lhs, rhs, true),
+        CalcInst::Arith {
+            op: ArithOp::IntDiv | ArithOp::Mod,
+            lhs,
+            rhs,
+            mode: NumericMode::Widening,
+            ..
+        } => match (of(lhs), of(rhs)) {
+            (Operand::Unwritten, _) | (_, Operand::Unwritten) => State::Unwritten,
+            (Operand::Whole(lhs), Operand::Whole(rhs)) => number(wider(lhs, rhs)),
+            _ => State::Anything,
+        },
+        CalcInst::Logical { lhs, rhs, .. } => match (of(lhs), of(rhs)) {
+            (Operand::Unwritten, _) | (_, Operand::Unwritten) => State::Unwritten,
+            (Operand::Whole(lhs), Operand::Whole(rhs)) => number(wider(lhs, rhs)),
+            (
+                Operand::Number(Lane::Bool) | Operand::False,
+                Operand::Number(Lane::Bool) | Operand::False,
+            ) => number(Lane::Bool),
+            _ => State::Anything,
+        },
+        CalcInst::Not { src, .. } => match of(src) {
+            Operand::Unwritten => State::Unwritten,
+            Operand::Whole(lane) => number(lane),
+            Operand::Number(Lane::Bool) | Operand::False => number(Lane::Bool),
+            _ => State::Anything,
+        },
         // Of two values that are not Null and that no object can stand for, the answer is a
         // Boolean.
         CalcInst::Compare { lhs, rhs, .. } => match (of(lhs), of(rhs)) {
@@ -404,9 +449,15 @@ fn result(program: &CalcProgram, func: &CalcFunc, states: &[State], inst: &CalcI
                 return State::Known(Known::Number(lane));
             }
             match function {
-                Ok(NativeImplId::Asc | NativeImplId::AscW) => {
-                    return State::Known(Known::Number(Lane::Integer));
-                }
+                Ok(NativeImplId::Asc | NativeImplId::AscW) => return number(Lane::Integer),
+                Ok(NativeImplId::VarType) => return number(Lane::Long),
+                Ok(
+                    NativeImplId::IsEmpty
+                    | NativeImplId::IsNull
+                    | NativeImplId::IsNumeric
+                    | NativeImplId::IsArray
+                    | NativeImplId::IsError,
+                ) => return number(Lane::Bool),
                 Ok(NativeImplId::Len) => {
                     return match of(arg) {
                         Operand::Unwritten => State::Unwritten,
@@ -420,7 +471,7 @@ fn result(program: &CalcProgram, func: &CalcFunc, states: &[State], inst: &CalcI
             match of(arg) {
                 _ if !double => State::Anything,
                 Operand::Unwritten => State::Unwritten,
-                Operand::Double | Operand::Whole => DOUBLE,
+                Operand::Double | Operand::Whole(_) => DOUBLE,
                 _ => State::Anything,
             }
         }
@@ -457,8 +508,11 @@ mod tests {
         for number in numbers {
             values.push((Operand::Double, Variant::from_f64(number)));
             if number.abs() < 40000.0 {
-                values.push((Operand::Whole, Variant::from_i32(number as i32)));
-                values.push((Operand::Whole, Variant::from_i16(number as i16)));
+                values.push((Operand::Whole(Lane::Long), Variant::from_i32(number as i32)));
+                values.push((
+                    Operand::Whole(Lane::Integer),
+                    Variant::from_i16(number as i16),
+                ));
             }
         }
         for (left, l) in &values {
@@ -468,6 +522,15 @@ mod tests {
                     results.push((whole_pair, arith::add(l, r, mode)));
                     results.push((whole_pair, arith::sub(l, r, mode)));
                     results.push((whole_pair, arith::mul(l, r, mode)));
+                }
+                if let (Operand::Whole(left), Operand::Whole(right)) = (left, right) {
+                    for result in [
+                        arith::int_div(l, r, widening),
+                        arith::modulo(l, r, widening),
+                    ] {
+                        let lane = wider(*left, *right).vartype();
+                        assert!(result.is_err() || result.is_ok_and(|it| it.raw_vt() == lane));
+                    }
                 }
                 for (whole_pair, result) in results {
                     if gives_double(*left, *right, whole_pair)

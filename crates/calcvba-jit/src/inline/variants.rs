@@ -255,7 +255,7 @@ impl LowerFunc<'_> {
         if matches!(target, Target::Register(lane) if lane != Lane::Double) {
             return Ok(false);
         }
-        let Some(pair) = self.number_pair(builder, module, operands)? else {
+        let Some(pair) = self.number_pair(builder, module, operands, !gives_double)? else {
             return Ok(false);
         };
         let [other, next, doubles] = self.branches(builder);
@@ -335,12 +335,14 @@ impl LowerFunc<'_> {
         Ok(true)
     }
 
-    /// Both operands, when each may be a number and the type of one is only known at run time.
+    /// Both operands, when each may be a number. Unless `open`, the type of one is only known
+    /// at run time.
     fn number_pair(
         &self,
         builder: &mut FunctionBuilder<'_>,
         module: &impl Module,
         [left, right]: [&CalcOperand; 2],
+        open: bool,
     ) -> Result<Option<(Operand, Operand)>, JitError> {
         let Some(left) = self.number_operand(builder, module, left)? else {
             return Ok(None);
@@ -348,7 +350,7 @@ impl LowerFunc<'_> {
         let Some(right) = self.number_operand(builder, module, right)? else {
             return Ok(None);
         };
-        let open = matches!(left, Operand::Cell(_)) || matches!(right, Operand::Cell(_));
+        let open = open || matches!((left, right), (Operand::Cell(_), _) | (_, Operand::Cell(_)));
         Ok(open.then_some((left, right)))
     }
 
@@ -369,7 +371,7 @@ impl LowerFunc<'_> {
         if !matches!(self.place_lane(dst)?, None | Some(Lane::Bool)) {
             return Ok(false);
         }
-        let Some(pair) = self.number_pair(builder, module, operands)? else {
+        let Some(pair) = self.number_pair(builder, module, operands, false)? else {
             return Ok(false);
         };
         let [other, next, doubles, wholes, store] = self.branches(builder);

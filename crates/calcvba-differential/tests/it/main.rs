@@ -63,6 +63,7 @@ mod jit_conformance_sweep;
 mod jit_double_expressions;
 mod jit_float_overflow_parity;
 mod jit_frameless_calls;
+mod jit_frameless_globals;
 mod jit_frameless_members;
 mod jit_linux_safe_generated;
 mod jit_linux_safe_scope;

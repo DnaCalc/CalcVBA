@@ -134,6 +134,9 @@ pub(crate) struct Plan {
     /// The numbers in fields of its own object that a class member reads or writes, by token,
     /// and whether it writes them.
     pub(crate) own_fields: std::collections::BTreeMap<i32, (Lane, bool)>,
+    /// In a frameless form, the module-level numbers the procedure uses, and whether it writes
+    /// them.
+    pub(crate) globals: std::collections::BTreeMap<usize, (Lane, bool)>,
     /// The arrays of numbers in fields of its own object that a class member uses, by token.
     pub(crate) own_arrays: std::collections::BTreeMap<i32, Lane>,
     /// Blocks `Resume`, `Return` and fault dispatch choose at run time.
@@ -257,6 +260,47 @@ impl Facts {
     }
 }
 
+/// The module-level variables that instructions a path reaches read or write, and whether one
+/// writes them.
+pub(crate) fn used_globals(
+    func: &CalcFunc,
+    refined: &Refined,
+) -> std::collections::BTreeMap<usize, bool> {
+    let mut used = std::collections::BTreeMap::new();
+    let mut add = |place: &CalcPlace, writes: bool| {
+        if let CalcPlace::Global(id) = place {
+            *used.entry(id.0).or_insert(false) |= writes;
+        }
+    };
+    let blocks = func
+        .blocks
+        .iter()
+        .filter(|block| !refined.is_dead(block.id));
+    for inst in blocks.flat_map(|block| &block.instrs) {
+        for operand in calcvba_ir::analysis::operands(inst) {
+            if let CalcOperand::Use(place) = operand {
+                add(place, false);
+            }
+        }
+        // A frameless callee only reads its ByRef parameters.
+        if let CalcInst::CallProc { dst, args, .. } = inst {
+            for arg in args {
+                if let CalcArg::ByRef(place) = arg {
+                    add(place, false);
+                }
+            }
+            if let Some(place) = dst {
+                add(place, true);
+            }
+            continue;
+        }
+        for place in written_places(inst) {
+            add(&place, true);
+        }
+    }
+    used
+}
+
 impl Plan {
     /// `frameless` puts every variable of a number in a register: in that form none is shared.
     pub(crate) fn new(program: &CalcProgram, func: &CalcFunc, frameless: bool) -> Self {
@@ -319,6 +363,15 @@ impl Plan {
                 plan.own_arrays.insert(field.token, lane);
             }
         }
+        if frameless {
+            for (id, written) in used_globals(func, &plan.refined) {
+                if let Some(lane) = Lane::of(&program.globals[id].ty) {
+                    let place = CalcPlace::Global(calcvba_ir::GlobalId(id));
+                    plan.registers.insert(place, lane);
+                    plan.globals.insert(id, (lane, written));
+                }
+            }
+        }
         plan.keep_typed_temps(program, func);
         if !frameless {
             plan.find_observed(func);
@@ -366,7 +419,7 @@ impl Plan {
     }
 
     /// Whether an operand is a number of a declared type, never Null, Empty or an object.
-    fn is_number(&self, func: &CalcFunc, operand: &CalcOperand) -> bool {
+    fn is_number(&self, program: &CalcProgram, func: &CalcFunc, operand: &CalcOperand) -> bool {
         match operand {
             CalcOperand::Const(value) => matches!(
                 value,
@@ -381,7 +434,9 @@ impl Plan {
             ),
             CalcOperand::Use(place @ CalcPlace::Temp(_)) => self.registers.contains_key(place),
             CalcOperand::Use(CalcPlace::Local(id)) => Lane::of(&func.locals[id.0].ty).is_some(),
-            CalcOperand::Use(CalcPlace::Global(_)) => false,
+            CalcOperand::Use(CalcPlace::Global(id)) => {
+                Lane::of(&program.globals[id.0].ty).is_some()
+            }
         }
     }
 
@@ -401,17 +456,17 @@ impl Plan {
             } => true,
             CalcInst::Assign { value, .. } => match value {
                 CalcOperand::Use(place) => {
-                    self.is_number(func, value)
+                    self.is_number(program, func, value)
                         && place_ty(program, func, *place).ok().and_then(Lane::of) == Some(lane)
                 }
-                CalcOperand::Const(_) => self.is_number(func, value),
+                CalcOperand::Const(_) => self.is_number(program, func, value),
             },
             CalcInst::Arith { lhs, rhs, .. }
             | CalcInst::Div { lhs, rhs, .. }
             | CalcInst::Pow { lhs, rhs, .. } => {
-                self.is_number(func, lhs) && self.is_number(func, rhs)
+                self.is_number(program, func, lhs) && self.is_number(program, func, rhs)
             }
-            CalcInst::Neg { src, .. } => self.is_number(func, src),
+            CalcInst::Neg { src, .. } => self.is_number(program, func, src),
             CalcInst::ArrayGet {
                 array: CalcOperand::Use(array),
                 ..

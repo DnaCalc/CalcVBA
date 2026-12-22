@@ -17,6 +17,7 @@ pub mod bstr;
 pub mod com;
 pub mod com_record;
 pub mod decimal;
+pub mod extended;
 pub mod live_counters;
 pub mod object_ref;
 pub mod oleaut;
@@ -28,6 +29,7 @@ pub mod vba_record;
 pub use bstr::Utf16String;
 pub use com_record::{ComRecord, ComRecordRef};
 pub use decimal::Decimal96;
+pub use extended::Extended;
 #[cfg(any(test, feature = "live-counters"))]
 pub use live_counters::current_thread_live_handle_counts;
 pub use live_counters::{HandleBalance, LiveHandleCounts, live_handle_counts};

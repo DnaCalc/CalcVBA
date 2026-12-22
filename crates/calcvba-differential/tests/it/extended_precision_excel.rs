@@ -181,40 +181,70 @@ fn every_module_is_tested() {
 }
 
 /// `order.py`'s questions: the order of the calls in an expression, how deep one may nest, and
-/// precision cases the first run left open (dc-ocdkd). Until `order-excel.tsv` holds Excel's
-/// answers, the engines are compared with each other.
-fn check_order(module: &str) {
-    let entry = format!("{module}.{module}Answers()");
-    let ask = |executor| {
-        run(
-            executor,
-            &entry,
-            module,
-            &["VPrecCore", "VOrderCore"],
-            "VOrderBox",
-        )
+/// precision cases the first run left open (dc-ocdkd). Excel's answers are in `order-excel.tsv`
+/// (id, answer when run, answer when calculated from a cell; the last two never differ).
+fn check_order(executor: Executor, module: &str) {
+    let ours = run(
+        executor,
+        &format!("{module}.{module}Answers()"),
+        module,
+        &["VPrecCore", "VOrderCore"],
+        "VOrderBox",
+    );
+    let backend = match executor {
+        Executor::Vm3 => "vm3",
+        Executor::Jit => "jit",
     };
-    let (vm3, jit) = (ask(Executor::Vm3), ask(Executor::Jit));
-    if let Ok(folder) = std::env::var("CALCVBA_ORDER_ANSWERS") {
-        let lines: String = vm3.iter().map(|(id, a)| format!("{id}\t{a}\n")).collect();
-        std::fs::write(PathBuf::from(folder).join(module), lines).expect("answers are written");
-    }
-    let differ: Vec<_> = vm3
-        .iter()
-        .filter(|(id, a)| jit.get(*id) != Some(*a))
-        .map(|(id, a)| format!("{id}: vm3 {a}, jit {:?}", jit.get(id)))
+    let known = read("known-differences.txt");
+    let known: BTreeSet<&str> = known
+        .lines()
+        .filter_map(|l| l.strip_prefix(backend))
+        .map(str::trim)
         .collect();
-    assert!(differ.is_empty(), "{}", differ.join("\n"));
+    let excel = read("order-excel.tsv");
+    let excel: BTreeMap<&str, &str> = excel
+        .lines()
+        .filter(|l| !l.starts_with('#'))
+        .map(|l| {
+            let f: Vec<&str> = l.split('\t').collect();
+            (f[0], f[1])
+        })
+        .collect();
+    let (mut wrong, mut fixed) = (Vec::new(), Vec::new());
+    for (id, have) in &ours {
+        let Some(&want) = excel.get(id.as_str()) else {
+            println!("no answer from Excel yet: {id}\t{have}");
+            continue;
+        };
+        match (want == have, known.contains(id.as_str())) {
+            (false, false) => wrong.push(format!("{id}: want {want}, ours {have}")),
+            (true, true) => fixed.push(id),
+            _ => {}
+        }
+    }
+    assert!(
+        wrong.is_empty() && fixed.is_empty(),
+        "{executor:?}: {} of {} differ\n{}\nlisted in known-differences.txt but matching: {fixed:?}",
+        wrong.len(),
+        ours.len(),
+        wrong.join("\n")
+    );
 }
 
 macro_rules! order_modules {
-    ($($name:ident $module:literal),*) => {$(
-        #[test]
-        fn $name() {
-            check_order($module);
-        }
-    )*};
+    ($($name:ident $module:literal),*) => {
+        $(mod $name {
+            #[test]
+            fn vm3() {
+                super::check_order(super::Executor::Vm3, $module);
+            }
+            #[test]
+            fn jit() {
+                super::check_order(super::Executor::Jit, $module);
+            }
+        })*
+    };
 }
 
-order_modules!(order_calls "VOrderCalls", order_values "VOrderValues", order_depths "VOrderDepths",
-    order_rest "VOrderRest");
+order_modules!(order_calls "VOrderCalls", order_values "VOrderValues",
+    order_depths "VOrderDepths", order_rest "VOrderRest", order_more "VOrderMore");

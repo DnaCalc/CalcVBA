@@ -107,6 +107,33 @@
      "path": "VOrderRest.bas"
     }
    ]
+  },
+  {
+   "id": "VOrderMore",
+   "entry": "VOrderMore.VOrderMoreAnswers",
+   "cell": "=VOrderMoreAnswers()",
+   "modules": [
+    {
+     "name": "VPrecCore",
+     "kind": 1,
+     "path": "VPrecCore.bas"
+    },
+    {
+     "name": "VOrderCore",
+     "kind": 1,
+     "path": "VOrderCore.bas"
+    },
+    {
+     "name": "VOrderBox",
+     "kind": 2,
+     "path": "VOrderBox.cls"
+    },
+    {
+     "name": "VOrderMore",
+     "kind": 1,
+     "path": "VOrderMore.bas"
+    }
+   ]
   }
  ]
 }

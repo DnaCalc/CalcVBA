@@ -1,0 +1,203 @@
+# Excel's answers to order.py: id, answer when run, answer when calculated from a cell
+Calls.sum.3	BCA	BCA
+Calls.sum.4	BCDA	BCDA
+Calls.product.sum	BCDA	BCDA
+Calls.sum.product	BCDA	BCDA
+Calls.right.3	BCA	BCA
+Calls.right.4	BCDA	BCDA
+Calls.five	BCDEA	BCDEA
+Calls.neg	BA	BA
+Calls.literal.left	AB	AB
+Calls.literal.between	BA	BA
+Calls.pow.3	BCA	BCA
+Calls.mul.pow	BCA	BCA
+Calls.intdiv	AB	AB
+Calls.mod	CAB	CAB
+Calls.nested.left	CBA	CBA
+Calls.nested.right	BAC	BAC
+Calls.nested.sum	CDBA	CDBA
+Calls.nested.sum.right	BCAED	BCAED
+Calls.nested.deep	EDCBA	EDCBA
+Calls.nested.two	ACBX	ACBX
+Calls.nested.two.right	ABXC	ABXC
+Calls.args	ABX	ABX
+Calls.args.sum	ABDCX	ABDCX
+Calls.sqr.left	BA	BA
+Calls.sqr.right	BA	BA
+Calls.sqr.three	BCA	BCA
+Calls.abs.left	BA	BA
+Calls.abs.three	BCA	BCA
+Calls.cdbl.three	BCA	BCA
+Calls.clng.three	ABC	ABC
+Calls.paren.three	BCA	BCA
+Calls.long.2	AB	AB
+Calls.long.3	ABC	ABC
+Calls.long.right	ABC	ABC
+Calls.long.intdiv	ABC	ABC
+Calls.long.div	BA	BA
+Calls.long.double	BCA	BCA
+Calls.single.3	BCA	BCA
+Calls.variant.2	AB	AB
+Calls.variant.3	ABC	ABC
+Calls.variant.right	ABC	ABC
+Calls.variant.mixed	ABC	ABC
+Calls.variant.cdbl	BCA	BCA
+Calls.string.2	AB	AB
+Calls.string.3	ABC	ABC
+Calls.string.plus	AB	AB
+Calls.string.len	ABC	ABC
+Calls.string.cstr	AB	AB
+Calls.compare.if	BA	BA
+Calls.compare.sums	BCDA	BCDA
+Calls.compare.long	AB	AB
+Calls.compare.string	AB	AB
+Calls.compare.variant	AB	AB
+Calls.logic.compares	AB	AB
+Calls.logic.long	AB	AB
+Calls.logic.three	ABC	ABC
+Calls.logic.not	BA	BA
+Calls.index.left	BA	BA
+Calls.index.right	BA	BA
+Calls.index.two	BCA	BCA
+Calls.index.pair	AB	AB
+Calls.index.store	CAB	CAB
+Calls.byval.iif	ABCD	ABCD
+Calls.select	ABCD	ABCD
+Calls.for	ABC	ABC
+Calls.object.early	BCA	BCA
+Calls.object.late	ABC	ABC
+Calls.object.property	Buu	Buu
+Calls.object.mixed	BCA	BCA
+Values.read.after.call	1002	1002
+Values.read.product	210	210
+Values.read.both	3002	3002
+Values.read.sum.paren	1020	1020
+Values.read.argument	211	211
+Values.read.argument.call	210	210
+Values.read.sqr	151.42135623731	151.42135623731
+Values.read.cdbl	210	210
+Values.read.array	210	210
+Values.read.index	210	210
+Values.read.long	110	110
+Values.read.long.plain	11	11
+Values.read.variant	110	110
+Values.read.variant.plain	12	12
+Values.read.compare	10	10
+Values.read.compare.direct	0	0
+Values.read.string	0	0
+Values.read.local	210	210
+Values.read.local.long	110	110
+Values.read.argument.byref	12	12
+Values.read.argument.expression	210	210
+Values.read.property	210	210
+Values.read.property.late	110	110
+Values.read.rnd	2	2
+Values.read.rnd.three	2	2
+Values.error.div.call	11 2	11 2
+Values.error.index.call	9 2	9 2
+Values.error.div.index	9	9
+Values.error.index.div	9	9
+Values.error.right.div.index	9	9
+Values.error.sqr.index	5	5
+Values.error.call.call	9	9
+Depths.plain.7	1	1
+Depths.single.7	1	1
+Depths.long.sum.7	0.333333333333333	0.333333333333333
+Depths.last.sqr.7	1	1
+Depths.last.sqr.sum.7	1.73205080756888	1.73205080756888
+Depths.last.abs.sum.7	3	3
+Depths.last.pow.7	1	1
+Depths.last.call.7	1	1
+Depths.last.call.sum.7	3	3
+Depths.last.index.7	3	3
+Depths.last.clng.7	3	3
+Depths.last.cdbl.7	3	3
+Depths.last.neg.7	-2	-2
+Depths.compare.7	1	1
+Depths.argument.7	1	1
+Depths.first.call.7	1	1
+Depths.plain.8	0	0
+Depths.single.8	0	0
+Depths.long.sum.8	err 16	err 16
+Depths.last.sqr.8	0	0
+Depths.last.sqr.sum.8	-0.732050807568877	-0.732050807568877
+Depths.last.abs.sum.8	err 16	err 16
+Depths.last.pow.8	err 16	err 16
+Depths.last.call.8	0	0
+Depths.last.call.sum.8	-2	-2
+Depths.last.index.8	err 16	err 16
+Depths.last.clng.8	err 16	err 16
+Depths.last.cdbl.8	err 16	err 16
+Depths.last.neg.8	3	3
+Depths.compare.8	err 16	err 16
+Depths.argument.8	0	0
+Depths.first.call.8	0	0
+Depths.plain.9	err 16	err 16
+Depths.single.9	err 16	err 16
+Depths.long.sum.9	err 16	err 16
+Depths.last.sqr.9	err 16	err 16
+Depths.last.sqr.sum.9	err 16	err 16
+Depths.last.abs.sum.9	err 16	err 16
+Depths.last.pow.9	err 6	err 6
+Depths.last.call.9	err 16	err 16
+Depths.last.call.sum.9	err 16	err 16
+Depths.last.index.9	err 16	err 16
+Depths.last.clng.9	err 16	err 16
+Depths.last.cdbl.9	err 16	err 16
+Depths.last.neg.9	err 16	err 16
+Depths.compare.9	err 16	err 16
+Depths.argument.9	err 16	err 16
+Depths.first.call.9	err 16	err 16
+Depths.long.9	1	1
+Depths.variant.9	1	1
+Depths.currency.9	1	1
+Depths.long.12	0	0
+Depths.variant.12	0	0
+Depths.currency.12	0	0
+Depths.error.runs.call	16 2	16 2
+Depths.error.or.div	16	16
+Rest.string.factor	3C95E80000000000	3C95E80000000000
+Rest.string.sum	3C30000000000000	3C30000000000000
+Rest.string.div	3C75580000000000	3C75580000000000
+Rest.boolean.sum	3C30000000000000	3C30000000000000
+Rest.boolean.div	BC75580000000000	BC75580000000000
+Rest.date.div	3C80D00000000000	3C80D00000000000
+Rest.pow.factor	3CA4400000000000	3CA4400000000000
+Rest.currency.product	0000000000000000	0000000000000000
+Rest.currency.sum	0000000000000000	0000000000000000
+Rest.longlong.sum	3C30000000000000	3C30000000000000
+Rest.type.string	Double	Double
+Rest.type.string.sum	Double	Double
+Rest.type.boolean	Double	Double
+Rest.type.date	Double	Double
+Rest.type.date.sum	Date	Date
+Rest.type.single	Single	Single
+Rest.type.single.div	Single	Single
+Rest.type.integer.div	Double	Double
+Rest.type.currency	Double	Double
+Rest.type.currency.sum	Currency	Currency
+Rest.type.abs.date	Date	Date
+Rest.type.int.single	Single	Single
+Rest.compare.single.double	True	True
+Rest.compare.single.sum	True	True
+Rest.compare.variant.range	err 6	err 6
+Rest.compare.long	True	True
+Rest.compare.currency	True	True
+Rest.compare.string	True	True
+Rest.logic.longlong	1	1
+Rest.logic.variant	0	0
+Rest.intdiv.variant	0	0
+Rest.sgn.sum	3CA4400000000000	3CA4400000000000
+Rest.zero.div.zero	err 6	err 6
+Rest.range.wide	err 6	err 6
+Rest.range.minus	True	True
+Rest.negative.zero	8000000000000000	8000000000000000
+Rest.next.variant	1	1
+Rest.next.step	3	3
+Rest.next.down	3	3
+Rest.next.currency	4	4
+Rest.next.date	1	1
+Rest.const.sum.twice	3FF806CE251E4F8C	3FF806CE251E4F8C
+Rest.literal.sum.twice	3FF806CE251E4F8C	3FF806CE251E4F8C
+Rest.variant.literal.twice	3FF806CE251E4F8C	3FF806CE251E4F8C
+Rest.const.used	3C30A40000000000	3C30A40000000000

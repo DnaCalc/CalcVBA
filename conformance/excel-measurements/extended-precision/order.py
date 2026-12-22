@@ -3,6 +3,7 @@
 
 Each case is a VBA snippet whose answer is text. Most call logging functions: `DD("A", x)` appends A to
 the log and returns the Double x; `LL`, `SS`, `VV`, `FF` do so for a Long, String, Variant and Single.
+The module More is a second run, written after the first one's answers.
 Usage: python3 -I order.py                       rewrites VOrder*.bas, VOrderBox.cls and spec-order.json
        python3 -I order.py save <results.json>    writes order-excel.tsv from the Excel run
 """
@@ -251,6 +252,126 @@ q("Rest", "literal.sum.twice", f"z = {LIT[0]} + {LIT[1]}\n" + R)
 q("Rest", "variant.literal.twice", f"Dim v1 As Variant\nv1 = {LIT[0]} + {LIT[1]}\nz = v1\n" + R)
 q("Rest", "const.used", "Const cP As Double = 0.1 * 0.1 - 0.01\nz = cP\n" + R)
 
+# The second run: how far a call moves, which arguments are read last, which error wins.
+def more(cid, *lines):
+    q("More", cid, "\n".join(lines) + "\ns = gLog")
+
+
+def number(cid, *lines):
+    q("More", cid, "\n".join(lines) + "\ns = Dot(CStr(z))")
+
+
+def error(cid, *lines):
+    """The error a statement raises."""
+    q("More", cid, "On Error Resume Next\n" + "\n".join(lines) + "\ns = CStr(Err.Number)")
+
+
+more("scope.and", f"If {a} > 0 And {b} + {c} > 0 Then z = 1")
+more("scope.long", f"z = {la} + CLng({b} + {c})")
+more("scope.long.args", f"z = LL(\"A\", {lb}) + CLng({c} + {d})")
+more("scope.string", f"t = {sa} & CStr({b} + {c})")
+more("scope.variant", f"z = {va} + ({b} + {c})")
+more("scope.variant.two", f"z = ({a} + {b}) + {vc} + ({d} + {e})")
+more("scope.iif", f"z = IIf({a} + {b} > 0, {c} + {d}, {e})")
+more("scope.array", f"v = Array({a} + {b}, {c} + {d})")
+more("scope.late", f'Dim o As Object\nSet o = New VOrderBox\nz = o.Say("A", {b} + {c})')
+more("scope.late.sum", f'Dim o As Object\nSet o = New VOrderBox\nz = {d} + o.Say("A", {b} + {c})')
+more("scope.with", f'With Box("A")\n    z = .Say("B", 1) + {c}\nEnd With')
+more("scope.object", f'z = Box("A").Say("B", 1) + Box("C").Say("D", 1)')
+more("scope.select", f"Select Case {a} + {b}\n    Case {c} + {d}: z = 1\nEnd Select")
+more("scope.for", f"For z = {a} + {b} To {c} + {d} Step {e} + 1\nNext z")
+more("scope.if.line", f"If {a} + {b} > 99 Then\nElseIf {c} + {d} > 0 Then\nEnd If")
+more("args.long", f'z = TwoL("X", {la}, {lb})')
+more("args.long.sum", f'z = TwoL("X", {la}, {lb}) + {c}')
+more("args.long.long", f'z = TwoL("X", {la}, {lb}) + {lc}')
+more("args.string", f'z = TwoS("X", {sa}, {sb}) + {c}')
+more("args.variant", f'z = TwoV("X", {va}, {vb}) + {c}')
+more("args.byref", f'z = TwoR("X", {a}, {b}) + {c}')
+more("args.sub", f"Sink {a} + {b}, {c} + {d}")
+more("args.method", f'Dim o As VOrderBox\nSet o = New VOrderBox\no.Take {a} + {b}, {c} + {d}')
+more("args.pow", f"z = ({a} + {b}) ^ ({c} + {d})")
+more("store.long", f"gLA({la}) = {lb}")
+more("store.long.sum", f"gLA({la}) = {lb} + {lc}")
+more("store.double", f"gR({la}) = {b}")
+more("store.long.real", f"gR({la}) = {lb}")
+more("store.variant", f"gVA({la}) = {vb}")
+more("store.string", f"gSA({la}) = {sb}")
+more("store.pair", f"gR2({la}, {lb}) = {c} + {d}")
+more("store.property", f'Dim o As VOrderBox\nSet o = New VOrderBox\no.Item({la}) = {b} + {c}')
+more("store.box", f'Box("A").Unit = {b} + {c}')
+more("store.array.function", f'z = gR({la} + {lb}) + gR(CLng(DD("C", 1) + DD("D", 2)))')
+more("single.long", f"z = {fa} * {lb} + {fc}")
+more("currency.three", f"z = CCur({a}) * CCur({b}) + CCur({c})")
+more("date.two", f"z = CDate({a}) + CDate({b}) + CDate({c})")
+more("bool.three", f"z = CBool({a}) + CBool({b}) * CBool({c})")
+more("round", f"z = Round({a}, 1) + {b}")
+more("max.function", f"z = Exp({a}) + Log({b}) + Sin({c})")
+
+for name, kind in (("long", "L"), ("integer", "I"), ("currency", "C"), ("boolean", "B"), ("date", "T"), ("single", "F")):
+    number(f"read.{name}", f"Var{kind} = 1", f"z = Var{kind} + Up{kind}()")
+number("read.long.compare", "VarL = 1", "z = CLng(VarL = UpL() - 9) * 100 + VarL")
+number("read.long.intdiv", "VarL = 1", "z = VarL * 100 \\ UpL()")
+number("read.long.negated", "VarL = 1", "z = -VarL + UpL()")
+number("read.long.array", "gLA(1) = 1", "z = gLA(1) + UpLA()")
+number("read.long.right", "VarL = 1", "z = UpL() + VarL")
+number("read.variant.compare", "gV = 1#", "z = CLng(gV = BumpV() - 9) * 100 + gV")
+number("read.variant.local", "Dim x As Variant", "x = 1#", "z = x + BumpByV(x)")
+number("read.variant.number", "gV = 1#", "z = (gV + 100) + BumpV()")
+number("read.variant.array", "gVA(1) = 1#", "z = gVA(1) + UpVA()")
+number("read.variant.double", "gX = 1", "gV = 10#", "z = gX + BumpX()")
+number("arg.long", "VarL = 1", 'z = TwoL("X", VarL, UpL())')
+number("arg.long.expression", "VarL = 1", 'z = TwoL("X", VarL * 100, UpL())')
+number("arg.double.right", "gX = 1", 'z = Two("X", Bump(), gX)')
+number("arg.double.right.expression", "gX = 1", 'z = Two("X", Bump(), gX * 100)')
+number("arg.variant", "gV = 1#", 'z = TwoV("X", gV, BumpV())')
+number("arg.variant.expression", "gV = 1#", 'z = TwoV("X", gV * 100, BumpV())')
+number("arg.byref", "gX = 1", 'z = TwoR("X", gX, Bump())')
+number("arg.byref.expression", "gX = 1", 'z = TwoR("X", gX * 100, Bump())')
+number("arg.late", "gX = 1", "Dim o As Object", "Set o = New VOrderBox", 'z = o.Two(gX * 100, Bump())')
+number("arg.index", "VarL = 1", "gR2(1, 1) = 5", "z = gR2(VarL, UpL() - 9)")
+
+ZERO, FAR, WIDE = "kOne / kZero", "gR(9)", "kBig * kBig"
+error("invalid.then.zero", f"z = kZero / kZero + {ZERO}")
+error("zero.then.invalid", f"z = {ZERO} + kZero / kZero")
+error("wide.then.zero", f"z = {WIDE} + {ZERO}")
+error("zero.then.wide", f"z = {ZERO} + {WIDE}")
+error("wide.store.index", f"{FAR} = {WIDE}")
+error("zero.store.index", f"{FAR} = {ZERO}")
+error("zero.compare", f"If {ZERO} > {FAR} Then z = 1")
+error("zero.cdbl", f"z = CDbl({ZERO}) + {FAR}")
+error("zero.clng", f"n = CLng({ZERO}) + gLA(9)")
+error("zero.clng.wide", f"n = CLng({WIDE}) + gLA(9)")
+error("zero.intdiv", f"n = ({ZERO}) \\ gLA(9)")
+error("zero.abs", f"z = Abs({ZERO}) + {FAR}")
+error("zero.neg", f"z = -({ZERO}) + {FAR}")
+error("zero.pow", f"z = ({ZERO}) ^ kTwo + {FAR}")
+error("zero.sqr", f"z = Sqr({ZERO}) + {FAR}")
+error("zero.under", f"z = kOne / ({ZERO})")
+error("zero.call", f"z = {ZERO} + Fail(5)")
+error("zero.arg", f'z = Two("X", {ZERO}, {FAR})')
+error("zero.arg.right", f'z = Two("X", {FAR}, {ZERO})')
+error("zero.index", f"z = gR({ZERO}) + {FAR}")
+error("zero.text", f'Dim v1 As Variant\nv1 = "x"\nz = CDbl({ZERO}) + CDbl(v1)')
+error("zero.variant", f"Dim v1 As Variant\nv1 = kOne\nz = v1 / kZero + {FAR}")
+error("zero.long", f"z = kLng / (kLng - 1) + {FAR}")
+error("sqr.right", f"z = {FAR} + Sqr(-kOne)")
+error("log.right", f"z = {FAR} + Log(-kOne)")
+error("deep.index", f"z = {right(9, 'kOne', FAR)}")
+error("deep.zero.right", f"z = {right(9, 'kOne', '(' + ZERO + ')')}")
+error("deep.invalid", f"z = kZero / kZero + {right(9, 'kOne')}")
+error("deep.pow.base", f"z = {right(8, 'kOne', '((kOne + kTwo) ^ kTwo)')}")
+error("deep.pow.right", f"z = {right(7, 'kOne', '(kOne ^ (kOne + kTwo))')}")
+error("deep.cstr", f"z = {right(8, 'kOne', 'Len(CStr(kOne + kTwo))')}")
+error("deep.sin", f"z = {right(8, 'kOne', 'Sin(kOne + kTwo)')}")
+error("deep.int", f"z = {right(8, 'kOne', 'Int(kOne + kTwo)')}")
+error("deep.intdiv", f"z = {right(8, 'kOne', '((kOne + kTwo) ' + chr(92) + ' kOne)')}")
+error("deep.long", f"z = {right(9, 'kOne', 'kLng')}")
+error("deep.literal", f"z = {right(9, 'kOne', '2')}")
+error("deep.compare", f"z = {right(8, 'kOne', 'CLng(kOne > kTwo)')}")
+error("deep.two", f'z = {right(8, "kOne", "Two(" + chr(34) + "X" + chr(34) + ", kOne + kTwo, kOne)")}')
+error("deep.iif", f"z = {right(8, 'kOne', 'CDbl(IIf(True, kOne + kTwo, 1))')}")
+number("wide.under", f"z = kOne / ({WIDE})")
+
 SETUP = """Private Sub Setup()
     Dim i As Long
     gOut = ""
@@ -310,6 +431,42 @@ End Function
 Private Function BumpByL(ByRef x As Long) As Long
     x = x + 1: BumpByL = 10
 End Function"""
+KINDS = (("L", "Long"), ("I", "Integer"), ("C", "Currency"), ("B", "Boolean"), ("T", "Date"), ("F", "Single"))
+MORE = """Private Function TwoL(ByVal c As String, ByVal x As Long, ByVal y As Long) As Long
+    gLog = gLog & c: TwoL = x + y
+End Function
+Private Function TwoS(ByVal c As String, ByVal x As String, ByVal y As String) As Double
+    gLog = gLog & c: TwoS = Len(x & y)
+End Function
+Private Function TwoV(ByVal c As String, ByVal x As Variant, ByVal y As Variant) As Double
+    gLog = gLog & c: TwoV = x + y
+End Function
+Private Function TwoR(ByVal c As String, ByRef x As Double, ByRef y As Double) As Double
+    gLog = gLog & c: TwoR = x + y
+End Function
+Private Sub Sink(ByVal x As Double, ByVal y As Double)
+    gLog = gLog & "X"
+End Sub
+Private Function Box(ByVal c As String) As VOrderBox
+    gLog = gLog & c: Set Box = New VOrderBox
+End Function
+Private Function BumpByV(ByRef x As Variant) As Variant
+    x = x + 1: BumpByV = 10#
+End Function
+Private Function BumpX() As Variant
+    gX = gX + 1: BumpX = 10#
+End Function
+Private Function UpLA() As Long
+    gLA(1) = gLA(1) + 1: UpLA = 10
+End Function
+Private Function UpVA() As Variant
+    gVA(1) = gVA(1) + 1: UpVA = 10#
+End Function
+""" + "\n".join(f"""Private Function Up{k}() As {t}
+    Var{k} = {"0" if k == "B" else f"Var{k} + 1"}: Up{k} = {"1" if k == "B" else "10"}
+End Function""" for k, t in KINDS)
+MORE_GLOBALS = """Private gLA(5) As Long, gVA(5) As Variant, gSA(5) As String
+""" + "\n".join(f"Private Var{k} As {t}" for k, t in KINDS)
 GLOBALS = """Private kZero As Double, kHalf As Double, kOne As Double, kTwo As Double, kThree As Double, kA As Double, kB As Double
 Private kT As Double, kU As Double, kBig As Double, kTiny As Double, kSng As Single, kLng As Long, kCur As Currency, vOne As Variant
 Private gL As Long, gV As Variant, gS As String, gR(5) As Double, gR2(5, 5) As Double"""
@@ -323,6 +480,21 @@ End Property
 Public Property Get Bump() As Double
     gX = gX + 1: Bump = 10
 End Property
+Public Property Let Unit(ByVal x As Double)
+    gLog = gLog & "U"
+End Property
+Public Property Get Item(ByVal i As Long) As Double
+    Item = i
+End Property
+Public Property Let Item(ByVal i As Long, ByVal x As Double)
+    gLog = gLog & "I"
+End Property
+Public Sub Take(ByVal x As Double, ByVal y As Double)
+    gLog = gLog & "X"
+End Sub
+Public Function Two(ByVal x As Double, ByVal y As Double) As Double
+    Two = x + y
+End Function
 """
 
 
@@ -342,17 +514,17 @@ def main():
         mine = [(cid, body) for m, cid, body in CASES if m == module]
         out = [f'Attribute VB_Name = "VOrder{module}"', "Option Explicit",
                "' In what order does VBA run the calls in an expression, and how deep may it nest? (dc-ocdkd)",
-               "' Written by order.py.", GLOBALS, "", SETUP, "", f"Public Function VOrder{module}Answers() As String", "    Setup"]
+               "' Written by order.py.", GLOBALS] + ([MORE_GLOBALS] if module == "More" else []) + ["", SETUP, "", f"Public Function VOrder{module}Answers() As String", "    Setup"]
         out += [f"    Ask{i}" for i in range(1, len(mine) + 1)]
         out += [f"    VOrder{module}Answers = gOut", "End Function", ""]
         for i, (cid, body) in enumerate(mine, 1):
             out += [f"Private Sub Ask{i}()"]
-            out += [f"    Dim {decl}" for name, decl in (("s", "s As String"), ("z", "z As Double"), ("n", "n As Long"), ("t", "t As String"))
+            out += [f"    Dim {decl}" for name, decl in (("s", "s As String"), ("z", "z As Double"), ("n", "n As Long"), ("t", "t As String"), ("v", "v As Variant"))
                     if re.search(rf"^\s*(?:If .* Then )?(?:For )?(?:Case .*: )?{name} = ", body, re.M)]
             out += ["    On Error GoTo Failed", '    gLog = ""'] + ["    " + l for l in body.split("\n")]
             out += [f'    Reply "{module}.{cid}", s', "    Exit Sub", "Failed:", f'    Reply "{module}.{cid}", "err " & Err.Number', "End Sub", ""]
         assert all(len(l) < 900 for l in out)
-        write(f"VOrder{module}.bas", "\n".join(out + [HELPERS, ""]))
+        write(f"VOrder{module}.bas", "\n".join(out + [HELPERS] + ([MORE] if module == "More" else []) + [""]))
     write("spec-order.json", json.dumps({"cases": [{
         "id": f"VOrder{m}", "entry": f"VOrder{m}.VOrder{m}Answers", "cell": f"=VOrder{m}Answers()", "modules": [
             {"name": "VPrecCore", "kind": 1, "path": "VPrecCore.bas"}, {"name": "VOrderCore", "kind": 1, "path": "VOrderCore.bas"},

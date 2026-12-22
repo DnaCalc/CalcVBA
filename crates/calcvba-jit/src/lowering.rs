@@ -6185,6 +6185,24 @@ impl<'a> LowerFunc<'a> {
             let general = |builder: &mut FunctionBuilder<'_>, module: &mut _| {
                 self.emit_general_extern(builder, module, Some(dst), import, args)
             };
+            // A conversion of a number does what an assignment to its type does.
+            if self.inline.is_some()
+                && let [operand] = plain[..]
+                && let Some(lane) = crate::refine::conversion(native_impl)
+            {
+                if self.rounds_inline(dst, lane, operand)? {
+                    return self.emit_round(builder, module, dst, lane, operand, general);
+                }
+                let given = self.operand_lane(operand)?;
+                if self.place_lane(dst)? == Some(lane)
+                    && !self.is_reference(dst)
+                    && crate::refine::holds_exactly(lane, given)
+                {
+                    let value = self.lower_lane_operand(builder, module, lane, operand)?;
+                    self.store_scalar(builder, module, dst, lane, value)?;
+                    return Ok(());
+                }
+            }
             if native_impl == NativeImplId::Sqr
                 && let [operand] = plain[..]
                 && matches!(self.place_ty(dst)?, CalcTy::Double)

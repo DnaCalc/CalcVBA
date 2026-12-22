@@ -119,8 +119,9 @@ fn only_computes(program: &CalcProgram, func: &CalcFunc) -> bool {
                     | CalcInst::CallNative { .. }
                     | CalcInst::StmtBoundary { .. } => true,
                     CalcInst::CallExtern { import, .. } => {
-                        resolve_vba_library_import(program, *import)
-                            .is_ok_and(|(_, id, _)| id == NativeImplId::Sqr)
+                        resolve_vba_library_import(program, *import).is_ok_and(|(_, id, _)| {
+                            id == NativeImplId::Sqr || crate::refine::conversion(id).is_some()
+                        })
                     }
                     CalcInst::FieldGet { object, field, .. }
                     | CalcInst::FieldSet { object, field, .. } => {

@@ -117,6 +117,15 @@ impl Refined {
                             1 => result(program, func, &states, inst),
                             _ => State::Anything,
                         };
+                        // The IR may declare a type of its own for the result.
+                        let given = match (given, &func.temps[temp.0]) {
+                            (State::Known(Known::Number(lane)), ty)
+                                if *ty != CalcTy::Variant && ty != lane.ty() =>
+                            {
+                                State::Anything
+                            }
+                            _ => given,
+                        };
                         let new = match (old, given) {
                             (State::Anything, _) | (_, State::Unwritten) => old,
                             (State::Unwritten, given) => given,
@@ -223,6 +232,27 @@ pub(crate) fn own_field<'a>(
     }
     let class = program.classes.get(class.0)?;
     class.fields.iter().find(|field| field.token == token)
+}
+
+/// The type `CInt`, `CLng` and `CDbl` give.
+pub(crate) fn conversion(function: NativeImplId) -> Option<Lane> {
+    match function {
+        NativeImplId::CInt => Some(Lane::Integer),
+        NativeImplId::CLng => Some(Lane::Long),
+        NativeImplId::CDbl => Some(Lane::Double),
+        _ => None,
+    }
+}
+
+/// Whether every value of a whole number's type is one of `lane` too.
+pub(crate) fn holds_exactly(lane: Lane, given: Option<Lane>) -> bool {
+    matches!(
+        (lane, given),
+        (
+            Lane::Double | Lane::Long,
+            Some(Lane::Byte | Lane::Integer | Lane::Long)
+        ) | (Lane::Integer, Some(Lane::Byte | Lane::Integer))
+    )
 }
 
 fn operand(func: &CalcFunc, states: &[State], operand: &CalcOperand) -> Operand {
@@ -333,8 +363,12 @@ fn result(program: &CalcProgram, func: &CalcFunc, states: &[State], inst: &CalcI
             let [CalcArg::ByVal(arg)] = &args[..] else {
                 return State::Anything;
             };
-            let double = resolve_vba_library_import(program, *import)
-                .is_ok_and(|(_, id, _)| id == NativeImplId::Sqr);
+            let function = resolve_vba_library_import(program, *import).map(|(_, id, _)| id);
+            // These refuse Null, so they leave a number.
+            if let Some(lane) = function.as_ref().ok().and_then(|id| conversion(*id)) {
+                return State::Known(Known::Number(lane));
+            }
+            let double = function.is_ok_and(|id| id == NativeImplId::Sqr);
             match of(arg) {
                 _ if !double => State::Anything,
                 Operand::Unwritten => State::Unwritten,

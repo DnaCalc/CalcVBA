@@ -155,3 +155,58 @@ fn loops_calls_and_known_tests_on_doubles_match_vm3() {
         ));
     }
 }
+
+/// Rounding to a whole type, by assignment and by the conversion functions: halves, the limits
+/// of each type and the errors past them.
+#[test]
+fn conversions_to_whole_numbers_match_vm3() {
+    let values = [
+        "0.5",
+        "1.5",
+        "2.5",
+        "-0.5",
+        "-1.5",
+        "-2.5",
+        "0.49999999999999994",
+        "-0.2",
+        "32767.4",
+        "32767.5",
+        "-32768.5",
+        "-32768.51",
+        "2147483647.4",
+        "2147483647.5",
+        "-2147483648.5",
+        "-2147483648.51",
+        "1E+300",
+        "-1E+300",
+    ];
+    for ty in ["Double", "Single"] {
+        for (whole, function) in [("Integer", "CInt"), ("Long", "CLng"), ("Double", "CDbl")] {
+            let calls: String = values
+                .iter()
+                .map(|value| {
+                    let value = match (ty, value.contains("300")) {
+                        ("Single", true) => "1E+30",
+                        _ => value,
+                    };
+                    format!(
+                        "    x = {value}\n    For i = 1 To 3\n\
+                         \x20       n = 7: n = x: Note n\n        n = 7: n = {function}(x): Note n\n\
+                         \x20       n = 7: n = Whole(x): Note n\n        v = {function}(x): Note v\n\
+                         \x20       n = 7: n = {function}(n): Note n\n        v = {function}(i): Note v\n\
+                         \x20       n = {function}(x * 2 - x) + 1: Note n\n    Next i\n"
+                    )
+                })
+                .collect();
+            assert_jit_matches_vm3(&format!(
+                "Public r As String\n\
+                 Function Whole(ByVal x As {ty}) As {whole}\n\
+                 \x20   Whole = 3\n    Whole = {function}(x)\n    Whole = x\nEnd Function\n\
+                 Sub Note(ByVal v As Variant)\n\
+                 \x20   r = r & TypeName(v) & v & \"/\" & Err.Number & Err.Source & \" \"\n    Err.Clear\nEnd Sub\n\
+                 Sub Main()\n    Dim x As {ty}, n As {whole}, v As Variant, i As Long\n\
+                 \x20   On Error Resume Next\n{calls}End Sub\n"
+            ));
+        }
+    }
+}

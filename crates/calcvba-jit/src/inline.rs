@@ -416,6 +416,79 @@ impl<'a> LowerFunc<'a> {
         Ok(())
     }
 
+    /// Whether [`Self::emit_round`] can convert `src` for `dst`: a Double or Single in a register
+    /// or a literal, to an Integer or Long place.
+    pub(crate) fn rounds_inline(
+        &self,
+        dst: CalcPlace,
+        lane: Lane,
+        src: &CalcOperand,
+    ) -> Result<bool, JitError> {
+        let known = match src {
+            CalcOperand::Use(place) => self.in_register(*place),
+            CalcOperand::Const(_) => true,
+        };
+        Ok(known
+            && matches!(lane, Lane::Integer | Lane::Long)
+            && matches!(self.operand_lane(src)?, Some(Lane::Double | Lane::Single))
+            && self.place_lane(dst)? == Some(lane)
+            && !self.is_reference(dst))
+    }
+
+    /// Round a Double to an Integer or Long, halves to the even neighbour, and store it. One out
+    /// of range is left to `general`, which raises the error.
+    pub(crate) fn emit_round<M: Module>(
+        &self,
+        builder: &mut FunctionBuilder<'_>,
+        module: &mut M,
+        dst: CalcPlace,
+        lane: Lane,
+        src: &CalcOperand,
+        general: impl FnOnce(&mut FunctionBuilder<'_>, &mut M) -> Result<(), JitError>,
+    ) -> Result<(), JitError> {
+        use ir::condcodes::FloatCC;
+        let value = if self.operand_lane(src)? == Some(Lane::Single) {
+            let single = self.lower_operand_f32(builder, module, src)?;
+            builder.ins().fpromote(types::F64, single)
+        } else {
+            self.lower_operand_f64(builder, module, src)?
+        };
+        let rounded = builder.ins().nearest(value);
+        let (least, greatest) = match lane {
+            Lane::Integer => (f64::from(i16::MIN), f64::from(i16::MAX)),
+            _ => (f64::from(i32::MIN), f64::from(i32::MAX)),
+        };
+        let least = builder.ins().f64const(least);
+        let greatest = builder.ins().f64const(greatest);
+        // Both are false for a NaN.
+        let above = builder
+            .ins()
+            .fcmp(FloatCC::GreaterThanOrEqual, rounded, least);
+        let below = builder
+            .ins()
+            .fcmp(FloatCC::LessThanOrEqual, rounded, greatest);
+        let fits = builder.ins().band(above, below);
+        let whole = builder.ins().fcvt_to_sint_sat(types::I32, rounded);
+        if self.frameless().is_some() {
+            self.store_scalar(builder, module, dst, lane, whole)?;
+            let not = builder.ins().icmp_imm(ir::condcodes::IntCC::Equal, fits, 0);
+            self.give_up_if(builder, not);
+            return Ok(());
+        }
+        let in_memory = self.inline_state().steps_in_memory.get();
+        let [direct, other, next] = self.branches(builder);
+        builder.ins().brif(fits, direct, &[], other, &[]);
+        self.enter(builder, direct);
+        self.store_scalar(builder, module, dst, lane, whole)?;
+        builder.ins().jump(next, &[]);
+        self.enter_cold(builder, other);
+        general(builder, module)?;
+        self.settle_slot(builder, module, dst, lane)?;
+        self.reload(builder, dst)?;
+        self.rejoin(builder, in_memory, next);
+        Ok(())
+    }
+
     /// Bring a register variable up to date from its slot.
     fn reload(&self, builder: &mut FunctionBuilder<'_>, place: CalcPlace) -> Result<(), JitError> {
         if let Some((variable, lane)) = self.register(place) {
@@ -1713,6 +1786,18 @@ impl<'a> LowerFunc<'a> {
         target: NumericCoerceTarget,
         src: &CalcOperand,
     ) -> Result<(), JitError> {
+        let lane = match target {
+            NumericCoerceTarget::Integer => Some(Lane::Integer),
+            NumericCoerceTarget::Long => Some(Lane::Long),
+            _ => None,
+        };
+        if let Some(lane) = lane
+            && self.rounds_inline(dst, lane, src)?
+        {
+            return self.emit_round(builder, module, dst, lane, src, |builder, module| {
+                self.emit_general(builder, module, plain::OPERATE)
+            });
+        }
         let source = self.operand_cell(builder, module, src, 0)?;
         if let (Some(source), Some(out)) = (source, self.slot_cell(builder, dst)?) {
             let mode = raw_numeric_target(target)?;

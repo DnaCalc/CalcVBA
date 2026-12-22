@@ -281,6 +281,12 @@ impl FrameTemplate {
                 func.locals
                     .iter()
                     .map(|local| {
+                        // An array parameter is always the caller's array.
+                        if matches!(local.ty, CalcTy::Array(..))
+                            && local.param.as_ref().is_some_and(|info| info.by_ref)
+                        {
+                            return Ok(Variant::empty());
+                        }
                         default_slot_value_with_array_element(
                             program,
                             &local.ty,
@@ -311,6 +317,23 @@ pub(crate) struct SpareSlots {
 
 /// Spare vectors kept at most; deeper recursion allocates.
 const MAX_SPARE: usize = 64;
+
+/// Empty a vector of cells. Most hold numbers, which need no drop.
+fn forget_cells(cells: &mut Vec<Variant>) {
+    let count = cells.len();
+    // SAFETY: the cells are initialized and, with the length at 0, dropped here alone.
+    unsafe {
+        cells.set_len(0);
+        let first = cells.as_mut_ptr();
+        for index in 0..count {
+            let cell = first.add(index);
+            // A type below String owns nothing.
+            if (*cell).raw_vt() >= VarType::String as u16 {
+                std::ptr::drop_in_place(cell);
+            }
+        }
+    }
+}
 
 impl JitRun {
     /// A frame for `proc` with every variable at its initial value. `Err(None)`: the call
@@ -368,8 +391,8 @@ impl JitRun {
             mut aliases,
             ..
         } = frame;
-        locals.clear();
-        temps.clear();
+        forget_cells(&mut locals);
+        forget_cells(&mut temps);
         aliases.clear();
         if self.spare.len() < MAX_SPARE {
             self.spare.push(SpareSlots {

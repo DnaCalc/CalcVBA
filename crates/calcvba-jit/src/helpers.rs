@@ -8799,7 +8799,7 @@ pub(crate) unsafe extern "C" fn rt_jit_enter(
                 let Some(alias) = current_frame_slot(run, arg.area, arg.index) else {
                     return ST_FAULT;
                 };
-                frame.aliases[param] = Some(alias);
+                frame.aliases[param] = Some(root_alias(run, alias));
             }
         }
         // SAFETY: the live state, and storage in the frame for the caller's error state.
@@ -9071,7 +9071,7 @@ pub(crate) unsafe extern "C" fn rt_jit_direct_enter_proc_i32(
                     // `VT_BYREF` cell, as VBA binds it; a Variant is the caller's own cell.
                     match byref_variant_reference(run, alias, &param.ty) {
                         Some(reference) => frame.locals[index] = reference,
-                        None => frame.aliases[index] = Some(alias),
+                        None => frame.aliases[index] = Some(root_alias(run, alias)),
                     }
                 }
                 _ => return ST_FAULT,
@@ -9276,7 +9276,7 @@ pub(crate) unsafe extern "C" fn rt_jit_call_extern_proc_i32(
                         // `VT_BYREF` cell, as VBA binds it; a Variant is the caller's own cell.
                         match byref_variant_reference(run, alias, &param.ty) {
                             Some(reference) => frame.locals[index] = reference,
-                            None => frame.aliases[index] = Some(alias),
+                            None => frame.aliases[index] = Some(root_alias(run, alias)),
                         }
                     }
                     _ => return ST_FAULT,
@@ -9550,7 +9550,7 @@ pub(crate) unsafe extern "C" fn rt_jit_call_proc_i32(
                         // `VT_BYREF` cell, as VBA binds it; a Variant is the caller's own cell.
                         match byref_variant_reference(run, alias, &param.ty) {
                             Some(reference) => frame.locals[index] = reference,
-                            None => frame.aliases[index] = Some(alias),
+                            None => frame.aliases[index] = Some(root_alias(run, alias)),
                         }
                     }
                     _ => return ST_FAULT,

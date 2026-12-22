@@ -1044,7 +1044,7 @@ pub(crate) unsafe extern "C" fn rt_jit_enter_member(
                 if *declared != param.ty {
                     return None;
                 }
-                frame.aliases[index + 1] = Some(alias);
+                frame.aliases[index + 1] = Some(root_alias(run, alias));
                 return Some(());
             }
             // SAFETY: as the contract above.

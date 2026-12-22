@@ -1450,6 +1450,12 @@ pub(crate) fn resolve_slot_alias(run: &JitRun, mut alias: SlotAlias) -> Option<S
     None
 }
 
+/// The variable `alias` names in the end. A frame keeps that one, so a parameter passed on
+/// through many calls is as near as the first.
+pub(crate) fn root_alias(run: &JitRun, alias: SlotAlias) -> SlotAlias {
+    resolve_slot_alias(run, alias).unwrap_or(alias)
+}
+
 /// The `VT_BYREF` cell a ByRef `Variant` parameter gets for the caller slot `alias` when
 /// that slot is a typed variable (VM3's `byref_reference` decides the same way); `None` when
 /// the parameter aliases the slot.
@@ -2289,7 +2295,7 @@ pub(crate) unsafe fn seed_jit_member_frame_args(
                 // `VT_BYREF` cell, as VBA binds it; a Variant is the caller's own cell.
                 match byref_variant_reference(run, alias, &param.ty) {
                     Some(reference) => frame.locals[param_index] = reference,
-                    None => frame.aliases[param_index] = Some(alias),
+                    None => frame.aliases[param_index] = Some(root_alias(run, alias)),
                 }
             }
             _ => return ST_FAULT,

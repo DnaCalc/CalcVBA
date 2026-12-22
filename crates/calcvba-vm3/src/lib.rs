@@ -1869,13 +1869,13 @@ impl<'h> Vm3<'h> {
                                     && let (Some(a), Some(b)) = (
                                         if lvt == 8 {
                                             lv.borrowed_string_units()
-                                                .and_then(try_parse_ascii_int_f64)
+                                                .and_then(arith::small_integer_text)
                                         } else {
                                             try_fast_f64(lv)
                                         },
                                         if rvt == 8 {
                                             rv.borrowed_string_units()
-                                                .and_then(try_parse_ascii_int_f64)
+                                                .and_then(arith::small_integer_text)
                                         } else {
                                             try_fast_f64(rv)
                                         },
@@ -9747,33 +9747,6 @@ fn format_i32_utf16(n: i32, buf: &mut [u16; 12]) -> &[u16] {
 enum FastArrScalar {
     I32(i32),
     F64(f64),
-}
-
-/// Fast-path parser for plain ASCII signed integer strings (`^[+-]?[0-9]{1,15}$`)
-/// into exact IEEE-754 `f64` (used by `ArithWidening` for cases like `v * "2"`).
-#[inline]
-fn try_parse_ascii_int_f64(units: &[u16]) -> Option<f64> {
-    if units.is_empty() || units.len() > 16 {
-        return None;
-    }
-    let (neg, digits) = match units[0] {
-        0x002D => (true, &units[1..]),
-        0x002B => (false, &units[1..]),
-        _ => (false, units),
-    };
-    if digits.is_empty() || digits.len() > 15 {
-        return None;
-    }
-    let mut acc: i64 = 0;
-    for &u in digits {
-        if !(0x0030..=0x0039).contains(&u) {
-            return None;
-        }
-        acc = acc * 10 + i64::from(u - 0x0030);
-    }
-    // Negate as a Double, as the general path does: "-0" is -0, not +0.
-    let magnitude = acc as f64;
-    Some(if neg { -magnitude } else { magnitude })
 }
 
 #[inline]

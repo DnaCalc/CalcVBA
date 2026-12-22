@@ -394,3 +394,105 @@ End Function
     });
     assert_eq!(vm3, jit);
 }
+
+#[test]
+fn record_element_faults_leave_the_other_fields_alone() {
+    check(
+        "UDT array",
+        "\
+Public r As String
+Private Type Item
+    Count As Integer
+    Total As Long
+    Label As String
+    Rate As Double
+End Type
+Sub Main()
+    Dim a() As Item, i As Long, v As Variant
+    On Error GoTo Failed
+    ReDim a(1 To 3)
+    For i = 1 To 4
+10      a(i).Count = (i Mod 4) * 15000
+20      a(i).Total = a(i).Total + a(i).Count
+30      a(i).Label = a(i).Label & \"#\" & i
+40      v = a(i).Label
+50      a(i).Rate = i / 4
+    Next i
+    For i = 1 To 3
+        r = r & a(i).Count & \",\" & a(i).Total & \",\" & a(i).Label & \",\" & a(i).Rate & \"|\"
+    Next i
+    r = r & v
+    Exit Sub
+Failed:
+    r = r & Err.Number & \"@\" & Erl & \"/\" & i & \";\"
+    Resume Next
+End Sub
+",
+        "6@10/3;9@10/4;9@20/4;9@30/4;9@40/4;9@50/4;\
+         15000,15000,#1,0.25|30000,30000,#2,0.5|0,0,#3,0.75|#3",
+    );
+}
+
+#[test]
+fn collection_and_variant_faults_in_a_loop() {
+    check(
+        "Collection",
+        "\
+Public r As String
+Sub Main()
+    Dim c As New Collection, i As Long, v As Variant, w As Variant, total As Double
+    On Error GoTo Failed
+    For i = 1 To 4
+10      c.Add i * 10, \"k\" & (i Mod 3)
+20      v = c(\"k\" & i)
+30      w = IIf(i = 3, \"x\", i)
+40      total = total + v * w
+50      If w > 3 Then c.Remove 9
+    Next i
+    r = r & c.Count & \" \" & total
+    Exit Sub
+Failed:
+    r = r & Err.Number & \"@\" & Erl & \"/\" & i & \";\"
+    Resume Next
+End Sub
+",
+        "5@20/3;13@40/3;9@50/3;457@10/4;5@20/4;9@50/4;3 130",
+    );
+}
+
+#[test]
+fn an_object_among_the_operands_takes_the_general_path() {
+    check(
+        "objects and Null",
+        "\
+Public r As String
+Private Function Describe(ByVal v As Variant, ByVal o As Object, ByRef n As Long) As String
+    n = n + 1
+    Describe = TypeName(v) & \"/\" & TypeName(o)
+End Function
+Sub Main()
+    Dim c As New Collection, i As Long, n As Long, v As Variant, s As String
+    On Error Resume Next
+    c.Add 5
+    For i = 1 To 4
+        Select Case i
+            Case 1: v = Null
+            Case 2: Set v = c
+            Case 3: v = \"7\"
+            Case 4: v = Array(1, 2)
+        End Select
+        r = r & Describe(v, c, n) & \" \"
+        s = \"\"
+        s = v & \"!\"
+        r = r & s & Err.Number & \" \": Err.Clear
+        s = \"\"
+        s = v + 1
+        r = r & s & Err.Number & \";\": Err.Clear
+    Next i
+    r = r & n
+End Sub
+",
+        "Null/Collection !0 94;Collection/Collection 450 450;\
+         String/Collection 7!0 80;Variant()/Collection 13 13;4",
+    );
+}

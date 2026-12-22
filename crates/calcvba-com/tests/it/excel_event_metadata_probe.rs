@@ -263,3 +263,37 @@ fn resolve_office_iribbonextensibility_interface_metadata() {
         ))
     );
 }
+
+/// Which registered application objects may be created (`TYPEFLAG_FCANCREATE`). Reads the
+/// registered type libraries only; it starts neither Excel nor DAO.
+///   cargo test -p calcvba-com --test it -- --ignored --nocapture registered_application_objects
+#[test]
+#[ignore = "reads registered Office type libraries; run explicitly"]
+fn registered_application_objects_and_their_creatable_flags() {
+    let mut missing = Vec::new();
+    for (name, libid, major, minor) in [
+        ("Excel", "00020813-0000-0000-C000-000000000046", 1, 9),
+        ("DAO", "4AC9E1DA-5BAD-4AC7-86E3-24F4CDCECA28", 12, 0),
+    ] {
+        let request = calcvba_com::TypeLibResolveRequest {
+            reference_name: name.to_string(),
+            requested_coclass: None,
+            importlib_hint: None,
+            libid_hint: Some(libid.to_string()),
+            major_version_hint: Some(major),
+            minor_version_hint: Some(minor),
+            lcid_hint: Some(0),
+        };
+        let objects = calcvba_com::resolve_known_typelib_identity(&request)
+            .map(|identity| calcvba_com::build_typelib_metadata(&identity).app_objects)
+            .unwrap_or_default();
+        println!("{name}: {objects:#?}");
+        if objects.is_empty() {
+            missing.push(name);
+        }
+    }
+    assert!(
+        missing.is_empty(),
+        "no application object read from {missing:?}"
+    );
+}

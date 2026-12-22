@@ -25,6 +25,15 @@ conformance/com/office/excel/excel_unsupported_event_sink_boundary.bas	err(VBA e
 conformance/com/office/excel/excel_workbook_range_smoke.bas	err(bind: Sub or Function not defined: DispatchInvoke) raised=false err=FinalErr { number: 0, source: "", description: "", last_dll_error: 0 }
 conformance/divergences/for_loop.bas	ok[Raw { tag: 2, bytes: [5, 0, 0, 0, 0, 0, 0, 0], reserved: [0, 0, 0] }] raised=false err=FinalErr { number: 0, source: "", description: "", last_dll_error: 0 }
 conformance/divergences/if_statement.bas	ok[Raw { tag: 2, bytes: [1, 0, 0, 0, 0, 0, 0, 0], reserved: [0, 0, 0] }] raised=false err=FinalErr { number: 0, source: "", description: "", last_dll_error: 0 }
+conformance/excel-measurements/extended-precision/VPrecBase.bas	err(bind: Variable not defined: gOut) raised=false err=FinalErr { number: 0, source: "", description: "", last_dll_error: 0 }
+conformance/excel-measurements/extended-precision/VPrecCall.bas	err(bind: Variable not defined: gOut) raised=false err=FinalErr { number: 0, source: "", description: "", last_dll_error: 0 }
+conformance/excel-measurements/extended-precision/VPrecConv.bas	err(bind: Variable not defined: gOut) raised=false err=FinalErr { number: 0, source: "", description: "", last_dll_error: 0 }
+conformance/excel-measurements/extended-precision/VPrecCore.bas	err(VBA error 13) raised=true err=FinalErr { number: 13, source: "VBAProject", description: "Type mismatch", last_dll_error: 0 }
+conformance/excel-measurements/extended-precision/VPrecDeep.bas	err(bind: Variable not defined: gOut) raised=false err=FinalErr { number: 0, source: "", description: "", last_dll_error: 0 }
+conformance/excel-measurements/extended-precision/VPrecDeepest.bas	err(bind: Variable not defined: gOut) raised=false err=FinalErr { number: 0, source: "", description: "", last_dll_error: 0 }
+conformance/excel-measurements/extended-precision/VPrecMixed.bas	err(bind: Variable not defined: gOut) raised=false err=FinalErr { number: 0, source: "", description: "", last_dll_error: 0 }
+conformance/excel-measurements/extended-precision/VPrecStore.bas	err(bind: Variable not defined: gOut) raised=false err=FinalErr { number: 0, source: "", description: "", last_dll_error: 0 }
+conformance/excel-measurements/extended-precision/VPrecTest.bas	err(bind: Variable not defined: gOut) raised=false err=FinalErr { number: 0, source: "", description: "", last_dll_error: 0 }
 conformance/excel-measurements/language-probe.bas	err(bind: Expected variable or procedure, not module: Main) raised=false err=FinalErr { number: 0, source: "", description: "", last_dll_error: 0 }
 conformance/excel-measurements/object-operators/LogProbe.bas	ok[] raised=false err=FinalErr { number: 0, source: "", description: "", last_dll_error: 0 }
 conformance/excel-measurements/object-operators/Ops2Probe.bas	err(bind: unsupported construct: New Seven (only project classes are creatable)) raised=false err=FinalErr { number: 0, source: "", description: "", last_dll_error: 0 }

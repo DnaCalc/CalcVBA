@@ -189,7 +189,9 @@ fn bounds_of_every_kind_of_value_match_vm3() {
              Sub Main()\n    Dim v As Variant, t() As Long, k As Long\n    On Error Resume Next\n\
              \x20   v = {value}: Fault\n\
              \x20   For k = -1 To 3\n        Note UBound(v, k): Fault\n        Bounds v, k\n\
-             \x20       Note UBound(t, k): Fault\n        If k = 1 Then ReDim t(2 To 4, 5 To 9)\n    Next k\nEnd Sub\n"
+             \x20       Note UBound(t, k): Fault\n        If k = 1 Then ReDim t(2 To 4, 5 To 9)\n    Next k\n\
+             \x20   Dim nest As Variant\n    nest = Array(v, Array(v, t), 1)\n\
+             \x20   Bounds nest(0), 1: Bounds nest(1), 1: Bounds nest(1)(1), 2: Bounds nest(2), 1: Fault\nEnd Sub\n"
         );
         assert_jit_matches_vm3(&source);
     }

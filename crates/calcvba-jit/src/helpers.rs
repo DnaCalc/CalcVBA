@@ -7505,21 +7505,18 @@ pub(crate) unsafe extern "C" fn rt_jit_bound_to_slot(
         let operand = unsafe { *operand };
         // SAFETY: null was rejected and the operand is read before destination write.
         let run_ref = unsafe { &*run };
-        // Borrow the array: a copy has every element.
-        let constant;
-        let src = if operand.kind == JIT_VARIANT_OPERAND_PLACE {
-            if operand.area < 0 || operand.index < 0 {
-                return ST_FAULT;
-            }
-            slot_ref(run_ref, operand.area as u32, operand.index as u32)
+        // Read the bounds where the array stands: a copy has every element.
+        let in_place =
+            (operand.kind == JIT_VARIANT_OPERAND_PLACE && operand.area >= 0 && operand.index >= 0)
+                .then(|| slot_ref(run_ref, operand.area as u32, operand.index as u32))
+                .flatten()
+                .and_then(Variant::array_bounds);
+        let bounds = if let Some(bounds) = in_place {
+            bounds
         } else {
-            constant = variant_operand_value_from_compiled_desc!(run_ref, operand);
-            constant.as_ref()
-        };
-        let Some(src) = src else {
-            return ST_FAULT;
-        };
-        let Some((bounds, _len)) = src.safearray_bounds_len() else {
+            let Some(src) = variant_operand_value_from_compiled_desc!(run_ref, operand) else {
+                return ST_FAULT;
+            };
             return if src.holds_array() {
                 // SAFETY: the enclosing JIT boundary validated `state` as the live, uniquely owned execution state.
                 unsafe { rt_raise_array_has_no_bounds(state) }

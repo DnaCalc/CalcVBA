@@ -2067,6 +2067,17 @@ impl Variant {
         unsafe { SafeArray::raw_safearray_bounds_len(raw) }
     }
 
+    /// [`Self::safearray_bounds_len`], also for a reference to a Variant that holds an array (a
+    /// ByRef parameter bound to an element of an array of arrays).
+    pub fn array_bounds(&self) -> Option<Vec<SafeArrayBound>> {
+        const VT_VARIANT: u16 = 0x000C;
+        if let Some((VT_VARIANT, target)) = self.byref_target() {
+            // SAFETY: a `VT_BYREF | VT_VARIANT` reference targets a live Variant.
+            return unsafe { &*target.cast::<Variant>() }.array_bounds();
+        }
+        self.safearray_bounds_len().map(|(bounds, _)| bounds)
+    }
+
     /// Reads one element of a 1D array without allocating a bounds `Vec`.
     /// Returns `None` if this Variant is not an allocated 1D array.
     #[inline]

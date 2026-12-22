@@ -5575,11 +5575,11 @@ impl<'h> Vm3<'h> {
                 let in_place = match array {
                     CalcOperand::Use(place) => self
                         .read_loc_ref(self.resolve(place))?
-                        .and_then(Variant::safearray_bounds_len),
+                        .and_then(Variant::array_bounds),
                     CalcOperand::Const(_) => None,
                 };
                 let bounds = match in_place {
-                    Some((bounds, _)) => bounds,
+                    Some(bounds) => bounds,
                     None => self
                         .array_of(array)?
                         .bounds()

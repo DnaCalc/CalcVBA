@@ -72,7 +72,7 @@ impl JitConfiguration {
     /// this is not a persistent on-disk code format.
     pub fn identity(&self) -> String {
         format!(
-            "{}|{}|{}|private-helpers=5|typed=2|activation=1|carrier={}:{}|jit={}",
+            "{}|{}|{}|private-helpers=6|typed=2|activation=1|carrier={}:{}|jit={}",
             self.isa.triple(),
             self.isa.flags(),
             self.isa
@@ -400,7 +400,7 @@ impl<'p> CompiledImage<'p> {
         let entry_program_index = self.programs.len() - 1;
         let entry_program = self.programs[entry_program_index];
         let exec = &mut session.exec;
-        exec.remaining_steps = steps;
+        exec.steps = calcvba_rt_abi::StepBudget::new(steps);
         let mut globals = exec
             .programs
             .iter_mut()
@@ -427,6 +427,10 @@ impl<'p> CompiledImage<'p> {
             next_collection_instance_id: session.next_collection_instance_id,
             programs: program_images.as_ptr(),
             program_count: program_images.len(),
+            current: CurrentSlots {
+                pending: exec.object_owner.pending_flag(),
+                ..CurrentSlots::default()
+            },
         };
         let run_root = &raw mut run;
         let state = exec_state_as_raw(exec);
@@ -777,6 +781,30 @@ pub(crate) struct JitRun {
     pub(crate) next_collection_instance_id: i32,
     pub(crate) programs: *const JitProgramImage,
     pub(crate) program_count: usize,
+    pub(crate) current: CurrentSlots,
+}
+
+/// Addresses compiled procedures read as they start.
+pub(crate) struct CurrentSlots {
+    /// The slots of the frame pushed last, which is the starting procedure's own, and its
+    /// program's globals. Those vectors never move or grow while the frame lives.
+    pub(crate) locals: *mut Variant,
+    pub(crate) temps: *mut Variant,
+    pub(crate) globals: *mut Variant,
+    /// Set when an object waits for `Class_Terminate`.
+    pub(crate) pending: *const bool,
+}
+
+impl Default for CurrentSlots {
+    fn default() -> Self {
+        static NOTHING_PENDING: bool = false;
+        Self {
+            locals: std::ptr::null_mut(),
+            temps: std::ptr::null_mut(),
+            globals: std::ptr::null_mut(),
+            pending: &raw const NOTHING_PENDING,
+        }
+    }
 }
 
 impl JitRun {
@@ -792,6 +820,14 @@ impl JitRun {
 
     pub(crate) fn push_frame(&mut self, mut frame: JitFrame) {
         frame.stack_used = self.stack_used().saturating_add(frame.stack_used);
+        self.current.locals = frame.locals.as_mut_ptr();
+        self.current.temps = frame.temps.as_mut_ptr();
+        self.current.globals = if frame.program_index < self.global_count {
+            // SAFETY: `globals` holds `global_count` pointers to the run's live global vectors.
+            unsafe { (**self.globals.add(frame.program_index)).as_mut_ptr() }
+        } else {
+            std::ptr::null_mut()
+        };
         self.frames.push(frame);
     }
 }

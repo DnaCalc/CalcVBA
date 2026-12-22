@@ -193,6 +193,12 @@ impl RuntimeObjectOwner {
         self.channel.has_pending.load(Ordering::Acquire)
     }
 
+    /// The flag [`Self::has_pending`] reads, for compiled code's statement boundaries. It
+    /// stays valid while this owner or a clone of it lives.
+    pub fn pending_flag(&self) -> *const bool {
+        self.channel.has_pending.as_ptr()
+    }
+
     pub fn enter(&self) -> ObjectOwnerScope {
         let previous = CURRENT_OWNER.with(|owner| owner.borrow_mut().replace(self.clone()));
         let calendar = match &self.lease {

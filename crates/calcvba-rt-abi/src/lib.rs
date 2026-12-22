@@ -714,6 +714,60 @@ pub fn marshal_ox_call_args<E>(
         .collect()
 }
 
+/// A host budget in OxIR basic-block entries, shared across calls. Compiled code charges
+/// `remaining` itself, one per block entry, and calls [`rt_execution_step`] only when it is
+/// zero: an unlimited budget starts again from `u64::MAX` there.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StepBudget {
+    remaining: u64,
+    limited: bool,
+}
+
+impl StepBudget {
+    /// Byte offset of the count compiled code decrements.
+    pub const REMAINING_OFFSET: usize = std::mem::offset_of!(StepBudget, remaining);
+
+    pub const fn new(limit: Option<u64>) -> Self {
+        match limit {
+            Some(remaining) => Self {
+                remaining,
+                limited: true,
+            },
+            None => Self {
+                remaining: u64::MAX,
+                limited: false,
+            },
+        }
+    }
+
+    /// The entries left, or `None` without a limit.
+    #[inline]
+    pub const fn limit(&self) -> Option<u64> {
+        if self.limited {
+            Some(self.remaining)
+        } else {
+            None
+        }
+    }
+
+    /// Whether `steps` more entries may run.
+    #[inline]
+    pub const fn allows(&self, steps: u64) -> bool {
+        !self.limited || self.remaining >= steps
+    }
+
+    #[inline]
+    fn consume(&mut self, steps: u64) -> bool {
+        if self.remaining >= steps {
+            self.remaining -= steps;
+            return true;
+        }
+        self.remaining = if self.limited { 0 } else { u64::MAX };
+        !self.limited
+    }
+}
+
 /// VM-agnostic observable execution state shared by vm3 and the JIT.
 ///
 /// This is deliberately not an interpreter frame. Stack slots, instruction pointers,
@@ -722,8 +776,8 @@ pub fn marshal_ox_call_args<E>(
 pub struct ExecState<'h> {
     // Drop this lease before dropping the canonical maps and their owners.
     default_instance_lease: Rc<()>,
-    /// Optional host budget in OxIR basic-block entries, shared across calls.
-    pub remaining_steps: Option<u64>,
+    /// The host's budget, charged by both engines and by compiled code.
+    pub steps: StepBudget,
     pub programs: Vec<LoadedProgram<'h>>,
     pub default_error_source: String,
     /// Heap-stable canonical Err state. Typed continuations retain its raw
@@ -740,6 +794,9 @@ pub struct ExecState<'h> {
     _not_send: PhantomData<Rc<()>>,
     pub object_owner: calcvba_runtime::object_owner::RuntimeObjectOwner,
 }
+
+/// Byte offset of [`ExecState::steps`] for compiled code.
+pub const EXEC_STEPS_OFFSET: usize = std::mem::offset_of!(ExecState<'static>, steps);
 
 impl<'h> ExecState<'h> {
     pub fn default_instance_context(&mut self) -> DefaultInstanceContext {
@@ -782,7 +839,7 @@ impl<'h> ExecState<'h> {
         Self {
             default_instance_lease: Rc::new(()),
             object_owner: calcvba_runtime::object_owner::RuntimeObjectOwner::current(),
-            remaining_steps: None,
+            steps: StepBudget::new(None),
             programs: Vec::new(),
             default_error_source: "VBAProject".to_string(),
             err_engine: Box::default(),
@@ -801,31 +858,14 @@ impl<'h> ExecState<'h> {
     /// never a catchable VBA error, so On Error cannot defeat a host budget.
     #[inline]
     pub fn consume_execution_step(&mut self) -> bool {
-        match &mut self.remaining_steps {
-            None => true,
-            Some(0) => false,
-            Some(remaining) => {
-                *remaining -= 1;
-                true
-            }
-        }
+        self.steps.consume(1)
     }
 
     /// Charge `steps` bounded execution checkpoints in one check (used when fused
     /// bytecode hops over empty jump blocks or a loop header chain).
     #[inline]
     pub fn consume_execution_steps(&mut self, steps: u64) -> bool {
-        match &mut self.remaining_steps {
-            None => true,
-            Some(remaining) if *remaining >= steps => {
-                *remaining -= steps;
-                true
-            }
-            Some(remaining) => {
-                *remaining = 0;
-                false
-            }
-        }
+        self.steps.consume(steps)
     }
 }
 
@@ -3525,20 +3565,20 @@ mod tests {
             calcvba_hal::adapters::null::NullHostServices::new(calcvba_hal::HostPolicy::default());
         for initial in 0..128 {
             let mut state = ExecState::new(&host);
-            state.remaining_steps = Some(initial);
+            state.steps = StepBudget::new(Some(initial));
             for _ in 0..initial {
                 assert!(state.consume_execution_step());
             }
             assert!(!state.consume_execution_step());
             assert!(!state.consume_execution_step());
-            assert_eq!(state.remaining_steps, Some(0));
+            assert_eq!(state.steps.limit(), Some(0));
             assert_eq!(state.err_engine.err.number, 0);
         }
         let mut state = ExecState::new(&host);
-        state.remaining_steps = Some(u64::MAX);
+        state.steps = StepBudget::new(Some(u64::MAX));
         state.err_engine.err.number = 13;
         assert!(state.consume_execution_step());
-        assert_eq!(state.remaining_steps, Some(u64::MAX - 1));
+        assert_eq!(state.steps.limit(), Some(u64::MAX - 1));
         assert_eq!(state.err_engine.err.number, 13);
     }
     use calcvba_com::{ComCallbackPayload, ComCallbackToken, ComMemberToken, ComObjectDescriptor};

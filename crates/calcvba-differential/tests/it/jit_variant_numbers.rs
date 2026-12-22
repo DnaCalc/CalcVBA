@@ -164,3 +164,24 @@ fn a_double_compares_with_whole_numbers_as_vm3_does() {
          \x20       r = r & Above(d) & \" \"\n{tests}    Next i\nEnd Sub\n"
     ));
 }
+
+/// Without a declared type, the smallest number divided by -1 is no error.
+#[test]
+fn the_smallest_numbers_divided_by_minus_one_match_vm3() {
+    assert_jit_matches_vm3(
+        "Public r As String\nPrivate Function One(ByVal n As Integer) As Integer\n    One = n\nEnd Function\n\
+         Sub Main()\n    Dim i As Integer, d As Integer, l As Long, m As Long, v As Variant, k As Long\n\
+         \x20   On Error Resume Next\n    For k = -2 To 1\n\
+         \x20       i = -32768: d = k: l = -2147483647 - 1: m = k\n\
+         \x20       v = \"-\": v = i \\ d: r = r & TypeName(v) & v & \" \" & Err.Number & \" \": Err.Clear\n\
+         \x20       v = \"-\": v = i Mod d: r = r & TypeName(v) & v & \" \" & Err.Number & \" \": Err.Clear\n\
+         \x20       v = \"-\": v = l \\ m: r = r & TypeName(v) & v & \" \" & Err.Number & \" \": Err.Clear\n\
+         \x20       v = \"-\": v = l Mod m: r = r & TypeName(v) & v & \" \" & Err.Number & \" \": Err.Clear\n\
+         \x20       v = CLng(-2147483648#) Mod m: r = r & v & \" \" & Err.Number & \" \": Err.Clear\n\
+         \x20       v = One(-32768) \\ d: r = r & v & \" \" & Err.Number & \" \": Err.Clear\n\
+         \x20       l = 5: l = CLng(-2147483648#) Mod -1: r = r & l & \" \" & Err.Number & \" \": Err.Clear\n\
+         \x20       l = 5: l = CLng(-2147483648#) \\ -1: r = r & l & \" \" & Err.Number & \";\": Err.Clear\n\
+         \x20       l = 5: l = One(-32768) \\ -1: r = r & l & \" \" & Err.Number & \";\": Err.Clear\n\
+         \x20   Next k\nEnd Sub\n",
+    );
+}

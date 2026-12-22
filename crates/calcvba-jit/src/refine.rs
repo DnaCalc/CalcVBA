@@ -396,13 +396,20 @@ fn result(program: &CalcProgram, func: &CalcFunc, states: &[State], inst: &CalcI
         } => double_pair(lhs, rhs, true),
         CalcInst::Div { lhs, rhs, .. } => double_pair(lhs, rhs, true),
         CalcInst::Arith {
-            op: ArithOp::IntDiv | ArithOp::Mod,
+            op: op @ (ArithOp::IntDiv | ArithOp::Mod),
             lhs,
             rhs,
             mode: NumericMode::Widening,
             ..
         } => match (of(lhs), of(rhs)) {
             (Operand::Unwritten, _) | (_, Operand::Unwritten) => State::Unwritten,
+            // -32768 \ -1 is the Long 32768.
+            (Operand::Whole(Lane::Integer), Operand::Whole(Lane::Integer))
+                if *op == ArithOp::IntDiv
+                    && !matches!(rhs, CalcOperand::Const(CalcConst::I16(value)) if *value != -1) =>
+            {
+                State::Anything
+            }
             (Operand::Whole(lhs), Operand::Whole(rhs)) => number(wider(lhs, rhs)),
             _ => State::Anything,
         },

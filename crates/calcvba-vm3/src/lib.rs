@@ -146,7 +146,8 @@ impl Frame {
     }
 }
 
-/// An event handler parked at a host call. The host call that raised its event returns meanwhile,
+/// An event handler, or a procedure the host runs for the running one (`Application.Run`), parked at
+/// a host call. The host call that raised the event or ran the procedure returns meanwhile,
 /// so its frames leave the stack until it goes on.
 struct ParkedHandler {
     base: usize,
@@ -1280,24 +1281,42 @@ impl<'h> Vm3<'h> {
                 "function invocation signature mismatch".into(),
             ));
         }
+        let delivery = calcvba_hal::wait::take_delivery();
+        let enclosing = self.waiting_handler;
         let base = self.frames.len();
-        let mut frame = self.new_frame_in(unit, func)?;
-        for (i, value) in args.into_iter().enumerate() {
-            if let Some(slot) = frame.local_mut(i) {
-                *slot = value;
+        if delivery == Some(calcvba_hal::wait::Delivery::Resume) {
+            let parked = self
+                .parked_handlers
+                .pop_if(|parked| parked.base == base)
+                .ok_or_else(|| Vm3Error::Malformed("no procedure is waiting".into()))?;
+            self.frames.extend(parked.frames);
+            self.repeat_host_call = true;
+        } else {
+            let mut frame = self.new_frame_in(unit, func)?;
+            for (i, value) in args.into_iter().enumerate() {
+                if let Some(slot) = frame.local_mut(i) {
+                    *slot = value;
+                }
             }
+            let saved = self.exec.err_engine.enter_activation();
+            frame.saved_error_mode = saved.error_mode;
+            frame.saved_active_error = saved.active_error;
+            self.frames.push(frame);
         }
-        let saved = self.exec.err_engine.enter_activation();
-        frame.saved_error_mode = saved.error_mode;
-        frame.saved_active_error = saved.active_error;
-        self.frames.push(frame);
+        self.waiting_handler = delivery.map(|_| base);
         let outcome = self.run_loop(base);
-        let value = self
-            .frames
-            .get(base)
+        self.waiting_handler = enclosing;
+        if let Err(Vm3Error::Waiting) = outcome {
+            self.park(base, self.cur);
+            return Err(Vm3Error::Waiting);
+        }
+        let frame = self.frames.get(base);
+        let value = frame
             .and_then(|frame| frame.return_local.and_then(|id| frame.local(id.0).cloned()))
             .unwrap_or_else(Variant::empty);
-        self.exec.err_engine.restore(saved);
+        if let Some(saved) = frame.map(Frame::saved_err) {
+            self.exec.err_engine.restore(saved);
+        }
         self.truncate_frames_with_withevents_cleanup(base);
         self.prune_param_array_aliases_from_depth(base);
         outcome.map(|()| value)
@@ -7461,14 +7480,7 @@ impl<'h> Vm3<'h> {
         capture: Option<(&mut [Variant], &[usize])>,
     ) -> Result<Variant, Vm3Error> {
         if let Err(Vm3Error::Waiting) = outcome {
-            let frames = self.frames.split_off(base);
-            self.parked_handlers.push(ParkedHandler {
-                base,
-                frames,
-                cur: saved_cur,
-            });
-            self.cur = saved_cur;
-            calcvba_hal::wait::pause();
+            self.park(base, saved_cur);
             return Err(Vm3Error::Waiting);
         }
         // Capture the result from the pushed frame's return local before unwinding (the nested
@@ -7507,6 +7519,15 @@ impl<'h> Vm3<'h> {
         self.maybe_drain();
         self.debug_end_after_drain()?;
         outcome.map(|()| ret)
+    }
+
+    /// Set aside the frames of a nested activation that waits, and tell the host that it does.
+    fn park(&mut self, base: usize, cur: usize) {
+        let frames = self.frames.split_off(base);
+        self.parked_handlers
+            .push(ParkedHandler { base, frames, cur });
+        self.cur = cur;
+        calcvba_hal::wait::pause();
     }
 
     fn maybe_drain(&mut self) {
@@ -9730,6 +9751,8 @@ impl calcvba_runtime::events::EventExecutor for Vm3<'_> {
         self.cur = saved_cur;
         match outcome {
             Ok(value) => Ok(value),
+            // The host sees `wait::paused`; the procedure goes on later.
+            Err(Vm3Error::Waiting) => Err(calcvba_runtime::events::MemberFault::from_number(5)),
             Err(Vm3Error::Halted) => {
                 self.exec
                     .events

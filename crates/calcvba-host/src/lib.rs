@@ -1431,6 +1431,8 @@ impl<'a> Session<'a> {
     /// The reentrant form of [`call_bound`](Self::call_bound): called from a host member that a
     /// running procedure of this session called (`Application.Run`), it runs the bound procedure
     /// on that run. `Error::Reentry` when no procedure of this session is running on this thread.
+    /// Delivered with [`calcvba_hal::wait::deliver`] it may park: `wait::take_paused` then tells, the
+    /// error means nothing, and a call delivered with `Resume` goes on with it.
     pub fn call_bound_reentrant(
         &self,
         handle: &BoundProcedure,
@@ -1439,6 +1441,9 @@ impl<'a> Session<'a> {
         self.validate(handle)?;
         let args = self.dynamic_arguments(handle, args)?;
         let unit = self.module.programs().len() - 1;
+        if !matches!(self.executable, Executable::Interpreter(_)) {
+            let _ = calcvba_hal::wait::take_delivery();
+        }
         match calcvba_runtime::events::call_project_procedure_for(
             self.object_owner.borrow().id(),
             unit,

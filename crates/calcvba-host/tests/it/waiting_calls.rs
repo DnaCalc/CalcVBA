@@ -91,8 +91,8 @@ impl UiInteractionHal for PromptHost {
             title if title.is_empty() => text(&call.prompt),
             title => format!("{title}: {}", text(&call.prompt)),
         };
-        if prompt == "raise" {
-            return raise()
+        if prompt == "raise" || prompt == "run" {
+            return nested(if prompt == "run" { run } else { raise })
                 .map(Variant::from_i32)
                 .ok_or_else(|| self.unanswered());
         }
@@ -121,13 +121,15 @@ impl PromptHost {
 thread_local! {
     /// The handler of the document's event, which `MsgBox "raise"` raises.
     static HANDLER: RefCell<Option<EventCallback>> = const { RefCell::new(None) };
-    /// How many of the raises further out are parked.
+    /// The project whose public function `Nested` `MsgBox "run"` runs.
+    static PROJECT: RefCell<Option<Rc<OwnedSession>>> = const { RefCell::new(None) };
+    /// How many of the raises and nested runs further out are parked.
     static PARKED: Cell<usize> = const { Cell::new(0) };
 }
 
-/// Raise the document's event as a host does from a call of a running procedure: 1 when the handler
-/// ended, 2 when it failed, `None` when it is parked and the run with it.
-fn raise() -> Option<i32> {
+/// Raise an event or run a procedure as a host does from a call of a running procedure. `None` when it is
+/// parked and the run with it.
+fn nested(call: fn() -> i32) -> Option<i32> {
     let resumes = wait::take_repeated() && PARKED.get() > 0;
     let _delivery = if resumes {
         PARKED.set(PARKED.get() - 1);
@@ -135,13 +137,18 @@ fn raise() -> Option<i32> {
     } else {
         wait::allowed().then(|| wait::deliver(wait::Delivery::Start))
     };
-    let result = deliver();
+    let result = call();
     if wait::take_paused() {
         PARKED.set(PARKED.get() + 1);
         assert!(wait::request());
         return None;
     }
-    Some(if result.is_ok() { 1 } else { 2 })
+    Some(result)
+}
+
+/// Raise the document's event: 1 when the handler ended, 2 when it failed.
+fn raise() -> i32 {
+    if deliver().is_ok() { 1 } else { 2 }
 }
 
 fn deliver() -> Result<(), i32> {
@@ -154,8 +161,21 @@ fn deliver() -> Result<(), i32> {
     result
 }
 
+/// Run `Nested` as `Application.Run` does: its result, or its error's number below zero.
+fn run() -> i32 {
+    let session = PROJECT.with_borrow(|session| session.clone().unwrap());
+    let nested = session
+        .bind("Main", "Nested", ProcedureKind::Function)
+        .unwrap();
+    match session.call_bound_reentrant(&nested, &[]) {
+        Ok(value) => value.as_i32().unwrap_or(0),
+        Err(Error::Runtime { number, .. }) => -number,
+        Err(error) => panic!("{error:?}"),
+    }
+}
+
 struct Run {
-    session: OwnedSession,
+    session: Rc<OwnedSession>,
     host: Arc<PromptHost>,
 }
 
@@ -178,6 +198,9 @@ impl Run {
             .with_host(host.clone())
             .into_session(backend)
             .unwrap();
+        let session = Rc::new(session);
+        PROJECT.set(Some(session.clone()));
+        PARKED.set(0);
         Self { session, host }
     }
     fn start_with(&self, name: &str, steps: u64) -> Result<CallProgress, Error> {
@@ -677,4 +700,84 @@ fn a_handler_in_a_jit_run_does_not_wait() {
     let _delivery = wait::deliver(wait::Delivery::Start);
     assert!(deliver().is_err());
     assert!(!wait::take_paused());
+}
+
+/// `Application.Run` of a procedure that asks, which runs itself again and raises an event.
+#[test]
+fn a_procedure_the_host_runs_for_the_run_waits_with_it() {
+    let main = r#"
+Private depth As Long
+Public Function Outer() As Long
+    Debug.Print "outer"
+    On Error Resume Next
+    Err.Raise 11
+    Outer = MsgBox("run") * 10
+    Debug.Print "still " & Err.Number
+    Outer = Outer + MsgBox("own")
+End Function
+Public Function Nested() As Long
+    Dim mine As Long
+    depth = depth + 1
+    mine = depth
+    Debug.Print "nested " & mine & " " & Err.Number
+    If mine = 1 Then Nested = MsgBox("run") * 10
+    If mine = 2 Then Debug.Print "event " & MsgBox("raise")
+    Nested = Nested + MsgBox("ask " & mine)
+End Function
+Public Function Depth_() As Long
+    Depth_ = depth
+End Function
+"#;
+    let handler = r#"
+Private Sub SheetDoc_Changed(ByVal Target As AlphaLib.Item)
+    Debug.Print "handler " & MsgBox("in handler")
+End Sub
+"#;
+    let run = with_document(main, handler, Backend::Interpreter);
+    waits(run.start("Outer"));
+    assert_eq!(
+        run.log(),
+        ["outer", "nested 1 11", "nested 2 11", "asked in handler"]
+    );
+    assert!(matches!(run.call("Depth_"), Err(Error::Reentry)));
+    waits(run.answer(5));
+    assert_eq!(run.log(), ["handler 5", "event 1", "asked ask 2"]);
+    waits(run.answer(2));
+    assert_eq!(run.log(), ["asked ask 1"]);
+    waits(run.answer(3));
+    assert_eq!(run.log(), ["still 11", "asked own"]);
+    assert_eq!(returned(run.answer(4)), 234);
+    assert_eq!(run.call("Depth_").unwrap().as_i32(), Some(2));
+    // Given up inside, it leaves the project usable.
+    waits(run.start("Outer"));
+    assert_eq!(run.log(), ["outer", "nested 3 11", "asked ask 3"]);
+    run.session.cancel_waiting();
+    assert_eq!(run.log(), [""; 0]);
+    assert_eq!(run.call("Depth_").unwrap().as_i32(), Some(3));
+}
+
+#[test]
+fn a_nested_procedure_that_waited_fails_or_ends_as_one_that_did_not() {
+    let nested = |body: &str| {
+        Run::new(
+            &format!(
+                "Public Function Outer() As Long\n Outer = MsgBox(\"run\")\nEnd Function\n\
+                 Public Function Nested() As Long\n MsgBox \"ask\"\n {body}\nEnd Function\n"
+            ),
+            Backend::Interpreter,
+        )
+    };
+    let run = nested("Err.Raise 13");
+    waits(run.start("Outer"));
+    assert_eq!(returned(run.answer(1)), -13);
+    let run = nested("End");
+    waits(run.start("Outer"));
+    assert!(matches!(run.answer(1), Err(Error::Ended)));
+    // Nobody can go on with the outer run, so the nested one may not wait either.
+    let run = nested("Nested = 1");
+    assert_eq!(
+        run.call("Outer").unwrap().as_i32().map(i32::signum),
+        Some(-1)
+    );
+    assert_eq!(run.log(), ["refused ask"]);
 }

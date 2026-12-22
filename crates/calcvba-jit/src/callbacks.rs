@@ -128,7 +128,6 @@ unsafe fn run_callback(
     let program = unsafe { &*image.program };
     let func = program.funcs.get(proc).ok_or_else(missing)?;
     let internal = |error: JitError| CallbackFailure::Fault(Fault::internal(error.to_string()));
-    let entry = image.entry(proc).map_err(internal)?;
     // SAFETY: the run is live for this callback and the borrow ends before entry.
     let mut frame = unsafe { &mut *run }
         .new_frame(program_index, proc)
@@ -136,6 +135,8 @@ unsafe fn run_callback(
             None => CallbackFailure::Fault(Fault::standard(28)),
             Some(error) => internal(error),
         })?;
+    // After the frame, whose stack check leaves room to make the code.
+    let entry = image.entry(proc).map_err(internal)?;
     for (index, raw) in raw_args.iter().copied().enumerate().take(func.param_count) {
         if let (Some(local), Some(slot)) = (func.locals.get(index), frame.locals.get_mut(index)) {
             *slot = native_callback::argument(raw, &local.ty);

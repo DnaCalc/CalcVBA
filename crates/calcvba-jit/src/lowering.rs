@@ -1,7 +1,9 @@
 //! Cranelift procedure lowering and compile-time call planning.
 
+mod defer;
+
 use super::*;
-use crate::code::{Literals, Lowered};
+use crate::code::{Later, Literals, Lowered, Waiting};
 use crate::frameless::Tables;
 use crate::inline::{ArrayAt, InlineFault};
 use crate::plan::Lane;
@@ -19,7 +21,9 @@ pub(crate) struct Compiler<'p> {
     /// The addresses compiled calls load, filled as procedures get their machine code.
     entries: Vec<Box<[std::cell::Cell<Option<JitEntryFn>>]>>,
     frameless_entries: Vec<Box<[std::cell::Cell<usize>]>>,
-    lowered: HashMap<(usize, usize), Lowered>,
+    /// The procedures that may have a frameless form ([`crate::frameless`]).
+    candidates: Vec<Vec<bool>>,
+    waiting: HashMap<(usize, usize), Waiting>,
     snapshots: Vec<Option<Lowered>>,
     literals: Vec<Literals>,
 }
@@ -51,16 +55,13 @@ impl<'p> Compiler<'p> {
     pub(crate) fn compile_image(
         programs: &[&'p CalcProgram],
     ) -> Result<CompiledImage<'p>, JitError> {
-        Self::compile_image_with_configuration(
-            programs,
-            &JitConfiguration::native()?,
-            &mut Vec::new(),
-        )
+        Self::compile_image_with_configuration(programs, &JitConfiguration::native()?, None)
     }
+    /// `declines` gets every refused procedure, for which all of them are lowered.
     pub(crate) fn compile_image_with_configuration(
         programs: &[&'p CalcProgram],
         configuration: &JitConfiguration,
-        declines: &mut Vec<JitDecline>,
+        declines: Option<&mut Vec<JitDecline>>,
     ) -> Result<CompiledImage<'p>, JitError> {
         let mut builder = configuration.builder();
         if programs.is_empty() {
@@ -117,12 +118,17 @@ impl<'p> Compiler<'p> {
                 .iter()
                 .map(|program| program.funcs.iter().map(|_| Default::default()).collect())
                 .collect(),
-            lowered: HashMap::new(),
+            candidates: programs
+                .iter()
+                .map(|program| crate::frameless::candidates(program))
+                .collect(),
+            waiting: HashMap::new(),
             snapshots: programs.iter().map(|_| None).collect(),
             literals: Vec::new(),
         };
         compiler.define_program_functions(configuration, declines)?;
         compiler.module.finalize_definitions().map_err(module_err)?;
+        let tables = compiler.tables();
         let typed_functions = compiler
             .scalar_entries
             .into_iter()
@@ -145,7 +151,13 @@ impl<'p> Compiler<'p> {
             programs: programs.to_vec(),
             code: crate::code::NativeCode::new(
                 module,
-                compiler.lowered,
+                compiler.waiting,
+                Later {
+                    programs: programs.to_vec(),
+                    imports: compiler.imports,
+                    tables,
+                    candidates: compiler.candidates,
+                },
                 compiler.entries,
                 compiler.frameless_entries,
                 compiler.snapshots,
@@ -157,16 +169,26 @@ impl<'p> Compiler<'p> {
         })
     }
 
+    fn tables(&self) -> Vec<Tables> {
+        self.entries
+            .iter()
+            .zip(&self.frameless_entries)
+            .map(|(entries, frameless)| Tables {
+                entries: entries.as_ptr() as usize,
+                frameless: frameless.as_ptr() as usize,
+            })
+            .collect()
+    }
+
     fn define_program_functions(
         &mut self,
         configuration: &JitConfiguration,
-        declines: &mut Vec<JitDecline>,
+        declines: Option<&mut Vec<JitDecline>>,
     ) -> Result<(), JitError> {
-        let candidates: Vec<Vec<bool>> = self
-            .programs
-            .iter()
-            .map(|program| crate::frameless::candidates(program))
-            .collect();
+        // A caller that wants every refusal has every procedure lowered.
+        let admitted = declines
+            .is_none()
+            .then(|| defer::surely_lowers(&self.programs, self.imports));
         let mut bodies = Vec::new();
         for program_index in 0..self.programs.len() {
             for index in 0..self.programs[program_index].funcs.len() {
@@ -178,16 +200,34 @@ impl<'p> Compiler<'p> {
                             && layout.host_calls.is_empty()
                     });
                 if !has_typed_body {
+                    // The frameless form is decided with those of the procedures it calls.
+                    let admitted = !self.candidates[program_index][index]
+                        && admitted
+                            .as_ref()
+                            .is_some_and(|admitted| admitted[program_index][index]);
+                    if admitted {
+                        self.waiting
+                            .insert((program_index, index), Waiting::Body(id));
+                        // A debug build still lowers it here, to check the admission, unless it
+                        // is long: unoptimized, that takes seconds for each.
+                        let blocks = &self.programs[program_index].funcs[index].blocks;
+                        let size: usize = blocks.iter().map(|block| block.instrs.len()).sum();
+                        if !cfg!(debug_assertions) || size > 500 {
+                            continue;
+                        }
+                    }
                     bodies.push(Body {
                         program_index,
                         index,
                         id,
                         form: Form::Ordinary,
+                        admitted,
                     });
                     continue;
                 }
                 let thunk = self.define_scalar_thunk(program_index, index)?;
-                self.lowered.insert((program_index, index), thunk);
+                self.waiting
+                    .insert((program_index, index), Waiting::Lowered(Box::new(thunk)));
                 if self.programs[program_index].entry == Some(FuncId(index)) {
                     let signature = entry_signature(&mut *self.module);
                     let id = self
@@ -203,11 +243,12 @@ impl<'p> Compiler<'p> {
                         index,
                         id,
                         form: Form::Snapshot,
+                        admitted: false,
                     });
                 }
             }
         }
-        for (program_index, candidates) in candidates.iter().enumerate() {
+        for (program_index, candidates) in self.candidates.iter().enumerate() {
             for (index, candidate) in candidates.iter().enumerate() {
                 if *candidate {
                     bodies.push(Body {
@@ -215,36 +256,34 @@ impl<'p> Compiler<'p> {
                         index,
                         id: self.clif_ids[program_index][index],
                         form: Form::Frameless,
+                        admitted: false,
                     });
                 }
             }
         }
-        let tables: Vec<Tables> = self
-            .entries
-            .iter()
-            .zip(&self.frameless_entries)
-            .map(|(entries, frameless)| Tables {
-                entries: entries.as_ptr() as usize,
-                frameless: frameless.as_ptr() as usize,
-            })
-            .collect();
+        let tables = self.tables();
         let shared = Shared {
             programs: &self.programs,
             tables: &tables,
-            candidates: &candidates,
+            candidates: &self.candidates,
         };
         let mut frameless = HashMap::new();
-        for (body, lowered) in lower_bodies(shared, configuration, &bodies, declines)?
-            .into_iter()
-            .flat_map(|batch| {
-                self.literals.push(batch.literals);
-                batch.lowered
-            })
-        {
+        for (body, lowered) in lower_bodies(
+            shared,
+            configuration,
+            &bodies,
+            declines.unwrap_or(&mut Vec::new()),
+        )?
+        .into_iter()
+        .flat_map(|batch| {
+            self.literals.push(batch.literals);
+            batch.lowered
+        }) {
             let at = (body.program_index, body.index);
             match body.form {
                 Form::Ordinary => {
-                    self.lowered.insert(at, lowered);
+                    let lowered = Waiting::Lowered(Box::new(lowered));
+                    self.waiting.entry(at).or_insert(lowered);
                 }
                 Form::Snapshot => self.snapshots[body.program_index] = Some(lowered),
                 Form::Frameless => {
@@ -274,7 +313,7 @@ impl<'p> Compiler<'p> {
                 .module
                 .declare_anonymous_function(&function.signature)
                 .map_err(module_err)?;
-            if let Some(lowered) = self.lowered.get_mut(&at) {
+            if let Some(Waiting::Lowered(lowered)) = self.waiting.get_mut(&at) {
                 lowered.frameless = Some((id, function));
             }
         }
@@ -412,6 +451,8 @@ struct Body {
     index: usize,
     id: ClifFuncId,
     form: Form,
+    /// Its instructions already admitted it: a debug build lowers it to check that.
+    admitted: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -527,6 +568,9 @@ fn lower_bodies(
         return Ok(batches);
     }
     refused.sort_by_key(|(body, _)| (body.program_index, body.index, body.form));
+    for (body, Refused { error, .. }) in &refused {
+        debug_assert!(!body.admitted, "admitted, then refused: {error}");
+    }
     for (body, Refused { error, at }) in &refused {
         // The entry procedure's second form repeats the first one's refusal.
         if body.form != Form::Ordinary {
@@ -606,6 +650,47 @@ fn lower_batch(shared: Shared<'_>, configuration: &JitConfiguration, bodies: &[B
         batch.lowered.push((*body, lowered));
     }
     batch
+}
+
+/// Lower a procedure at its first call, with the image's own module.
+pub(crate) fn lower_later(
+    module: &mut JITModule,
+    later: &Later<'_>,
+    literals: &Literals,
+    (program_index, index): (usize, usize),
+    id: ClifFuncId,
+) -> Result<Lowered, JitError> {
+    let body = Body {
+        program_index,
+        index,
+        id,
+        form: Form::Ordinary,
+        admitted: true,
+    };
+    let shared = Shared {
+        programs: &later.programs,
+        tables: &later.tables,
+        candidates: &later.candidates,
+    };
+    let name = later.programs[program_index].funcs[index].name.clone();
+    let function = lower_body(
+        module,
+        later.imports,
+        shared,
+        literals,
+        body,
+        &mut FunctionBuilderContext::new(),
+    )
+    // Preparation admitted it, so this is a compiler defect and no refusal.
+    .map_err(|Refused { error, .. }| {
+        JitError::Compile(format!("{name}: admitted, then refused: {error}"))
+    })?;
+    Ok(Lowered {
+        id,
+        name,
+        function,
+        frameless: None,
+    })
 }
 
 fn lower_body(
@@ -3417,7 +3502,9 @@ impl<'a> LowerFunc<'a> {
                     module.target_config().pointer_type(),
                     prog_id.as_ptr() as i64,
                 );
-                let len = builder.ins().iconst(types::I32, prog_id.len() as i64);
+                let len = i32::try_from(prog_id.len())
+                    .map_err(|_| JitError::unsupported("JIT As New class name is too long"))?;
+                let len = builder.ins().iconst(types::I32, i64::from(len));
                 let callee = self.import(builder, module, self.imports.as_new_com_class_slot);
                 let call = builder
                     .ins()

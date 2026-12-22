@@ -32,7 +32,7 @@ impl JitEngine {
     ) -> Result<CompiledImage<'p>, JitError> {
         #[cfg(feature = "test-decline")]
         decline_marked(programs)?;
-        Compiler::compile_image_with_configuration(programs, configuration, &mut Vec::new())
+        Compiler::compile_image_with_configuration(programs, configuration, None)
     }
 
     /// Everything that keeps these programs off the JIT: one refusal for each procedure, where
@@ -47,7 +47,7 @@ impl JitEngine {
             Compiler::compile_image_with_configuration(
                 programs,
                 &JitConfiguration::native()?,
-                &mut declines,
+                Some(&mut declines),
             )
         });
         match compiled {
@@ -125,7 +125,7 @@ impl JitConfiguration {
 /// A prepared image. Function pointers stay valid because this value owns their memory.
 pub struct CompiledImage<'p> {
     pub(crate) programs: Vec<&'p CalcProgram>,
-    pub(crate) code: crate::code::NativeCode,
+    pub(crate) code: crate::code::NativeCode<'p>,
     pub(crate) typed_functions: Vec<Vec<Option<crate::typed::ScalarEntry>>>,
     pub(crate) resumable: crate::typed::ResumableEntries,
     pub(crate) typed_identity: std::sync::Arc<()>,
@@ -443,7 +443,7 @@ impl<'p> CompiledImage<'p> {
                 program: *program as *const CalcProgram,
                 functions: self.code.table(index),
                 function_count: program.funcs.len(),
-                code: &raw const self.code,
+                code: (&raw const self.code).cast(),
             })
             .collect::<Vec<_>>();
         let mut run = JitRun {
@@ -665,10 +665,6 @@ impl<'p> CompiledImage<'p> {
         if run.is_null() {
             return Err(JitError::Runtime("JIT run root is null".to_string()));
         }
-        let entry = match snapshot_entry {
-            Some(entry) => entry,
-            None => self.code.entry(program_index, func.0)?,
-        };
         let frame = {
             // SAFETY: null was rejected and no other typed run borrow is live.
             let run = unsafe { &mut *run };
@@ -680,6 +676,11 @@ impl<'p> CompiledImage<'p> {
             // SAFETY: the live execution state is borrowed only to report this fault.
             Err(None) => return Ok(unsafe { rt_raise_out_of_stack(state) }),
             Err(Some(error)) => return Err(error),
+        };
+        // After the frame, whose stack check leaves room to make the code.
+        let entry = match snapshot_entry {
+            Some(entry) => entry,
+            None => self.code.entry(program_index, func.0)?,
         };
         let mut saved_err = RtSavedErrState::default();
         // SAFETY: `state` is the live execution state for this invocation and
@@ -921,7 +922,8 @@ pub(crate) struct JitProgramImage {
     pub(crate) functions: *const JitEntryFn,
     pub(crate) function_count: usize,
     /// The image's code; null for a run a unit test builds by hand, with a filled table.
-    pub(crate) code: *const crate::code::NativeCode,
+    /// The programs it borrows outlive the image, and the image the run.
+    pub(crate) code: *const crate::code::NativeCode<'static>,
 }
 
 /// Raise what stopped a call before its procedure ran: VBA's stack limit (`None`), or a
@@ -981,11 +983,6 @@ pub(crate) unsafe extern "C" fn jit_proc_invoke(
         let Some(func) = program.funcs.get(proc) else {
             return ST_FAULT;
         };
-        let entry = match image.entry(proc) {
-            Ok(entry) => entry,
-            // SAFETY: the callback context validated above holds the live execution state.
-            Err(error) => return unsafe { frame_error_status(ctx.state, Some(error)) },
-        };
         if func.param_count != 1 {
             return ST_FAULT;
         }
@@ -1002,6 +999,12 @@ pub(crate) unsafe extern "C" fn jit_proc_invoke(
             Ok(frame) => frame,
             // SAFETY: the callback context validated above holds the live execution state.
             Err(error) => return unsafe { frame_error_status(ctx.state, error) },
+        };
+        // After the frame, whose stack check leaves room to make the code.
+        let entry = match image.entry(proc) {
+            Ok(entry) => entry,
+            // SAFETY: the callback context validated above holds the live execution state.
+            Err(error) => return unsafe { frame_error_status(ctx.state, Some(error)) },
         };
         // SAFETY: `me` was checked non-null and is borrowed only for this synchronous call.
         frame.locals[0] = unsafe { (*me).clone() };

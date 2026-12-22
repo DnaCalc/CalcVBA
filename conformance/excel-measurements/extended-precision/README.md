@@ -90,3 +90,12 @@ The first writes `excel.tsv` and prints each answer beside the readings it fits.
 tries each module from a worksheet cell, which this Excel refused.
 On any host, `cargo test -p calcvba-differential --test it extended_precision_excel::` runs the
 modules on VM3 and the JIT; `known-differences.txt` names the cases that differ.
+
+## The second question set
+
+`order.py` writes four modules, `VOrder*.bas`, with 202 questions the first run left open: the order of
+longer and nested calls and what they change, which shapes of expression raise error 16, and a few
+precision cases (String, Boolean and Date operands, comparisons, `Const`). `run-order-windows.ps1`
+submits them, and `python3 -I order.py save <run>/order/results.json` writes `order-excel.tsv`. Until
+then the test compares VM3 with the JIT only. Its cells call `VOrderCallsAnswers` and the like; the
+first run's `Run` is a name Excel keeps for itself.

@@ -6,7 +6,7 @@ use calcvba_symbol::manifest::ModuleKind::{Class, Procedural};
 
 /// As DAO's `Recordset`: the default member only reads, and gives an object with a `Value`.
 /// `Set rs!Name = x` puts an object in the place of the field.
-const RS: &str = "Private names As New Collection\n\
+const RS: &str = "Private names As New Collection, slots(3) As Long\n\
 Public Property Get Item(ByVal key As String) As Object\n\
 Attribute Item.VB_UserMemId = 0\n\
     Dim one As Object, f As Field\n\
@@ -18,6 +18,9 @@ End Property\n\
 Public Property Set Item(ByVal key As String, ByVal value As Object)\n\
     value.Key = \"\": names.Add value: value.Key = key\n\
 End Property\n\
+Public Function Slot(ByVal at As Variant) As Long\n\
+    slots(at) = 5: Slot = slots(at) + slots(2)\n\
+End Function\n\
 Public Sub Update()\n\
 End Sub\n";
 const FIELD: &str = "Private held As Variant\n\
@@ -33,7 +36,7 @@ Public Sub Put(ByVal v As Variant)\n\
     held = v\n\
 End Sub\n";
 /// A default member that reads, writes and sets by key.
-const BAG: &str = "Private names As New Collection\n\
+const BAG: &str = "Private names As New Collection, slots(3) As Long\n\
 Public Property Get Item(ByVal key As String) As Variant\n\
 Attribute Item.VB_UserMemId = 0\n\
     If IsObject(names(key)) Then Set Item = names(key) Else Item = names(key)\n\
@@ -47,6 +50,9 @@ End Property\n\
 Public Property Set Item(ByVal key As String, ByVal value As Variant)\n\
     names.Add value, key\n\
 End Property\n\
+Public Function Slot(ByVal at As Variant) As Long\n\
+    slots(at) = 5: Slot = slots(at) + slots(2)\n\
+End Function\n\
 Public Sub Update()\n\
 End Sub\n";
 
@@ -267,6 +273,51 @@ const CASES: &[Case] = &[
         "56",
     ),
     (
+        "if",
+        "!Yes = True\nIf !Yes Then r = 5\nIf !Yes Then\nr = r & 6\nEnd If",
+        "56",
+    ),
+    (
+        "while",
+        "!Yes = True\nWhile !Yes: !Yes = False: r = r & 6: Wend",
+        "6",
+    ),
+    (
+        "index read",
+        "!N = 2\nDim a(3) As Long\na(2) = 5\nr = a(!N)",
+        "5",
+    ),
+    (
+        "index write",
+        "!N = 2\nDim a(3) As Long\na(!N) = 5\nr = a(2)",
+        "5",
+    ),
+    (
+        "index of a variant array",
+        "!N = 1\nDim v As Variant\nv = Array(4, 5)\nr = v(!N)\nv(!N) = 6\nr = r & v(1)",
+        "56",
+    ),
+    (
+        "index of two dimensions",
+        "!N = 1\nDim a(2, 3) As Long\na(!N, 2) = 5\na(2, !N) = 6\nr = a(1, 2) & a(!N + 1, !N)",
+        "56",
+    ),
+    (
+        "index of a record array",
+        "!N = 1\nDim p(2) As Pair\np(!N).X = 5\nr = p(1).X & p(!N).X",
+        "55",
+    ),
+    (
+        "index by reference",
+        "!N = 1\nDim a(2) As Long\nAddOne a(!N)\nr = a(1)",
+        "1",
+    ),
+    (
+        "index of a private class array",
+        "!N = 1\nr = .Slot(rs!N)",
+        "5",
+    ),
+    (
         "redim",
         "!N = 2\nDim a() As Long\nReDim a(!N)\nr = UBound(a)",
         "2",
@@ -293,7 +344,9 @@ type Case = (&'static str, &'static str, &'static str);
 /// One program with a procedure for each case; `result` holds a line for each answer.
 fn main_module(class: &str, dim: &str, cases: &[&Case]) -> String {
     let mut source = String::from(
-        "Public result As String, noted As String\n\
+        "Private Type Pair\n    X As Long\nEnd Type\n\
+Public result As String, noted As String\n\
+Sub AddOne(ByRef n As Long)\n    n = n + 1\nEnd Sub\n\
 Sub Note(ByVal value As Variant)\n    noted = noted & CStr(value)\nEnd Sub\n\
 Sub Note2(ByVal a As Variant, ByVal b As Variant)\n    noted = noted & CStr(a) & CStr(b)\nEnd Sub\n",
     );

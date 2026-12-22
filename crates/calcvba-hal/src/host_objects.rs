@@ -12,7 +12,7 @@ use calcvba_host_api::{
     HostEnumerator, TypedContext, TypedFault, publish_unhandled_event_failure, take_typed_fault,
     take_unhandled_event_failure, with_native_callback_context,
 };
-use calcvba_runtime::{ObjectRef, ObjectRefExt, VarType, Variant};
+use calcvba_runtime::{ObjectRef, ObjectRefExt, Variant};
 
 /// The host object behind `object`: itself, or that of a document module's instance
 /// (`ThisWorkbook` stands for its workbook).
@@ -37,9 +37,10 @@ pub fn with_context<T>(call: impl FnOnce(&mut TypedContext) -> T) -> T {
         remaining_blocks: *lent.as_ref().unwrap_or(&u64::MAX),
     };
     let result = call(&mut context);
+    // Taken also when no program lent a budget: it must not stay for another call.
+    let unhandled = take_unhandled_event_failure(&context);
     if let Ok(lent) = lent {
         let spent = lent.saturating_sub(context.remaining_blocks);
-        let unhandled = take_unhandled_event_failure(&context);
         let _ = with_native_callback_context(|program| {
             program.remaining_blocks = program.remaining_blocks.saturating_sub(spent);
             if let Some(unhandled) = unhandled {
@@ -126,31 +127,21 @@ impl<'a, 'v> Arguments<'a, 'v> {
             &mut TypedContext,
         ) -> Result<Variant, TypedFault>,
     ) -> HalResult<Variant> {
-        let cell = |value: &Variant| {
-            let core = value.core();
-            (
-                core.raw_vt(),
-                core.value_bytes(),
-                core.value_tail(),
-                core.value_reserved(),
-            )
-        };
+        // The copies keep what they hold, so that a new text or record is seen as another one.
         let before: Vec<_> = self
             .described
             .iter()
             .zip(&self.values)
             .enumerate()
             .map(|(index, (argument, value))| {
-                (self.changes && argument.by_ref && argument.alias == index).then(|| cell(value))
+                (self.changes && argument.by_ref && argument.alias == index).then(|| value.clone())
             })
             .collect();
         let result = with_context(|context| call(self.described, &mut self.values, context));
         let mut written = Ok(());
         for ((value, before), given) in self.values.into_iter().zip(before).zip(self.given) {
             if let ComArgValue::Reference(reference) = given.value
-                && let Some(before) = before
-                // An array is changed in place, so its cell does not tell.
-                && (value.vtype() == VarType::ArrayVariant || cell(&value) != before)
+                && before.is_some_and(|before| before != value)
                 && let Err(error) = write_through_reference(reference, value)
                 && written.is_ok()
             {

@@ -66,7 +66,7 @@ impl OwnedSession {
                 .find(|(key, binding)| {
                     key.0 == unit && key.2 == id && matches_host(binding, source)
                 })
-                .and_then(|(_, binding)| binding.owner.clone());
+                .and_then(|(_, binding)| binding.owner.as_deref().cloned());
             if let Some(owner) = owner {
                 (form.retire)(&owner);
             }
@@ -199,7 +199,7 @@ impl Session<'_> {
             .bindings
             .iter()
             .find(|(key, binding)| key.0 == unit && key.2 == id && matches_host(binding, source))
-            .and_then(|(_, binding)| binding.owner.clone())
+            .and_then(|(_, binding)| binding.owner.as_deref().cloned())
             .map(Variant::from_object_ref)
             .ok_or_else(|| self.typed_error(91))
     }
@@ -246,7 +246,7 @@ impl Session<'_> {
                 .bindings
                 .iter()
                 .filter(|(key, _)| key.0 == unit && key.2 == id)
-                .filter_map(|(_, binding)| binding.owner.clone())
+                .filter_map(|(_, binding)| binding.owner.as_deref().cloned())
                 .collect::<Vec<_>>();
             for owner in owners {
                 (form.retire)(&owner);

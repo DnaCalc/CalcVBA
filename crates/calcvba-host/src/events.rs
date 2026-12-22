@@ -5,7 +5,9 @@ use calcvba_host_api::{
     self as api, Value,
     object::{EventDescriptor, EventParameter},
 };
-use calcvba_rt_abi::automatic_events::{AutomaticBinding, AutomaticEventState, BindingKey};
+use calcvba_rt_abi::automatic_events::{
+    AutomaticBinding, AutomaticEventState, BindingKey, EventHold,
+};
 use calcvba_runtime::ObjectRefExt;
 use std::{collections::HashMap, rc::Weak};
 
@@ -193,15 +195,14 @@ impl AutomaticEvents {
         };
         let old = state.borrow_mut().bindings.remove(&key);
         drop(old);
-        // A document's binding is numbered below zero; its project holds the document.
+        // The binding of a document or form is numbered below zero.
         if binding >= 0 {
-            owner.watch_releases();
             state.borrow_mut().variables = true;
         }
         state.borrow_mut().bindings.insert(
             key,
             AutomaticBinding {
-                owner: Some(owner),
+                owner: Some(EventHold::new(owner)),
                 source,
                 subscriptions: vec![],
                 generation,
@@ -270,7 +271,8 @@ impl AutomaticEvents {
             };
             binding
                 .owner
-                .clone()
+                .as_deref()
+                .cloned()
                 .or_else(|| calcvba_runtime::retained_parked_termination_object(key.1))
                 .ok_or(5)?
         };

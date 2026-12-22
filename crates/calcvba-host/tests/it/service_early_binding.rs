@@ -536,6 +536,12 @@ impl HostObjectServices for Node {
                 args[0] = Variant::from_i32(n + 5);
                 return Ok(Variant::from_i32(n * 2));
             }
+            (NodeKind::Item(_), Some("Rename")) => {
+                // The old text goes first: the new one may take its place in memory.
+                args[0] = Variant::empty();
+                args[0] = Variant::from_string("new");
+                return Ok(Variant::empty());
+            }
             (NodeKind::Item(_), Some("Refuse")) => {
                 return Err(api::TypedFault {
                     number: 1004,
@@ -2986,6 +2992,10 @@ Public Function Late(ByVal thing As Object) As String
         total = total + each_
     Next
     Late = Late & " " & total
+    Dim title As String
+    title = "old"
+    thing.Rename title
+    Late = Late & " " & title
     On Error Resume Next
     thing.Refuse
     Late = Late & " " & Err.Number & " " & Err.Source & " " & Err.Description
@@ -3030,6 +3040,18 @@ Public Function Write_(ByVal doc As AlphaLib.SheetDoc) As String
     doc.Lookup("fail").Value = 1
     Write_ = "went on"
 End Function
+Public Function Spin(ByVal doc As AlphaLib.SheetDoc) As String
+    doc.Lookup("spin").Value = 1
+    Spin = "went on"
+End Function
+Public Function Dies(ByVal doc As AlphaLib.SheetDoc) As String
+    Dim held As Mortal
+    Set held = New Mortal
+    Set held.Source = doc
+    Set held = Nothing
+    Dies = doc.Lookup("last").Value
+    Dies = Dies & " went on"
+End Function
 Public Function Break(ByVal doc As AlphaLib.SheetDoc) As String
     Dim held As Watcher
     On Error Resume Next
@@ -3045,16 +3067,31 @@ Public Heard As Long
 Private Sub Source_Changed(ByVal Target As AlphaLib.Item)
     Heard = Heard + 1
     If Target.Format = "fail" Then Err.Raise 5
+    Do While Target.Format = "spin"
+    Loop
 End Sub
 Private Sub Class_Terminate()
     If Not Source Is Nothing Then Source.Lookup("gone").Value = Heard
 End Sub
 "#;
+    const MORTAL: &str = r#"
+Public WithEvents Source As AlphaLib.SheetDoc
+Private Sub Source_Changed(ByVal Target As AlphaLib.Item)
+    If Target.Format = "fail" Then Err.Raise 5
+End Sub
+Private Sub Class_Terminate()
+    Source.Lookup("last").Value = 7
+    Source.Lookup("fail").Value = 1
+    Source.Lookup("last").Value = 8
+End Sub
+"#;
     let mut project = api::Project::module("Api", API);
-    project.modules.push(api::SourceModule {
-        name: "Watcher".into(),
-        source: WATCHER.into(),
-    });
+    for (name, source) in [("Watcher", WATCHER), ("Mortal", MORTAL)] {
+        project.modules.push(api::SourceModule {
+            name: name.into(),
+            source: source.into(),
+        });
+    }
     project.references = vec![
         api::TypeLibraryReference::named("AlphaLib"),
         api::TypeLibraryReference::named("BetaLib"),
@@ -3065,7 +3102,7 @@ End Sub
     });
     let module = Provider::with_host(host)
         .with_type_libraries(Rc::new(TwoLibResolver))
-        .with_class_modules(vec!["Watcher".into()])
+        .with_class_modules(vec!["Watcher".into(), "Mortal".into()])
         .compile(&project)
         .unwrap();
     for backend in [Backend::Interpreter, Backend::Jit]
@@ -3098,7 +3135,7 @@ End Sub
             let call = |name: &str, kind: NodeKind| call_in(&session, name, kind);
             assert_eq!(
                 call("Late", NodeKind::Item("A1".into())).unwrap(),
-                "Item 3 8 9 43 60 1004 AlphaLib The item refuses.",
+                "Item 3 8 9 43 60 new 1004 AlphaLib The item refuses.",
                 "{place}"
             );
             assert_eq!(
@@ -3111,6 +3148,12 @@ End Sub
                 // The subscription alone does not keep the watcher: it goes, and hears no more,
                 // when its variable does. Its Class_Terminate still reads its source.
                 "1 True 1 True 1 1",
+                "{place}"
+            );
+            // An error in Class_Terminate ends only that, also when an event handler left it.
+            assert_eq!(
+                call("Dies", NodeKind::Sheet("Main".into())).as_deref().ok(),
+                Some("7 went on"),
                 "{place}"
             );
             // An error the handler leaves ends the macro, past its On Error Resume Next.
@@ -3133,6 +3176,14 @@ End Sub
                     "{place}"
                 );
             }
+            // Another project's handler runs on the caller's step budget.
+            assert!(
+                matches!(
+                    call("Spin", NodeKind::Sheet("Main".into())),
+                    Err(calcvba_host::Error::BudgetExceeded)
+                ),
+                "{place}"
+            );
         }
     }
 }
@@ -3210,5 +3261,69 @@ End Function
                 assert_eq!(value.as_bstr().unwrap().as_str(), expected, "{place}");
             }
         }
+    }
+}
+
+/// A document module's own `Event` reaches a WithEvents variable of its type through the project,
+/// not through the host object behind it, which has no such event.
+#[test]
+fn an_event_a_document_module_declares_reaches_its_watcher() {
+    let mut project = api::Project::module(
+        "Api",
+        r#"
+Public Function Hear() As String
+    Dim held As Watcher
+    Set held = New Watcher
+    Set held.Page = Doc1
+    Doc1.Move 3
+    Doc1.Move 4
+    Hear = held.Heard & " " & (held.Page Is Doc1)
+    Set held.Page = Nothing
+    Doc1.Move 5
+    Hear = Hear & " " & held.Heard
+End Function
+"#,
+    );
+    for (name, source) in [
+        (
+            "Doc1",
+            "Public Event Moved(ByVal By As Long)\nPublic Sub Move(ByVal By As Long)\nRaiseEvent Moved(By)\nEnd Sub\n",
+        ),
+        (
+            "Watcher",
+            "Public WithEvents Page As Doc1\nPublic Heard As Long\nPrivate Sub Page_Moved(ByVal By As Long)\nHeard = Heard + By\nEnd Sub\n",
+        ),
+    ] {
+        project.modules.push(api::SourceModule {
+            name: name.into(),
+            source: source.into(),
+        });
+    }
+    project.references = vec![
+        api::TypeLibraryReference::named("AlphaLib"),
+        api::TypeLibraryReference::named("BetaLib"),
+    ];
+    let host = Arc::new(TestHost {
+        base: HostBuilder::new().build(),
+        root: Default::default(),
+    });
+    let module = Provider::with_host(host)
+        .with_type_libraries(Rc::new(TwoLibResolver))
+        .with_class_modules(vec!["Watcher".into()])
+        .with_document_modules(vec![("Doc1".into(), "AlphaLib.SheetDoc".into())])
+        .compile(&project)
+        .unwrap();
+    for backend in [Backend::Interpreter, Backend::Jit]
+        .into_iter()
+        .filter(|backend| *backend != Backend::Jit || cfg!(feature = "jit"))
+    {
+        let session = module.clone().into_session(backend).unwrap();
+        let sheet = make_object(Rc::new(World::default()), NodeKind::Sheet("Main".into()));
+        session.attach_document("Doc1", &sheet).unwrap();
+        let bound = session
+            .bind("Api", "Hear", ProcedureKind::Function)
+            .unwrap();
+        let heard = session.call_bound(&bound, &[], 100_000).unwrap();
+        assert_eq!(heard.as_bstr().unwrap().as_str(), "7 True 7", "{backend:?}");
     }
 }

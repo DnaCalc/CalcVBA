@@ -186,11 +186,20 @@ pub(super) unsafe fn maybe_drain_with_bridge(state: *mut RawExecState) -> Result
         }
         return Ok(());
     };
-    drain_terminations(&mut state, BridgeState::exec, |_, bundle, proc, object| {
-        // SAFETY: the bridge and owned receiver remain live for this call, and
-        // the drain holds no typed state borrow while the engine can re-enter.
-        let status = unsafe { invoke(ctx, bundle, proc.0, &object, 1) };
-        status != crate::ST_OK
-    });
+    drain_terminations(
+        &mut state,
+        BridgeState::exec,
+        |state, bundle, proc, object| {
+            let ending = state.exec().events.pending_abort.is_some();
+            // SAFETY: the bridge and owned receiver remain live for this call, and
+            // the drain holds no typed state borrow while the engine can re-enter.
+            let status = unsafe { invoke(ctx, bundle, proc.0, &object, 1) };
+            // An error that ended Class_Terminate is swallowed with it, also an event handler's.
+            if status == crate::ST_ABORT && !ending {
+                state.exec().events.pending_abort = None;
+            }
+            status != crate::ST_OK
+        },
+    );
     Ok(())
 }

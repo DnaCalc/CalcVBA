@@ -1166,8 +1166,8 @@ pub(crate) struct CompatObjectBase {
     pub(crate) parked_for_termination: AtomicBool,
     pub(crate) running_termination: AtomicBool,
     pub(crate) terminated: AtomicBool,
-    /// Event subscriptions hold this instance ([`ObjectRefExt::watch_releases`]).
-    releases_watched: AtomicBool,
+    /// How many of the references are event subscriptions' ([`ObjectRefExt::add_event_hold`]).
+    event_holds: AtomicU32,
 }
 
 pub(crate) static COMPAT_OBJECT_VTBL: IUnknownVtbl = IUnknownVtbl {
@@ -1457,17 +1457,17 @@ pub(crate) unsafe extern "system" fn compat_release(this: *mut c_void) -> u32 {
     // SAFETY: as in `compat_add_ref`, `this` is a live `CompatObjectBase` kept alive by the
     // reference the caller is releasing right now. `AcqRel` synchronizes with all prior releases
     // on any thread before inspecting fields below when `remaining == 0`.
-    let watcher = unsafe {
-        if (*owner).releases_watched.load(Ordering::Relaxed) {
-            (*owner).object_owner.channel.upgrade()
-        } else {
-            None
+    let (event_holds, watcher) = unsafe {
+        match (*owner).event_holds.load(Ordering::Relaxed) {
+            0 => (0, None),
+            holds => (holds, (*owner).object_owner.channel.upgrade()),
         }
     };
     // SAFETY: as above.
     let previous = unsafe { (*owner).ref_count.fetch_sub(1, Ordering::AcqRel) };
     let remaining = previous.saturating_sub(1);
     if remaining != 0
+        && remaining <= event_holds
         && let Some(channel) = watcher
     {
         channel.has_pending.store(true, Ordering::Release);
@@ -1583,6 +1583,14 @@ fn compat_field_set(owner: *mut CompatObjectBase, token: i32, value: Variant) {
     unsafe {
         (*owner).fields.borrow_mut().set(token, value);
     }
+}
+
+fn event_holds_of(object: &ObjectRef) -> Option<&AtomicU32> {
+    let owner = object
+        .is_project_instance()
+        .then(|| compat_owner_from_unknown(object.raw_iunknown()))?;
+    // SAFETY: the private vtable proves the project box, which this reference keeps.
+    Some(unsafe { &(*owner).event_holds })
 }
 
 /// Borrow a project instance directly from a `Variant` without bumping its refcount.
@@ -1969,9 +1977,11 @@ pub trait ObjectRefExt: Sized {
     /// Class_Terminate is not scheduled when Class_Initialize failed.
     fn mark_initialization_failed(&self);
 
-    /// The program looks at its next statement ([`has_pending_terminations`]) when a reference to
-    /// this instance goes: what is left may be only its event subscriptions.
-    fn watch_releases(&self);
+    /// Count one of the references as an event subscription's. When a release leaves only such
+    /// references, the program looks at its next statement ([`has_pending_terminations`]).
+    fn add_event_hold(&self);
+    fn drop_event_hold(&self);
+    fn event_holds(&self) -> u32;
 
     fn class_descriptor(&self) -> &'static RuntimeClassDescriptor;
 
@@ -2269,14 +2279,20 @@ impl ObjectRefExt for ObjectRef {
         unsafe { (*owner).identity.terminates_on_release }
     }
 
-    fn watch_releases(&self) {
-        if self.is_project_instance() {
-            let owner = compat_owner_from_unknown(self.raw_iunknown());
-            // SAFETY: the private vtable proves this retained project box.
-            unsafe {
-                (*owner).releases_watched.store(true, Ordering::Relaxed);
-            }
+    fn add_event_hold(&self) {
+        if let Some(holds) = event_holds_of(self) {
+            holds.fetch_add(1, Ordering::Relaxed);
         }
+    }
+
+    fn drop_event_hold(&self) {
+        if let Some(holds) = event_holds_of(self) {
+            holds.fetch_sub(1, Ordering::Relaxed);
+        }
+    }
+
+    fn event_holds(&self) -> u32 {
+        event_holds_of(self).map_or(0, |holds| holds.load(Ordering::Relaxed))
     }
 
     fn mark_initialization_failed(&self) {
@@ -2604,7 +2620,7 @@ fn from_compat_object(
         parked_for_termination: AtomicBool::new(false),
         running_termination: AtomicBool::new(false),
         terminated: AtomicBool::new(false),
-        releases_watched: AtomicBool::new(false),
+        event_holds: AtomicU32::new(0),
     });
     let raw = Box::into_raw(boxed);
     // Link every embedded and implemented COM face back to `raw` using raw-pointer projection so

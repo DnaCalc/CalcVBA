@@ -429,6 +429,8 @@ impl<'p> CompiledImage<'p> {
         let entry_program = self.programs[entry_program_index];
         let exec = &mut session.exec;
         exec.steps = calcvba_rt_abi::StepBudget::new(steps);
+        // What ended an earlier run does not end this one.
+        exec.events.pending_abort = None;
         let mut globals = exec
             .programs
             .iter_mut()

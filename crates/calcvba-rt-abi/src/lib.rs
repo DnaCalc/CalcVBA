@@ -901,6 +901,13 @@ impl<'h> ExecState<'h> {
     /// is used up.
     pub fn settle_callbacks(&mut self, end: CallbacksEnd) -> bool {
         use calcvba_host_api::UnhandledEventFailure;
+        if let Some(UnhandledEventFailure::Runtime(fault)) = &end.unhandled
+            && fault.number == -1
+        {
+            // The handler ran on this budget and used it up.
+            self.steps.consume(end.spent);
+            return false;
+        }
         if let Some(failure) = end.unhandled {
             self.events
                 .pending_abort

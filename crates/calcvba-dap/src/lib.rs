@@ -1088,7 +1088,10 @@ impl<W: Write> Adapter<W> {
                         &command,
                         json!({
                             "exceptionId": error.number.to_string(),
-                            "description": error.description,
+                            "description": match &error.explanation {
+                                Some(why) => format!("{}\n{why}", error.description),
+                                None => error.description.clone(),
+                            },
                             "breakMode": mode,
                             "details": {
                                 "message": format!(

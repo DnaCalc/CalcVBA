@@ -11,6 +11,7 @@ pub mod output_tap;
 pub mod outside;
 pub mod project;
 pub mod traits;
+pub mod wait;
 
 pub use capability::{
     AuditCount, AuditHandle, AuditRecord, AuditSnapshot, Capability, CapabilitySet, Decision,
@@ -36,8 +37,8 @@ pub use project::{
 };
 pub use traits::{
     ComHal, ConsoleHal, DiagnosticsHal, DynLinkDescriptorView, DynamicLinkHal, EventPumpHal,
-    FileSystemHal, HostServices, ProcessEnvHal, ProjectCatalogHal, ProjectMutationHal,
-    ProjectReferenceHal, TimeLocaleHal, TypeLibCacheScope, TypeLibEventDispatchPath,
-    TypeLibEventMetadata, TypeLibMemberMetadata, TypeLibMetadataBlob, TypeLibResolveRequest,
-    TypeLibResolvedIdentity, UiInteractionHal,
+    FileSystemHal, HostServices, InputBoxCall, MsgBoxCall, ProcessEnvHal, ProjectCatalogHal,
+    ProjectMutationHal, ProjectReferenceHal, TimeLocaleHal, TypeLibCacheScope,
+    TypeLibEventDispatchPath, TypeLibEventMetadata, TypeLibMemberMetadata, TypeLibMetadataBlob,
+    TypeLibResolveRequest, TypeLibResolvedIdentity, UiInteractionHal,
 };

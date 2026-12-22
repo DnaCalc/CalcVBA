@@ -572,6 +572,7 @@ fn run_ox_programs_on_host(
                         | calcvba_vm3::Vm3Error::VbaCompile(_)
                         | calcvba_vm3::Vm3Error::Halted
                         | calcvba_vm3::Vm3Error::DebugBreak
+                        | calcvba_vm3::Vm3Error::Waiting
                         | calcvba_vm3::Vm3Error::BudgetExceeded),
                     ) => RunOutcome {
                         result: Err(format!("vm3: {err}")),

@@ -19,7 +19,7 @@ pub(crate) struct Compiler<'p> {
     entries: Vec<Box<[std::cell::Cell<Option<JitEntryFn>>]>>,
     lowered: HashMap<(usize, usize), Lowered>,
     snapshots: Vec<Option<Lowered>>,
-    literals: Literals,
+    literals: Vec<Literals>,
 }
 
 /// Own unpublished generated memory across all fallible compilation steps.
@@ -108,9 +108,9 @@ impl<'p> Compiler<'p> {
             entries: crate::code::NativeCode::entry_tables(programs),
             lowered: HashMap::new(),
             snapshots: programs.iter().map(|_| None).collect(),
-            literals: Literals::default(),
+            literals: Vec::new(),
         };
-        compiler.define_program_functions()?;
+        compiler.define_program_functions(configuration)?;
         compiler.module.finalize_definitions().map_err(module_err)?;
         let typed_functions = compiler
             .scalar_entries
@@ -145,9 +145,11 @@ impl<'p> Compiler<'p> {
         })
     }
 
-    fn define_program_functions(&mut self) -> Result<(), JitError> {
-        let mut ctx = self.module.make_context();
-        let mut func_ctx = FunctionBuilderContext::new();
+    fn define_program_functions(
+        &mut self,
+        configuration: &JitConfiguration,
+    ) -> Result<(), JitError> {
+        let mut bodies = Vec::new();
         for program_index in 0..self.programs.len() {
             for index in 0..self.programs[program_index].funcs.len() {
                 let id = self.clif_ids[program_index][index];
@@ -157,59 +159,67 @@ impl<'p> Compiler<'p> {
                         !layout.parameters.contains(&ScalarType::HostObject)
                             && layout.host_calls.is_empty()
                     });
-                if has_typed_body {
-                    self.define_scalar_thunk(program_index, index, &mut ctx, &mut func_ctx)?;
-                    let thunk = self.take_lowered(program_index, index, id, &mut ctx);
-                    self.lowered.insert((program_index, index), thunk);
-                    if self.programs[program_index].entry == Some(FuncId(index)) {
-                        let signature = entry_signature(&mut *self.module);
-                        let id = self
-                            .module
-                            .declare_function(
-                                &format!("ox$snapshot$p{program_index}"),
-                                Linkage::Local,
-                                &signature,
-                            )
-                            .map_err(module_err)?;
-                        self.define_function(program_index, index, &mut ctx, &mut func_ctx)?;
-                        self.snapshots[program_index] =
-                            Some(self.take_lowered(program_index, index, id, &mut ctx));
-                    }
-                } else {
-                    self.define_function(program_index, index, &mut ctx, &mut func_ctx)?;
-                    let body = self.take_lowered(program_index, index, id, &mut ctx);
-                    self.lowered.insert((program_index, index), body);
+                if !has_typed_body {
+                    bodies.push(Body {
+                        program_index,
+                        index,
+                        id,
+                        snapshot: false,
+                    });
+                    continue;
+                }
+                let thunk = self.define_scalar_thunk(program_index, index)?;
+                self.lowered.insert((program_index, index), thunk);
+                if self.programs[program_index].entry == Some(FuncId(index)) {
+                    let signature = entry_signature(&mut *self.module);
+                    let id = self
+                        .module
+                        .declare_function(
+                            &format!("ox$snapshot$p{program_index}"),
+                            Linkage::Local,
+                            &signature,
+                        )
+                        .map_err(module_err)?;
+                    bodies.push(Body {
+                        program_index,
+                        index,
+                        id,
+                        snapshot: true,
+                    });
                 }
             }
         }
-        Ok(())
-    }
-
-    /// Keep a finished body for its first call and leave `ctx` empty for the next one.
-    fn take_lowered(
-        &self,
-        program_index: usize,
-        index: usize,
-        id: ClifFuncId,
-        ctx: &mut cranelift_codegen::Context,
-    ) -> Lowered {
-        let function = std::mem::replace(&mut ctx.func, ir::Function::new());
-        self.module.clear_context(ctx);
-        Lowered {
-            id,
-            name: self.programs[program_index].funcs[index].name.clone(),
-            function,
+        let tables: Vec<usize> = self
+            .entries
+            .iter()
+            .map(|table| table.as_ptr() as usize)
+            .collect();
+        for (body, lowered) in lower_bodies(&self.programs, configuration, &tables, &bodies)?
+            .into_iter()
+            .flat_map(|batch| {
+                self.literals.push(batch.literals);
+                batch.lowered
+            })
+        {
+            if body.snapshot {
+                self.snapshots[body.program_index] = Some(lowered);
+            } else {
+                self.lowered
+                    .insert((body.program_index, body.index), lowered);
+            }
         }
+        Ok(())
     }
 
     fn define_scalar_thunk(
         &mut self,
         program_index: usize,
         index: usize,
-        ctx: &mut cranelift_codegen::Context,
-        func_ctx: &mut FunctionBuilderContext,
-    ) -> Result<(), JitError> {
+    ) -> Result<Lowered, JitError> {
         use calcvba_rt_abi::host_entry::ScalarType;
+        let ctx = &mut self.module.make_context();
+        let func_ctx = &mut FunctionBuilderContext::new();
+        let literals = Literals::default();
         let (typed_id, layout, _) = self.scalar_entries[program_index][index]
             .as_ref()
             .expect("scalar entry");
@@ -234,7 +244,7 @@ impl<'p> Compiler<'p> {
                 func,
                 imports: self.imports,
                 entries: self.entries[program_index].as_ptr().cast(),
-                literals: &self.literals,
+                literals: &literals,
                 blocks: HashMap::new(),
                 static_proc_refs: HashMap::new(),
                 has_label_error_handler: false,
@@ -314,70 +324,197 @@ impl<'p> Compiler<'p> {
             builder.seal_all_blocks();
             builder.finalize();
         }
-        Ok(())
+        Ok(Lowered {
+            id: self.clif_ids[program_index][index],
+            name: func.name.clone(),
+            function: std::mem::replace(&mut ctx.func, ir::Function::new()),
+        })
     }
+}
 
-    fn define_function(
-        &mut self,
-        program_index: usize,
-        index: usize,
-        ctx: &mut cranelift_codegen::Context,
-        func_ctx: &mut FunctionBuilderContext,
-    ) -> Result<(), JitError> {
-        let program = self.programs[program_index];
-        let func = &program.funcs[index];
-        validate_func_shape(func)?;
-        ctx.func.signature = entry_signature(&mut *self.module);
-        ctx.func.name = UserFuncName::user(
-            program_index as u32,
-            self.clif_ids[program_index][index].as_u32(),
-        );
+/// A procedure to lower to the universal entry's body.
+#[derive(Clone, Copy)]
+struct Body {
+    program_index: usize,
+    index: usize,
+    id: ClifFuncId,
+    /// The entry procedure's second form ([`crate::code::NativeCode::snapshot`]).
+    snapshot: bool,
+}
 
-        {
-            let mut builder = FunctionBuilder::new(&mut ctx.func, func_ctx);
-            let entry = builder.create_block();
-            builder.switch_to_block(entry);
-            builder.append_block_params_for_function_params(entry);
-            let run = builder.block_params(entry)[0];
-            let state = builder.block_params(entry)[1];
+/// What one thread lowered.
+struct Batch {
+    lowered: Vec<(Body, Lowered)>,
+    literals: Literals,
+}
 
-            let mut blocks = HashMap::new();
-            for block in &func.blocks {
-                blocks.insert(block.id, builder.create_block());
+/// Fewer bodies than this for each thread are not worth starting one.
+const BODIES_PER_THREAD: usize = 12;
+
+/// Lower `bodies` on as many threads as pay off. The first refused procedure, in program order,
+/// decides the error whichever thread found it.
+fn lower_bodies(
+    programs: &[&CalcProgram],
+    configuration: &JitConfiguration,
+    tables: &[usize],
+    bodies: &[Body],
+) -> Result<Vec<Batch>, JitError> {
+    let threads = std::thread::available_parallelism()
+        .map_or(1, std::num::NonZero::get)
+        .min(8)
+        .min(bodies.len() / BODIES_PER_THREAD)
+        .max(1);
+    // A procedure's cost follows its size: give each thread every n-th one.
+    let share = |first: usize| {
+        let mine: Vec<Body> = bodies
+            .iter()
+            .skip(first)
+            .step_by(threads)
+            .copied()
+            .collect();
+        lower_batch(programs, configuration, tables, &mine)
+    };
+    let batches: Vec<Result<Batch, (Body, JitError)>> = if threads == 1 {
+        vec![share(0)]
+    } else {
+        std::thread::scope(|scope| {
+            let share = &share;
+            let others: Vec<_> = (1..threads)
+                .map(|first| scope.spawn(move || share(first)))
+                .collect();
+            std::iter::once(share(0))
+                .chain(others.into_iter().map(|thread| {
+                    thread
+                        .join()
+                        .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+                }))
+                .collect()
+        })
+    };
+    let mut done = Vec::with_capacity(batches.len());
+    let mut refused: Option<(Body, JitError)> = None;
+    for batch in batches {
+        match batch {
+            Ok(batch) => done.push(batch),
+            Err((body, error)) => {
+                let at = (body.program_index, body.index);
+                if refused
+                    .as_ref()
+                    .is_none_or(|(first, _)| at < (first.program_index, first.index))
+                {
+                    refused = Some((body, error));
+                }
             }
-            let Some(first) = blocks.get(&func.entry).copied() else {
-                return Err(JitError::Compile(format!(
-                    "entry block {} missing in {}",
-                    func.entry.0, func.name
-                )));
-            };
-
-            let mut lower = LowerFunc {
-                programs: &self.programs,
-                program_index,
-                program,
-                func,
-                imports: self.imports,
-                entries: self.entries[program_index].as_ptr().cast(),
-                literals: &self.literals,
-                blocks,
-                static_proc_refs: collect_static_proc_refs(program, func),
-                has_label_error_handler: func_has_label_error_handler(func),
-                run,
-                state,
-                current_fault_target: None,
-                runtime_dispatch: None,
-                site: can_ask_an_object(program, func).then_some(index),
-                inline: None,
-            };
-            lower.begin_inline(&mut builder, &mut *self.module)?;
-            builder.ins().jump(first, &[]);
-            lower.define_blocks(&mut builder, &mut *self.module)?;
-            builder.seal_all_blocks();
-            builder.finalize();
         }
-        Ok(())
     }
+    match refused {
+        Some((_, error)) => Err(error),
+        None => Ok(done),
+    }
+}
+
+/// Lower procedures with a module of this thread's own. It only names the runtime imports,
+/// which it declares first and so under the same numbers as the image's module.
+fn lower_batch(
+    programs: &[&CalcProgram],
+    configuration: &JitConfiguration,
+    tables: &[usize],
+    bodies: &[Body],
+) -> Result<Batch, (Body, JitError)> {
+    let mut batch = Batch {
+        lowered: Vec::with_capacity(bodies.len()),
+        literals: Literals::default(),
+    };
+    let Some(first) = bodies.first() else {
+        return Ok(batch);
+    };
+    let mut module = UnpublishedModule(Some(JITModule::new(configuration.builder())));
+    let imports = declare_imports(&mut *module).map_err(|error| (*first, error))?;
+    let mut func_ctx = FunctionBuilderContext::new();
+    for body in bodies {
+        let function = lower_body(
+            &mut module,
+            imports,
+            programs,
+            tables[body.program_index] as *const JitEntryFn,
+            &batch.literals,
+            *body,
+            &mut func_ctx,
+        )
+        .map_err(|error| (*body, error))?;
+        let name = programs[body.program_index].funcs[body.index].name.clone();
+        let lowered = Lowered {
+            id: body.id,
+            name,
+            function,
+        };
+        batch.lowered.push((*body, lowered));
+    }
+    Ok(batch)
+}
+
+fn lower_body(
+    module: &mut JITModule,
+    imports: Imports,
+    programs: &[&CalcProgram],
+    entries: *const JitEntryFn,
+    literals: &Literals,
+    body: Body,
+    func_ctx: &mut FunctionBuilderContext,
+) -> Result<ir::Function, JitError> {
+    let program_index = body.program_index;
+    let program = programs[program_index];
+    let func = &program.funcs[body.index];
+    validate_func_shape(func)?;
+    let mut function = ir::Function::with_name_signature(
+        UserFuncName::user(program_index as u32, body.id.as_u32()),
+        entry_signature(module),
+    );
+
+    {
+        let mut builder = FunctionBuilder::new(&mut function, func_ctx);
+        let entry = builder.create_block();
+        builder.switch_to_block(entry);
+        builder.append_block_params_for_function_params(entry);
+        let run = builder.block_params(entry)[0];
+        let state = builder.block_params(entry)[1];
+
+        let mut blocks = HashMap::new();
+        for block in &func.blocks {
+            blocks.insert(block.id, builder.create_block());
+        }
+        let Some(first) = blocks.get(&func.entry).copied() else {
+            return Err(JitError::Compile(format!(
+                "entry block {} missing in {}",
+                func.entry.0, func.name
+            )));
+        };
+
+        let mut lower = LowerFunc {
+            programs,
+            program_index,
+            program,
+            func,
+            imports,
+            entries,
+            literals,
+            blocks,
+            static_proc_refs: collect_static_proc_refs(program, func),
+            has_label_error_handler: func_has_label_error_handler(func),
+            run,
+            state,
+            current_fault_target: None,
+            runtime_dispatch: None,
+            site: can_ask_an_object(program, func).then_some(body.index),
+            inline: None,
+        };
+        lower.begin_inline(&mut builder, module)?;
+        builder.ins().jump(first, &[]);
+        lower.define_blocks(&mut builder, module)?;
+        builder.seal_all_blocks();
+        builder.finalize();
+    }
+    Ok(function)
 }
 
 pub(crate) struct LowerFunc<'a> {

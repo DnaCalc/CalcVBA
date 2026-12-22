@@ -496,3 +496,39 @@ End Sub
          String/Collection 7!0 80;Variant()/Collection 13 13;4",
     );
 }
+
+#[test]
+fn numbers_assigned_over_strings_release_them() {
+    use calcvba_runtime::HandleBalance;
+    let source = "\
+Public r As String
+Sub Main()
+    Dim i As Long, v As Variant, w As Variant, d As Double
+    For i = 1 To 50
+        v = \"text\" & i
+        v = i
+        w = \"more\" & i
+        w = i / 4
+        v = \"again\" & i
+        v = i Mod 7
+        v = \"last\" & i
+        d = i
+        v = d * 2
+    Next i
+    r = v & \" \" & w
+End Sub
+";
+    for engine in [Executor::Vm3, Executor::Jit] {
+        let outcome = run(engine, source);
+        let values = outcome.result.expect("run");
+        assert_eq!(
+            values.first(),
+            Some(&canon(&Variant::from_string("100 12.5")))
+        );
+        let balance = outcome.handle_balance;
+        assert!(
+            balance.is_some_and(HandleBalance::is_zero),
+            "{engine:?}: {balance:?}"
+        );
+    }
+}

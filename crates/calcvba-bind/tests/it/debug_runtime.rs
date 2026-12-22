@@ -23,6 +23,10 @@ use calcvba_vm3::debug::{
 pub(super) struct NullTypeLibs;
 
 impl TypeLibResolver for NullTypeLibs {
+    /// These hosts make no COM object, so the Dictionary is the engine's on Windows too.
+    fn dictionary_source(&self) -> calcvba_symbol::DictionarySource {
+        calcvba_symbol::DictionarySource::Engine
+    }
     fn resolve(
         &self,
         _request: &calcvba_com::TypeLibResolveRequest,

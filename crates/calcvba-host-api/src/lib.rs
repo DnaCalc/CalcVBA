@@ -258,6 +258,14 @@ pub struct ObjectLibrary {
     pub interfaces: Vec<ObjectInterface>,
 }
 
+/// How far a call that may wait for a host answer got ([`Session::call_bound_waiting`]).
+#[derive(Debug)]
+pub enum CallProgress {
+    Returned(Variant),
+    /// Parked at a host call that waits for its answer.
+    Waiting,
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct ProviderInfo {
     pub host_api_abi: u32,
@@ -429,6 +437,24 @@ pub trait Session {
         args: &[Variant],
         max_steps: u64,
     ) -> Result<Variant, Error>;
+    /// [`Self::call_bound`] for a host that can answer a host call later: a call that asks to wait
+    /// (`calcvba_hal::wait`) parks the run, and [`Self::resume_waiting`] makes that call again and
+    /// goes on. A provider that cannot park a run finishes the call, and none of its host calls is
+    /// allowed to wait.
+    fn call_bound_waiting(
+        &self,
+        handle: &BoundProcedure,
+        args: &[Variant],
+        max_steps: u64,
+    ) -> Result<CallProgress, Error> {
+        self.call_bound(handle, args, max_steps)
+            .map(CallProgress::Returned)
+    }
+    fn resume_waiting(&self) -> Result<CallProgress, Error> {
+        Err(Error::InvocationFinished)
+    }
+    /// Give up the parked run: none of its code runs any more.
+    fn cancel_waiting(&self) {}
     /// Call a bound Sub or Function from inside a host member that a running procedure of this
     /// session called (`Application.Run`), on that run: its frames, globals and Err state, and the
     /// budget it has left. `Err(Reentry)` when no procedure of this session is running on this

@@ -30,11 +30,11 @@ use calcvba_runtime::{BindingHandle, DynLinkSymbol, RuntimeCallArgument, VarType
 use crate::error::{HalError, HalResult, HostErrorInfo};
 use crate::file_open::FileOpenMode;
 use crate::model::{CapabilityId, HalDescriptor, HalProfileId, HostPolicy};
-use crate::outside::{CallRecording, OutsideCall, SourceLocation};
+use crate::outside::{CallRecording, OutsideCall, SourceLocation, route::Route};
 use crate::traits::{
     ComHal, ConsoleHal, DiagnosticsHal, DynLinkDescriptorView, DynamicLinkHal, EventPumpHal,
-    FileSystemHal, HostServices, ProcessEnvHal, ProjectCatalogHal, ProjectMutationHal,
-    ProjectReferenceHal, TimeLocaleHal, UiInteractionHal,
+    FileSystemHal, HostServices, InputBoxCall, MsgBoxCall, ProcessEnvHal, ProjectCatalogHal,
+    ProjectMutationHal, ProjectReferenceHal, TimeLocaleHal, UiInteractionHal,
 };
 
 /// The stable code carried by every policy denial.
@@ -220,7 +220,8 @@ pub struct AuditSnapshot {
     pub calls: Vec<OutsideCall>,
     /// Earlier recorded requests that `calls` no longer holds.
     pub dropped_calls: u64,
-    /// The last such request that failed, whether or not the log records them all.
+    /// The last such request that failed, whether or not the log records them all. Not one the
+    /// host's own object answered: the host explains those itself.
     pub last_failure: Option<OutsideCall>,
 }
 
@@ -407,7 +408,7 @@ impl AuditHandle {
         let mut state = self.0.borrow_mut();
         state.calls_ever += 1;
         call.seq = state.calls_ever;
-        if call.error.is_some() {
+        if call.error.is_some() && call.route != Some(Route::HostObject) {
             state.last_failure = Some(call.clone());
         }
         if state.recording != CallRecording::LastFailure {
@@ -1060,14 +1061,35 @@ impl ProcessEnvHal for PolicyHost {
     }
 }
 
+impl PolicyHost {
+    /// A dialog whose answer came later is asked for again; its first call was the one checked
+    /// and recorded.
+    fn check_dialog(&self, op: &'static str) -> HalResult<()> {
+        if crate::wait::repeated() {
+            return Ok(());
+        }
+        self.check(Capability::UiDialog, op, String::new())
+    }
+}
+
 impl UiInteractionHal for PolicyHost {
+    fn msg_box(&self, call: MsgBoxCall) -> HalResult<Variant> {
+        self.check_dialog("msg_box")?;
+        self.inner.ui().msg_box(call)
+    }
+
+    fn input_box(&self, call: InputBoxCall) -> HalResult<Variant> {
+        self.check_dialog("input_box")?;
+        self.inner.ui().input_box(call)
+    }
+
     fn msg_box_variant(&self, prompt: Variant, style: Variant) -> HalResult<Variant> {
-        self.check(Capability::UiDialog, "msg_box", String::new())?;
+        self.check_dialog("msg_box")?;
         self.inner.ui().msg_box_variant(prompt, style)
     }
 
     fn input_box_variant(&self, prompt: Variant, default_value: Variant) -> HalResult<Variant> {
-        self.check(Capability::UiDialog, "input_box", String::new())?;
+        self.check_dialog("input_box")?;
         self.inner.ui().input_box_variant(prompt, default_value)
     }
 
@@ -2139,6 +2161,44 @@ mod tests {
         assert!(snapshot.denied_set().contains(Capability::Process));
         assert_eq!(snapshot.total, MAX_KEYS as u64 + 1);
         assert!(audit.drain().requested().is_empty());
+    }
+
+    /// dc-63dlo: the host answers for its own objects and explains their errors itself, so such an
+    /// error, however often VBA catches one, does not hide why an outside object failed.
+    #[test]
+    fn a_host_objects_error_does_not_replace_the_last_outside_failure() {
+        use crate::outside::{OutsideError, OutsideRequest, route::Decider, route::Route};
+        let failed = |class: &str, route, decided_by| OutsideCall {
+            seq: 0,
+            request: OutsideRequest::Call,
+            class: Some(class.into()),
+            member: None,
+            kind: None,
+            binding: None,
+            arguments: Vec::new(),
+            route: Some(route),
+            decided_by,
+            server: None,
+            error: Some(OutsideError {
+                number: 1004,
+                description: String::new(),
+            }),
+            detail: None,
+            location: None,
+        };
+        let audit = AuditHandle::default();
+        audit.record_calls(CallRecording::All);
+        audit.push_call(failed("Host.Thing", Route::HostObject, Decider::Host));
+        assert_eq!(audit.last_failure(), None);
+        audit.push_call(failed("Outside.Thing", Route::Dispatch, Decider::Server));
+        audit.push_call(failed("Host.Thing", Route::HostObject, Decider::Host));
+        let kept = audit.last_failure().and_then(|call| call.class);
+        assert_eq!(kept.as_deref(), Some("Outside.Thing"));
+        assert_eq!(
+            audit.drain().calls.len(),
+            3,
+            "asked for, every request is kept"
+        );
     }
 
     #[test]

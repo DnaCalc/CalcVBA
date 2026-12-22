@@ -1403,6 +1403,40 @@ fn error_stops(filters: Value) -> (Vec<String>, Value) {
     (stops, end)
 }
 
+/// dc-63dlo: the IDE's exception view says why a class could not be made; the message stays the
+/// VBE dialog's.
+#[test]
+fn an_exception_about_an_outside_object_says_who_decided() {
+    let path = module_file(
+        "outside",
+        "Attribute VB_Name = \"Demo\"\r\nSub Main()\r\n    Dim o As Object\r\n    Set o = CreateObject(\"No.Such.Class\")\r\nEnd Sub\r\n",
+    );
+    let mut client = Client::start();
+    client.request("initialize", json!({"adapterID": "calcvba"}));
+    client.send("launch", json!({"program": path.to_str().unwrap()}));
+    client.event("initialized");
+    client.request("setExceptionBreakpoints", json!({"filters": ["unhandled"]}));
+    client.request("configurationDone", json!({}));
+    assert_eq!(client.event("stopped")["reason"], "exception");
+    let info = client.request("exceptionInfo", json!({"threadId": 1}));
+    assert_eq!(info["exceptionId"], "429", "{info}");
+    let description = info["description"].as_str().unwrap();
+    let (error, why) = description.split_once('\n').expect(description);
+    assert_eq!(
+        info["details"]["message"],
+        format!("Run-time error '429':\n\n{error}")
+    );
+    assert!(
+        why.starts_with("create No.Such.Class (late bound): error 429"),
+        "{why}"
+    );
+    assert!(why.contains(", decided by "), "{why}");
+    client.request("terminate", json!({}));
+    client.event("terminated");
+    client.finish();
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
 /// The VBE's Error Trapping options as exception filters (Tools > Options > General).
 #[test]
 fn exception_filters_are_the_vbe_error_trapping_options() {

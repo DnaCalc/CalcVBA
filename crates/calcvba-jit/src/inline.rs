@@ -1464,10 +1464,19 @@ impl LowerFunc<'_> {
         self.emit_general(builder, module, plain::OPERATE)
     }
 
-    /// Whether `operand` is a temporary this read may take the value of.
-    fn takes(&self, operand: &CalcOperand) -> i64 {
-        i64::from(matches!(operand, CalcOperand::Use(CalcPlace::Temp(temp))
-            if self.inline_state().plan.movable.contains(&temp.0)))
+    /// Whether `operand` is a temporary this read may take the value of. Taking leaves the
+    /// variable's old value in the temporary, so only one a statement boundary releases will do:
+    /// not a number's slot, nor the scratch cell of a register.
+    fn takes(&self, operand: &CalcOperand) -> u32 {
+        let CalcOperand::Use(CalcPlace::Temp(temp)) = operand else {
+            return plain::COPY;
+        };
+        let released = matches!(self.func.temps[temp.0], CalcTy::Variant | CalcTy::Str);
+        if released && self.inline_state().plan.movable.contains(&temp.0) {
+            plain::TAKE
+        } else {
+            plain::COPY
+        }
     }
 
     pub(crate) fn emit_variant_string_coerce_slot_call(
@@ -1479,7 +1488,7 @@ impl LowerFunc<'_> {
     ) -> Result<(), JitError> {
         let source = self.operand_cell(builder, module, src, 0)?;
         if let (Some(source), Some(out)) = (source, self.slot_cell(builder, dst)?) {
-            let take = builder.ins().iconst(types::I32, self.takes(src));
+            let take = builder.ins().iconst(types::I32, i64::from(self.takes(src)));
             return self.emit_plain(
                 builder,
                 module,
@@ -1512,14 +1521,14 @@ impl LowerFunc<'_> {
         let Some(out) = self.slot_cell(builder, dst)? else {
             return general(builder, module);
         };
-        let literal = matches!(value, CalcOperand::Const(CalcConst::Str(_)))
-            && matches!(dst, CalcPlace::Temp(_));
-        let take = if literal {
-            plain::COPY_LITERAL
+        let addresses = matches!(dst, CalcPlace::Temp(_))
+            && matches!(value, CalcOperand::Const(CalcConst::Str(_)));
+        let how = if addresses {
+            plain::ADDRESS_LITERAL
         } else {
             self.takes(value)
         };
-        let take = builder.ins().iconst(types::I32, take);
+        let take = builder.ins().iconst(types::I32, i64::from(how));
         let args = [source, out, take];
         let address = plain::rt_jit_plain_copy as *const u8;
         if *dst_ty == CalcTy::Str {

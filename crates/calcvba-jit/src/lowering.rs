@@ -8774,36 +8774,52 @@ impl<'a> LowerFunc<'a> {
         for operand in operands {
             values.push(self.lower_operand_f64(builder, module, operand)?);
         }
-        let result = if let ([_, _, op], [a, b], false) = (&steps[..], &values[..], *quiet) {
+        let cells = values.clone();
+        let helper = |builder: &mut FunctionBuilder<'_>, module: &mut _| {
+            self.call_real_helper(builder, module, inst, steps, &cells, *quiet)
+        };
+        self.emit_checked_real(builder, module, *dst, steps, operands, &values, helper)
+    }
+
+    /// Call the helper that evaluates a [`CalcInst::Real`] in 64 bits.
+    fn call_real_helper(
+        &self,
+        builder: &mut FunctionBuilder<'_>,
+        module: &mut impl Module,
+        inst: &CalcInst,
+        steps: &[RealStep],
+        values: &[Value],
+        quiet: bool,
+    ) -> Value {
+        if let ([_, _, op], [a, b], false) = (steps, values, quiet) {
             let op = builder.ins().iconst(types::I32, i64::from(*op as u8));
             let address = plain::rt_jit_real_pair as *const u8;
-            crate::inline::call_address(builder, module, address, &[op, *a, *b], Some(types::F64))
-        } else {
-            let pointer = module.target_config().pointer_type();
-            let cells = builder.create_sized_stack_slot(StackSlotData::new(
-                StackSlotKind::ExplicitSlot,
-                (values.len() * 8) as u32,
-                3,
-            ));
-            let loads = calcvba_eval::real::loads(steps);
-            for (i, (value, step)) in values.into_iter().zip(loads).enumerate() {
-                let value = if step == RealStep::LoadDouble {
-                    value
-                } else {
-                    builder.ins().fcvt_to_sint_sat(types::I64, value)
-                };
-                builder.ins().stack_store(value, cells, (i * 8) as i32);
-            }
-            let cells = builder.ins().stack_addr(pointer, cells, 0);
-            let inst = builder
-                .ins()
-                .iconst(pointer, std::ptr::from_ref(inst) as i64);
-            let address = plain::rt_jit_real as *const u8;
-            crate::inline::call_address(builder, module, address, &[inst, cells], Some(types::F64))
-        };
-        let result = result.expect("a floating result");
-        self.allow_call(builder, result);
-        self.emit_finite_or_general(builder, module, *dst, result)
+            return crate::real::call_plain(self, builder, module, address, &[op, *a, *b]);
+        }
+        let pointer = module.target_config().pointer_type();
+        let cells = builder.create_sized_stack_slot(StackSlotData::new(
+            StackSlotKind::ExplicitSlot,
+            (values.len() * 8) as u32,
+            3,
+        ));
+        for (i, (value, step)) in values
+            .iter()
+            .zip(calcvba_eval::real::loads(steps))
+            .enumerate()
+        {
+            let value = if step == RealStep::LoadDouble {
+                *value
+            } else {
+                builder.ins().fcvt_to_sint_sat(types::I64, *value)
+            };
+            builder.ins().stack_store(value, cells, (i * 8) as i32);
+        }
+        let cells = builder.ins().stack_addr(pointer, cells, 0);
+        let inst = builder
+            .ins()
+            .iconst(pointer, std::ptr::from_ref(inst) as i64);
+        let address = plain::rt_jit_real as *const u8;
+        crate::real::call_plain(self, builder, module, address, &[inst, cells])
     }
 
     /// Whether an operator on these operands can only give `dst` a Double: a temporary of that

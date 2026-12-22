@@ -71,8 +71,8 @@ impl EventExecutor for JitEventExecutor {
         let frame = JitFrame {
             stack_used: 0,
             program_index: call.program,
-            local_types: Vec::new(),
-            temp_types: vec![CalcTy::Variant; temps.len()],
+            local_types: std::rc::Rc::new([]),
+            temp_types: vec![CalcTy::Variant; temps.len()].into(),
             locals: Vec::new(),
             temps,
             pointer_strings: Vec::new(),
@@ -253,8 +253,8 @@ impl EventExecutor for JitEventExecutor {
         let frame = JitFrame {
             stack_used: 0,
             program_index: unit,
-            local_types: Vec::new(),
-            temp_types: vec![CalcTy::Variant; temps.len()],
+            local_types: std::rc::Rc::new([]),
+            temp_types: vec![CalcTy::Variant; temps.len()].into(),
             locals: Vec::new(),
             temps,
             pointer_strings: Vec::new(),
@@ -421,8 +421,8 @@ impl EventExecutor for JitEventExecutor {
                 let frame = JitFrame {
                     stack_used: 0,
                     program_index,
-                    local_types: Vec::new(),
-                    temp_types: vec![CalcTy::Variant; temps.len()],
+                    local_types: std::rc::Rc::new([]),
+                    temp_types: vec![CalcTy::Variant; temps.len()].into(),
                     locals: Vec::new(),
                     temps,
                     pointer_strings: Vec::new(),

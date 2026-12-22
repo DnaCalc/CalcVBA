@@ -127,11 +127,15 @@ unsafe fn run_callback(
     // SAFETY: installed from the owning CompiledImage for this run.
     let program = unsafe { &*image.program };
     let func = program.funcs.get(proc).ok_or_else(missing)?;
-    // SAFETY: the run is live for this callback and the read ends before entry.
-    if unsafe { &*run }.stack_limit_reached(func) {
-        return Err(CallbackFailure::Fault(Fault::standard(28)));
-    }
-    let mut frame = new_jit_frame(program, program_index, func).map_err(|_| missing())?;
+    let internal = |error: JitError| CallbackFailure::Fault(Fault::internal(error.to_string()));
+    let entry = image.entry(proc).map_err(internal)?;
+    // SAFETY: the run is live for this callback and the borrow ends before entry.
+    let mut frame = unsafe { &mut *run }
+        .new_frame(program_index, proc)
+        .map_err(|error| match error {
+            None => CallbackFailure::Fault(Fault::standard(28)),
+            Some(error) => internal(error),
+        })?;
     for (index, raw) in raw_args.iter().copied().enumerate().take(func.param_count) {
         if let (Some(local), Some(slot)) = (func.locals.get(index), frame.locals.get_mut(index)) {
             *slot = native_callback::argument(raw, &local.ty);
@@ -146,8 +150,6 @@ unsafe fn run_callback(
     };
     // SAFETY: the run borrow ends before entry.
     unsafe { &mut *run }.push_frame(frame);
-    // SAFETY: function pointer bounds were checked above.
-    let entry = unsafe { *image.functions.add(proc) };
     // SAFETY: the JIT entry ABI with the run's stable roots; no typed borrow spans the call.
     let status = unsafe { entry(run, state) };
     let (result, cleanup) = {
@@ -161,6 +163,7 @@ unsafe fn run_callback(
                 .unwrap_or_else(Variant::empty);
             // SAFETY: the completed frame is no longer borrowed by a compiled entry.
             let cleanup = unsafe { after_jit_frame_pop(run_ref, state, &frame) };
+            run_ref.recycle(frame);
             (value, cleanup)
         } else {
             (Variant::empty(), ST_FAULT)

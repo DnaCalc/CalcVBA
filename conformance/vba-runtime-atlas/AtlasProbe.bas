@@ -249,6 +249,7 @@ Private Function Apply(ByVal fn As String, a() As Variant, ByVal n As Long) As V
         Case "1 Val": Apply = Val(a(1))
         Case "1 Neg": Apply = -a(1)
         Case "1 Rnd": Apply = Rnd(a(1))
+        Case "1 Randomize": Rnd -1: Randomize a(1): Apply = Rnd
         Case "2 ^": Apply = a(1) ^ a(2)
         Case "2 *": Apply = a(1) * a(2)
         Case "2 /": Apply = a(1) / a(2)

@@ -1,0 +1,6 @@
+# Cases CalcVBA answers differently from Excel, or, until excel.tsv exists, from the `double`
+# column of predictions.tsv: <backend> <id>.
+# Single / Single stored straight into a Double is not rounded to Single first, though the same
+# quotient inside a larger expression is. Excel's answer to sng.div decides which is right.
+vm3 sng.div
+jit sng.div

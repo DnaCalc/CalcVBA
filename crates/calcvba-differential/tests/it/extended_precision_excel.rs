@@ -1,0 +1,163 @@
+//! Where VBA rounds a Double expression (dc-77u9b, dc-tey4.12).
+//!
+//! `conformance/excel-measurements/extended-precision/gen.py` writes the VBA modules and works
+//! every answer out in exact arithmetic (`predictions.tsv`). Excel's answers are in `excel.tsv`
+//! (`id<TAB>answer`); until it exists the expected answer is the `double` column, which is how
+//! CalcVBA evaluates today: every operation rounded once to a Double. Cases that still differ
+//! from Excel are listed in `known-differences.txt` as `<backend> <id>`.
+
+use calcvba_differential::{Canon, Executor, run_modules};
+use calcvba_symbol::manifest::ModuleKind::{Class, Procedural};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
+
+fn dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../conformance/excel-measurements/extended-precision")
+}
+
+fn read(name: &str) -> String {
+    std::fs::read_to_string(dir().join(name)).unwrap_or_else(|e| panic!("{name}: {e}"))
+}
+
+struct Case {
+    id: String,
+    module: String,
+    double: String,
+    others: Vec<String>,
+}
+
+fn cases() -> Vec<Case> {
+    read("predictions.tsv")
+        .lines()
+        .skip(1)
+        .map(|l| {
+            let f: Vec<&str> = l.split('\t').collect();
+            Case {
+                id: f[0].to_string(),
+                module: f[1].to_string(),
+                double: f[6].to_string(),
+                others: f[7]
+                    .split(';')
+                    .filter_map(|o| o.split_once('='))
+                    .map(|(_, a)| a.to_string())
+                    .collect(),
+            }
+        })
+        .collect()
+}
+
+fn answers(executor: Executor, module: &str) -> BTreeMap<String, String> {
+    let main =
+        format!("Public result As String\nSub Main()\n    result = {module}.Run()\nEnd Sub\n");
+    let source = read(&format!("{module}.bas"));
+    let core = read("VPrecCore.bas");
+    let class = read("VPrecBox.cls");
+    let modules = [
+        ("Main", Procedural, main.as_str()),
+        (module, Procedural, source.as_str()),
+        ("VPrecCore", Procedural, core.as_str()),
+        ("VPrecBox", Class, class.as_str()),
+    ];
+    let outcome = run_modules(executor, &modules, "VBAProject");
+    assert!(
+        outcome.unsupported.is_none(),
+        "{executor:?} declined {module}: {:?}",
+        outcome.unsupported
+    );
+    let values = outcome
+        .result
+        .unwrap_or_else(|e| panic!("{executor:?} {module} failed: {e}"));
+    let text = values
+        .iter()
+        .find_map(|v| match v {
+            Canon::Str(s) if s.contains('\t') => Some(s.clone()),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("{executor:?} {module}: no answers in {values:?}"));
+    text.lines()
+        .filter_map(|l| l.split_once('\t'))
+        .map(|(id, a)| (id.to_string(), a.to_string()))
+        .collect()
+}
+
+fn check(executor: Executor, module: &str) {
+    let backend = match executor {
+        Executor::Vm3 => "vm3 ",
+        Executor::Jit => "jit ",
+    };
+    let excel: Option<BTreeMap<String, String>> = std::fs::read_to_string(dir().join("excel.tsv"))
+        .ok()
+        .map(|t| {
+            t.lines()
+                .filter(|l| !l.starts_with('#'))
+                .filter_map(|l| l.split_once('\t'))
+                .map(|(id, a)| (id.to_string(), a.to_string()))
+                .collect()
+        });
+    let known: BTreeSet<String> = std::fs::read_to_string(dir().join("known-differences.txt"))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| l.strip_prefix(backend))
+        .map(|id| id.trim().to_string())
+        .collect();
+    let mut cases = cases();
+    cases.retain(|c| c.module == module);
+    let ours = answers(executor, module);
+    assert!(!cases.is_empty(), "no cases for {module}");
+    assert_eq!(ours.len(), cases.len(), "{executor:?} {module}: answers");
+    let (mut wrong, mut fixed) = (Vec::new(), Vec::new());
+    for case in &cases {
+        let have = ours.get(&case.id).map_or("<missing>", String::as_str);
+        let want = match &excel {
+            Some(e) => e
+                .get(&case.id)
+                .unwrap_or_else(|| panic!("excel.tsv has no {}", case.id))
+                .as_str(),
+            None if case.double == "-" => {
+                if !case.others.iter().any(|o| o == have) {
+                    wrong.push(format!("{}: {:?}, ours {have}", case.id, case.others));
+                }
+                continue;
+            }
+            None => case.double.as_str(),
+        };
+        match (want == have, known.contains(&case.id)) {
+            (false, false) => wrong.push(format!("{}: want {want}, ours {have}", case.id)),
+            (true, true) => fixed.push(case.id.as_str()),
+            _ => {}
+        }
+    }
+    assert!(
+        wrong.is_empty() && fixed.is_empty(),
+        "{executor:?}: {} of {} differ\n{}\nlisted in known-differences.txt but matching: {fixed:?}",
+        wrong.len(),
+        cases.len(),
+        wrong.join("\n")
+    );
+}
+
+/// One test per module and backend, so they run side by side.
+macro_rules! modules {
+    ($($name:ident $module:literal),*) => {$(
+        mod $name {
+            #[test]
+            fn vm3() {
+                super::check(super::Executor::Vm3, $module);
+            }
+            #[test]
+            fn jit() {
+                super::check(super::Executor::Jit, $module);
+            }
+        }
+    )*};
+}
+
+modules!(base "VPrecBase", store "VPrecStore", call "VPrecCall", test "VPrecTest", conv "VPrecConv",
+    mixed "VPrecMixed", deep "VPrecDeep", deepest "VPrecDeepest");
+
+#[test]
+fn every_module_is_tested() {
+    let modules: BTreeSet<String> = cases().into_iter().map(|c| c.module).collect();
+    assert_eq!(modules.len(), 8, "{modules:?}");
+}

@@ -73,16 +73,8 @@ pub(crate) struct Imports {
     pub(crate) route_fault: ClifFuncId,
     pub(crate) gosub_push: ClifFuncId,
     pub(crate) gosub_pop: ClifFuncId,
-    pub(crate) direct_enter_noarg_sub: ClifFuncId,
     pub(crate) direct_exit_noarg_sub: ClifFuncId,
-    pub(crate) direct_enter_noarg_func: ClifFuncId,
     pub(crate) direct_exit_noarg_func: ClifFuncId,
-    pub(crate) direct_enter_one_i32_sub: ClifFuncId,
-    pub(crate) direct_enter_one_i32_func: ClifFuncId,
-    pub(crate) direct_enter_one_i32_byref_sub: ClifFuncId,
-    pub(crate) direct_enter_one_i32_byref_func: ClifFuncId,
-    pub(crate) direct_enter_two_i32_sub: ClifFuncId,
-    pub(crate) direct_enter_two_i32_func: ClifFuncId,
     pub(crate) direct_enter_proc_i32: ClifFuncId,
     pub(crate) expect_proc_ref_i32: ClifFuncId,
     pub(crate) array_literal_slot: ClifFuncId,
@@ -124,7 +116,15 @@ pub(crate) fn native_isa(
 ) -> Result<std::sync::Arc<dyn cranelift_codegen::isa::TargetIsa>, JitError> {
     let flags = [
         ("opt_level", opt_level),
-        ("enable_verifier", "true"),
+        // The verifier checks this crate's lowering, a third of the time to generate code.
+        (
+            "enable_verifier",
+            if cfg!(debug_assertions) {
+                "true"
+            } else {
+                "false"
+            },
+        ),
         ("is_pic", "false"),
         ("use_colocated_libcalls", "false"),
         // Windows commits a thread's stack one guard page at a time: a frame larger than a page
@@ -310,44 +310,12 @@ pub(crate) fn register_symbols(builder: &mut JITBuilder) {
     builder.symbol("rt_jit_gosub_push", rt_jit_gosub_push as *const u8);
     builder.symbol("rt_jit_gosub_pop", rt_jit_gosub_pop as *const u8);
     builder.symbol(
-        "rt_jit_direct_enter_noarg_sub",
-        rt_jit_direct_enter_noarg_sub as *const u8,
-    );
-    builder.symbol(
         "rt_jit_direct_exit_noarg_sub",
         rt_jit_direct_exit_noarg_sub as *const u8,
     );
     builder.symbol(
-        "rt_jit_direct_enter_noarg_func",
-        rt_jit_direct_enter_noarg_func as *const u8,
-    );
-    builder.symbol(
         "rt_jit_direct_exit_noarg_func",
         rt_jit_direct_exit_noarg_func as *const u8,
-    );
-    builder.symbol(
-        "rt_jit_direct_enter_one_i32_sub",
-        rt_jit_direct_enter_one_i32_sub as *const u8,
-    );
-    builder.symbol(
-        "rt_jit_direct_enter_one_i32_func",
-        rt_jit_direct_enter_one_i32_func as *const u8,
-    );
-    builder.symbol(
-        "rt_jit_direct_enter_one_i32_byref_sub",
-        rt_jit_direct_enter_one_i32_byref_sub as *const u8,
-    );
-    builder.symbol(
-        "rt_jit_direct_enter_one_i32_byref_func",
-        rt_jit_direct_enter_one_i32_byref_func as *const u8,
-    );
-    builder.symbol(
-        "rt_jit_direct_enter_two_i32_sub",
-        rt_jit_direct_enter_two_i32_sub as *const u8,
-    );
-    builder.symbol(
-        "rt_jit_direct_enter_two_i32_func",
-        rt_jit_direct_enter_two_i32_func as *const u8,
     );
     builder.symbol(
         "rt_jit_direct_enter_proc_i32",
@@ -1253,27 +1221,6 @@ pub(crate) fn declare_imports(module: &mut impl Module) -> Result<Imports, JitEr
         .declare_function("rt_jit_gosub_pop", Linkage::Import, &gosub_pop_sig)
         .map_err(module_err)?;
 
-    let mut direct_enter_noarg_sub_sig = module.make_signature();
-    direct_enter_noarg_sub_sig
-        .params
-        .push(AbiParam::new(ptr_ty));
-    direct_enter_noarg_sub_sig
-        .params
-        .push(AbiParam::new(ptr_ty));
-    direct_enter_noarg_sub_sig
-        .params
-        .push(AbiParam::new(types::I32));
-    direct_enter_noarg_sub_sig
-        .returns
-        .push(AbiParam::new(types::I32));
-    let direct_enter_noarg_sub = module
-        .declare_function(
-            "rt_jit_direct_enter_noarg_sub",
-            Linkage::Import,
-            &direct_enter_noarg_sub_sig,
-        )
-        .map_err(module_err)?;
-
     let mut direct_exit_noarg_sub_sig = module.make_signature();
     direct_exit_noarg_sub_sig.params.push(AbiParam::new(ptr_ty));
     direct_exit_noarg_sub_sig.params.push(AbiParam::new(ptr_ty));
@@ -1288,14 +1235,6 @@ pub(crate) fn declare_imports(module: &mut impl Module) -> Result<Imports, JitEr
             "rt_jit_direct_exit_noarg_sub",
             Linkage::Import,
             &direct_exit_noarg_sub_sig,
-        )
-        .map_err(module_err)?;
-
-    let direct_enter_noarg_func = module
-        .declare_function(
-            "rt_jit_direct_enter_noarg_func",
-            Linkage::Import,
-            &direct_enter_noarg_sub_sig,
         )
         .map_err(module_err)?;
 
@@ -1326,162 +1265,6 @@ pub(crate) fn declare_imports(module: &mut impl Module) -> Result<Imports, JitEr
             "rt_jit_direct_exit_noarg_func",
             Linkage::Import,
             &direct_exit_noarg_func_sig,
-        )
-        .map_err(module_err)?;
-
-    let mut direct_enter_one_i32_sub_sig = module.make_signature();
-    direct_enter_one_i32_sub_sig
-        .params
-        .push(AbiParam::new(ptr_ty));
-    direct_enter_one_i32_sub_sig
-        .params
-        .push(AbiParam::new(ptr_ty));
-    direct_enter_one_i32_sub_sig
-        .params
-        .push(AbiParam::new(types::I32));
-    direct_enter_one_i32_sub_sig
-        .params
-        .push(AbiParam::new(types::I32));
-    direct_enter_one_i32_sub_sig
-        .returns
-        .push(AbiParam::new(types::I32));
-    let direct_enter_one_i32_sub = module
-        .declare_function(
-            "rt_jit_direct_enter_one_i32_sub",
-            Linkage::Import,
-            &direct_enter_one_i32_sub_sig,
-        )
-        .map_err(module_err)?;
-
-    let mut direct_enter_one_i32_func_sig = module.make_signature();
-    direct_enter_one_i32_func_sig
-        .params
-        .push(AbiParam::new(ptr_ty));
-    direct_enter_one_i32_func_sig
-        .params
-        .push(AbiParam::new(ptr_ty));
-    direct_enter_one_i32_func_sig
-        .params
-        .push(AbiParam::new(types::I32));
-    direct_enter_one_i32_func_sig
-        .params
-        .push(AbiParam::new(types::I32));
-    direct_enter_one_i32_func_sig
-        .returns
-        .push(AbiParam::new(types::I32));
-    let direct_enter_one_i32_func = module
-        .declare_function(
-            "rt_jit_direct_enter_one_i32_func",
-            Linkage::Import,
-            &direct_enter_one_i32_func_sig,
-        )
-        .map_err(module_err)?;
-
-    let mut direct_enter_one_i32_byref_sub_sig = module.make_signature();
-    direct_enter_one_i32_byref_sub_sig
-        .params
-        .push(AbiParam::new(ptr_ty));
-    direct_enter_one_i32_byref_sub_sig
-        .params
-        .push(AbiParam::new(ptr_ty));
-    direct_enter_one_i32_byref_sub_sig
-        .params
-        .push(AbiParam::new(types::I32));
-    direct_enter_one_i32_byref_sub_sig
-        .params
-        .push(AbiParam::new(types::I32));
-    direct_enter_one_i32_byref_sub_sig
-        .params
-        .push(AbiParam::new(types::I32));
-    direct_enter_one_i32_byref_sub_sig
-        .returns
-        .push(AbiParam::new(types::I32));
-    let direct_enter_one_i32_byref_sub = module
-        .declare_function(
-            "rt_jit_direct_enter_one_i32_byref_sub",
-            Linkage::Import,
-            &direct_enter_one_i32_byref_sub_sig,
-        )
-        .map_err(module_err)?;
-
-    let mut direct_enter_one_i32_byref_func_sig = module.make_signature();
-    direct_enter_one_i32_byref_func_sig
-        .params
-        .push(AbiParam::new(ptr_ty));
-    direct_enter_one_i32_byref_func_sig
-        .params
-        .push(AbiParam::new(ptr_ty));
-    direct_enter_one_i32_byref_func_sig
-        .params
-        .push(AbiParam::new(types::I32));
-    direct_enter_one_i32_byref_func_sig
-        .params
-        .push(AbiParam::new(types::I32));
-    direct_enter_one_i32_byref_func_sig
-        .params
-        .push(AbiParam::new(types::I32));
-    direct_enter_one_i32_byref_func_sig
-        .returns
-        .push(AbiParam::new(types::I32));
-    let direct_enter_one_i32_byref_func = module
-        .declare_function(
-            "rt_jit_direct_enter_one_i32_byref_func",
-            Linkage::Import,
-            &direct_enter_one_i32_byref_func_sig,
-        )
-        .map_err(module_err)?;
-
-    let mut direct_enter_two_i32_sub_sig = module.make_signature();
-    direct_enter_two_i32_sub_sig
-        .params
-        .push(AbiParam::new(ptr_ty));
-    direct_enter_two_i32_sub_sig
-        .params
-        .push(AbiParam::new(ptr_ty));
-    direct_enter_two_i32_sub_sig
-        .params
-        .push(AbiParam::new(types::I32));
-    direct_enter_two_i32_sub_sig
-        .params
-        .push(AbiParam::new(types::I32));
-    direct_enter_two_i32_sub_sig
-        .params
-        .push(AbiParam::new(types::I32));
-    direct_enter_two_i32_sub_sig
-        .returns
-        .push(AbiParam::new(types::I32));
-    let direct_enter_two_i32_sub = module
-        .declare_function(
-            "rt_jit_direct_enter_two_i32_sub",
-            Linkage::Import,
-            &direct_enter_two_i32_sub_sig,
-        )
-        .map_err(module_err)?;
-
-    let mut direct_enter_two_i32_func_sig = module.make_signature();
-    direct_enter_two_i32_func_sig
-        .params
-        .push(AbiParam::new(ptr_ty));
-    direct_enter_two_i32_func_sig
-        .params
-        .push(AbiParam::new(ptr_ty));
-    direct_enter_two_i32_func_sig
-        .params
-        .push(AbiParam::new(types::I32));
-    direct_enter_two_i32_func_sig
-        .params
-        .push(AbiParam::new(types::I32));
-    direct_enter_two_i32_func_sig
-        .params
-        .push(AbiParam::new(types::I32));
-    direct_enter_two_i32_func_sig
-        .returns
-        .push(AbiParam::new(types::I32));
-    let direct_enter_two_i32_func = module
-        .declare_function(
-            "rt_jit_direct_enter_two_i32_func",
-            Linkage::Import,
-            &direct_enter_two_i32_func_sig,
         )
         .map_err(module_err)?;
 
@@ -2182,16 +1965,8 @@ pub(crate) fn declare_imports(module: &mut impl Module) -> Result<Imports, JitEr
         route_fault,
         gosub_push,
         gosub_pop,
-        direct_enter_noarg_sub,
         direct_exit_noarg_sub,
-        direct_enter_noarg_func,
         direct_exit_noarg_func,
-        direct_enter_one_i32_sub,
-        direct_enter_one_i32_func,
-        direct_enter_one_i32_byref_sub,
-        direct_enter_one_i32_byref_func,
-        direct_enter_two_i32_sub,
-        direct_enter_two_i32_func,
         direct_enter_proc_i32,
         expect_proc_ref_i32,
         array_literal_slot,
@@ -3323,6 +3098,9 @@ pub(crate) unsafe fn clear_jit_withevents_owners_before_releasing_values<'a>(
     let Some(exec) = (unsafe { jit_exec_state_mut(state) }) else {
         return ST_FAULT;
     };
+    if exec.events.withevents.is_empty() {
+        return ST_OK;
+    }
     let mut candidates: HashMap<i32, (ObjectRef, u32)> = HashMap::new();
     for value in values {
         let Some(owner) = value.as_object_ref() else {
@@ -3439,9 +3217,15 @@ pub(crate) unsafe fn after_jit_frame_pop(
     if status != ST_OK {
         return status;
     }
-    prune_for_each_from_depth(run, run.frames.len());
-    prune_as_new_slots_from_depth(run, run.frames.len());
-    prune_param_array_aliases_from_depth(run, run.frames.len());
+    if !run.for_each.is_empty() {
+        prune_for_each_from_depth(run, run.frames.len());
+    }
+    if !run.as_new_slots.is_empty() {
+        prune_as_new_slots_from_depth(run, run.frames.len());
+    }
+    if !run.param_array_aliases.is_empty() {
+        prune_param_array_aliases_from_depth(run, run.frames.len());
+    }
     ST_OK
 }
 
@@ -4095,14 +3879,13 @@ pub(crate) unsafe fn invoke_project_member_with_me(
         };
         // SAFETY: descriptors and function metadata remain live for preparation.
         let ordered_args = unsafe { order_project_member_call_args(state, func, args, names) }?;
-        if run_ref.stack_limit_reached(func) {
-            // SAFETY: the enclosing JIT boundary validated the live execution state.
-            return Err(unsafe { rt_raise_out_of_stack(state) });
-        }
         let Some(caller_frame) = run_ref.frames.len().checked_sub(1) else {
             return Err(ST_FAULT);
         };
-        let mut frame = new_jit_frame(program, program_index, func).map_err(|_| ST_FAULT)?;
+        let mut frame = run_ref
+            .new_frame(program_index, proc)
+            // SAFETY: the enclosing JIT boundary validated the live execution state.
+            .map_err(|error| unsafe { frame_error_status(state, error) })?;
         frame.locals[0] = me;
         let mut pending_param_array_aliases = Vec::new();
         // SAFETY: preparation owns the bounded run borrow and disjoint frame storage.
@@ -4121,6 +3904,11 @@ pub(crate) unsafe fn invoke_project_member_with_me(
             return Err(seed_status);
         }
         (image, return_local, frame, pending_param_array_aliases)
+    };
+    let entry = match image.entry(proc) {
+        Ok(entry) => entry,
+        // SAFETY: the current compiled call owns the live execution state.
+        Err(error) => return Err(unsafe { frame_error_status(state, Some(error)) }),
     };
     let mut saved_err = RtSavedErrState::default();
     // SAFETY: the enclosing JIT boundary validated the live state; saved-error storage is initialized and live for this call.
@@ -4144,8 +3932,6 @@ pub(crate) unsafe fn invoke_project_member_with_me(
             );
         }
     }
-    // SAFETY: function pointer bounds were checked above.
-    let entry = unsafe { *image.functions.add(proc) };
     // SAFETY: entry uses the JIT ABI and the stable raw run root/state remain live.
     let status = unsafe { entry(run, state) };
     let (return_value, cleanup_status) = {
@@ -4174,6 +3960,7 @@ pub(crate) unsafe fn invoke_project_member_with_me(
         };
         // SAFETY: post-entry cleanup owns the bounded run borrow.
         let cleanup_status = unsafe { after_jit_frame_pop(run_ref, state, &frame) };
+        run_ref.recycle(frame);
         (return_value, cleanup_status)
     };
     // SAFETY: the enclosing JIT boundary validated the live state; saved-error storage is initialized and live for this call.
@@ -4233,15 +4020,19 @@ pub(crate) unsafe fn invoke_project_procedure_values(
         } else {
             None
         };
-        if run_ref.stack_limit_reached(func) {
+        let mut frame = run_ref
+            .new_frame(program_index, proc)
             // SAFETY: the enclosing JIT boundary validated the live execution state.
-            return Err(unsafe { rt_raise_out_of_stack(state) });
-        }
-        let mut frame = new_jit_frame(program, program_index, func).map_err(|_| ST_FAULT)?;
+            .map_err(|error| unsafe { frame_error_status(state, error) })?;
         for (slot, value) in frame.locals.iter_mut().zip(args) {
             *slot = value.clone();
         }
         (image, return_local, frame)
+    };
+    let entry = match image.entry(proc) {
+        Ok(entry) => entry,
+        // SAFETY: the current compiled call owns the live execution state.
+        Err(error) => return Err(unsafe { frame_error_status(state, Some(error)) }),
     };
     let mut saved_err = RtSavedErrState::default();
     // SAFETY: the enclosing JIT boundary validated the live state; saved-error storage is
@@ -4254,8 +4045,6 @@ pub(crate) unsafe fn invoke_project_procedure_values(
         // SAFETY: error activation completed and this push borrow ends before entry.
         unsafe { &mut *run }.push_frame(frame);
     }
-    // SAFETY: function pointer bounds were checked above.
-    let entry = unsafe { *image.functions.add(proc) };
     // SAFETY: entry uses the JIT ABI and the stable raw run root/state remain live.
     let status = unsafe { entry(run, state) };
     let (return_value, cleanup_status) = {
@@ -4283,6 +4072,7 @@ pub(crate) unsafe fn invoke_project_procedure_values(
         };
         // SAFETY: post-entry cleanup owns the bounded run borrow.
         let cleanup_status = unsafe { after_jit_frame_pop(run_ref, state, &frame) };
+        run_ref.recycle(frame);
         (return_value, cleanup_status)
     };
     // SAFETY: as for the enter call above.
@@ -4338,8 +4128,8 @@ pub(crate) unsafe fn invoke_project_default_member_values(
     let frame = JitFrame {
         stack_used: 0,
         program_index,
-        local_types: Vec::new(),
-        temp_types: vec![CalcTy::Variant; temps.len()],
+        local_types: std::rc::Rc::new([]),
+        temp_types: vec![CalcTy::Variant; temps.len()].into(),
         locals: Vec::new(),
         temps,
         pointer_strings: Vec::new(),
@@ -8939,13 +8729,26 @@ pub(crate) unsafe extern "C" fn rt_jit_coerce_fixed_string_v_to_slot(
     })
 }
 
-pub(crate) unsafe extern "C" fn rt_jit_direct_enter_noarg_sub(
+/// A ByRef argument of a direct call: the parameter and the caller's own slot it names.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(crate) struct JitReferenceArg {
+    pub(crate) param: u32,
+    pub(crate) area: u32,
+    pub(crate) index: u32,
+}
+
+/// Start a direct call whose ByVal arguments compiled code stores itself: push the callee's
+/// frame with its ByRef parameters bound, and make sure its machine code exists.
+pub(crate) unsafe extern "C" fn rt_jit_enter(
     run: *mut JitRun,
     state: *mut RawExecState,
-    proc: i32,
+    proc: u32,
+    references: *const JitReferenceArg,
+    count: u32,
 ) -> i32 {
     status_guard(|| {
-        if run.is_null() || state.is_null() || proc < 0 {
+        if run.is_null() || state.is_null() {
             return ST_FAULT;
         }
         // SAFETY: null was rejected and compiled code gives unique run ownership.
@@ -8953,33 +8756,29 @@ pub(crate) unsafe extern "C" fn rt_jit_direct_enter_noarg_sub(
         let Some((program_index, image)) = current_program_image(run) else {
             return ST_FAULT;
         };
-        if image.program.is_null() || image.functions.is_null() {
-            return ST_FAULT;
+        if let Err(error) = image.entry(proc as usize) {
+            // SAFETY: compiled code supplies its live execution state.
+            return unsafe { frame_error_status(state, Some(error)) };
         }
-        // SAFETY: `program` is installed from the owning CompiledImage for this run.
-        let program = unsafe { &*image.program };
-        let proc = proc as usize;
-        if proc >= image.function_count {
-            return ST_FAULT;
-        }
-        let Some(func) = program.funcs.get(proc) else {
-            return ST_FAULT;
+        let mut frame = match run.new_frame(program_index, proc as usize) {
+            Ok(frame) => frame,
+            // SAFETY: compiled code supplies its live execution state.
+            Err(error) => return unsafe { frame_error_status(state, error) },
         };
-        if func.param_count != 0 || func.return_local.is_some() {
-            return ST_FAULT;
+        if count != 0 {
+            // SAFETY: the compiled caller writes `count` entries to its own stack.
+            let references = unsafe { std::slice::from_raw_parts(references, count as usize) };
+            for reference in references {
+                let Some(alias) = current_frame_slot(run, reference.area, reference.index) else {
+                    return ST_FAULT;
+                };
+                frame.aliases[reference.param as usize] = Some(alias);
+            }
         }
-        if run.stack_limit_reached(func) {
-            // SAFETY: the enclosing JIT boundary validated `state` as the live, uniquely owned execution state.
-            return unsafe { rt_raise_out_of_stack(state) };
-        }
-
-        let Ok(mut frame) = new_jit_frame(program, program_index, func) else {
-            return ST_FAULT;
-        };
-        // SAFETY: the enclosing JIT boundary validated the live state; saved-error storage is initialized and live for this call.
-        let enter_status = unsafe { rt_err_enter_activation(state, &mut frame.saved_err) };
-        if enter_status != ST_OK {
-            return enter_status;
+        // SAFETY: the live state, and storage in the frame for the caller's error state.
+        let status = unsafe { rt_err_enter_activation(state, &mut frame.saved_err) };
+        if status != ST_OK {
+            return status;
         }
         run.push_frame(frame);
         ST_OK
@@ -9008,58 +8807,12 @@ pub(crate) unsafe extern "C" fn rt_jit_direct_exit_noarg_sub(
         }
         // SAFETY: the enclosing JIT boundary validated the live state; saved-error storage is initialized and live for this call.
         let restore_status = unsafe { rt_err_restore_activation(state, &frame.saved_err) };
+        run.recycle(frame);
         if restore_status != ST_OK {
             restore_status
         } else {
             status
         }
-    })
-}
-
-pub(crate) unsafe extern "C" fn rt_jit_direct_enter_noarg_func(
-    run: *mut JitRun,
-    state: *mut RawExecState,
-    proc: i32,
-) -> i32 {
-    status_guard(|| {
-        if run.is_null() || state.is_null() || proc < 0 {
-            return ST_FAULT;
-        }
-        // SAFETY: null was rejected and compiled code gives unique run ownership.
-        let run = unsafe { &mut *run };
-        let Some((program_index, image)) = current_program_image(run) else {
-            return ST_FAULT;
-        };
-        if image.program.is_null() || image.functions.is_null() {
-            return ST_FAULT;
-        }
-        // SAFETY: `program` is installed from the owning CompiledImage for this run.
-        let program = unsafe { &*image.program };
-        let proc = proc as usize;
-        if proc >= image.function_count {
-            return ST_FAULT;
-        }
-        let Some(func) = program.funcs.get(proc) else {
-            return ST_FAULT;
-        };
-        if func.param_count != 0 || func.return_local.is_none() {
-            return ST_FAULT;
-        }
-        if run.stack_limit_reached(func) {
-            // SAFETY: the enclosing JIT boundary validated `state` as the live, uniquely owned execution state.
-            return unsafe { rt_raise_out_of_stack(state) };
-        }
-
-        let Ok(mut frame) = new_jit_frame(program, program_index, func) else {
-            return ST_FAULT;
-        };
-        // SAFETY: the enclosing JIT boundary validated the live state; saved-error storage is initialized and live for this call.
-        let enter_status = unsafe { rt_err_enter_activation(state, &mut frame.saved_err) };
-        if enter_status != ST_OK {
-            return enter_status;
-        }
-        run.push_frame(frame);
-        ST_OK
     })
 }
 
@@ -9122,6 +8875,7 @@ pub(crate) unsafe extern "C" fn rt_jit_direct_exit_noarg_func(
         }
         // SAFETY: the enclosing JIT boundary validated the live state; saved-error storage is initialized and live for this call.
         let restore_status = unsafe { rt_err_restore_activation(state, &frame.saved_err) };
+        run.recycle(frame);
         if restore_status != ST_OK {
             return restore_status;
         }
@@ -9138,402 +8892,6 @@ pub(crate) unsafe extern "C" fn rt_jit_direct_exit_noarg_func(
             }
         }
         status
-    })
-}
-
-pub(crate) unsafe extern "C" fn rt_jit_direct_enter_one_i32_sub(
-    run: *mut JitRun,
-    state: *mut RawExecState,
-    proc: i32,
-    arg0: i32,
-) -> i32 {
-    status_guard(|| {
-        if run.is_null() || state.is_null() || proc < 0 {
-            return ST_FAULT;
-        }
-        // SAFETY: null was rejected and compiled code gives unique run ownership.
-        let run = unsafe { &mut *run };
-        let Some((program_index, image)) = current_program_image(run) else {
-            return ST_FAULT;
-        };
-        if image.program.is_null() || image.functions.is_null() {
-            return ST_FAULT;
-        }
-        // SAFETY: `program` is installed from the owning CompiledImage for this run.
-        let program = unsafe { &*image.program };
-        let proc = proc as usize;
-        if proc >= image.function_count {
-            return ST_FAULT;
-        }
-        let Some(func) = program.funcs.get(proc) else {
-            return ST_FAULT;
-        };
-        let Some(param) = func.locals.first() else {
-            return ST_FAULT;
-        };
-        let Some(param_info) = param.param.as_ref() else {
-            return ST_FAULT;
-        };
-        if func.param_count != 1
-            || func.return_local.is_some()
-            || !matches!(param.ty, CalcTy::Long)
-            || param_info.by_ref
-            || param_info.variadic
-        {
-            return ST_FAULT;
-        }
-        if run.stack_limit_reached(func) {
-            // SAFETY: the enclosing JIT boundary validated `state` as the live, uniquely owned execution state.
-            return unsafe { rt_raise_out_of_stack(state) };
-        }
-
-        let Ok(mut frame) = new_jit_frame(program, program_index, func) else {
-            return ST_FAULT;
-        };
-        frame.locals[0] = Variant::from_i32(arg0);
-        // SAFETY: the enclosing JIT boundary validated the live state; saved-error storage is initialized and live for this call.
-        let enter_status = unsafe { rt_err_enter_activation(state, &mut frame.saved_err) };
-        if enter_status != ST_OK {
-            return enter_status;
-        }
-        run.push_frame(frame);
-        ST_OK
-    })
-}
-
-pub(crate) unsafe extern "C" fn rt_jit_direct_enter_one_i32_func(
-    run: *mut JitRun,
-    state: *mut RawExecState,
-    proc: i32,
-    arg0: i32,
-) -> i32 {
-    status_guard(|| {
-        if run.is_null() || state.is_null() || proc < 0 {
-            return ST_FAULT;
-        }
-        // SAFETY: null was rejected and compiled code gives unique run ownership.
-        let run = unsafe { &mut *run };
-        let Some((program_index, image)) = current_program_image(run) else {
-            return ST_FAULT;
-        };
-        if image.program.is_null() || image.functions.is_null() {
-            return ST_FAULT;
-        }
-        // SAFETY: `program` is installed from the owning CompiledImage for this run.
-        let program = unsafe { &*image.program };
-        let proc = proc as usize;
-        if proc >= image.function_count {
-            return ST_FAULT;
-        }
-        let Some(func) = program.funcs.get(proc) else {
-            return ST_FAULT;
-        };
-        let Some(param) = func.locals.first() else {
-            return ST_FAULT;
-        };
-        let Some(param_info) = param.param.as_ref() else {
-            return ST_FAULT;
-        };
-        let Some(ret) = func.return_local else {
-            return ST_FAULT;
-        };
-        let Some(ret_ty) = func.locals.get(ret.0).map(|local| &local.ty) else {
-            return ST_FAULT;
-        };
-        if func.param_count != 1
-            || !is_m4_4_call_scalar_ty(ret_ty)
-            || !matches!(param.ty, CalcTy::Long)
-            || param_info.by_ref
-            || param_info.variadic
-        {
-            return ST_FAULT;
-        }
-        if run.stack_limit_reached(func) {
-            // SAFETY: the enclosing JIT boundary validated `state` as the live, uniquely owned execution state.
-            return unsafe { rt_raise_out_of_stack(state) };
-        }
-
-        let Ok(mut frame) = new_jit_frame(program, program_index, func) else {
-            return ST_FAULT;
-        };
-        frame.locals[0] = Variant::from_i32(arg0);
-        // SAFETY: the enclosing JIT boundary validated the live state; saved-error storage is initialized and live for this call.
-        let enter_status = unsafe { rt_err_enter_activation(state, &mut frame.saved_err) };
-        if enter_status != ST_OK {
-            return enter_status;
-        }
-        run.push_frame(frame);
-        ST_OK
-    })
-}
-
-pub(crate) unsafe extern "C" fn rt_jit_direct_enter_one_i32_byref_sub(
-    run: *mut JitRun,
-    state: *mut RawExecState,
-    proc: i32,
-    arg_area: i32,
-    arg_index: i32,
-) -> i32 {
-    status_guard(|| {
-        if run.is_null() || state.is_null() || proc < 0 {
-            return ST_FAULT;
-        }
-        // SAFETY: null was rejected and compiled code gives unique run ownership.
-        let run = unsafe { &mut *run };
-        let Some((program_index, image)) = current_program_image(run) else {
-            return ST_FAULT;
-        };
-        if image.program.is_null() || image.functions.is_null() {
-            return ST_FAULT;
-        }
-        // SAFETY: `program` is installed from the owning CompiledImage for this run.
-        let program = unsafe { &*image.program };
-        let proc = proc as usize;
-        if proc >= image.function_count {
-            return ST_FAULT;
-        }
-        let Some(func) = program.funcs.get(proc) else {
-            return ST_FAULT;
-        };
-        let Some(param) = func.locals.first() else {
-            return ST_FAULT;
-        };
-        let Some(param_info) = param.param.as_ref() else {
-            return ST_FAULT;
-        };
-        if func.param_count != 1
-            || func.return_local.is_some()
-            || !matches!(param.ty, CalcTy::Long)
-            || !param_info.by_ref
-            || param_info.variadic
-        {
-            return ST_FAULT;
-        }
-        if run.stack_limit_reached(func) {
-            // SAFETY: the enclosing JIT boundary validated `state` as the live, uniquely owned execution state.
-            return unsafe { rt_raise_out_of_stack(state) };
-        }
-        let Some(alias) = direct_call_arg_alias(run, arg_area, arg_index) else {
-            return ST_FAULT;
-        };
-        if slot_alias_ref(run, alias).is_none() {
-            return ST_FAULT;
-        }
-
-        let Ok(mut frame) = new_jit_frame(program, program_index, func) else {
-            return ST_FAULT;
-        };
-        frame.aliases[0] = Some(alias);
-        // SAFETY: the enclosing JIT boundary validated the live state; saved-error storage is initialized and live for this call.
-        let enter_status = unsafe { rt_err_enter_activation(state, &mut frame.saved_err) };
-        if enter_status != ST_OK {
-            return enter_status;
-        }
-        run.push_frame(frame);
-        ST_OK
-    })
-}
-
-pub(crate) unsafe extern "C" fn rt_jit_direct_enter_one_i32_byref_func(
-    run: *mut JitRun,
-    state: *mut RawExecState,
-    proc: i32,
-    arg_area: i32,
-    arg_index: i32,
-) -> i32 {
-    status_guard(|| {
-        if run.is_null() || state.is_null() || proc < 0 {
-            return ST_FAULT;
-        }
-        // SAFETY: null was rejected and compiled code gives unique run ownership.
-        let run = unsafe { &mut *run };
-        let Some((program_index, image)) = current_program_image(run) else {
-            return ST_FAULT;
-        };
-        if image.program.is_null() || image.functions.is_null() {
-            return ST_FAULT;
-        }
-        // SAFETY: `program` is installed from the owning CompiledImage for this run.
-        let program = unsafe { &*image.program };
-        let proc = proc as usize;
-        if proc >= image.function_count {
-            return ST_FAULT;
-        }
-        let Some(func) = program.funcs.get(proc) else {
-            return ST_FAULT;
-        };
-        let Some(param) = func.locals.first() else {
-            return ST_FAULT;
-        };
-        let Some(param_info) = param.param.as_ref() else {
-            return ST_FAULT;
-        };
-        let Some(ret) = func.return_local else {
-            return ST_FAULT;
-        };
-        let Some(ret_ty) = func.locals.get(ret.0).map(|local| &local.ty) else {
-            return ST_FAULT;
-        };
-        if func.param_count != 1
-            || !is_m4_4_call_scalar_ty(ret_ty)
-            || !matches!(param.ty, CalcTy::Long)
-            || !param_info.by_ref
-            || param_info.variadic
-        {
-            return ST_FAULT;
-        }
-        if run.stack_limit_reached(func) {
-            // SAFETY: the enclosing JIT boundary validated `state` as the live, uniquely owned execution state.
-            return unsafe { rt_raise_out_of_stack(state) };
-        }
-        let Some(alias) = direct_call_arg_alias(run, arg_area, arg_index) else {
-            return ST_FAULT;
-        };
-        if slot_alias_ref(run, alias).is_none() {
-            return ST_FAULT;
-        }
-
-        let Ok(mut frame) = new_jit_frame(program, program_index, func) else {
-            return ST_FAULT;
-        };
-        frame.aliases[0] = Some(alias);
-        // SAFETY: the enclosing JIT boundary validated the live state; saved-error storage is initialized and live for this call.
-        let enter_status = unsafe { rt_err_enter_activation(state, &mut frame.saved_err) };
-        if enter_status != ST_OK {
-            return enter_status;
-        }
-        run.push_frame(frame);
-        ST_OK
-    })
-}
-
-pub(crate) unsafe extern "C" fn rt_jit_direct_enter_two_i32_sub(
-    run: *mut JitRun,
-    state: *mut RawExecState,
-    proc: i32,
-    arg0: i32,
-    arg1: i32,
-) -> i32 {
-    status_guard(|| {
-        if run.is_null() || state.is_null() || proc < 0 {
-            return ST_FAULT;
-        }
-        // SAFETY: null was rejected and compiled code gives unique run ownership.
-        let run = unsafe { &mut *run };
-        let Some((program_index, image)) = current_program_image(run) else {
-            return ST_FAULT;
-        };
-        if image.program.is_null() || image.functions.is_null() {
-            return ST_FAULT;
-        }
-        // SAFETY: `program` is installed from the owning CompiledImage for this run.
-        let program = unsafe { &*image.program };
-        let proc = proc as usize;
-        if proc >= image.function_count {
-            return ST_FAULT;
-        }
-        let Some(func) = program.funcs.get(proc) else {
-            return ST_FAULT;
-        };
-        if func.param_count != 2 || func.return_local.is_some() {
-            return ST_FAULT;
-        }
-        for index in 0..2 {
-            let Some(param) = func.locals.get(index) else {
-                return ST_FAULT;
-            };
-            let Some(param_info) = param.param.as_ref() else {
-                return ST_FAULT;
-            };
-            if !matches!(param.ty, CalcTy::Long) || param_info.by_ref || param_info.variadic {
-                return ST_FAULT;
-            }
-        }
-        if run.stack_limit_reached(func) {
-            // SAFETY: the enclosing JIT boundary validated `state` as the live, uniquely owned execution state.
-            return unsafe { rt_raise_out_of_stack(state) };
-        }
-
-        let Ok(mut frame) = new_jit_frame(program, program_index, func) else {
-            return ST_FAULT;
-        };
-        frame.locals[0] = Variant::from_i32(arg0);
-        frame.locals[1] = Variant::from_i32(arg1);
-        // SAFETY: the enclosing JIT boundary validated the live state; saved-error storage is initialized and live for this call.
-        let enter_status = unsafe { rt_err_enter_activation(state, &mut frame.saved_err) };
-        if enter_status != ST_OK {
-            return enter_status;
-        }
-        run.push_frame(frame);
-        ST_OK
-    })
-}
-
-pub(crate) unsafe extern "C" fn rt_jit_direct_enter_two_i32_func(
-    run: *mut JitRun,
-    state: *mut RawExecState,
-    proc: i32,
-    arg0: i32,
-    arg1: i32,
-) -> i32 {
-    status_guard(|| {
-        if run.is_null() || state.is_null() || proc < 0 {
-            return ST_FAULT;
-        }
-        // SAFETY: null was rejected and compiled code gives unique run ownership.
-        let run = unsafe { &mut *run };
-        let Some((program_index, image)) = current_program_image(run) else {
-            return ST_FAULT;
-        };
-        if image.program.is_null() || image.functions.is_null() {
-            return ST_FAULT;
-        }
-        // SAFETY: `program` is installed from the owning CompiledImage for this run.
-        let program = unsafe { &*image.program };
-        let proc = proc as usize;
-        if proc >= image.function_count {
-            return ST_FAULT;
-        }
-        let Some(func) = program.funcs.get(proc) else {
-            return ST_FAULT;
-        };
-        let Some(ret) = func.return_local else {
-            return ST_FAULT;
-        };
-        let Some(ret_ty) = func.locals.get(ret.0).map(|local| &local.ty) else {
-            return ST_FAULT;
-        };
-        if func.param_count != 2 || !is_m4_4_call_scalar_ty(ret_ty) {
-            return ST_FAULT;
-        }
-        for index in 0..2 {
-            let Some(param) = func.locals.get(index) else {
-                return ST_FAULT;
-            };
-            let Some(param_info) = param.param.as_ref() else {
-                return ST_FAULT;
-            };
-            if !matches!(param.ty, CalcTy::Long) || param_info.by_ref || param_info.variadic {
-                return ST_FAULT;
-            }
-        }
-        if run.stack_limit_reached(func) {
-            // SAFETY: the enclosing JIT boundary validated `state` as the live, uniquely owned execution state.
-            return unsafe { rt_raise_out_of_stack(state) };
-        }
-
-        let Ok(mut frame) = new_jit_frame(program, program_index, func) else {
-            return ST_FAULT;
-        };
-        frame.locals[0] = Variant::from_i32(arg0);
-        frame.locals[1] = Variant::from_i32(arg1);
-        // SAFETY: the enclosing JIT boundary validated the live state; saved-error storage is initialized and live for this call.
-        let enter_status = unsafe { rt_err_enter_activation(state, &mut frame.saved_err) };
-        if enter_status != ST_OK {
-            return enter_status;
-        }
-        run.push_frame(frame);
-        ST_OK
     })
 }
 
@@ -9579,13 +8937,14 @@ pub(crate) unsafe extern "C" fn rt_jit_direct_enter_proc_i32(
         let Some(caller_frame) = run.frames.len().checked_sub(1) else {
             return ST_FAULT;
         };
-        if run.stack_limit_reached(func) {
-            // SAFETY: the enclosing JIT boundary validated `state` as the live, uniquely owned execution state.
-            return unsafe { rt_raise_out_of_stack(state) };
+        if let Err(error) = image.entry(proc) {
+            // SAFETY: compiled code supplies its live execution state.
+            return unsafe { frame_error_status(state, Some(error)) };
         }
-
-        let Ok(mut frame) = new_jit_frame(program, program_index, func) else {
-            return ST_FAULT;
+        let mut frame = match run.new_frame(program_index, proc) {
+            Ok(frame) => frame,
+            // SAFETY: the enclosing JIT boundary validated `state` as the live, uniquely owned execution state.
+            Err(error) => return unsafe { frame_error_status(state, error) },
         };
         let mut pending_param_array_aliases = Vec::new();
         for (index, arg) in args.iter().copied().enumerate() {
@@ -9772,12 +9131,10 @@ pub(crate) unsafe extern "C" fn rt_jit_call_extern_proc_i32(
             let Some(caller_frame) = run.frames.len().checked_sub(1) else {
                 return ST_FAULT;
             };
-            if run.stack_limit_reached(func) {
+            let mut frame = match run.new_frame(program_index, proc) {
+                Ok(frame) => frame,
                 // SAFETY: the enclosing JIT boundary validated `state` as the live, uniquely owned execution state.
-                return unsafe { rt_raise_out_of_stack(state) };
-            }
-            let Ok(mut frame) = new_jit_frame(program, program_index, func) else {
-                return ST_FAULT;
+                Err(error) => return unsafe { frame_error_status(state, error) },
             };
             let return_local = if dst.is_some() {
                 let Some(ret) = func.return_local else {
@@ -9907,6 +9264,11 @@ pub(crate) unsafe extern "C" fn rt_jit_call_extern_proc_i32(
                 pending_param_array_aliases,
             )
         };
+        let entry = match image.entry(proc) {
+            Ok(entry) => entry,
+            // SAFETY: the current compiled call owns the live execution state.
+            Err(error) => return unsafe { frame_error_status(state, Some(error)) },
+        };
         let mut saved_err = RtSavedErrState::default();
         // SAFETY: the enclosing JIT boundary validated the live state; saved-error storage is initialized and live for this call.
         let enter_status = unsafe { rt_err_enter_activation(state, &mut saved_err) };
@@ -9929,8 +9291,6 @@ pub(crate) unsafe extern "C" fn rt_jit_call_extern_proc_i32(
                 );
             }
         }
-        // SAFETY: bounds and null checks above prove the function pointer exists.
-        let entry = unsafe { *image.functions.add(proc) };
         // SAFETY: the function pointer uses the JIT entry ABI and raw `run`/`state`
         // remain live for the nested call.
         let status = unsafe { entry(run, state) };
@@ -9959,6 +9319,7 @@ pub(crate) unsafe extern "C" fn rt_jit_call_extern_proc_i32(
             };
             // SAFETY: post-entry cleanup owns the bounded run borrow.
             let cleanup_status = unsafe { after_jit_frame_pop(run_ref, state, &frame) };
+            run_ref.recycle(frame);
             (return_value, cleanup_status)
         };
         // SAFETY: the enclosing JIT boundary validated the live state; saved-error storage is initialized and live for this call.
@@ -10044,12 +9405,10 @@ pub(crate) unsafe extern "C" fn rt_jit_call_proc_i32(
             let Some(caller_frame) = run.frames.len().checked_sub(1) else {
                 return ST_FAULT;
             };
-            if run.stack_limit_reached(func) {
+            let mut frame = match run.new_frame(program_index, proc) {
+                Ok(frame) => frame,
                 // SAFETY: the enclosing JIT boundary validated `state` as the live, uniquely owned execution state.
-                return unsafe { rt_raise_out_of_stack(state) };
-            }
-            let Ok(mut frame) = new_jit_frame(program, program_index, func) else {
-                return ST_FAULT;
+                Err(error) => return unsafe { frame_error_status(state, error) },
             };
             let return_local = if dst.is_some() {
                 let Some(ret) = func.return_local else {
@@ -10179,6 +9538,11 @@ pub(crate) unsafe extern "C" fn rt_jit_call_proc_i32(
                 pending_param_array_aliases,
             )
         };
+        let entry = match image.entry(proc) {
+            Ok(entry) => entry,
+            // SAFETY: the current compiled call owns the live execution state.
+            Err(error) => return unsafe { frame_error_status(state, Some(error)) },
+        };
         let mut saved_err = RtSavedErrState::default();
         // SAFETY: the enclosing JIT boundary validated the live state; saved-error storage is initialized and live for this call.
         let enter_status = unsafe { rt_err_enter_activation(state, &mut saved_err) };
@@ -10201,8 +9565,6 @@ pub(crate) unsafe extern "C" fn rt_jit_call_proc_i32(
                 );
             }
         }
-        // SAFETY: bounds and null checks above prove the function pointer exists.
-        let entry = unsafe { *image.functions.add(proc) };
         // SAFETY: the function pointer uses the JIT entry ABI and raw `run`/`state`
         // remain live for the nested call.
         let status = unsafe { entry(run, state) };
@@ -10231,6 +9593,7 @@ pub(crate) unsafe extern "C" fn rt_jit_call_proc_i32(
             };
             // SAFETY: post-entry cleanup owns the bounded run borrow.
             let cleanup_status = unsafe { after_jit_frame_pop(run_ref, state, &frame) };
+            run_ref.recycle(frame);
             (return_value, cleanup_status)
         };
         // SAFETY: the enclosing JIT boundary validated the live state; saved-error storage is initialized and live for this call.

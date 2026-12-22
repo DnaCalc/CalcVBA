@@ -2127,6 +2127,8 @@ fn jit_call_helper_raises_error_28_at_stack_budget() {
     let mut globals = Vec::new();
     let mut globals_table = vec![&mut globals as *mut Vec<Variant>];
     let program_images = [JitProgramImage {
+        index: 0,
+        code: std::ptr::null(),
         program: &program,
         functions: functions.as_mut_ptr(),
         function_count: functions.len(),
@@ -2143,6 +2145,7 @@ fn jit_call_helper_raises_error_28_at_stack_budget() {
         programs: program_images.as_ptr(),
         program_count: program_images.len(),
         current: Default::default(),
+        spare: Vec::new(),
     };
     let mut frame = new_jit_frame(&program, 0, &program.funcs[0]).expect("frame");
     frame.stack_used = calcvba_rt_abi::stack_budget::STACK_BUDGET;
@@ -2170,11 +2173,12 @@ fn jit_compiled_static_call_raises_error_28_at_stack_budget() {
     let mut exec = ExecState::new(&host);
     exec.programs = vec![build_loaded(&program).expect("loaded")];
     let mut globals_table = vec![&mut exec.programs[0].globals as *mut Vec<Variant>];
-    let functions = &compiled.functions[0];
     let program_images = [JitProgramImage {
+        index: 0,
+        code: &compiled.code,
         program: &program,
-        functions: functions.as_ptr(),
-        function_count: functions.len(),
+        functions: compiled.code.table(0),
+        function_count: program.funcs.len(),
     }];
     let mut run = JitRun {
         globals: globals_table.as_mut_ptr(),
@@ -2188,12 +2192,13 @@ fn jit_compiled_static_call_raises_error_28_at_stack_budget() {
         programs: program_images.as_ptr(),
         program_count: program_images.len(),
         current: Default::default(),
+        spare: Vec::new(),
     };
     let mut frame = new_jit_frame(&program, 0, &program.funcs[0]).expect("frame");
     frame.stack_used = calcvba_rt_abi::stack_budget::STACK_BUDGET;
     run.push_frame(frame);
     let state = exec_state_as_raw(&mut exec);
-    let entry = compiled.functions[0][0];
+    let entry = compiled.code.entry(0, 0).expect("entry");
 
     // SAFETY: the entry pointer was compiled for `JitEntryFn`; owned `run` and
     // the uniquely borrowed execution state remain live for the synchronous call.
@@ -15040,6 +15045,8 @@ fn jit_call_proc_ref_out_of_range_target_seats_error_490() {
     let mut globals = Vec::new();
     let mut globals_table = vec![&mut globals as *mut Vec<Variant>];
     let program_images = [JitProgramImage {
+        index: 0,
+        code: std::ptr::null(),
         program: &program,
         functions: std::ptr::null(),
         function_count: 2,
@@ -15058,6 +15065,7 @@ fn jit_call_proc_ref_out_of_range_target_seats_error_490() {
         programs: program_images.as_ptr(),
         program_count: program_images.len(),
         current: Default::default(),
+        spare: Vec::new(),
     };
     let host = NullHostServices::new(HostPolicy::default());
     let mut exec = ExecState::new(&host);
@@ -15100,6 +15108,8 @@ fn jit_expect_proc_ref_helper_seats_error_490_for_out_of_range_target() {
     let mut globals = Vec::new();
     let mut globals_table = vec![&mut globals as *mut Vec<Variant>];
     let program_images = [JitProgramImage {
+        index: 0,
+        code: std::ptr::null(),
         program: &program,
         functions: std::ptr::null(),
         function_count: 2,
@@ -15118,6 +15128,7 @@ fn jit_expect_proc_ref_helper_seats_error_490_for_out_of_range_target() {
         programs: program_images.as_ptr(),
         program_count: program_images.len(),
         current: Default::default(),
+        spare: Vec::new(),
     };
     let host = NullHostServices::new(HostPolicy::default());
     let mut exec = ExecState::new(&host);
@@ -15190,6 +15201,8 @@ fn jit_call_helper_installs_missing_for_omitted_variant_arg() {
     let functions: Vec<JitEntryFn> = vec![assert_missing_entry];
     let mut globals_table = vec![&mut globals as *mut Vec<Variant>];
     let program_images = [JitProgramImage {
+        index: 0,
+        code: std::ptr::null(),
         program: &program,
         functions: functions.as_ptr(),
         function_count: functions.len(),
@@ -15206,6 +15219,7 @@ fn jit_call_helper_installs_missing_for_omitted_variant_arg() {
         programs: program_images.as_ptr(),
         program_count: program_images.len(),
         current: Default::default(),
+        spare: Vec::new(),
     };
     let host = NullHostServices::new(HostPolicy::default());
     let mut exec = ExecState::new(&host);
@@ -15281,6 +15295,8 @@ fn jit_call_helper_copies_variant_return() {
     let functions: Vec<JitEntryFn> = vec![set_variant_return];
     let mut globals_table = vec![&mut globals as *mut Vec<Variant>];
     let program_images = [JitProgramImage {
+        index: 0,
+        code: std::ptr::null(),
         program: &program,
         functions: functions.as_ptr(),
         function_count: functions.len(),
@@ -15297,6 +15313,7 @@ fn jit_call_helper_copies_variant_return() {
         programs: program_images.as_ptr(),
         program_count: program_images.len(),
         current: Default::default(),
+        spare: Vec::new(),
     };
     let host = NullHostServices::new(HostPolicy::default());
     let mut exec = ExecState::new(&host);
@@ -15398,6 +15415,8 @@ fn jit_fake_entry_reenters_as_new_and_registration_clears_before_context_drop() 
     };
     let functions: Vec<JitEntryFn> = vec![nested_as_new_initializer_entry];
     let program_images = [JitProgramImage {
+        index: 0,
+        code: std::ptr::null(),
         program: &program,
         functions: functions.as_ptr(),
         function_count: functions.len(),
@@ -15416,6 +15435,7 @@ fn jit_fake_entry_reenters_as_new_and_registration_clears_before_context_drop() 
         programs: program_images.as_ptr(),
         program_count: program_images.len(),
         current: Default::default(),
+        spare: Vec::new(),
     };
     let host = NullHostServices::new(HostPolicy::default());
     let mut exec = ExecState::new(&host);
@@ -15499,6 +15519,8 @@ fn failing_local_and_extern_calls_restore_err_frames_and_real_paramarray_aliases
     let program = paramarray_no_alias_call_program();
     let functions: Vec<JitEntryFn> = vec![fail_after_observing_aliases; 2];
     let program_images = [JitProgramImage {
+        index: 0,
+        code: std::ptr::null(),
         program: &program,
         functions: functions.as_ptr(),
         function_count: functions.len(),
@@ -15531,6 +15553,7 @@ fn failing_local_and_extern_calls_restore_err_frames_and_real_paramarray_aliases
         programs: program_images.as_ptr(),
         program_count: program_images.len(),
         current: Default::default(),
+        spare: Vec::new(),
     };
     let host = NullHostServices::new(HostPolicy::default());
     let mut exec = ExecState::new(&host);

@@ -6923,6 +6923,29 @@ impl<'h> Vm3<'h> {
         {
             return Ok(existing.clone());
         }
+        if self
+            .exec
+            .events
+            .automatic
+            .borrow()
+            .forms
+            .contains_key(&(self.cur, class_idx))
+        {
+            let classes = self
+                .exec
+                .typed_class_context()
+                .ok_or_else(|| Vm3Error::Fault(Fault::standard(91)))?;
+            let mut context = calcvba_rt_abi::host_entry::TypedContext {
+                remaining_blocks: self.exec.remaining_steps.unwrap_or(u64::MAX),
+            };
+            let result = {
+                let _events = self.event_scope();
+                // SAFETY: this VM owns the class lease, without a map borrow across Load.
+                unsafe { classes.load_user_form(self.cur, class_idx, &mut context) }
+            };
+            self.take_event_abort()?;
+            return result.map_err(Vm3Error::Fault);
+        }
         let descriptor = *self.exec.programs[self.cur]
             .class_descriptors
             .get(class_idx)
@@ -8398,9 +8421,12 @@ impl<'h> Vm3<'h> {
         let mut context = calcvba_rt_abi::host_entry::TypedContext {
             remaining_blocks: self.exec.remaining_steps.unwrap_or(u64::MAX),
         };
-        let lifecycle = {
+        let lifecycle = if matches!(id, NativeImplId::Load | NativeImplId::Unload) {
+            let events = self.exec.events.automatic.clone();
             let _events = self.event_scope();
-            calcvba_rt_abi::host_entry::host_form_lifecycle(id, argv, &mut context)
+            calcvba_rt_abi::host_entry::form_statement(&events, id, argv, &mut context)
+        } else {
+            None
         };
         if let Some(result) = lifecycle {
             self.take_event_abort()?;

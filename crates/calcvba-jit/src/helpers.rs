@@ -8106,10 +8106,15 @@ pub(crate) unsafe extern "C" fn rt_jit_compare_v_to_slot(
         // SAFETY: null was rejected and operand values are cloned before `run` is
         // borrowed mutably for destination storage.
         let run_ref = unsafe { &*run };
-        let Some(lhs) = variant_operand_value_from_compiled_desc!(run_ref, operands[0]) else {
+        let copy = |operand| {
+            calcvba_runtime::bstr::copying_arguments(|| {
+                variant_operand_value_from_compiled_desc!(run_ref, operand)
+            })
+        };
+        let Some(lhs) = copy(operands[0]) else {
             return ST_FAULT;
         };
-        let Some(rhs) = variant_operand_value_from_compiled_desc!(run_ref, operands[1]) else {
+        let Some(rhs) = copy(operands[1]) else {
             return ST_FAULT;
         };
         // SAFETY: the operand owns its carrier and the shared run borrow has ended; a

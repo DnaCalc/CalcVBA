@@ -4988,8 +4988,8 @@ impl<'h> Vm3<'h> {
                 mode,
                 coercion,
             } => {
-                let left = self.operand(lhs)?;
-                let right = self.operand(rhs)?;
+                let left = calcvba_runtime::bstr::copying_arguments(|| self.operand(lhs))?;
+                let right = calcvba_runtime::bstr::copying_arguments(|| self.operand(rhs))?;
                 let l = self.arithmetic_value(left)?;
                 let r = self.arithmetic_value(right)?;
                 self.store_arith(

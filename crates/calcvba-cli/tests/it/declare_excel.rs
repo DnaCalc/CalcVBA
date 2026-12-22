@@ -561,3 +561,65 @@ fn short_path_numbers_stay_with_existing_files() {
         );
     }
 }
+
+/// Excel 16.0.20625 x64 (dc-nr1p6). GetTickCount samples the thread error
+/// without changing it. Read Err.LastDllError before formatting each result.
+#[test]
+fn string_statements_leave_the_same_last_dll_error_as_excel() {
+    let rows = [
+        ("", 5),
+        ("b = (t = u)", 5),
+        ("b = (t = t)", 5),
+        ("b = (t < u)", 5),
+        (r#"b = (t = "abc")"#, 5),
+        ("b = (v = t)", 5),
+        ("b = (v = v2)", 0),
+        (r#"b = (t Like "a*")"#, 5),
+        ("If t = u Then n = 1", 5),
+        ("b = (StrComp(t, u) = 0)", 5),
+        ("n = Len(t)", 5),
+        ("w = t", 0),
+        (r#"w = "abc""#, 0),
+        ("v3 = t", 0),
+        ("w = t & u", 0),
+        ("b = (t & u = w)", 0),
+        ("w = CStr(v)", 0),
+        ("w = Left$(t, 2)", 0),
+        (r#"n = InStr(t, "b")"#, 5),
+        (
+            r#"Select Case t: Case "x": n = 1: Case "abd": n = 2: End Select"#,
+            0,
+        ),
+    ];
+    let mut source = String::from(
+        r#"
+Private Declare PtrSafe Sub SetLastError Lib "kernel32" (ByVal n As Long)
+Private Declare PtrSafe Function GetTickCount Lib "kernel32" () As Long
+Public Function Main() As String
+    Dim t As String, u As String, w As String, b As Boolean, n As Long
+    Dim v As Variant, v2 As Variant, v3 As Variant, r As String, k As Long, e As Long
+    t = "abc": u = "abd": v = "abc": v2 = "abd"
+"#,
+    );
+    for (statement, _) in rows {
+        source.push_str(&format!(
+            "    SetLastError 5\n    {statement}\n    k = GetTickCount(): e = Err.LastDllError\n    r = r & e & \",\"\n"
+        ));
+    }
+    source.push_str("    Main = r\nEnd Function\n");
+    let mut differences = Vec::new();
+    for backend in ["vm3", "jit"] {
+        let answers = run("last-dll-error", &source, backend, &[]);
+        let mut errors = answers.split_terminator(',');
+        for (statement, expected) in rows {
+            let actual = errors.next().unwrap();
+            if actual != expected.to_string() {
+                differences.push(format!(
+                    "{backend} {statement:?} gave {actual}, Excel gave {expected}"
+                ));
+            }
+        }
+        assert_eq!(errors.next(), None);
+    }
+    assert!(differences.is_empty(), "{differences:?}");
+}

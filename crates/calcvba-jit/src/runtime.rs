@@ -32,7 +32,38 @@ impl JitEngine {
     ) -> Result<CompiledImage<'p>, JitError> {
         #[cfg(feature = "test-decline")]
         decline_marked(programs)?;
-        Compiler::compile_image_with_configuration(programs, configuration)
+        Compiler::compile_image_with_configuration(programs, configuration, &mut Vec::new())
+    }
+
+    /// Everything that keeps these programs off the JIT: one refusal for each procedure, where
+    /// [`JitEngine::compile_image`] reports the first. Empty when they compile. Nothing runs.
+    pub fn declines(&self, programs: &[&CalcProgram]) -> Result<Vec<JitDecline>, JitError> {
+        let mut declines = Vec::new();
+        #[cfg(feature = "test-decline")]
+        let marked = decline_marked(programs);
+        #[cfg(not(feature = "test-decline"))]
+        let marked = Ok(());
+        let compiled = marked.and_then(|()| {
+            Compiler::compile_image_with_configuration(
+                programs,
+                &JitConfiguration::native()?,
+                &mut declines,
+            )
+        });
+        match compiled {
+            Ok(_) => {}
+            Err(JitError::Unsupported(reason)) if declines.is_empty() => {
+                declines.push(JitDecline {
+                    procedure: None,
+                    location: None,
+                    construct: None,
+                    reason,
+                });
+            }
+            Err(JitError::Unsupported(_)) => {}
+            Err(other) => return Err(other),
+        }
+        Ok(declines)
     }
 }
 

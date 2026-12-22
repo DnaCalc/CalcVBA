@@ -19,6 +19,18 @@ pub struct JitOutcome {
     pub raised: bool,
 }
 
+/// Something in a program the JIT does not compile, for a report. A program with one is not run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JitDecline {
+    /// `None` when the refusal is about the program, not one procedure.
+    pub procedure: Option<String>,
+    /// The statement refused; `None` when the refusal is about the whole procedure.
+    pub location: Option<calcvba_hal::outside::SourceLocation>,
+    /// The refused instruction's name, the same wherever it occurs.
+    pub construct: Option<String>,
+    pub reason: String,
+}
+
 #[derive(Debug, Error)]
 pub enum JitError {
     #[error("execution budget exhausted")]

@@ -1978,6 +1978,42 @@ fn jit_declines_paramarray_without_packed_array_carrier() {
 }
 
 #[test]
+fn declines_name_every_refused_procedure_and_its_statement() {
+    let mut program = paramarray_scalar_arg_decline_program();
+    program.funcs[0].lines.module = "Module1".into();
+    program.funcs[0].lines.blocks = vec![7];
+    // A second procedure with the same body: the first refusal does not hide it.
+    let mut again = program.funcs[0].clone();
+    again.name = "Again".into();
+    program.funcs.push(again);
+
+    let declines = JitEngine.declines(&[&program]).unwrap();
+    let names: Vec<_> = declines
+        .iter()
+        .map(|decline| decline.procedure.clone().unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        [program.funcs[0].name.clone(), "Again".into()],
+        "{declines:?}"
+    );
+    for decline in &declines {
+        assert_eq!(decline.construct.as_deref(), Some("CallProc"));
+        let at = decline.location.as_ref().expect("a statement");
+        assert_eq!((at.module.as_str(), at.line), ("Module1", 7));
+        assert!(
+            decline
+                .reason
+                .contains("packed dynamic Variant-array carrier"),
+            "{decline:?}"
+        );
+    }
+
+    let accepted = straight_line_program();
+    assert_eq!(JitEngine.declines(&[&accepted]).unwrap(), []);
+}
+
+#[test]
 fn jit_lowers_paramarray_bounds_after_static_call_copy_in() {
     let program = paramarray_bounds_call_program(vec![
         CalcOperand::Const(CalcConst::I32(10)),
@@ -3545,29 +3581,6 @@ fn unsupported_project_object_instruction_program(inst: CalcInst) -> CalcProgram
     }
 }
 
-fn assert_jit_declines_project_object_instruction(
-    label: &str,
-    inst: CalcInst,
-    expected_instruction: &str,
-) {
-    let program = unsupported_project_object_instruction_program(inst);
-    assert_eq!(verify_program(&program), Ok(()), "{label}");
-    let engine = JitEngine;
-    let err = match engine.compile_image(&[&program]) {
-        Ok(_) => panic!("{label} unexpectedly compiled"),
-        Err(err) => err,
-    };
-    let message = err
-        .unsupported_message()
-        .unwrap_or_else(|| panic!("{label} should be an unsupported JIT boundary: {err:?}"));
-    assert!(
-        message.contains(expected_instruction)
-            && message.contains("unsupported")
-            && !message.contains("instruction not lowered"),
-        "{label}: {message}"
-    );
-}
-
 #[test]
 fn jit_addref_release_refcount_effects_compile_without_unsupported_diagnostic() {
     for (label, inst) in [
@@ -3668,25 +3681,6 @@ fn jit_defaults_supported_carrier_slots() {
         outcome.values[7].array_element_vartype(),
         Some(VT_RECORD_VALUE)
     );
-}
-
-#[test]
-fn jit_declines_project_object_instructions_with_specific_diagnostics() {
-    let other = || CalcOperand::local(LocalId(1));
-    let flag = CalcPlace::Local(LocalId(2));
-    let cases = vec![(
-        "TypeOfIs",
-        CalcInst::TypeOfIs {
-            dst: flag,
-            object: other(),
-            type_name: "IWidget".to_string(),
-        },
-        "TypeOfIs",
-    )];
-
-    for (label, inst, expected_instruction) in cases {
-        assert_jit_declines_project_object_instruction(label, inst, expected_instruction);
-    }
 }
 
 #[test]

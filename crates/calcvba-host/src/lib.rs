@@ -104,6 +104,20 @@ pub enum Error {
     Ended,
 }
 
+/// Something in a project the JIT does not compile ([`Module::jit_declines`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct JitDecline {
+    /// `None` when the refusal is about the whole project.
+    pub procedure: Option<String>,
+    /// The refused statement's module and 1-based line; `None` when a procedure as a whole is
+    /// refused.
+    pub module: Option<String>,
+    pub line: Option<u32>,
+    /// The refused instruction's name, the same wherever it occurs.
+    pub construct: Option<String>,
+    pub reason: String,
+}
+
 #[derive(Clone)]
 pub struct Module {
     program: CalcProgram,
@@ -441,6 +455,28 @@ impl Module {
             total.merge(&calcvba_lib::predicted_capabilities(program));
         }
         total
+    }
+    /// Each procedure the JIT does not compile, with the reason; empty when the module can run
+    /// on [`Backend::Jit`]. Nothing runs.
+    pub fn jit_declines(&self) -> Result<Vec<JitDecline>, Error> {
+        #[cfg(feature = "jit")]
+        return Ok(calcvba_jit::JitEngine
+            .declines(&self.programs())
+            .map_err(jit_error)?
+            .into_iter()
+            .map(|decline| {
+                let (module, line) = decline.location.map(|at| (at.module, at.line)).unzip();
+                JitDecline {
+                    procedure: decline.procedure,
+                    module,
+                    line,
+                    construct: decline.construct,
+                    reason: decline.reason,
+                }
+            })
+            .collect());
+        #[cfg(not(feature = "jit"))]
+        Err(Error::BackendUnavailable)
     }
     fn programs(&self) -> Vec<&CalcProgram> {
         self.reference_programs

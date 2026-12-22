@@ -97,7 +97,7 @@ mod typed;
 pub use typed::TypedEntry;
 
 pub use crate::consts::JIT_NOT_IMPLEMENTED_MESSAGE;
-pub use crate::error::{JitError, JitFinalErr, JitOutcome};
+pub use crate::error::{JitDecline, JitError, JitFinalErr, JitOutcome};
 pub use crate::runtime::{CompiledImage, JitConfiguration, JitEngine, JitSession};
 
 pub(crate) use crate::admission::*;

@@ -113,7 +113,9 @@ the benchmark checksums. Each records its figures in [VBA_PERFORMANCE.md](VBA_PE
    Done on 22 December for procedures that only compute with numbers and for class members that
    only use numbers, in variables, in fields of their own object and in module-level variables
    (`frameless.rs`). Any other procedure reuses the memory of its last frame, and a call clears only
-   the variables that can own something (`code.rs`). Still to do: procedures with other variables, members that call other members, and inlining.
+   the variables that can own something (`code.rs`). With `On Error`, what a fault leaves in
+   temporaries is released on the way from the fault to the next statement, not by every statement
+   (`plan.rs`, `live.rs`). Still to do: procedures with other variables, members that call other members, and inlining.
 4. **Real Variants.** Test the two type tags inline for the common pairs of numbers. Where a loop
    keeps a Variant at one type, compile the loop for that type behind one test. *Done when*
    VariantMix is at least three times as fast as Excel.
@@ -157,6 +159,10 @@ the benchmark checksums. Each records its figures in [VBA_PERFORMANCE.md](VBA_PE
    Since 23 December arrays inside records and classes, and the records of `With`, are reached
    through references instead of being copied, also in the host that DNA Calc uses. A project with
    such references has no typed entries there, because typed frames cannot hold a reference.
+   Also on 23 December: numbers in fields of a record are read and written in place, in a variable
+   or a ByRef parameter; arrays move out of temporaries instead of being copied, and a copy of an
+   array of numbers is one block copy in both engines. Still to do: an element of an array of
+   records passed ByRef is copied in and out.
 8. **Specialize procedures on their arguments.** A procedure called with the same constants, or a
    worksheet function called from thousands of cells, gets a version for that use. This meets the
    engine's own plan for partial evaluation: a formula and the VBA function it calls could become

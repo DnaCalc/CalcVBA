@@ -157,6 +157,7 @@ mod val_incomplete_parse_vm3;
 mod validation_round2;
 mod validation_round3;
 mod validation_round4;
+mod values_taken;
 mod variant_date_excel;
 mod variant_layout_excel;
 mod variant_nan_compare_excel;

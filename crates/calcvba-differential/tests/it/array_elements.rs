@@ -7,7 +7,7 @@ use calcvba_symbol::manifest::ModuleKind;
 const PROBE: &str = include_str!("../../../../conformance/array-elements/ArrayProbe.bas");
 const CLASS: &str = include_str!("../../../../conformance/array-elements/ArrayProbeClass.cls");
 
-fn answers(main: &str, modules: &[(&str, ModuleKind, &str)]) -> [String; 2] {
+pub(crate) fn answers(main: &str, modules: &[(&str, ModuleKind, &str)]) -> [String; 2] {
     [Executor::Vm3, Executor::Jit].map(|executor| {
         let mut all = vec![("Main", ModuleKind::Procedural, main)];
         all.extend_from_slice(modules);

@@ -5,8 +5,8 @@ mod defer;
 use super::*;
 use crate::code::{Later, Literals, Lowered, Waiting};
 use crate::frameless::{Candidates, Tables};
-use crate::inline::{ArrayAt, InlineFault};
-use crate::plan::Lane;
+use crate::inline::{ArrayAt, InlineFault, call_address};
+use crate::plan::{Lane, Release};
 use calcvba_rt_abi::host_entry::ScalarType;
 use cranelift_frontend::Switch;
 
@@ -320,6 +320,7 @@ impl<'p> Compiler<'p> {
                 state,
                 current_fault_target: None,
                 runtime_dispatch: None,
+                after_fault: HashMap::new(),
                 site: can_ask_an_object(program, func).then_some(index),
                 inline: None,
             };
@@ -738,6 +739,7 @@ fn lower_body(
             state,
             current_fault_target: None,
             runtime_dispatch: None,
+            after_fault: HashMap::new(),
             site: (!frameless && can_ask_an_object(program, func)).then_some(body.index),
             inline: None,
         };
@@ -778,6 +780,8 @@ pub(crate) struct LowerFunc<'a> {
     pub(crate) state: Value,
     pub(crate) current_fault_target: Option<ir::Block>,
     runtime_dispatch: Option<ir::Block>,
+    /// The blocks on the way from a fault to a statement that release what it left.
+    after_fault: HashMap<BlockId, ir::Block>,
     /// This function's index in its program, when its statements store where they are.
     site: Option<usize>,
     /// Inline scalar code; the typed-entry thunks have no frame and use the helpers.
@@ -1013,15 +1017,15 @@ impl<'a> LowerFunc<'a> {
             let target = builder.block_params(dispatch)[0];
             let invalid_target = builder.create_block();
             let mut targets = Switch::new();
-            let inline = self.inline.as_ref().expect("inline state");
-            for id in &inline.plan.runtime_targets {
-                targets.set_entry(id.0 as u128, self.clif_block(*id)?);
+            for id in self.inline_state().plan.runtime_targets.clone() {
+                targets.set_entry(id.0 as u128, self.block_after_fault(builder, id)?);
             }
             targets.emit(builder, target, invalid_target);
             builder.switch_to_block(invalid_target);
             let fault = builder.ins().iconst(types::I32, i64::from(ST_FAULT));
             builder.ins().return_(&[fault]);
         }
+        self.emit_releases_after_faults(builder, module)?;
         self.end_inline(builder, module).map_err(Refused::from)
     }
 
@@ -1051,6 +1055,47 @@ impl<'a> LowerFunc<'a> {
             .get(&id)
             .copied()
             .ok_or_else(|| JitError::Compile(format!("block {} was not created", id.0)))
+    }
+
+    /// Where a fault goes to continue at `id`.
+    fn block_after_fault(
+        &mut self,
+        builder: &mut FunctionBuilder<'_>,
+        id: BlockId,
+    ) -> Result<ir::Block, JitError> {
+        if !self.inline_state().plan.after_fault.contains_key(&id) {
+            return self.clif_block(id);
+        }
+        Ok(*self.after_fault.entry(id).or_insert_with(|| {
+            let block = builder.create_block();
+            builder.set_cold_block(block);
+            block
+        }))
+    }
+
+    /// Fill the blocks of `block_after_fault`.
+    fn emit_releases_after_faults(
+        &mut self,
+        builder: &mut FunctionBuilder<'_>,
+        module: &mut impl Module,
+    ) -> Result<(), JitError> {
+        let mut blocks: Vec<_> = std::mem::take(&mut self.after_fault).into_iter().collect();
+        blocks.sort_unstable_by_key(|(id, _)| id.0);
+        for (id, block) in blocks {
+            builder.switch_to_block(block);
+            let (first, release) = &self.inline_state().plan.after_fault[&id];
+            match release {
+                Release::Nothing => {}
+                Release::Temps(temps) => self.call_temps_release(builder, module, temps),
+                Release::All => {
+                    let first = builder.ins().iconst(types::I64, *first as i64);
+                    let address = plain::rt_jit_clear_temps as *const u8;
+                    call_address(builder, module, address, &[self.run, first], None);
+                }
+            }
+            builder.ins().jump(self.clif_block(id)?, &[]);
+        }
+        Ok(())
     }
 
     fn lower_inst(
@@ -1162,13 +1207,26 @@ impl<'a> LowerFunc<'a> {
                 self.emit_new_record_to_slot(builder, module, *dst, fields)
             }
             CalcInst::RecordGet { dst, record, index } => {
-                self.emit_record_get_to_slot(builder, module, *dst, record, *index)
+                let general = |builder: &mut FunctionBuilder<'_>, module: &mut _| {
+                    self.emit_record_get_to_slot(builder, module, *dst, record, *index)
+                };
+                let CalcOperand::Use(place) = record else {
+                    return general(builder, module);
+                };
+                self.emit_record_field(builder, module, *place, *index, Ok(*dst), general)
             }
             CalcInst::RecordSet {
                 record,
                 index,
                 value,
-            } => self.emit_record_set(builder, module, *record, *index, value),
+            } => self.emit_record_field(
+                builder,
+                module,
+                *record,
+                *index,
+                Err(value),
+                |builder, module| self.emit_record_set(builder, module, *record, *index, value),
+            ),
             CalcInst::RecordLSet { record, value } => {
                 self.emit_record_lset(builder, module, *record, value)
             }
@@ -8248,7 +8306,8 @@ impl<'a> LowerFunc<'a> {
 
                     builder.switch_to_block(resume_next_block);
                     self.reload_after_dispatch(builder);
-                    builder.ins().jump(self.clif_block(*resume_next)?, &[]);
+                    let target = self.block_after_fault(builder, *resume_next)?;
+                    builder.ins().jump(target, &[]);
 
                     builder.switch_to_block(fault_block);
                     let fault = builder.ins().iconst(types::I32, i64::from(ST_FAULT));

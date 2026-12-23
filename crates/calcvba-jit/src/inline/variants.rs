@@ -535,7 +535,7 @@ impl LowerFunc<'_> {
     }
 
     /// `IsEmpty`, `IsNull`, `IsObject`, `IsArray`, `IsError`, `IsNumeric` and `VarType` of a
-    /// Variant that holds a number, a text, a Boolean or nothing. False when the helpers have
+    /// Variant that holds a number, a text, a Boolean, an array or nothing. False when the helpers have
     /// to do it all.
     pub(crate) fn emit_type_question<M: Module>(
         &self,
@@ -581,7 +581,16 @@ impl LowerFunc<'_> {
         };
         let is_simple = builder.ins().icmp_imm(last, held, STRING);
         let is_condition = builder.ins().icmp_imm(IntCC::Equal, held, BOOLEAN);
-        let is_simple = builder.ins().bor(is_simple, is_condition);
+        let mut is_simple = builder.ins().bor(is_simple, is_condition);
+        // A whole array, not a reference to one. What it is made of is for the library.
+        let is_array =
+            (!matches!(question, NativeImplId::VarType | NativeImplId::IsNumeric)).then(|| {
+                let kind = builder.ins().band_imm(held, 0xF000);
+                builder.ins().icmp_imm(IntCC::Equal, kind, 0x2000)
+            });
+        if let Some(is_array) = is_array {
+            is_simple = builder.ins().bor(is_simple, is_array);
+        }
         builder.ins().brif(is_simple, simple, &[], other, &[]);
         self.enter(builder, simple);
         self.require_free(builder, target, other);
@@ -598,6 +607,7 @@ impl LowerFunc<'_> {
                 let neither = builder.ins().bor(null, date);
                 builder.ins().icmp_imm(IntCC::Equal, neither, 0)
             }
+            NativeImplId::IsArray => is_array.expect("asked above"),
             _ => builder.ins().iconst(types::I8, 0),
         };
         self.store_target(builder, module, (dst, target), lane, answer)?;

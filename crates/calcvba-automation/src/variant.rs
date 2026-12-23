@@ -2065,6 +2065,15 @@ impl Variant {
         Some(self.referenced_cell().core.raw_vt() & 0x0FFF)
     }
 
+    /// The array this cell holds or refers to, where it is; `None` for no array or an
+    /// unallocated one.
+    pub fn borrow_array(&self) -> Option<impl std::ops::Deref<Target = SafeArray> + '_> {
+        let raw = self.array_descriptor()?;
+        // SAFETY: an array cell's descriptor is null or live, and the view, which only reads,
+        // ends before `self` can change.
+        unsafe { SafeArray::borrow_raw(raw, self.record_array_layout()) }
+    }
+
     /// The 16-byte interface IID (`psa - 16` / `SafeArrayGetIID`) of an allocated
     /// `FADF_HAVEIID` array this cell holds or refers to.
     pub fn array_element_iid(&self) -> Option<[u8; 16]> {

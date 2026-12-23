@@ -387,6 +387,20 @@ fn result(program: &CalcProgram, func: &CalcFunc, states: &[State], inst: &CalcI
             _ => State::Anything,
         },
         CalcInst::Box { src, .. } => copied(src),
+        // A field of a record holds a value of its own type.
+        CalcInst::RecordGet {
+            record: CalcOperand::Use(place),
+            index,
+            ..
+        } => {
+            let field = match place_ty(program, func, *place) {
+                Ok(CalcTy::Record(id)) => program
+                    .record_layout(*id)
+                    .and_then(|fields| fields.get(*index)),
+                _ => None,
+            };
+            field.and_then(element_lane).map_or(State::Anything, number)
+        }
         CalcInst::Truthy { src, .. } => match of(src) {
             Operand::Unwritten => State::Unwritten,
             Operand::False => State::Known(Known::False),
@@ -486,6 +500,21 @@ fn result(program: &CalcProgram, func: &CalcFunc, states: &[State], inst: &CalcI
         }
         _ => State::Anything,
     }
+}
+
+fn element_lane(element: &ArrayElementType) -> Option<Lane> {
+    Some(match element {
+        ArrayElementType::Boolean => Lane::Bool,
+        ArrayElementType::Byte => Lane::Byte,
+        ArrayElementType::Integer => Lane::Integer,
+        ArrayElementType::Long => Lane::Long,
+        ArrayElementType::LongLong => Lane::LongLong,
+        ArrayElementType::Single => Lane::Single,
+        ArrayElementType::Double => Lane::Double,
+        ArrayElementType::Currency => Lane::Currency,
+        ArrayElementType::Date => Lane::Date,
+        _ => return None,
+    })
 }
 
 /// What a library function gives, if it raises no error, for arguments of these types.

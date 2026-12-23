@@ -39,6 +39,29 @@ Dict; over six calls it is behind only in Dict (108 ms against 103).
 `Print #` of 1,000 lines takes 2.06 ms (VM3) and 1.55 (JIT) instead of 3.39, Excel 1.30; of 10,000 lines 15.2 and 14.6 instead of 22.9,
 Excel 9.5. The first open after writing still takes 9 to 11 ms, Excel 0.7 to 0.8.
 
+## Linux, December 23: errors, arrays and records
+
+Nanoseconds in the JIT for one of each, in a cloud container whose timings vary by 15%. The
+version before is 128c841.
+
+| | before | after |
+| --- | ---: | ---: |
+| `Year(d)` in a large procedure with `On Error Resume Next` | 625 | 98 |
+| the same in a small procedure | 85 | 85 |
+| `v = Array(1, 2, 3)` | 1,350 | 220 |
+| `v = Split("a,b,c", ",")` | 2,010 | 400 |
+| `s = Join(v, ",")` | 1,090 | 170 |
+| two fields of a record: `p.x = p.x + 1` and one more | 164 | 6 |
+| passing a record to a procedure that changes four fields | 720 | 65 |
+| passing an element of an array of records | 2,540 | 1,450 |
+| copying an array of 10,000 Doubles | 138,000 | 6,800 |
+| copying an array of 1,000 Strings | 64,000 | 44,000 |
+| copying an array of 10,000 Variants | 195,000 | 72,000 |
+
+The slowest kinds that remain are `Format` (1,500 to 3,000), an element of an array of records
+passed ByRef, `ParamArray` (750), a function that returns an array (680) and array elements passed
+ByRef (250 each). Excel has not timed these.
+
 ## Linux, December 23: from a fresh project through its first call
 
 Milliseconds to load the benchmark project, prepare it and run one call with size 2, the best of five fresh processes, in a cloud

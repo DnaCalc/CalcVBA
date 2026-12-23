@@ -874,7 +874,7 @@ pub fn join(args: &[Variant]) -> LibResult<Variant> {
         Some(value) => string_units(value)?,
         None => vec![u16::from(b' ')],
     };
-    let Some(array) = source.as_safearray() else {
+    let Some(array) = source.borrow_array() else {
         return Ok(vstr(""));
     };
     if array.dimensions() != 1 {
@@ -883,21 +883,23 @@ pub fn join(args: &[Variant]) -> LibResult<Variant> {
         ));
     }
     let mut result = Vec::new();
-    for (index, element) in array
-        .variant_elements()
-        .unwrap_or_default()
-        .iter()
-        .enumerate()
-    {
+    for index in 0..array.len() {
+        if index != 0 {
+            result.extend_from_slice(&delimiter);
+        }
+        if let Some(text) = array.element_text(index) {
+            result.extend_from_slice(text);
+            continue;
+        }
+        let element = array
+            .variant_element(index)
+            .map_err(LibError::type_mismatch)?;
         if element.vtype() == VarType::Error {
             return Err(LibError::type_mismatch(
                 "Join cannot convert an Error element to String",
             ));
         }
-        if index != 0 {
-            result.extend_from_slice(&delimiter);
-        }
-        result.extend(string_units(element)?);
+        result.extend(string_units(&element)?);
     }
     Ok(Variant::from_utf16_units(&result))
 }

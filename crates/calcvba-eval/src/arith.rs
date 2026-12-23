@@ -1728,6 +1728,26 @@ pub fn coerce_for_byref_target(v: &Variant, vt: u16) -> R {
     }
 }
 
+/// Let `value` into element `flat` of the array in `array`. The binder converts the value for a
+/// declared array; a Variant or a ByRef argument can hold an array of any type, whose elements
+/// then take the value as a variable of their type would.
+pub fn set_array_element(
+    array: &mut Variant,
+    flat: usize,
+    value: &Variant,
+) -> Result<(), ArithError> {
+    if array.set_safearray_element(flat, value).is_ok() {
+        return Ok(());
+    }
+    let element = array
+        .array_element_vartype()
+        .ok_or_else(ArithError::type_mismatch)?;
+    let value = coerce_for_byref_target(value, element)?;
+    array
+        .set_safearray_element(flat, &value)
+        .map_err(|_| ArithError::type_mismatch())
+}
+
 /// Pad with trailing spaces or truncate to a fixed UTF-16 code-unit length.
 pub fn coerce_fixed_string(v: &Variant, len: usize) -> R {
     let text = coerce_string(v)?;

@@ -878,7 +878,9 @@ pub(crate) unsafe extern "C" fn rt_jit_plain_field_set(
     field: i32,
     value: *const Variant,
 ) -> i32 {
-    use calcvba_runtime::object_ref::{borrow_project_field_set, borrow_project_field_set_trivial};
+    use calcvba_runtime::object_ref::{
+        borrow_project_field_is_locked, borrow_project_field_set, borrow_project_field_set_trivial,
+    };
     answered(|| {
         // SAFETY: as the contract above.
         let (object, value) = unsafe { (&*object, &*value) };
@@ -886,7 +888,8 @@ pub(crate) unsafe extern "C" fn rt_jit_plain_field_set(
             return None;
         }
         (borrow_project_field_set_trivial(object, field, value)
-            || borrow_project_field_set(object, field, value.clone()))
+            || !borrow_project_field_is_locked(object, field)
+                && borrow_project_field_set(object, field, value.clone()))
         .then_some(())
     })
 }

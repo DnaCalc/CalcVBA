@@ -1,0 +1,150 @@
+Double() <- Integer 5: 0 5
+Double() <- Long 70000: 0 70000
+Double() <- Double 2.5: 0 2.5
+Double() <- Double 3.5: 0 3.5
+Double() <- String 3.25: 0 3.25
+Double() <- String x: 13 3.25
+Double() <- Currency 1.5: 0 1.5
+Double() <- Boolean True: 0 -1
+Double() <- Date 2000/01/02: 0 36527
+Double() <- Single 1.5: 0 1.5
+Double() <- Byte 3: 0 3
+Double() <- Decimal 2: 0 2
+Double() <- Null : 94 2
+Double() <- Empty : 0 0
+Double() <- Error: 13
+Currency() <- Integer 5: 0 5
+Currency() <- Long 70000: 0 70000
+Currency() <- Double 2.5: 0 2.5
+Currency() <- Double 3.5: 0 3.5
+Currency() <- String 3.25: 0 3.25
+Currency() <- String x: 13 3.25
+Currency() <- Currency 1.5: 0 1.5
+Currency() <- Boolean True: 0 -1
+Currency() <- Date 2000/01/02: 0 36527
+Currency() <- Single 1.5: 0 1.5
+Currency() <- Byte 3: 0 3
+Currency() <- Decimal 2: 0 2
+Currency() <- Null : 94 2
+Currency() <- Empty : 0 0
+Currency() <- Error: 13
+Long() <- Integer 5: 0 5
+Long() <- Long 70000: 0 70000
+Long() <- Double 2.5: 0 2
+Long() <- Double 3.5: 0 4
+Long() <- String 3.25: 0 3
+Long() <- String x: 13 3
+Long() <- Currency 1.5: 0 2
+Long() <- Boolean True: 0 -1
+Long() <- Date 2000/01/02: 0 36527
+Long() <- Single 1.5: 0 2
+Long() <- Byte 3: 0 3
+Long() <- Decimal 2: 0 2
+Long() <- Null : 94 2
+Long() <- Empty : 0 0
+Long() <- Error: 13
+Integer() <- Integer 5: 0 5
+Integer() <- Long 70000: 6 5
+Integer() <- Double 2.5: 0 2
+Integer() <- Double 3.5: 0 4
+Integer() <- String 3.25: 0 3
+Integer() <- String x: 13 3
+Integer() <- Currency 1.5: 0 2
+Integer() <- Boolean True: 0 -1
+Integer() <- Date 2000/01/02: 6 -1
+Integer() <- Single 1.5: 0 2
+Integer() <- Byte 3: 0 3
+Integer() <- Decimal 2: 0 2
+Integer() <- Null : 94 2
+Integer() <- Empty : 0 0
+Integer() <- Error: 13
+String() <- Integer 5: 0 5
+String() <- Long 70000: 0 70000
+String() <- Double 2.5: 0 2.5
+String() <- Double 3.5: 0 3.5
+String() <- String 3.25: 0 3.25
+String() <- String x: 0 x
+String() <- Currency 1.5: 0 1.5
+String() <- Boolean True: 0 True
+String() <- Date 2000/01/02: 0 2000/01/02
+String() <- Single 1.5: 0 1.5
+String() <- Byte 3: 0 3
+String() <- Decimal 2: 0 2
+String() <- Null : 94 2
+String() <- Empty : 0 
+String() <- Error: 13
+Boolean() <- Integer 5: 0 True
+Boolean() <- Long 70000: 0 True
+Boolean() <- Double 2.5: 0 True
+Boolean() <- Double 3.5: 0 True
+Boolean() <- String 3.25: 0 True
+Boolean() <- String x: 13 True
+Boolean() <- Currency 1.5: 0 True
+Boolean() <- Boolean True: 0 True
+Boolean() <- Date 2000/01/02: 0 True
+Boolean() <- Single 1.5: 0 True
+Boolean() <- Byte 3: 0 True
+Boolean() <- Decimal 2: 0 True
+Boolean() <- Null : 94 True
+Boolean() <- Empty : 0 False
+Boolean() <- Error: 13
+Byte() <- Integer 5: 0 5
+Byte() <- Long 70000: 6 5
+Byte() <- Double 2.5: 0 2
+Byte() <- Double 3.5: 0 4
+Byte() <- String 3.25: 0 3
+Byte() <- String x: 13 3
+Byte() <- Currency 1.5: 0 2
+Byte() <- Boolean True: 0 255
+Byte() <- Date 2000/01/02: 6 255
+Byte() <- Single 1.5: 0 2
+Byte() <- Byte 3: 0 3
+Byte() <- Decimal 2: 0 2
+Byte() <- Null : 94 2
+Byte() <- Empty : 0 0
+Byte() <- Error: 13
+Date() <- Integer 5: 0 1900/01/04
+Date() <- Long 70000: 0 2091/08/25
+Date() <- Double 2.5: 0 1900/01/01 12:00:00
+Date() <- Double 3.5: 0 1900/01/02 12:00:00
+Date() <- String 3.25: 0 03:25:00
+Date() <- String x: 13 03:25:00
+Date() <- Currency 1.5: 0 1899/12/31 12:00:00
+Date() <- Boolean True: 0 1899/12/29
+Date() <- Date 2000/01/02: 0 2000/01/02
+Date() <- Single 1.5: 0 1899/12/31 12:00:00
+Date() <- Byte 3: 0 1900/01/02
+Date() <- Decimal 2: 0 1900/01/01
+Date() <- Null : 94 1900/01/01
+Date() <- Empty : 0 00:00:00
+Date() <- Error: 13
+Single() <- Integer 5: 0 5
+Single() <- Long 70000: 0 70000
+Single() <- Double 2.5: 0 2.5
+Single() <- Double 3.5: 0 3.5
+Single() <- String 3.25: 0 3.25
+Single() <- String x: 13 3.25
+Single() <- Currency 1.5: 0 1.5
+Single() <- Boolean True: 0 -1
+Single() <- Date 2000/01/02: 0 36527
+Single() <- Single 1.5: 0 1.5
+Single() <- Byte 3: 0 3
+Single() <- Decimal 2: 0 2
+Single() <- Null : 94 2
+Single() <- Empty : 0 0
+Single() <- Error: 13
+LongLong() <- Integer 5: 458 0
+LongLong() <- Long 70000: 458 0
+LongLong() <- Double 2.5: 458 0
+LongLong() <- Double 3.5: 458 0
+LongLong() <- String 3.25: 458 0
+LongLong() <- String x: 458 0
+LongLong() <- Currency 1.5: 458 0
+LongLong() <- Boolean True: 458 0
+LongLong() <- Date 2000/01/02: 458 0
+LongLong() <- Single 1.5: 458 0
+LongLong() <- Byte 3: 458 0
+LongLong() <- Decimal 2: 458 0
+LongLong() <- Null : 458 0
+LongLong() <- Empty : 458 0
+LongLong() <- Error: 458

@@ -6,6 +6,7 @@ mod abs_int_fix_sgn_vm3;
 mod array_bounds_overflow_vm3;
 mod array_bounds_unallocated_vm3;
 mod array_copy_assignment_vm3;
+mod array_elements;
 mod array_introspection_vm3;
 mod array_perf_diagnose;
 mod bang_assignment;

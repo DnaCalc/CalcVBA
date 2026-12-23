@@ -21,7 +21,7 @@ use crate::signature::{
     BuiltinType, CallShape, DefaultValue, Param, PassingMode, Signature, SignatureTable, VarTypeRef,
 };
 
-const MAX_FIXED_STRING_LEN: u32 = 65_526;
+pub const MAX_FIXED_STRING_LEN: u32 = 65_526;
 
 /// MS-VBAL 5.2.3.5 uses integer-literal (not the suffixed INTEGER token),
 /// with a value in 0..=32767. Preserve the source spelling separately from
@@ -997,7 +997,7 @@ impl ScanCtx<'_> {
             if redim_is_preserve(redim) {
                 continue;
             }
-            for (token, element) in simple_redim_target_tokens(redim) {
+            for (token, element, _) in simple_redim_target_tokens(redim) {
                 let name = normalize_identifier_token(token.text);
                 if self.source_name_exists(proc_scope, name)? {
                     continue;
@@ -2153,9 +2153,13 @@ fn redim_is_preserve(node: SyntaxNode<'_>) -> bool {
         .any(|token| token.kind == SyntaxKind::KwPreserve)
 }
 
-/// The simple-name targets of a `ReDim`, each with the element type of its `As` clause.
-fn simple_redim_target_tokens(node: SyntaxNode<'_>) -> Vec<(SyntaxToken<'_>, Option<VarTypeRef>)> {
-    let mut targets: Vec<(SyntaxToken<'_>, Option<VarTypeRef>)> = Vec::new();
+/// The simple-name targets of a `ReDim`, each with the element type of its `As` clause and the
+/// length expression of `As String * N`.
+#[allow(clippy::type_complexity)]
+fn simple_redim_target_tokens(
+    node: SyntaxNode<'_>,
+) -> Vec<(SyntaxToken<'_>, Option<VarTypeRef>, Option<SyntaxNode<'_>>)> {
+    let mut targets = Vec::new();
     let mut last_simple = false;
     let mut segments: Vec<SyntaxToken<'_>> = Vec::new();
     for element in node.children() {
@@ -2181,13 +2185,23 @@ fn simple_redim_target_tokens(node: SyntaxNode<'_>) -> Vec<(SyntaxToken<'_>, Opt
             SyntaxElement::Node(child) if child.kind() == SyntaxKind::ArrayBounds => {
                 last_simple = segments.len() == 1;
                 if last_simple {
-                    targets.push((segments[0], None));
+                    targets.push((segments[0], None, None));
                 }
                 segments.clear();
             }
             SyntaxElement::Node(child) if child.kind() == SyntaxKind::TypeRef && last_simple => {
                 if let Some(last) = targets.last_mut() {
                     last.1 = Some(type_ref_node(child));
+                }
+            }
+            SyntaxElement::Node(child) if child.kind().is_expr() && last_simple => {
+                if let Some(last) = targets.last_mut()
+                    && last.1 == Some(VarTypeRef::Builtin(BuiltinType::String))
+                {
+                    last.1 = parse_fixed_string_len(child)
+                        .map(VarTypeRef::FixedString)
+                        .or(last.1.take());
+                    last.2 = Some(child);
                 }
             }
             _ => {}
@@ -2430,7 +2444,8 @@ fn fixed_string_refine(base: VarTypeRef, node: SyntaxNode<'_>) -> VarTypeRef {
 }
 
 fn parse_fixed_string_len(node: SyntaxNode<'_>) -> Option<u32> {
-    let len = fixed_string_len_literal(node)?;
+    let len = fixed_string_len_literal(node)
+        .or_else(|| named_size(node).map(|len| u32::try_from(len).unwrap_or(0)))?;
     (1..=MAX_FIXED_STRING_LEN).contains(&len).then_some(len)
 }
 
@@ -2590,12 +2605,110 @@ fn fixed_array_bounds_from_bounds(
 }
 
 fn literal_i32(expr: SyntaxNode<'_>) -> Option<i32> {
-    use calcvba_bundle::coreir::CoreConst;
-    match crate::const_eval::fold_const_literal(expr)? {
+    match crate::const_eval::fold_const_literal(expr) {
+        Some(value) => size_from_const(value),
+        None => named_size(expr),
+    }
+}
+
+/// A constant used as an array bound or a string length.
+pub(crate) fn size_from_const(value: CoreConst) -> Option<i32> {
+    match value {
         CoreConst::I16(value) => Some(i32::from(value)),
         CoreConst::I32(value) => Some(value),
         CoreConst::I64(value) => i32::try_from(value).ok(),
         _ => None,
+    }
+}
+
+/// The bounds and lengths of one module that name constants (`As String * MAX_PATH`), by the
+/// offset of the expression. A constant's value is known only when every module was scanned.
+pub(crate) type NamedSizes = std::collections::HashMap<u32, i32>;
+
+thread_local! {
+    static NAMED_SIZES: std::cell::RefCell<NamedSizes> = std::cell::RefCell::default();
+}
+
+/// Run `f`, which decodes declarations of one module, with that module's named sizes.
+pub(crate) fn with_named_sizes<R>(sizes: NamedSizes, f: impl FnOnce() -> R) -> R {
+    struct Restore(NamedSizes);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let previous = std::mem::take(&mut self.0);
+            NAMED_SIZES.with(|sizes| *sizes.borrow_mut() = previous);
+        }
+    }
+    let _restore = Restore(NAMED_SIZES.with(|current| current.replace(sizes)));
+    f()
+}
+
+fn named_size(expr: SyntaxNode<'_>) -> Option<i32> {
+    NAMED_SIZES.with(|sizes| sizes.borrow().get(&expr.text_range().0).copied())
+}
+
+/// The length expression of a declarator's `As String * N` when it is not a literal, which
+/// [`validate_fixed_string_length`] has checked.
+pub(crate) fn named_string_length(declarator: SyntaxNode<'_>) -> Option<SyntaxNode<'_>> {
+    let is_string = matches!(
+        declarator.declared_type().map(type_ref_node),
+        Some(VarTypeRef::Builtin(BuiltinType::String))
+    );
+    declarator
+        .fixed_string_length()
+        .filter(|length| is_string && fixed_string_len_literal(*length).is_none())
+}
+
+/// Give a variable declared `As String * N`, or an array of such strings, its length.
+pub(crate) fn set_string_length(
+    symbols: &mut SymbolTable,
+    id: SymbolId,
+    text: &str,
+    size: i32,
+) -> Result<(), SymbolModelError> {
+    let Some((name, SymbolImpl::DeclaredType(mut ty))) = symbols
+        .symbol(id)
+        .map(|symbol| (symbol.name, symbol.imp.clone()))
+    else {
+        return Ok(());
+    };
+    let len = u32::try_from(size)
+        .ok()
+        .filter(|len| (1..=MAX_FIXED_STRING_LEN).contains(len))
+        .ok_or_else(|| SymbolModelError::InvalidFixedStringLength {
+            name: symbols
+                .name(name)
+                .map(|name| name.first_spelling.clone())
+                .unwrap_or_default(),
+            length: text.trim().to_string(),
+        })?;
+    let element = match &mut ty {
+        VarTypeRef::Array(element) | VarTypeRef::FixedArray { element, .. } => element.as_mut(),
+        ty => ty,
+    };
+    if *element == VarTypeRef::Builtin(BuiltinType::String) {
+        *element = VarTypeRef::FixedString(len);
+        symbols.update_impl(id, SymbolImpl::DeclaredType(ty));
+    }
+    Ok(())
+}
+
+/// The targets of a `ReDim` that is their declaration, with the length of `As String * N`.
+pub(crate) fn redim_string_lengths(node: SyntaxNode<'_>) -> Vec<(&str, SyntaxNode<'_>)> {
+    simple_redim_target_tokens(node)
+        .into_iter()
+        .filter_map(|(token, _, length)| Some((token.text, length?)))
+        .collect()
+}
+
+/// A `ReDim` element type and the length that may follow it: `String * 5` is a fixed-length
+/// string.
+pub fn redim_element_type(type_ref: SyntaxNode<'_>, length: Option<SyntaxNode<'_>>) -> VarTypeRef {
+    let base = type_ref_node(type_ref);
+    match length.and_then(parse_fixed_string_len) {
+        Some(len) if base == VarTypeRef::Builtin(BuiltinType::String) => {
+            VarTypeRef::FixedString(len)
+        }
+        _ => base,
     }
 }
 

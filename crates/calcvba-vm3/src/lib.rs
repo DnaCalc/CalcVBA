@@ -579,6 +579,7 @@ impl<'h> Vm3<'h> {
                     .map_err(|e| Vm3Error::Fault(Fault::new(7, e)))
             }
             CalcTy::Object(_) => Ok(Variant::nothing()),
+            CalcTy::FixedStr(len) => Ok(Variant::from_utf16_units(&vec![0; *len as usize])),
             _ => Ok(Variant::empty()),
         }
     }
@@ -2716,6 +2717,8 @@ impl<'h> Vm3<'h> {
                                     .and_then(|arr| arr.safearray_1d_write(sub, &val));
                                 match fast {
                                     Some(Ok(())) => continue,
+                                    // Not a value of the array's type: the general path converts it.
+                                    Some(Err((13, _))) => {}
                                     Some(Err((num, msg))) => {
                                         try_vm!(Err(Vm3Error::Fault(Fault::new(num, msg))));
                                     }
@@ -2944,6 +2947,7 @@ impl<'h> Vm3<'h> {
                                 let obj = self
                                     .borrow_packed_op(top, cur_prog, &code, object)
                                     .expect("verified project instance above");
+                                try_vm!(refuse_locked_field(obj, field));
                                 borrow_project_field_set(obj, field, v);
                             } else {
                                 let recv =
@@ -5511,8 +5515,7 @@ impl<'h> Vm3<'h> {
                                     }
                                 }
                             }
-                            arr.set_safearray_element(flat, &v)
-                                .map_err(|e| Vm3Error::Fault(Fault::new(13, e)))
+                            arith::set_array_element(arr, flat, &v).map_err(arith_fault)
                         })())
                     })
                     .flatten();
@@ -5619,6 +5622,9 @@ impl<'h> Vm3<'h> {
                         };
                         self.store(array, value)?
                     }
+                    // A class's own array of records that was never dimensioned has no value yet.
+                    None if matches!(element, ArrayElementType::Record(_))
+                        && cur.vtype() == VarType::Empty => {}
                     // `Erase` of a Variant that is not an array is a type mismatch.
                     None => {
                         return Err(Vm3Error::Fault(Fault::new(
@@ -5913,6 +5919,7 @@ impl<'h> Vm3<'h> {
                 let v = self.operand(value)?;
                 let recv = self.operand(object)?;
                 let instance = variant_to_object(&recv)?;
+                refuse_locked_field(&recv, *field)?;
                 instance.project_field_set(*field, v);
             }
             CalcInst::CompareObjectIs { dst, lhs, rhs } => {
@@ -6644,8 +6651,7 @@ impl<'h> Vm3<'h> {
                 Err(err) => return Err(Vm3Error::Fault(Fault::new(13, err))),
             }
         }
-        arr.set_safearray_element(flat, value)
-            .map_err(|e| Vm3Error::Fault(Fault::new(13, e)))?;
+        arith::set_array_element(arr, flat, value).map_err(arith_fault)?;
         Ok(true)
     }
 
@@ -6894,8 +6900,7 @@ impl<'h> Vm3<'h> {
                 Err(err) => return Err(Vm3Error::Fault(Fault::new(13, err))),
             }
         }
-        recv.set_safearray_element(flat, value)
-            .map_err(|e| Vm3Error::Fault(Fault::new(13, e)))?;
+        arith::set_array_element(&mut recv, flat, value).map_err(arith_fault)?;
         Ok(recv)
     }
 
@@ -10212,6 +10217,15 @@ fn cmp_op(op: CmpOp) -> arith::CmpOp {
 }
 
 /// Wrap an `arith` coercion error as a routed vm3 fault (it carries its own VBA code).
+/// Error 10 for a store over a class's own array while an element of it is out as a ByRef
+/// argument or a `For Each` walks it.
+fn refuse_locked_field(object: &Variant, field: i32) -> Result<(), Vm3Error> {
+    if calcvba_runtime::object_ref::borrow_project_field_is_locked(object, field) {
+        return Err(Vm3Error::Fault(Fault::standard(10)));
+    }
+    Ok(())
+}
+
 fn arith_fault(e: ArithError) -> Vm3Error {
     Vm3Error::Fault(Fault::from_arith(e))
 }

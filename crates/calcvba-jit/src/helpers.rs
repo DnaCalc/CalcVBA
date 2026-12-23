@@ -3578,6 +3578,11 @@ pub(crate) unsafe extern "C" fn rt_jit_project_field_set(
             Ok(object) => object,
             Err(status) => return status,
         };
+        // An array an element of which is out as a ByRef argument is locked.
+        if calcvba_runtime::object_ref::borrow_project_field_is_locked(&object_value, field) {
+            // SAFETY: the checked entry retains the calling-thread execution state.
+            return unsafe { rt_raise_fixed_or_temporarily_locked_array(state) };
+        }
         if object.project_field_set(field, value) {
             ST_OK
         } else {
@@ -5847,6 +5852,18 @@ pub(crate) unsafe fn jit_array_element_value(
 // same-thread handle produced by `exec_state_as_raw`; any additional raw pointer
 // and length arguments must identify the initialized, nonaliasing storage described
 // by their typed parameters for the complete synchronous call.
+/// Let `value` into an element, converted to the array's type; an error is raised.
+fn set_array_element(
+    state: *mut RawExecState,
+    array: &mut Variant,
+    flat: usize,
+    value: &Variant,
+) -> Result<(), i32> {
+    calcvba_eval::arith::set_array_element(array, flat, value)
+        // SAFETY: only the active owning entry's error state is updated.
+        .map_err(|error| unsafe { rt_raise_runtime_error_number(state, error.code) })
+}
+
 pub(crate) unsafe fn jit_array_element_set(
     state: *mut RawExecState,
     array: &mut Variant,
@@ -5865,18 +5882,12 @@ pub(crate) unsafe fn jit_array_element_set(
     {
         return match result {
             Ok(true) => Ok(()),
-            Ok(false) => array
-                .set_safearray_element(flat, value)
-                // SAFETY: the enclosing JIT boundary validated `state` as the live, uniquely owned execution state.
-                .map_err(|_| unsafe { rt_raise_type_mismatch(state) }),
+            Ok(false) => set_array_element(state, array, flat, value),
             // SAFETY: the enclosing JIT boundary validated `state` as the live, uniquely owned execution state.
             Err(_) => Err(unsafe { rt_raise_type_mismatch(state) }),
         };
     }
-    array
-        .set_safearray_element(flat, value)
-        // SAFETY: the enclosing JIT boundary validated `state` as the live, uniquely owned execution state.
-        .map_err(|_| unsafe { rt_raise_type_mismatch(state) })
+    set_array_element(state, array, flat, value)
 }
 
 pub(crate) unsafe extern "C" fn rt_jit_record_array_get_to_slot(
@@ -7096,6 +7107,12 @@ pub(crate) unsafe extern "C" fn rt_jit_array_erase_variant_slot(
                     Variant::unallocated_array(erased_element_vartype)
                 }
             }
+            // A class's own array of records that was never dimensioned has no value yet.
+            None if matches!(bind_element, ArrayElementType::Record(_))
+                && current.vtype() == VarType::Empty =>
+            {
+                return ST_OK;
+            }
             // `Erase` of a Variant that is not an array is a type mismatch.
             // SAFETY: the enclosing JIT boundary validated `state` as the live, uniquely owned execution state.
             None => return unsafe { rt_raise_type_mismatch(state) },
@@ -7416,9 +7433,8 @@ pub(crate) unsafe extern "C" fn rt_jit_array_set_i32_1d_slot(
         match array.set_safearray_i32_element(flat, value) {
             Some(Ok(true)) => {}
             Some(Ok(false)) => {
-                if array.set_safearray_element(flat, &value_variant).is_err() {
-                    // SAFETY: the enclosing JIT boundary validated `state` as the live, uniquely owned execution state.
-                    return unsafe { rt_raise_type_mismatch(state) };
+                if let Err(status) = set_array_element(state, array, flat, &value_variant) {
+                    return status;
                 }
             }
             // SAFETY: the enclosing JIT boundary validated `state` as the live, uniquely owned execution state.
@@ -7570,9 +7586,8 @@ pub(crate) unsafe extern "C" fn rt_jit_array_set_variant_slot(
                 Err(_) => return unsafe { rt_raise_type_mismatch(state) },
             }
         }
-        if array.set_safearray_element(flat, &value).is_err() {
-            // SAFETY: the enclosing JIT boundary validated `state` as the live, uniquely owned execution state.
-            return unsafe { rt_raise_type_mismatch(state) };
+        if let Err(status) = set_array_element(state, array, flat, &value) {
+            return status;
         }
         // SAFETY: the current compiled-run boundary owns the live unique state handle;
         // typed references and owned values remain live and nonaliasing for this call.

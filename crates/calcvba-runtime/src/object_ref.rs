@@ -1687,6 +1687,17 @@ pub fn borrow_existing_project_field_cell(value: &Variant, token: i32) -> *mut V
         .unwrap_or(std::ptr::null_mut())
 }
 
+/// Whether a field of a project instance holds an array that is locked: an element of it is out
+/// as a ByRef argument.
+#[inline]
+pub fn borrow_project_field_is_locked(value: &Variant, token: i32) -> bool {
+    borrowed_project_owner(value).is_some_and(|owner| {
+        // SAFETY: `owner` is a live `CompatObjectBase` retained by `value`.
+        let fields = unsafe { (*owner).fields.borrow() };
+        fields.get(token).is_some_and(Variant::holds_locked_array)
+    })
+}
+
 /// Where compiled code finds what it needs in a project instance, as offsets from the address
 /// in its Variant. They hold for an object with the vtable [`borrow_project_object_shape`]
 /// gave for another one.

@@ -1428,9 +1428,12 @@ impl TypedStack {
                         .map(|op| calcvba_eval::arith::int(&self.operand(op)?).map_err(|e| e.code))
                         .collect::<Result<Vec<_>, _>>()?;
                     let index = calcvba_rt_abi::host_entry::array_flat_index(&bounds, &indices)?;
-                    array
-                        .set_safearray_element(index, &self.operand(value)?)
-                        .map_err(|_| 13)?;
+                    calcvba_eval::arith::set_array_element(
+                        &mut array,
+                        index,
+                        &self.operand(value)?,
+                    )
+                    .map_err(|e| e.code)?;
                     if !object.project_field_set(*field, array) {
                         return Err(438);
                     }

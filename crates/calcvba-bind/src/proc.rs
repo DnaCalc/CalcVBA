@@ -349,9 +349,13 @@ impl<'a> ProcLower<'a> {
                 let SymbolImpl::DeclaredType(ty) = &sym.imp else {
                     return None;
                 };
-                // Scalar UDT fields need a default record; fixed-size array fields are
-                // allocated below, and dynamic ones by `ReDim`.
-                if !matches!(self.g.resolve_udt_type(ty.clone()), VarTypeRef::Udt(_)) {
+                // Scalar UDT fields need a default record and fixed-length strings their
+                // NULs; fixed-size array fields are allocated below, and dynamic ones by
+                // `ReDim`.
+                if !matches!(
+                    self.g.resolve_udt_type(ty.clone()),
+                    VarTypeRef::Udt(_) | VarTypeRef::FixedString(_)
+                ) {
                     return None;
                 }
                 Some(self.g.env.symbols.name(sym.name)?.first_spelling.clone())
@@ -360,6 +364,7 @@ impl<'a> ProcLower<'a> {
         let mut out = Vec::new();
         for name in fields {
             out.extend(self.udt_record_init(&name)?);
+            out.extend(self.default_value_init(&name)?);
         }
         let syntax = self
             .g

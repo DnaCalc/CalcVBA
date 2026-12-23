@@ -927,6 +927,18 @@ struct ForEachStep<'a> {
     exhausted: BlockId,
 }
 
+/// Whether `place` is an element of an array field of a class, or lies in one.
+fn in_class_array(place: &coreir::CorePlace) -> bool {
+    use coreir::CorePlace as Place;
+    match place {
+        Place::Index { array, .. } => {
+            matches!(array.as_ref(), Place::Field { .. }) || in_class_array(array)
+        }
+        Place::RecordField { base, .. } => in_class_array(base),
+        _ => false,
+    }
+}
+
 /// What a place is declared as (see [`Lowerer::place_shape`]): a variable's type, or the
 /// declared type of the array element or UDT field it reaches.
 enum PlaceShape {
@@ -1855,7 +1867,7 @@ impl<'a> Lowerer<'a> {
                 // erases that, then writes it back into the nested base — the same
                 // materialize-and-write-back the ReDim arm uses, preserving the
                 // element-type-aware erase for both dynamic and fixed member arrays.
-                let reference = self.array_reference(array, false)?;
+                let reference = self.array_reference(array, true)?;
                 let compound = reference.is_none() && !Self::is_simple_place(array);
                 let arr = if let Some(reference) = reference {
                     reference
@@ -4559,7 +4571,8 @@ impl<'a> Lowerer<'a> {
     /// which keeps copy-in and copy-out.
     fn byref_reference_ty(&self, place: &coreir::CorePlace) -> Option<CalcTy> {
         use PlaceShape as Shape;
-        match self.place_shape(place, false)? {
+        // An element of a class's own array stays where it is while the reference locks the array.
+        match self.place_shape(place, in_class_array(place))? {
             Shape::Ty(
                 CalcTy::Record(_)
                 | CalcTy::FixedStr(_)

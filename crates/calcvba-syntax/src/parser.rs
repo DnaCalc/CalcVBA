@@ -2882,6 +2882,11 @@ impl<'a> Parser<'a> {
                 self.eat_whitespace();
                 self.parse_type_ref();
                 self.eat_whitespace();
+                if self.eat(SyntaxKind::Star) {
+                    self.eat_whitespace(); // fixed-length string: As String * N
+                    self.parse_expr_bp(0);
+                    self.eat_whitespace();
+                }
             }
             if !self.eat(SyntaxKind::Comma) {
                 break;

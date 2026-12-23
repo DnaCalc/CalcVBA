@@ -237,6 +237,15 @@ impl SafeArrayElementKind {
     }
 }
 
+/// The storage a new descriptor gets.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Payload {
+    None,
+    Zeroed,
+    /// For elements that own nothing, all of which the caller writes.
+    Unset,
+}
+
 /// What a descriptor's elements are: an Automation type, or a VBA `Type` whose layout the
 /// declaration supplies (VBA keeps no layout, vt or `IRecordInfo` in a UDT array's descriptor).
 #[derive(Clone)]
@@ -335,9 +344,20 @@ mod sys {
     ///
     /// # Safety
     /// `header` is a live descriptor from [`alloc_descriptor`] with null `pvData`.
-    pub(super) unsafe fn alloc_data(header: *mut RawSafeArray) -> bool {
-        // SAFETY: forwarded from the caller.
-        unsafe { SafeArrayAllocData(header.cast()) >= 0 }
+    pub(super) unsafe fn alloc_data(header: *mut RawSafeArray, zeroed: bool) -> bool {
+        // SAFETY: forwarded from the caller; the payload it makes has `cbElements` × the cell
+        // count bytes, which oleaut32 does not promise to be zero.
+        unsafe {
+            if SafeArrayAllocData(header.cast()) < 0 {
+                return false;
+            }
+            if zeroed {
+                let count = super::bounds_total_len(super::raw_bounds_slice(header)).unwrap_or(0);
+                let bytes = count * (*header).cb_elements as usize;
+                core::ptr::write_bytes((*header).pv_data.cast::<u8>(), 0, bytes);
+            }
+        }
+        true
     }
 
     /// Frees the payload and the descriptor.
@@ -358,11 +378,17 @@ mod sys {
     /// Every block starts with its size, then pads to this alignment.
     const BLOCK_ALIGN: usize = 16;
 
-    fn alloc_block(size: usize) -> Option<*mut u8> {
+    fn alloc_block(size: usize, zeroed: bool) -> Option<*mut u8> {
         let total = size.checked_add(BLOCK_ALIGN)?;
         let layout = std::alloc::Layout::from_size_align(total, BLOCK_ALIGN).ok()?;
         // SAFETY: `layout` has non-zero size.
-        let base = unsafe { std::alloc::alloc_zeroed(layout) };
+        let base = unsafe {
+            if zeroed {
+                std::alloc::alloc_zeroed(layout)
+            } else {
+                std::alloc::alloc(layout)
+            }
+        };
         if base.is_null() {
             return None;
         }
@@ -389,7 +415,7 @@ mod sys {
 
     pub(super) fn alloc_descriptor(dims: u16, _vt: Option<u16>) -> Option<*mut RawSafeArray> {
         let size = HIDDEN_SIZE.checked_add(header_size(usize::from(dims)).ok()?)?;
-        let block = alloc_block(size)?;
+        let block = alloc_block(size, true)?;
         // SAFETY: the block holds the hidden bytes and then the header, 16-byte aligned.
         unsafe {
             let header = block.add(HIDDEN_SIZE).cast::<RawSafeArray>();
@@ -400,8 +426,8 @@ mod sys {
 
     /// # Safety
     /// `header` is a live descriptor from [`alloc_descriptor`] with its bounds set and null
-    /// `pvData`.
-    pub(super) unsafe fn alloc_data(header: *mut RawSafeArray) -> bool {
+    /// `pvData`. The caller initializes the elements unless it asks for zeroes.
+    pub(super) unsafe fn alloc_data(header: *mut RawSafeArray, zeroed: bool) -> bool {
         // SAFETY: forwarded from the caller.
         let (count, size) = unsafe {
             let bounds = super::raw_bounds_slice(header);
@@ -413,7 +439,7 @@ mod sys {
         let Some(bytes) = count.and_then(|count| count.checked_mul(size)) else {
             return false;
         };
-        let Some(data) = alloc_block(bytes) else {
+        let Some(data) = alloc_block(bytes, zeroed) else {
             return false;
         };
         // SAFETY: forwarded from the caller.
@@ -685,7 +711,7 @@ pub(crate) mod record_oleaut {
         }
         if len > 0 {
             // SAFETY: `header` has bounds and `cb_elements` set and null `pv_data`.
-            if !unsafe { sys::alloc_data(header) } {
+            if !unsafe { sys::alloc_data(header, true) } {
                 // SAFETY: undo the retained `IRecordInfo` reference and free descriptor.
                 unsafe {
                     (vtbl(extra).release)(extra);
@@ -1580,14 +1606,14 @@ impl SafeArray {
         !kind.owns_resources()
     }
 
-    /// A descriptor of `bounds` with a zeroed payload when `with_data` (and the array has
-    /// elements), else with null `pvData`. Zeroed elements are valid for every element type
+    /// A descriptor of `bounds` with a `payload` (when the array has elements), else with null
+    /// `pvData`. Zeroed elements are valid for every element type
     /// (Empty, a null BSTR, Nothing, a default record), so the returned array may be dropped
     /// at any point while its elements are filled in.
     fn allocate(
         bounds: &[SafeArrayBound],
         element: ElementType,
-        with_data: bool,
+        payload: Payload,
     ) -> Result<Self, String> {
         let c_dims = u16::try_from(bounds.len()).map_err(|_| {
             format!(
@@ -1635,24 +1661,15 @@ impl SafeArray {
                 ElementType::Intrinsic(_) => None,
             },
         };
-        if with_data && len != 0 {
+        if payload != Payload::None && len != 0 {
             crate::vba_record::owning_boundary(if array.record.is_some() {
                 "safearray-record-payload-allocation"
             } else {
                 "safearray-intrinsic-payload-allocation"
             })?;
             // SAFETY: the descriptor is live, its bounds and cbElements are set, pvData null.
-            if !unsafe { sys::alloc_data(header.as_ptr()) } {
+            if !unsafe { sys::alloc_data(header.as_ptr(), payload == Payload::Zeroed) } {
                 return Err("failed to allocate SAFEARRAY payload".to_string());
-            }
-            // SAFETY: `alloc_data` set pvData to `len * cbElements` bytes; zero them, as the
-            // payload's initial state (oleaut32 does not promise it).
-            unsafe {
-                core::ptr::write_bytes(
-                    (*header.as_ptr()).pv_data.cast::<u8>(),
-                    0,
-                    len * element_size_of(&array),
-                );
             }
             #[cfg(test)]
             note_payload_allocation();
@@ -1745,7 +1762,15 @@ impl SafeArray {
                 expected_len
             ));
         }
-        let array = Self::allocate(&bounds, ElementType::Intrinsic(kind), values.is_some())?;
+        let array = Self::allocate(
+            &bounds,
+            ElementType::Intrinsic(kind),
+            if values.is_some() {
+                Payload::Zeroed
+            } else {
+                Payload::None
+            },
+        )?;
         if let Some(values) = values {
             let data = array.data();
             for (index, value) in values.into_iter().enumerate() {
@@ -1776,7 +1801,11 @@ impl SafeArray {
                 expected_len
             ));
         }
-        let array = Self::allocate(&bounds, ElementType::Record(Arc::clone(&layout)), true)?;
+        let array = Self::allocate(
+            &bounds,
+            ElementType::Record(Arc::clone(&layout)),
+            Payload::Zeroed,
+        )?;
         let data = array.data();
         for (index, value) in values.iter().enumerate() {
             if !value.layout().matches_nominal(layout.as_ref()) {
@@ -1795,7 +1824,7 @@ impl SafeArray {
         bounds: Vec<SafeArrayBound>,
         layout: Arc<VbaRecordLayout>,
     ) -> Result<Self, String> {
-        Self::allocate(&bounds, ElementType::Record(layout), true)
+        Self::allocate(&bounds, ElementType::Record(layout), Payload::Zeroed)
     }
 
     pub fn vector(len: usize) -> Self {
@@ -1823,7 +1852,7 @@ impl SafeArray {
         let kind = SafeArrayElementKind::from_vartype(element_vt).ok_or_else(|| {
             format!("unsupported intrinsic SAFEARRAY element vartype 0x{element_vt:04X}")
         })?;
-        Self::allocate(bounds, ElementType::Intrinsic(kind), true)
+        Self::allocate(bounds, ElementType::Intrinsic(kind), Payload::Zeroed)
     }
 
     pub fn from_zeroed_typed_scalars_nd(
@@ -1838,7 +1867,7 @@ impl SafeArray {
                 "SAFEARRAY element vartype 0x{element_vt:04X} cannot be defaulted by zeroed scalar payload"
             ));
         }
-        Self::allocate(&bounds, ElementType::Intrinsic(kind), true)
+        Self::allocate(&bounds, ElementType::Intrinsic(kind), Payload::Zeroed)
     }
 
     /// A one-dimensional array of zeroes of a number type.
@@ -1846,7 +1875,7 @@ impl SafeArray {
         let kind = SafeArrayElementKind::from_vartype(element_vt)
             .filter(|kind| Self::supports_zeroed_scalar_payload(*kind))
             .ok_or_else(|| "the elements are not numbers".to_string())?;
-        Self::allocate(&[bound], ElementType::Intrinsic(kind), true)
+        Self::allocate(&[bound], ElementType::Intrinsic(kind), Payload::Zeroed)
     }
 
     pub fn from_variants(values: Vec<Variant>) -> Self {
@@ -1878,7 +1907,7 @@ impl SafeArray {
     ) -> Result<Option<Self>, String> {
         let count = u32::try_from(elements).map_err(|_| "array literal too long")?;
         let kind = ElementType::Intrinsic(SafeArrayElementKind::Variant);
-        let array = Self::allocate(&[SafeArrayBound { count, lower }], kind, true)?;
+        let array = Self::allocate(&[SafeArrayBound { count, lower }], kind, Payload::Zeroed)?;
         let data = array.data().cast::<Variant>();
         for index in 0..elements {
             crate::vba_record::owning_boundary("safearray-intrinsic-element-clone")?;
@@ -2305,7 +2334,8 @@ impl SafeArray {
         let Some(kind) = SafeArrayElementKind::from_vartype(self.element_vartype()) else {
             return false;
         };
-        let Ok(mut other) = Self::allocate(bounds, ElementType::Intrinsic(kind), true) else {
+        let Ok(mut other) = Self::allocate(bounds, ElementType::Intrinsic(kind), Payload::Zeroed)
+        else {
             return false;
         };
         if let Some(iid) = self.iid() {
@@ -3298,8 +3328,14 @@ impl SafeArray {
             Some(layout) => ElementType::Record(Arc::clone(layout)),
             None => ElementType::Intrinsic(self.intrinsic_kind()?),
         };
-        let mut copy = Self::allocate(&bounds, element, !data.is_null())?;
         let plain = self.record.is_none() && !self.intrinsic_kind()?.owns_resources();
+        let payload = match (data.is_null(), plain) {
+            (true, _) => Payload::None,
+            // Numbers, all of which are copied below.
+            (false, true) => Payload::Unset,
+            (false, false) => Payload::Zeroed,
+        };
+        let mut copy = Self::allocate(&bounds, element, payload)?;
         if !data.is_null() && plain {
             crate::vba_record::owning_boundary("safearray-intrinsic-element-clone")?;
             // SAFETY: both payloads hold `self.len()` elements of the same size, which own

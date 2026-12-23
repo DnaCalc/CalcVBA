@@ -229,7 +229,7 @@ impl LowerFunc<'_> {
         };
         let known = view.data(builder);
         let [unknown, found] = self.branches(builder);
-        let data = builder.append_block_param(found, types::I64);
+        let data = builder.append_block_param(found, POINTER);
         builder
             .ins()
             .brif(known, found, &[known.into()], unknown, &[]);

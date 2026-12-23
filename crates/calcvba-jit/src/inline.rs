@@ -2536,7 +2536,7 @@ impl<'a> LowerFunc<'a> {
             && matches!(value, CalcOperand::Const(CalcConst::NullStr))
         {
             let in_memory = self.inline_state().steps_in_memory.get();
-            let text = builder.ins().load(types::I64, trusted(), out, PAYLOAD);
+            let text = builder.ins().load(POINTER, trusted(), out, PAYLOAD);
             let [other, next] = self.branches(builder);
             builder.ins().brif(text, other, &[], next, &[]);
             self.enter(builder, other);

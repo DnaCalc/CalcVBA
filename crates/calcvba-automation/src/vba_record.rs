@@ -1172,7 +1172,8 @@ impl VbaRecord {
                         .cast::<*mut core::ffi::c_void>()
                 };
                 if raw.is_null() {
-                    return Ok(None);
+                    // An array without dimensions: every subscript is out of range.
+                    return Ok(Some((Vec::new(), 0)));
                 }
                 // SAFETY: a live descriptor owned by this record for the view's lifetime.
                 let view = unsafe {
@@ -2427,7 +2428,10 @@ mod tests {
             assert_eq!((layout.size(), layout.vba_len()), (24, 17));
             let mut record = VbaRecord::new_default(layout.clone()).unwrap();
             assert!(record.read_field_variant(1).unwrap() == Variant::nothing());
-            assert_eq!(record.array_field_bounds_len(2).unwrap(), None);
+            assert_eq!(
+                record.array_field_bounds_len(2).unwrap(),
+                Some((Vec::new(), 0))
+            );
             record
                 .write_field_variant(
                     1,

@@ -623,3 +623,53 @@ Public Function Main() As String
     }
     assert!(differences.is_empty(), "{differences:?}");
 }
+
+/// The JIT appends to a text in place and gives a call's variables their first values. The first
+/// is a string VBA builds and the second is not, whatever the procedure ran before.
+#[test]
+fn strings_built_before_a_call_are_the_same_on_both_engines() {
+    let source = r#"
+Private Declare PtrSafe Sub SetLastError Lib "kernel32" (ByVal n As Long)
+Private Declare PtrSafe Function GetTickCount Lib "kernel32" () As Long
+Private Function Ticks() As String
+    If GetTickCount() = 0 Then Ticks = "0" Else Ticks = "1"
+End Function
+Private Function Appended(ByVal n As Long) As String
+    Dim text As String, seen As String, i As Long
+    For i = 1 To n
+        SetLastError 5
+        text = text & "a" & Ticks()
+        seen = seen & Err.LastDllError
+    Next
+    SetLastError 5
+    text = text & "b" & Ticks()
+    seen = seen & Err.LastDllError
+    SetLastError 5
+    text = text & "c" & Ticks()
+    Appended = seen & Err.LastDllError
+End Function
+Private Function Unbuilt() As String
+    Dim text As String, seen As String
+    SetLastError 5
+    text = "d" & Ticks()
+    seen = Err.LastDllError
+    SetLastError 5
+    text = Ticks()
+    seen = seen & Err.LastDllError
+    text = text & "e"
+    SetLastError 5
+    text = text & Ticks()
+    Unbuilt = seen & Err.LastDllError
+End Function
+Public Function Main() As String
+    Main = Unbuilt() & " " & Appended(0) & " " & Appended(3) & " " & Unbuilt()
+End Function
+"#;
+    for backend in ["vm3", "jit"] {
+        assert_eq!(
+            run("built", source, backend, &[]),
+            "555 00 00000 555",
+            "{backend}"
+        );
+    }
+}

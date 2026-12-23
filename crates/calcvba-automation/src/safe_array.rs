@@ -3252,7 +3252,25 @@ impl SafeArray {
             }
         } else if !data.is_null() {
             let target = copy.data();
+            let variants = element_size_of(self) == size_of::<Variant>()
+                && self.record.is_none()
+                && self.intrinsic_kind()? == SafeArrayElementKind::Variant;
             for index in 0..self.len() {
+                if variants {
+                    // SAFETY: both payloads hold `self.len()` Variants; one that owns nothing
+                    // is its bits, and the zeroed target slot is written once.
+                    unsafe {
+                        let held = data.cast::<Variant>().add(index);
+                        if Variant::raw_vt_is_trivial_copy((*held).raw_vt()) {
+                            core::ptr::copy_nonoverlapping(
+                                held,
+                                target.cast::<Variant>().add(index),
+                                1,
+                            );
+                            continue;
+                        }
+                    }
+                }
                 match &self.record {
                     Some(layout) => {
                         crate::vba_record::owning_boundary("safearray-record-element-clone")?;

@@ -3045,7 +3045,12 @@ pub unsafe extern "C" fn rt_err_enter_activation(
         let Some(exec) = (unsafe { state_from_raw(state) }) else {
             return ST_FAULT;
         };
-        let saved = saved_err_to_raw(exec.err_engine.enter_activation());
+        let engine = &mut exec.err_engine;
+        let saved = if engine.error_mode == ErrorMode::None && engine.active_error.is_none() {
+            RtSavedErrState::default()
+        } else {
+            saved_err_to_raw(engine.enter_activation())
+        };
         // SAFETY: the exported helper contract guarantees live unique state and aligned, initialized, uniquely writable typed output storage.
         unsafe { write_out(state, out_saved, saved) }
     })
@@ -3072,6 +3077,11 @@ pub unsafe extern "C" fn rt_err_restore_activation(
         let Ok(saved) = (unsafe { read_in(state, saved, "saved error state") }) else {
             return ST_FAULT;
         };
+        if saved.error_mode_kind == RT_ERROR_MODE_NONE && saved.active_error_present == 0 {
+            exec.err_engine.error_mode = ErrorMode::None;
+            exec.err_engine.active_error = None;
+            return ST_OK;
+        }
         let saved = match saved_err_from_raw(*saved) {
             Ok(saved) => saved,
             // SAFETY: the exported helper contract guarantees that non-null `state` is the live, uniquely borrowed execution state.

@@ -112,7 +112,10 @@ the benchmark checksums. Each records its figures in [VBA_PERFORMANCE.md](VBA_PE
    ClassCalls are at least twice as fast as Excel.
    Done on 22 December for procedures that only compute with numbers and for class members that
    only use numbers, in variables, in fields of their own object and in module-level variables
-   (`frameless.rs`). Any other procedure reuses the memory of its last frame, and a call clears only
+   (`frameless.rs`). Since 23 December that includes procedures with ByRef parameters. The new
+   values of ByRef numbers come back in registers. Arrays of numbers and records are reached where
+   they are (`frameless/arguments.rs`), and a number written there is put back if the call gives up
+   (`frameless/undo.rs`). An element or a field as argument needs no reference then. Any other procedure reuses the memory of its last frame, and a call clears only
    the variables that can own something (`code.rs`). With `On Error`, what a fault leaves in
    temporaries is released on the way from the fault to the next statement, not by every statement
    (`plan.rs`, `live.rs`). Still to do: procedures with other variables, members that call other members, and inlining.
@@ -168,6 +171,8 @@ the benchmark checksums. Each records its figures in [VBA_PERFORMANCE.md](VBA_PE
    references, reads bounds and reads elements of arrays in records inline (`inline/places.rs`), and
    reads an element of any array a Variant holds with one light helper. The array of a ParamArray
    call and the result of a function move instead of being copied.
+   `For Each` over an array reads the elements where they are, without the copy of the array both
+   engines made before the loop.
 8. **Specialize procedures on their arguments.** A procedure called with the same constants, or a
    worksheet function called from thousands of cells, gets a version for that use. This meets the
    engine's own plan for partial evaluation: a formula and the VBA function it calls could become

@@ -25,7 +25,7 @@ enum Step<'a> {
 }
 
 /// A path from a variable, and what it leads to.
-pub(super) struct Way<'a> {
+pub(crate) struct Way<'a> {
     place: CalcPlace,
     steps: Vec<Step<'a>>,
     kind: Kind,
@@ -86,7 +86,7 @@ impl LowerFunc<'_> {
         path: impl Iterator<Item = Result<usize, &'o [CalcOperand]>>,
     ) -> Result<Option<Way<'o>>, JitError> {
         if self.inline.is_none()
-            || self.frameless().is_some()
+            || self.frameless().is_some() && self.reference(place).is_none()
             || matches!(place, CalcPlace::Temp(_))
         {
             return Ok(None);
@@ -168,7 +168,7 @@ impl LowerFunc<'_> {
     }
 
     /// The address of a record's fields, for a variable or a ByRef parameter that holds one.
-    pub(super) fn emit_record_data(
+    pub(crate) fn emit_record_data(
         &self,
         builder: &mut FunctionBuilder<'_>,
         record: CalcPlace,
@@ -176,6 +176,8 @@ impl LowerFunc<'_> {
     ) -> Result<Value, JitError> {
         // The cell that holds the record: a ByRef parameter's leads to the caller's.
         let cell = match self.reference(record) {
+            // A frameless procedure gets the address itself.
+            Some(reference) if self.frameless().is_some() => return Ok(reference.payload),
             Some(Reference { payload, header }) => {
                 let held = builder.create_block();
                 builder.ins().brif(payload, held, &[], other, &[]);
@@ -326,7 +328,7 @@ impl LowerFunc<'_> {
             _ => return general(builder, module),
         };
         let in_memory = self.inline_state().steps_in_memory.get();
-        let [other, next] = self.branches(builder);
+        let [other, next] = self.ways_on(builder);
         let element = self.emit_way(builder, module, &way, other)?.address;
         match (lane, cell) {
             (Some(lane), _) => {
@@ -343,6 +345,10 @@ impl LowerFunc<'_> {
             (None, None) => unreachable!("a value that is no number has a cell"),
         }
         builder.ins().jump(next, &[]);
+        if self.frameless().is_some() {
+            self.enter(builder, next);
+            return Ok(());
+        }
         self.enter_cold(builder, other);
         general(builder, module)?;
         if let Some(lane) = lane {
@@ -386,11 +392,14 @@ impl LowerFunc<'_> {
             return general(builder, module);
         }
         let in_memory = self.inline_state().steps_in_memory.get();
-        let [other, next] = self.branches(builder);
+        let [other, next] = self.ways_on(builder);
         let element = self.emit_way(builder, module, &way, other)?.address;
         let how = self.takes(value);
         match (scalar, source) {
-            (Some((value, lane)), _) => self.store_payload(builder, lane, value, element),
+            (Some((value, lane)), _) => {
+                self.keep_for_undo(builder, lane, element)?;
+                self.store_payload(builder, lane, value, element);
+            }
             (None, Some(source)) if matches!(way.kind, Kind::String) => {
                 let take = builder.ins().iconst(types::I32, i64::from(how));
                 let address = plain::rt_jit_plain_text_element_set as *const u8;
@@ -403,6 +412,10 @@ impl LowerFunc<'_> {
             (None, None) => unreachable!("a value to write"),
         }
         builder.ins().jump(next, &[]);
+        if self.frameless().is_some() {
+            self.enter(builder, next);
+            return Ok(());
+        }
         self.enter_cold(builder, other);
         general(builder, module)?;
         self.rejoin(builder, in_memory, next);
@@ -452,6 +465,124 @@ impl LowerFunc<'_> {
         let address = plain::rt_jit_plain_any_element as *const u8;
         let args = [self.run, area, index, list, count, out];
         self.emit_plain(builder, module, address, &args, general)
+    }
+
+    /// The next element of a `For Each` loop over the array in a variable.
+    pub(crate) fn emit_for_each_next<M: Module>(
+        &self,
+        builder: &mut FunctionBuilder<'_>,
+        module: &mut M,
+        (iterator, item, has_value): (CalcPlace, CalcPlace, CalcPlace),
+        general: impl FnOnce(&mut FunctionBuilder<'_>, &mut M) -> Result<(), JitError>,
+    ) -> Result<(), JitError> {
+        let CalcPlace::Temp(iterator) = iterator else {
+            return general(builder, module);
+        };
+        if self.inline.is_none()
+            || *self.place_ty(item)? != CalcTy::Variant
+            || *self.place_ty(has_value)? != CalcTy::Bool
+        {
+            return general(builder, module);
+        }
+        let (Some(item), Some(has_value)) = (
+            self.slot_cell(builder, item)?,
+            self.slot_cell(builder, has_value)?,
+        ) else {
+            return general(builder, module);
+        };
+        let iterator = builder.ins().iconst(types::I32, iterator.0 as i64);
+        let address = plain::rt_jit_plain_for_each as *const u8;
+        let args = [self.run, iterator, item, has_value];
+        self.emit_plain(builder, module, address, &args, general)
+    }
+
+    /// The address `way` leads to.
+    pub(crate) fn emit_way_to(
+        &self,
+        builder: &mut FunctionBuilder<'_>,
+        module: &mut impl Module,
+        way: &Way<'_>,
+        other: ir::Block,
+    ) -> Result<Value, JitError> {
+        Ok(self.emit_way(builder, module, way, other)?.address)
+    }
+
+    /// Call the frameless form of a procedure with elements or fields as ByRef arguments, for
+    /// which the IR makes references just before. Answers how many instructions that covered.
+    pub(crate) fn emit_call_with_elements(
+        &self,
+        builder: &mut FunctionBuilder<'_>,
+        module: &mut impl Module,
+        at: (usize, usize),
+        insts: &[CalcInst],
+    ) -> Result<usize, JitError> {
+        let mut made = Vec::new();
+        for inst in insts {
+            let CalcInst::MakeRef {
+                dst: CalcPlace::Temp(temp),
+                base: CalcAddrBase::Place(place),
+                path,
+            } = inst
+            else {
+                break;
+            };
+            let path = path.iter().map(|step| match step {
+                CalcAddrStep::Field(index) => Ok(*index),
+                CalcAddrStep::Index(indices) => Err(indices.as_slice()),
+            });
+            // Another reference to the same temporary, or one that needs the runtime.
+            if made.iter().any(|(known, _)| known == temp) {
+                return Ok(0);
+            }
+            let Some(way) = self.way(*place, path)? else {
+                return Ok(0);
+            };
+            // An array of another element type can stand in for none.
+            if vartype(&way.kind).is_none() {
+                return Ok(0);
+            }
+            made.push((*temp, way));
+        }
+        let count = made.len();
+        let released = |temp: &calcvba_ir::TempId| {
+            insts.iter().skip(count + 1).take(count).any(|inst| {
+                matches!(inst, CalcInst::ReleaseRef { src: CalcPlace::Temp(released) }
+                    if released == temp)
+            })
+        };
+        let Some(call @ CalcInst::CallProc { dst, proc, args }) = insts.get(count) else {
+            return Ok(0);
+        };
+        if count == 0 || !made.iter().all(|(temp, _)| released(temp)) {
+            return Ok(0);
+        }
+        let covered = 2 * count + 1;
+        self.forget_stored();
+        let called = self.emit_frameless_call(
+            builder,
+            module,
+            *dst,
+            *proc,
+            args,
+            made,
+            |builder, module| {
+                for (offset, inst) in insts[..covered].iter().enumerate() {
+                    if offset == count {
+                        self.begin_inst(builder, call)?;
+                        self.lower_ordinary_call(builder, module, *dst, *proc, args)?;
+                        self.settle_writes(builder, module, call)?;
+                    } else {
+                        self.lower_block_inst(builder, module, (at.0, at.1 + offset), inst)?;
+                    }
+                }
+                // It is in its place already.
+                if let Some(dst) = dst {
+                    self.mark_stored(*dst);
+                }
+                Ok(())
+            },
+        )?;
+        Ok(if called { covered } else { 0 })
     }
 
     /// `MakeRef`: let a temporary name an element or a field while a call has it.
@@ -557,14 +688,11 @@ impl LowerFunc<'_> {
             Some(CalcOperand::Const(CalcConst::I32(number))) if *number > 0 => i64::from(*number),
             Some(_) => return Ok(0),
         };
-        if self.inline.is_none()
-            || self.frameless().is_some()
-            || self.place_lane(*dst)? != Some(Lane::Long)
-        {
+        if self.inline.is_none() || self.place_lane(*dst)? != Some(Lane::Long) {
             return Ok(0);
         }
         let in_memory = self.inline_state().steps_in_memory.get();
-        let [other, next] = self.branches(builder);
+        let [other, next] = self.ways_on(builder);
         let require = |builder: &mut FunctionBuilder<'_>, condition: Value| {
             let [next] = self.branches(builder);
             builder.ins().brif(condition, next, &[], other, &[]);
@@ -631,6 +759,10 @@ impl LowerFunc<'_> {
         }
         self.store_scalar(builder, module, *dst, Lane::Long, value)?;
         builder.ins().jump(next, &[]);
+        if self.frameless().is_some() {
+            self.enter(builder, next);
+            return Ok(used);
+        }
         self.enter_cold(builder, other);
         for (offset, inst) in insts[..used].iter().enumerate() {
             self.lower_block_inst(builder, module, (at.0, at.1 + offset), inst)?;

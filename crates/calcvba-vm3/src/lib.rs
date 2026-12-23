@@ -215,8 +215,10 @@ fn is_cleared_temp(loc: Loc, frame_index: usize, first_temp: usize) -> bool {
 /// `For Each` retains an array storage location so element writes stay visible.
 /// The iterator is keyed in [`Vm3::for_each`] by its resolved [`Loc`].
 struct ForEachState {
+    /// The variable whose array the loop walks. Its elements are read in place, up to `length`.
     array_source: Option<Loc>,
     elements: Vec<Variant>,
+    length: usize,
     position: usize,
     /// Direct built-in `VBA.Collection` cursor (no trait-object boxing or event scope).
     collection_cursor: Option<CollectionCursor>,
@@ -5692,9 +5694,12 @@ impl<'h> Vm3<'h> {
                     let frame = self.frames.last_mut().expect("executing frame");
                     frame.loop_locks.push((iter_temp.0, lock));
                 }
-                let (elements, collection_cursor, enumerator) = match self
-                    .foreach_elements(src, 0)?
-                {
+                let in_place = array_source.and(src.safearray_bounds_len());
+                let items = match in_place {
+                    Some(_) => ForEachItems::Snapshot(Vec::new()),
+                    None => self.foreach_elements(src, 0)?,
+                };
+                let (elements, collection_cursor, enumerator) = match items {
                     ForEachItems::Snapshot(elements) => (elements, None, None),
                     ForEachItems::CollectionCursor(cursor) => (Vec::new(), Some(cursor), None),
                     ForEachItems::Enumerator(enumerator) => (Vec::new(), None, Some(enumerator)),
@@ -5704,6 +5709,7 @@ impl<'h> Vm3<'h> {
                     key,
                     ForEachState {
                         array_source,
+                        length: in_place.map_or(elements.len(), |(_, length)| length),
                         elements,
                         position: 0,
                         collection_cursor,
@@ -5741,7 +5747,7 @@ impl<'h> Vm3<'h> {
                         }
                         next?.map_err(|fault| Vm3Error::Fault(Fault::from_com(fault)))?
                     } else if let Some(state) = self.for_each.get(&key) {
-                        if state.position >= state.elements.len() {
+                        if state.position >= state.length {
                             None
                         } else if let Some(source) = state.array_source {
                             self.read_loc_ref(source)?

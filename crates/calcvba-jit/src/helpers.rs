@@ -1831,7 +1831,7 @@ pub(crate) unsafe extern "C" fn rt_jit_reference(
     }
     // SAFETY: null was rejected and compiled code gives unique run ownership.
     let run = unsafe { &mut *run };
-    let Some(slot) = slot_mut(run, AREA_LOCAL, index) else {
+    let Some(slot) = parameter_mut(run, index) else {
         return std::ptr::null_mut();
     };
     // A class's own array is passed as a reference to its cell, which only ever holds that array.
@@ -1856,6 +1856,36 @@ pub(crate) unsafe extern "C" fn rt_jit_reference(
     unsafe { (*header)[0] = slot as usize };
     slot.cast::<u8>()
         .wrapping_add(calcvba_automation::abi::PAYLOAD_OFFSET)
+}
+
+/// The variable a parameter of the running procedure names, or its own slot.
+fn parameter_mut(run: &mut JitRun, index: u32) -> Option<&mut Variant> {
+    let at = index as usize;
+    let depth = run.frames.len().checked_sub(1)?;
+    match *run.frames[depth].aliases.get(at)? {
+        None => run.frames[depth].locals.get_mut(at),
+        // A frame keeps the variable a call's argument names in the end: one of a caller.
+        Some(SlotAlias {
+            frame: Some(owner),
+            area: AREA_LOCAL,
+            index,
+        }) if run
+            .frames
+            .get(owner)?
+            .aliases
+            .get(index as usize)?
+            .is_none() =>
+        {
+            run.frames[owner].locals.get_mut(index as usize)
+        }
+        Some(alias) => slot_alias_mut(run, alias),
+    }
+}
+
+/// The next number of `Rnd()`.
+pub(crate) unsafe extern "C" fn rt_jit_random(state: *mut RawExecState) -> f32 {
+    // SAFETY: compiled code supplies its live execution state.
+    unsafe { jit_exec_state_mut(state) }.map_or(0.0, |exec| calcvba_lib::next_random(&mut exec.lib))
 }
 
 pub(crate) unsafe extern "C" fn rt_jit_raise_overflow(state: *mut RawExecState) -> i32 {
@@ -7776,6 +7806,23 @@ unsafe fn project_enumerator_elements(
     Err(unsafe { rt_raise_runtime_error_number(state, 438) })
 }
 
+/// The variable that holds the array `For Each` goes over, and the array's length. `None` for a
+/// computed value and for anything but an allocated array.
+fn array_in_place(run: &JitRun, source: JitVariantOperandDesc) -> Option<(SlotAlias, usize)> {
+    if source.kind != JIT_VARIANT_OPERAND_PLACE {
+        return None;
+    }
+    let (area, index) = (source.area as u32, source.index as u32);
+    let alias = resolve_slot_alias(run, current_frame_slot(run, area, index)?)?;
+    let cell = slot_alias_ref(run, alias)?;
+    if area == AREA_TEMP && cell.byref_target().is_none() {
+        return None;
+    }
+    cell.holds_array()
+        .then(|| cell.safearray_bounds_len())?
+        .map(|(_, length)| (alias, length))
+}
+
 pub(crate) unsafe extern "C" fn rt_jit_for_each_init_variant_array(
     state: *mut RawExecState,
     run: *mut JitRun,
@@ -7792,25 +7839,22 @@ pub(crate) unsafe extern "C" fn rt_jit_for_each_init_variant_array(
         let source = unsafe { *source };
         // SAFETY: the source descriptor is retained by compiled code. As-New
         // activation finishes before any iterator/frame borrow is taken.
-        let source_value = match unsafe { variant_operand_value_with_as_new(run, state, source) } {
-            Ok(value) => value,
-            Err(status) => return status,
+        // An array in a variable, or a reference to one, is walked where it is.
+        // SAFETY: this read-only run borrow ends with the statement.
+        let in_place = unsafe { array_in_place(&*run, source) };
+        let source_value = if in_place.is_some() {
+            Variant::empty()
+        } else {
+            // SAFETY: as above; the source descriptor is retained by compiled code.
+            match unsafe { variant_operand_value_with_as_new(run, state, source) } {
+                Ok(value) => value,
+                Err(status) => return status,
+            }
         };
         let (array_source, iter_alias) = {
             // SAFETY: this short read-only run borrow ends before host callbacks.
             let run_ref = unsafe { &*run };
-            let reference_temp = source.area as u32 == AREA_TEMP
-                && slot_ref(run_ref, source.area as u32, source.index as u32)
-                    .is_some_and(|cell| cell.byref_target().is_some());
-            let array_source = if source_value.as_safearray().is_some()
-                && source.kind == JIT_VARIANT_OPERAND_PLACE
-                && (source.area as u32 != AREA_TEMP || reference_temp)
-            {
-                current_frame_slot(run_ref, source.area as u32, source.index as u32)
-                    .and_then(|alias| resolve_slot_alias(run_ref, alias))
-            } else {
-                None
-            };
+            let array_source = in_place.map(|(alias, _)| alias);
             let Some(iter_alias) = current_frame_slot(run_ref, iter_area, iter_index)
                 .and_then(|alias| resolve_slot_alias(run_ref, alias))
             else {
@@ -7819,7 +7863,9 @@ pub(crate) unsafe extern "C" fn rt_jit_for_each_init_variant_array(
             (array_source, iter_alias)
         };
         let mut enumerator: Option<Box<dyn calcvba_com::call::ComEnumerator>> = None;
-        let elements = if let Some(array) = source_value.as_safearray() {
+        let elements = if in_place.is_some() {
+            Vec::new()
+        } else if let Some(array) = source_value.as_safearray() {
             array.enumeration_elements().unwrap_or_default()
         } else if let Some(object) = source_value.as_object_ref() {
             if object.is_compat_object()
@@ -7885,17 +7931,23 @@ pub(crate) unsafe extern "C" fn rt_jit_for_each_init_variant_array(
         // SAFETY: null was rejected and immutable borrows ended before the map write.
         let run = unsafe { &mut *run };
         // VBA locks the array for the loop (`cLocks` + 1); VM3 does the same.
+        let mut locked = (0, std::ptr::null());
         if let Some(source) = array_source
             && iter_area == AREA_TEMP
-            && let Some(lock) = slot_alias_ref(run, source).and_then(Variant::lock_array)
-            && let Some(frame) = run.frames.last_mut()
+            && let Some(cell) = slot_alias_ref(run, source)
+            && let Some(lock) = cell.lock_array()
         {
-            frame.loop_locks.push((iter_index as usize, lock));
+            locked = plain::array_of(cell).unwrap_or(locked);
+            if let Some(frame) = run.frames.last_mut() {
+                frame.loop_locks.push((iter_index as usize, lock));
+            }
         }
         run.for_each.insert(
             iter_alias,
             JitForEachState {
                 array_source,
+                length: in_place.map_or(elements.len(), |(_, length)| length),
+                locked,
                 elements,
                 position: 0,
                 enumerator,
@@ -7951,7 +8003,7 @@ pub(crate) unsafe extern "C" fn rt_jit_for_each_next_variant_array(
                 Err(fault) => return unsafe { seat_fault(state, Fault::from_com(fault)) },
             }
         } else if let Some(state) = run.for_each.get(&iter_alias) {
-            if state.position >= state.elements.len() {
+            if state.position >= state.length {
                 None
             } else if let Some(source) = state.array_source {
                 match slot_alias_ref(run, source)
@@ -8934,7 +8986,7 @@ pub(crate) unsafe extern "C" fn rt_jit_enter(
             Err(error) => return unsafe { frame_error_status(state, error) },
         };
         // After the frame, whose stack check leaves room to make the code.
-        if let Err(error) = image.entry(proc as usize) {
+        if let Err(error) = frame.compiled(|| image.entry(proc as usize)) {
             // SAFETY: compiled code supplies its live execution state.
             return unsafe { frame_error_status(state, Some(error)) };
         }

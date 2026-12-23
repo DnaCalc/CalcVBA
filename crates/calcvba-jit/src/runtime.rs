@@ -1066,8 +1066,13 @@ pub(crate) unsafe extern "C" fn jit_proc_invoke(
 }
 
 pub(crate) struct JitForEachState {
+    /// The variable whose array the loop walks. Its elements are read in place, up to `length`.
     pub(crate) array_source: Option<SlotAlias>,
     pub(crate) elements: Vec<Variant>,
+    pub(crate) length: usize,
+    /// The locked array of `array_source`: its `VARTYPE` and its descriptor, which stays
+    /// allocated while the loop holds the lock. Null when there is none.
+    pub(crate) locked: (u16, *const u8),
     pub(crate) position: usize,
     /// A live Collection or COM enumerator, asked for one item at a time.
     pub(crate) enumerator: Option<Box<dyn calcvba_com::call::ComEnumerator>>,

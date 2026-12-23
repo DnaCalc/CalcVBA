@@ -8,6 +8,7 @@
 //! the error.
 
 use super::*;
+use calcvba_automation::abi::VT_ARRAY;
 use calcvba_automation::bstr::BStr;
 use calcvba_automation::vba_record::{VbaRecord, VbaRecordLayout};
 
@@ -134,7 +135,8 @@ pub(crate) unsafe extern "C" fn rt_jit_text_open(
         if text.string_byte_len()? % 2 != 0 {
             return None;
         }
-        length = append_units(buffer, 0, text.borrowed_string_units()?)?;
+        let units = text.borrowed_string_units()?;
+        length = calcvba_runtime::bstr::copying_arguments(|| append_units(buffer, 0, units))?;
         Some(())
     });
     length
@@ -156,6 +158,8 @@ pub(crate) unsafe extern "C" fn rt_jit_text_append(
         }
         let length = usize::try_from(length).ok()?;
         joined = arith::with_joined_units(value, |units| append_units(buffer, length, units))??;
+        // The buffer often has room already, but VBA builds a string here.
+        calcvba_runtime::bstr::record_string_build();
         Some(())
     });
     joined
@@ -171,8 +175,9 @@ pub(crate) unsafe extern "C" fn rt_jit_text_store(
         // SAFETY: as the contract above, and the two cells are distinct.
         let (buffer, out) = unsafe { (&*buffer, &mut *out) };
         let units = buffer.borrowed_string_units()?;
-        *out = Variant::from_utf16_concat(units.get(..usize::try_from(length).ok()?)?, &[]);
-        calcvba_runtime::bstr::record_string_build();
+        let units = units.get(..usize::try_from(length).ok()?)?;
+        // VBA built this string at the `&`, which may be some statements ago.
+        *out = calcvba_runtime::bstr::copying_arguments(|| Variant::from_utf16_concat(units, &[]));
         Some(())
     });
     if done == ST_OK { ST_OK } else { ST_FAULT }
@@ -1258,22 +1263,12 @@ pub(crate) unsafe extern "C" fn rt_jit_plain_any_element(
     count: u32,
     out: *mut Variant,
 ) -> i32 {
-    use calcvba_automation::abi::VT_ARRAY;
-    use calcvba_automation::safe_array::{VT_VARIANT_VALUE, layout};
+    use calcvba_automation::safe_array::layout;
     answered(|| {
         // SAFETY: as the contract above. An array in a cell or behind a reference has a live
         // descriptor whose elements are of the type the cell names.
         unsafe {
-            let cell = slot_ref(&*run, area, index)?.referenced_cell();
-            let (vartype, descriptor) = match cell.byref_target() {
-                Some((vartype, slot)) if vartype & VT_ARRAY != 0 => {
-                    (vartype, slot.cast::<*const u8>().read())
-                }
-                None if is_array(cell) => {
-                    (cell.raw_vt(), cell.raw_safearray_ptr().cast_const().cast())
-                }
-                _ => return None,
-            };
+            let (vartype, descriptor) = array_of(slot_ref(&*run, area, index)?)?;
             let out = &mut *out;
             let count = count as usize;
             if descriptor.is_null()
@@ -1297,29 +1292,82 @@ pub(crate) unsafe extern "C" fn rt_jit_plain_any_element(
                 position = position * length as usize + offset as usize;
             }
             let data = descriptor.add(layout::DATA).cast::<*const u8>().read();
-            macro_rules! element {
-                ($type:ty) => {
-                    data.cast::<$type>().add(position).read()
-                };
+            *out = element_at(vartype, data, position)?;
+        }
+        Some(())
+    })
+}
+
+/// The `VARTYPE` and descriptor of the array a cell holds or refers to; null if unallocated.
+pub(crate) fn array_of(cell: &Variant) -> Option<(u16, *const u8)> {
+    let cell = cell.referenced_cell();
+    match cell.byref_target() {
+        Some((vartype, slot)) if vartype & VT_ARRAY != 0 => {
+            // SAFETY: such a reference names a live `SAFEARRAY*`.
+            Some((vartype, unsafe { slot.cast::<*const u8>().read() }))
+        }
+        None if is_array(cell) => {
+            Some((cell.raw_vt(), cell.raw_safearray_ptr().cast_const().cast()))
+        }
+        _ => None,
+    }
+}
+
+/// An element that can be copied without a call to the outside; `None` for any other.
+///
+/// # Safety
+/// `data` holds more than `position` elements of an array with this `VARTYPE`.
+unsafe fn element_at(vartype: u16, data: *const u8, position: usize) -> Option<Variant> {
+    macro_rules! element {
+        ($type:ty) => {
+            // SAFETY: inherited.
+            unsafe { data.cast::<$type>().add(position).read() }
+        };
+    }
+    let vartype = vartype & !VT_ARRAY;
+    if vartype == calcvba_automation::safe_array::VT_VARIANT_VALUE {
+        // SAFETY: inherited; the element is only borrowed.
+        let element = unsafe { &*data.cast::<Variant>().add(position) };
+        return is_plain(element).then(|| element.clone());
+    }
+    Some(match VarType::from_u16(vartype)? {
+        VarType::Integer => Variant::from_i16(element!(i16)),
+        VarType::Long => Variant::from_i32(element!(i32)),
+        VarType::Double => Variant::from_f64(element!(f64)),
+        VarType::Single => Variant::from_f32(element!(f32)),
+        VarType::Byte => Variant::from_u8(element!(u8)),
+        VarType::Boolean => Variant::from_bool(element!(i16) != 0),
+        _ => return None,
+    })
+}
+
+/// The next element of the array in a variable that a `For Each` loop of this procedure walks.
+/// The end of the loop is the general helper's.
+pub(crate) unsafe extern "C" fn rt_jit_plain_for_each(
+    run: *mut JitRun,
+    iterator: u32,
+    item: *mut Variant,
+    has_value: *mut Variant,
+) -> i32 {
+    use calcvba_automation::safe_array::layout;
+    answered(|| {
+        // SAFETY: as the contract above. The loop's lock keeps the descriptor allocated.
+        unsafe {
+            let run = &mut *run;
+            let at = current_frame_slot(run, AREA_TEMP, iterator)?;
+            let state = run.for_each.get_mut(&at)?;
+            let (vartype, descriptor) = state.locked;
+            if descriptor.is_null() || state.position >= state.length || !is_plain(&*item) {
+                return None;
             }
-            *out = match vartype & !VT_ARRAY {
-                VT_VARIANT_VALUE => {
-                    let element = &*data.cast::<Variant>().add(position);
-                    if !is_plain(element) {
-                        return None;
-                    }
-                    element.clone()
-                }
-                vartype => match VarType::from_u16(vartype)? {
-                    VarType::Integer => Variant::from_i16(element!(i16)),
-                    VarType::Long => Variant::from_i32(element!(i32)),
-                    VarType::Double => Variant::from_f64(element!(f64)),
-                    VarType::Single => Variant::from_f32(element!(f32)),
-                    VarType::Byte => Variant::from_u8(element!(u8)),
-                    VarType::Boolean => Variant::from_bool(element!(i16) != 0),
-                    _ => return None,
-                },
-            };
+            let data = descriptor.add(layout::DATA).cast::<*const u8>().read();
+            if data.is_null() {
+                return None;
+            }
+            let element = element_at(vartype, data, state.position)?;
+            state.position += 1;
+            *item = element;
+            *has_value = Variant::from_bool(true);
         }
         Some(())
     })

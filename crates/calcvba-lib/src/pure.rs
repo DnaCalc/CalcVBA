@@ -3442,6 +3442,11 @@ fn numeric_arg(args: &[Variant], index: usize) -> Option<&Variant> {
     opt(args, index).filter(|v| !matches!(v.vtype(), VarType::Empty) && !missing_sentinel(v))
 }
 
+/// `Rnd()`: the next number of the sequence.
+pub fn next_random(ctx: &mut LibContext) -> f32 {
+    rng_step(ctx) as f32
+}
+
 pub fn rnd(args: &[Variant], ctx: &mut LibContext) -> LibResult<Variant> {
     let value = match opt(args, 0) {
         Some(v) => as_f64(v)?,

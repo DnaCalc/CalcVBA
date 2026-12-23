@@ -166,3 +166,67 @@ fn a_class_passes_its_own_array_as_it_is() {
         "2 3 9 xx yy41 51 Long()523 52 E9 E9 41 30",
     );
 }
+
+#[test]
+fn a_loop_over_an_array_reads_it_where_it_is() {
+    check(
+        &[],
+        "Private Sub Add(a() As Double)\n    Dim v As Variant\n    For Each v In a: Note v: Next v\n\
+         End Sub\n\
+         Private Function Given() As Long()\n    Dim a(0 To 1) As Long\n    a(0) = 7: a(1) = 8\n\
+         \x20   Given = a\nEnd Function\n\
+         Private Sub Main()\n\
+         \x20   Dim v As Variant, u As Variant, i As Long, held As Variant\n\
+         \x20   Dim b(1 To 2) As Boolean, y(1 To 2) As Byte, d(1 To 2) As Double, c(0 To 1) As Currency\n\
+         \x20   Dim t(1 To 2) As Date, s(1 To 2) As String, x() As Variant, m(1 To 2, 1 To 2) As Integer\n\
+         \x20   Dim none() As Long, w1 As Whole\n\
+         \x20   b(2) = True: y(1) = 200: d(1) = 0.5: d(2) = -2: c(1) = 1.25: t(1) = 2: s(1) = \"p\"\n\
+         \x20   For Each v In b: Note v: Next v\n\
+         \x20   For Each v In y: Note v: Next v\n\
+         \x20   Add d\n\
+         \x20   For Each v In c: Note v: Next v\n\
+         \x20   For Each v In t: r = r & TypeName(v) & CDbl(v) & \" \": Next v\n\
+         \x20   For Each v In s: Note v: v = \"changed\": Next v\n    Note s(1)\n\
+         \x20   m(1, 1) = 1: m(2, 1) = 2: m(1, 2) = 3: m(2, 2) = 4\n\
+         \x20   For Each v In m: Note v: Next v\n\
+         \x20   ReDim x(0 To 3): x(0) = 1: x(1) = \"two\": x(2) = 3#\n\
+         \x20   For Each v In x: r = r & TypeName(v) & \" \": Next v\n\
+         \x20   held = x\n    For Each v In held: r = r & TypeName(v) & \" \": Next v\n\
+         \x20   For Each v In Given: Note v: Next v\n\
+         \x20   For Each v In Array(1, \"z\"): Note v: Next v\n\
+         \x20   r = r & \"| \"\n\
+         \x20   For Each v In d\n        For Each u In d\n            If u < 0 Then Exit For\n\
+         \x20           Note v * u\n        Next u\n    Next v\n\
+         \x20   i = 0\n    For Each v In d\n        i = i + 1: d(2) = 9: Note v\n    Next v\n\
+         \x20   Fill w1.P, 2\n\
+         \x20   For Each v In w1.P.V: Note v: Next v\n\
+         \x20   For Each v In w1.P.S: Note v: Next v\n\
+         \x20   For Each v In w1.P.X: Note v: Next v\n\
+         \x20   On Error Resume Next\n\
+         \x20   For Each v In x\n        ReDim x(0 To 9)\n        Fault\n        Exit For\n    Next v\n\
+         \x20   Note UBound(x)\n\
+         \x20   For Each v In x\n        Erase x\n        Fault\n        Exit For\n    Next v\n\
+         \x20   ReDim x(0 To 5)\n    Fault\n    Note UBound(x)\n\
+         End Sub\n",
+        "Boolean:False Boolean:True Byte:200 Byte:0 Double:0.5 Double:-2 Currency:0 \
+         Currency:1.25 Date2 Date0 String:p String: String:p Integer:1 Integer:2 Integer:3 \
+         Integer:4 Integer String Double Empty Integer String Double Empty Long:7 Long:8 \
+         Integer:1 String:z | Double:0.25 Double:-1 Double:0.5 Double:9 Long:0 Long:10 Long:20 \
+         String:s0 String:s1 String:s2 Double:0 Double:0.25 Double:0.5 E10 Long:3 E10 E0 Long:5 ",
+    );
+}
+
+#[test]
+fn random_numbers_come_in_one_sequence() {
+    check(
+        &[],
+        "Private Sub Main()\n    Dim d As Double, s As Single, v As Variant, n As Long, i As Long, a As Single\n\
+         \x20   d = Rnd(-1): Randomize 7: a = Rnd: d = Rnd(): v = Rnd\n    s = Rnd(0)\n\
+         \x20   r = r & TypeName(Rnd) & \" \" & TypeName(v) & \" \" & (s = v) & \" \"\n\
+         \x20   d = Rnd(-1): Randomize 7: r = r & (a = Rnd) & \" \"\n\
+         \x20   d = Rnd(-1): s = Rnd: d = Rnd(-1): r = r & (s = Rnd(1)) & \" \"\n\
+         \x20   For i = 1 To 100: n = Int(6 * Rnd) + 1: If n < 1 Or n > 6 Then r = r & \"bad \"\n    Next i\n\
+         End Sub\n",
+        "Single Single True True True ",
+    );
+}

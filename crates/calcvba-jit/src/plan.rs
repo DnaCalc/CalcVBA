@@ -333,7 +333,7 @@ pub(crate) fn used_globals(
                 add(place, false);
             }
         }
-        // A frameless callee only reads its ByRef parameters.
+        // A frameless procedure passes none to one that writes it.
         if let CalcInst::CallProc { dst, args, .. } = inst {
             for arg in args {
                 if let CalcArg::ByRef(place) = arg {

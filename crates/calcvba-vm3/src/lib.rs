@@ -6327,8 +6327,9 @@ impl<'h> Vm3<'h> {
                     )));
                 }
                 let err_object = recv_v.as_object_ref();
+                let args = CalcCallArg::of_call_by_name(args, matches!(ct, 4 | 8));
                 let ret = self
-                    .dispatch_member_by_name(recv_v, &member_name, invoke_kind, args, true)
+                    .dispatch_member_by_name(recv_v, &member_name, invoke_kind, &args, true)
                     .map_err(|err| match (err, err_object.as_ref()) {
                         (Vm3Error::Fault(fault), Some(obj)) => {
                             Vm3Error::Fault(calcvba_rt_abi::normalize_call_by_name_err_fault(

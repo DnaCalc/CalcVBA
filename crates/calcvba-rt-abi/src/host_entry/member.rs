@@ -91,7 +91,10 @@ pub(super) unsafe fn invoke_by_name(
         name,
         default_member: false,
         invoke_kind: kind,
-        args: args.clone(),
+        args: calcvba_ir::CalcCallArg::of_call_by_name(
+            args,
+            matches!(kind, K::PropertyPut | K::PropertyPutRef),
+        ),
     };
     // SAFETY: the constructed call uses the original instruction's admitted slots.
     unsafe { invoke_dynamic(raw, &call, context) }

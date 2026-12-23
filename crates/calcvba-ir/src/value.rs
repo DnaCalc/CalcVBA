@@ -143,6 +143,31 @@ pub enum CalcCallArg {
     Const(i32),
 }
 
+impl CalcCallArg {
+    /// The argument as a value: what it refers to is read, never written.
+    pub fn into_value(self) -> Self {
+        match self {
+            CalcCallArg::ByRef(place) => CalcCallArg::Operand(CalcOperand::Use(place)),
+            CalcCallArg::Named { name, value, .. } => CalcCallArg::Named {
+                name,
+                value,
+                by_ref: None,
+            },
+            value => value,
+        }
+    }
+
+    /// The arguments `CallByName` hands on. With `VbLet` or `VbSet` (`assigns`) the last one is
+    /// the property's new value, and `o.P = x` never passes `x` by reference.
+    pub fn of_call_by_name(args: &[Self], assigns: bool) -> Vec<Self> {
+        let mut args = args.to_vec();
+        if assigns && let Some(last) = args.pop() {
+            args.push(last.into_value());
+        }
+        args
+    }
+}
+
 /// What a `CallNative` targets. COM dispatch is **not** here — it becomes a
 /// first-class, typed instruction added with the typed COM interface +
 /// method-descriptor tables (next sub-section); `CallNative` covers only the

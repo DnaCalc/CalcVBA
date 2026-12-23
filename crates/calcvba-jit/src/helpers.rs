@@ -5567,6 +5567,19 @@ pub(crate) unsafe extern "C" fn rt_jit_call_by_name_to_slot(
             // SAFETY: the active JIT entry owns this same-thread error state.
             return unsafe { rt_raise_runtime_error_number(state, 438) };
         }
+        // The last argument of `VbLet` and `VbSet` is the property's new value, as
+        // `CalcCallArg::of_call_by_name` has it.
+        let mut args = args.to_vec();
+        if matches!(
+            kind,
+            ProjectMemberKind::PropertyLet | ProjectMemberKind::PropertySet
+        ) && let Some(last) = args.last_mut()
+            && last.kind == JIT_CALL_ARG_BYREF_ALIAS
+        {
+            last.kind = JIT_CALL_ARG_BYVAL_VARIANT;
+            last.aux = JIT_VARIANT_OPERAND_PLACE;
+        }
+        let args = args.as_slice();
         // SAFETY: the checked JIT entry owns the live unique state and run;
         // descriptors, member name, and destination metadata remain live.
         unsafe {

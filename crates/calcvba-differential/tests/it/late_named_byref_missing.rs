@@ -252,20 +252,22 @@ fn taker() -> String {
 fn both_with_taker(body: &str, expected: &str) {
     let main = format!("Option Explicit\nPublic result As String\n{body}");
     let taker = taker();
+    both_with_class(&main, ("Taker", &taker), expected);
+}
+
+/// `main` with one class module beside it leaves `expected` in its public `result`.
+fn both_with_class(main: &str, (name, class): (&str, &str), expected: &str) {
     for executor in [Executor::Vm3, Executor::Jit] {
         let outcome = run_modules(
             executor,
-            &[
-                ("Main", Procedural, main.as_str()),
-                ("Taker", Class, taker.as_str()),
-            ],
+            &[("Main", Procedural, main), (name, Class, class)],
             "VBAProject",
         );
         assert!(outcome.unsupported.is_none(), "{:?}", outcome.unsupported);
         let values = outcome.result.unwrap();
         assert!(
             values.contains(&Canon::Str(expected.to_owned())),
-            "{executor:?}\n{body}\nexpected {expected}\n{values:?}"
+            "{executor:?}\n{main}\nexpected {expected}\n{values:?}"
         );
     }
 }
@@ -361,19 +363,7 @@ fn late_byref_parameters_classes_and_arrays_answer_as_excel() {
          13 7|0 9|13 8|13 7|0 9|0 7|0 9|13 7|0 [9  ]|0 [9   ]|";
     // Not yet as Excel: a parameter's class is not known at run time, so another one is taken.
     let expected = expected.replace("13 Collection|13 AskMore", "0 Nothing|0 Nothing");
-    for executor in [Executor::Vm3, Executor::Jit] {
-        let outcome = run_modules(
-            executor,
-            &[("Main", Procedural, main), ("AskMore", Class, class)],
-            "VBAProject",
-        );
-        assert!(outcome.unsupported.is_none(), "{:?}", outcome.unsupported);
-        let values = outcome.result.unwrap();
-        assert!(
-            values.contains(&Canon::Str(expected.clone())),
-            "{executor:?} expected {expected}\n{values:?}"
-        );
-    }
+    both_with_class(main, ("AskMore", class), &expected);
 }
 
 /// Excel 16.0.20625 (dc-jp0gj): a required Variant argument left empty is an Error value, one
@@ -475,4 +465,32 @@ fn a_let_on_a_public_object_variable_writes_its_default_member() {
             "{executor:?}: {values:?}"
         );
     }
+}
+
+/// The value a property is given is never by reference, `CallByName` with `VbLet` and `VbSet`
+/// included: the property's own type converts it and the caller's variable stays as it is. Each
+/// `CallByName` here answers as the statement before it.
+#[test]
+fn call_by_name_hands_a_property_its_new_value_as_a_value() {
+    let class = "Private held As String\n\
+         Public Property Let Size(ByRef a As Integer)\n    held = held & TypeName(a) & a: a = 9\nEnd Property\n\
+         Public Property Let Cell(ByRef i As Long, ByRef a As Integer)\n    \
+         held = held & i & TypeName(a) & a: i = 8: a = 9\nEnd Property\n\
+         Public Property Set Part(ByRef a As Object)\n    \
+         held = held & TypeName(a): Set a = Nothing\nEnd Property\n\
+         Public Property Get Seen() As String\n    Seen = held & \"|\": held = \"\"\nEnd Property\n";
+    let main = "Public result As String\n\
+         Sub Main()\n    Dim o As Object, n As Long, i As Long, c As Collection\n    \
+         Set o = New Held: Set c = New Collection: n = 7: i = 1\n    \
+         o.Size = n: result = o.Seen & n & \" \"\n    \
+         CallByName o, \"Size\", VbLet, n: result = result & o.Seen & n & \" \"\n    \
+         o.Cell(i) = n: result = result & o.Seen & i & n & \" \": i = 1\n    \
+         CallByName o, \"Cell\", VbLet, i, n: result = result & o.Seen & i & n & \" \"\n    \
+         Set o.Part = c: result = result & o.Seen & TypeName(c) & \" \"\n    \
+         CallByName o, \"Part\", VbSet, c: result = result & o.Seen & TypeName(c)\nEnd Sub\n";
+    both_with_class(
+        main,
+        ("Held", class),
+        "Integer7|7 Integer7|7 1Integer7|87 1Integer7|87 Collection|Collection Collection|Collection",
+    );
 }

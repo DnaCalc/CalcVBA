@@ -1,5 +1,44 @@
 # VBA performance against Excel
 
+## December 23: large procedures, and arrays inside records
+
+**Large procedures.** Over the macros of 406 real projects the wait for the JIT's compiler has a median of 2.6 ms for each run of a
+macro; 95% wait under 8 ms and 99% under 20. The largest procedures take 100 to 600 ms, 87% of it to assign registers. A procedure with
+30,000 instructions and values or more now starts on code from Cranelift's quick register allocator, while another thread makes the
+optimized code (`code/large.rs`). The quick code compiles in about a fifth of the time and runs 1.6 times slower on average. First
+calls on Linux: VBA-JSON's `ConvertToJson` 62 to 27 ms, an array library's collection 81 to 32, RIFF's `RiffOpen` 74 to 40.
+
+**Copies.** An element of an array in a record in an array (`a(i).V(j)`), the bounds of such an array, a class's own array passed ByRef
+and `With` on a record copied the whole array or record for each access. They now reach the storage through a reference. With 20,000
+elements, in µs for each access:
+
+| Access | Before, VM3 | Before, JIT | Now, both |
+| --- | ---: | ---: | ---: |
+| `UBound(r.V)` | 365 | 365 | 0.3 |
+| `a(1).V(i And 7)` read | 336 | 319 | 0.3 to 0.7 |
+| `a(1).V(i And 7) = i` | 1,121 | 1,160 | 0.3 to 0.7 |
+| `a(1).N = "ab"`, then `Len` | 0.3 | 1,617 | 0.3 |
+| `Take mV`, a class's own array | 3,000 | 3,000 | 0.7 |
+
+The survey runs every macro of VBA-Regex in 5.8 s on VM3 (8.5 before) and 8.2 on the JIT (40.6 before, when some patterns were five to
+seven times slower than on VM3). An element of an array that has no bounds yet now raises error 9 there, as elsewhere; it was 13.
+
+**The host does not have this yet.** `calcvba-host`, which DNA Calc and this benchmark use, compiles without references
+(`ElaborateOptions::byref_references`), because its typed entries for worksheet functions and events cannot run them. The new workload
+RecordBuffer, a growing buffer in a record, shows it: 5,000 elements take 0.6 s there and 20,000 take 9, against 0.05 for 20,000 in the
+command line program, which has references.
+
+## Windows, December 23: from a fresh project through its first call
+
+e6597205e on GOVERT-OMEN. A fresh project through its first call is about 27% quicker on the JIT (ArrayScan 51.8 to 37.8 ms, Dict 79.0
+to 57.4). Preparation takes 2 ms instead of 9 and loading 31 to 34 instead of 39 to 44. Loading is now 60 to 90% of the time, but the
+benchmark wrote its sources just before, so it probably contains the wait for a first open described below; the benchmark now reads them
+once before its clock starts. The JIT is ahead of VM3 on the first call in four workloads, level in ArrayScan and behind in Coll and
+Dict; over six calls it is behind only in Dict (108 ms against 103).
+
+`Print #` of 1,000 lines takes 2.06 ms (VM3) and 1.55 (JIT) instead of 3.39, Excel 1.30; of 10,000 lines 15.2 and 14.6 instead of 22.9,
+Excel 9.5. The first open after writing still takes 9 to 11 ms, Excel 0.7 to 0.8.
+
 ## Linux, December 23: from a fresh project through its first call
 
 Milliseconds to load the benchmark project, prepare it and run one call with size 2, the best of five fresh processes, in a cloud

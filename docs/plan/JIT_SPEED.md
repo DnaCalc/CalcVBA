@@ -140,8 +140,11 @@ the benchmark checksums. Each records its figures in [VBA_PERFORMANCE.md](VBA_PE
    Done on 23 December: nothing is compiled before the first call. That call compiles the procedure
    and those it reaches, on several threads (`code/ahead.rs`), and loading skips the parts of the
    syntax tree that cannot matter. On Linux the JIT's way from a fresh project through its first call
-   went from about 27 ms to 17 (mean of 14 workloads). VM3 takes about 11, so starting in VM3 is still
-   to do; it needs the change of engine inside a loop.
+   went from about 27 ms to 17 (mean of 14 workloads). VM3 takes about 11.
+   A procedure of 30,000 instructions and values or more starts on quickly made code and changes to
+   the optimized code when that is ready (`code/large.rs`). Starting in VM3 would save little: over
+   406 real projects the compiler's wait has a median of 2.6 ms for each run of a macro, and 95% wait
+   under 8 ms.
 7. **Loops over arrays.** Check the bounds once before a loop whose index range is known, read the
    array's address and size once, and tell Cranelift that variables and array data never overlap.
    *Done when* ArrayScan and ArraySort are at least three times as fast as Excel.
@@ -151,6 +154,9 @@ the benchmark checksums. Each records its figures in [VBA_PERFORMANCE.md](VBA_PE
    stay instead of copying them, in both engines, and resizes a class's own array where it is. In a
    loop the array's address and bounds stay in registers (`views.rs`); each access still
    compares its index with them.
+   Since 23 December arrays inside records and classes, and the records of `With`, are reached
+   through references instead of being copied, but not yet in the host that DNA Calc uses: its typed
+   entries cannot run references. That comes next.
 8. **Specialize procedures on their arguments.** A procedure called with the same constants, or a
    worksheet function called from thousands of cells, gets a version for that use. This meets the
    engine's own plan for partial evaluation: a formula and the VBA function it calls could become

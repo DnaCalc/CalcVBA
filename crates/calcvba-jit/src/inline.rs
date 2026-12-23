@@ -97,7 +97,7 @@ pub(crate) struct Inline {
     /// The program's entry procedure: the host reads its variables when it returns.
     snapshot: bool,
     /// Cold blocks by `steps_in_memory`. `failure` and `faults` belong to the current block of
-    /// a procedure that handles errors, else to the whole procedure.
+    /// a procedure that handles errors, else they are shared until emitted.
     exits: [Cell<Option<ir::Block>>; 2],
     failure: [Cell<Option<ir::Block>>; 2],
     faults: [[Cell<Option<ir::Block>>; 2]; 2],
@@ -1959,6 +1959,12 @@ impl<'a> LowerFunc<'a> {
         builder.ins().brif(payload, named, &[], unknown, &[]);
         self.enter(builder, named);
         let text = builder.ins().load(pointer, trusted(), payload, 0);
+        // The borrowed cell has an eight-byte pointer slot even on wasm32.
+        let text = if pointer == types::I32 {
+            builder.ins().uextend(types::I64, text)
+        } else {
+            text
+        };
         let borrowed = builder.ins().stack_addr(pointer, scratch, 0);
         let header = builder
             .ins()
@@ -4370,8 +4376,8 @@ impl<'a> LowerFunc<'a> {
         }
     }
 
-    /// Emit the cold blocks shared by the whole procedure.
-    pub(crate) fn end_inline(
+    /// Emit the pending cold exits. Later blocks start a fresh set.
+    pub(crate) fn emit_exits(
         &self,
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,

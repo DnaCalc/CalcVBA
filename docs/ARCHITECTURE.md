@@ -143,8 +143,9 @@ resumable forms the host drives are compiled when an activation is validated.
 - `inline.rs` emits scalar loads and stores, checked integer arithmetic,
   comparisons, branches, elements of one-dimensional scalar and UDT arrays,
   direct calls and statement boundaries. Errors leave through cold blocks that
-  call the shared runtime. A procedure without `On Error` has one exit for all
-  of them. Each block charges the host's step budget as VM3 does.
+  call the shared runtime. A procedure without `On Error` shares exits across the
+  procedure or, on WebAssembly, across groups of blocks to limit the number of
+  incoming branches. Each block charges the host's step budget as VM3 does.
 - `frameless.rs` gives a Function a second form without a frame when all its
   variables are numbers or Booleans and it writes nothing its caller can see.
   Arguments and result are in registers. It has no effect until it returns: on

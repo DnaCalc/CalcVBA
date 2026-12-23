@@ -149,10 +149,10 @@ Match the runs in `rows.jsonl` by `suite`, `input` and `run`. The `digest` cover
 observation, including saved module state and recorded host requests. Check `step_limit` too, since
 a run that went silent can have retried with a smaller budget on only one platform.
 
-The worker uses Node's default stack. V8 in Node 25 ran out of memory optimizing a large project
-initializer that the survey runs once per generated call. The survey uses V8's baseline compiler
-(Liftoff) for the worker and the WebAssembly that CalcVBA's JIT emits. Browser hosts still use
-their own engine settings.
+The worker uses Node's default stack and compiler tiers. Thousands of branches to one error or
+budget exit exhausted V8's memory while optimizing a large project initializer. On WebAssembly the
+JIT now emits fresh exits after each group of about 512 Cranelift blocks. A frameless procedure
+still has one shared exit for undoing writes, which needs the complete list of writes.
 
 ## Limits
 

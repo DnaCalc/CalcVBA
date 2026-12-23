@@ -937,6 +937,7 @@ impl<'a> LowerFunc<'a> {
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
     ) -> Result<(), Refused> {
+        let mut group_start = builder.func.dfg.num_blocks();
         for (position, block) in self.func.blocks.iter().enumerate() {
             let handles_errors = self
                 .inline
@@ -1027,6 +1028,16 @@ impl<'a> LowerFunc<'a> {
                     error,
                 })?;
             self.end_block(builder, module)?;
+            // V8 can exhaust gigabytes optimizing thousands of branches to one
+            // error or budget exit. Share exits within groups of Cranelift blocks
+            // on WebAssembly. Frameless undo needs the whole procedure first.
+            if cfg!(target_arch = "wasm32")
+                && self.frameless().is_none()
+                && builder.func.dfg.num_blocks() - group_start >= 512
+            {
+                self.emit_exits(builder, module)?;
+                group_start = builder.func.dfg.num_blocks();
+            }
         }
         self.current_fault_target = None;
         if let Some(dispatch) = self.runtime_dispatch {
@@ -1048,7 +1059,7 @@ impl<'a> LowerFunc<'a> {
             builder.ins().return_(&[fault]);
         }
         self.emit_releases_after_faults(builder, module)?;
-        self.end_inline(builder, module).map_err(Refused::from)
+        self.emit_exits(builder, module).map_err(Refused::from)
     }
 
     pub(crate) fn lower_block_inst(

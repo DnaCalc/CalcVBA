@@ -332,10 +332,6 @@ fn sandboxed(visible: &BTreeSet<&PathBuf>, wasm: Option<&WasmWorker>) -> Result<
             "--",
             "/node",
             "--no-warnings",
-            // Use V8's baseline compiler for the survey. TurboFan in Node 25 can
-            // exhaust the sandbox optimizing a large global initializer. Every
-            // fresh session calls it, so a higher tiering threshold only delays it.
-            "--liftoff-only",
             "/scripts/run-wasm.mjs",
             "/worker.wasm",
         ]);
@@ -418,7 +414,7 @@ fn run(job: &Job, wasm: Option<&WasmWorker>) -> Result<Vec<Value>, String> {
             first.extend(last);
             first.join("\n")
         });
-        let mut begun = Value::Null;
+        let mut begun = json!({"begin": "compile"});
         let mut ended = false;
         let silent = loop {
             match lines.recv_timeout(SILENCE) {
@@ -431,6 +427,11 @@ fn run(job: &Job, wasm: Option<&WasmWorker>) -> Result<Vec<Value>, String> {
                     } else if row.get("done").is_some() {
                         ended = true;
                     } else if row.get("status").is_some() {
+                        if row.get("run").is_some() {
+                            // A failure between this result and the next begin
+                            // must not be attributed to the completed run.
+                            begun = Value::Null;
+                        }
                         // After a restart the project's own rows come again.
                         if rows.is_empty()
                             || lost == 0 && slow.is_none()
@@ -457,26 +458,29 @@ fn run(job: &Job, wasm: Option<&WasmWorker>) -> Result<Vec<Value>, String> {
                     Some("input" | "compile" | "jit-refused")
                 )
         });
-        if status.success() && (ended || project_ended) {
-            return Ok(rows);
+        if ended || project_ended {
+            if status.success() {
+                return Ok(rows);
+            }
+            begun = Value::Null;
         }
+        let run = begun["run"].as_u64();
         if silent
-            && let Some(run) = begun["run"].as_u64()
+            && let Some(run) = run
             && slow != Some(run as usize)
         {
             first = run as usize;
             slow = Some(first);
             continue;
         }
-        let mut row = begun.clone();
-        if !row.is_object() {
-            row = json!({"begin": "compile"});
+        if begun.is_null() {
+            begun = json!({"begin": "exit"});
         }
-        row["status"] = json!(if silent { "timeout" } else { "crashed" });
-        row["reason"] = json!(format!("{status}: {errors}"));
-        rows.push(row);
+        begun["status"] = json!(if silent { "timeout" } else { "crashed" });
+        begun["reason"] = json!(format!("{status}: {errors}"));
+        rows.push(begun);
         lost += 1;
-        match begun["run"].as_u64() {
+        match run {
             Some(run) if lost < 25 => first = run as usize + 1,
             _ => return Ok(rows),
         }

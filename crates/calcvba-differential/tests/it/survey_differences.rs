@@ -60,6 +60,33 @@ End Sub
 }
 
 #[test]
+fn errors_in_different_parts_of_a_large_procedure_unwind_to_the_caller() {
+    // Enough straight-line code for the WebAssembly JIT to emit several sets of exits.
+    let increments = "n = n + 1\n".repeat(200);
+    let outcome = both(&format!(
+        r#"Public r As String
+Sub Main()
+    On Error Resume Next
+    Accumulate r, 0
+    r = r & Err.Number & ","
+    Err.Clear
+    Accumulate r, 1
+    r = r & Err.Number
+End Sub
+Private Sub Accumulate(ByRef s As String, ByVal divisor As Long)
+    Dim n As Long
+    n = 1 \ divisor
+    {increments}
+    s = s & CStr(n) & ","
+    n = 1 \ (divisor - 1)
+    {increments}
+End Sub
+"#
+    ));
+    assert_eq!(text(&outcome), "11,201,11");
+}
+
+#[test]
 fn for_each_over_nothing_is_error_424() {
     for declared in ["Object", "Collection", "Variant"] {
         let outcome = both(&format!(

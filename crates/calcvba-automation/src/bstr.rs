@@ -899,6 +899,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "catches a panic")]
     fn borrowed_carrier_unwind_safety_bstr_view_never_claims_source() {
         let handles_before = thread_live_handle_counts();
         {

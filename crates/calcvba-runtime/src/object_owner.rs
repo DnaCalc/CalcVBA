@@ -337,6 +337,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "needs a thread")]
     fn foreign_thread_final_release_routes_termination_to_owner_thread_queue() {
         struct SendUnknown(*mut crate::RawRuntimeIUnknown);
         unsafe impl Send for SendUnknown {}
@@ -376,6 +377,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "needs a thread")]
     fn foreign_thread_final_release_without_terminate_drops_fields_and_cascades_on_owner_thread() {
         struct SendUnknown(*mut crate::RawRuntimeIUnknown);
         unsafe impl Send for SendUnknown {}

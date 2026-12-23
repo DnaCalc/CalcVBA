@@ -1148,7 +1148,9 @@ impl Engine {
             ConditionalCompilationHost, ConditionalCompilationPointerWidth,
             ConditionalCompilationTarget,
         };
-        let pointer_width = if cfg!(target_pointer_width = "64") {
+        let pointer_width = if cfg!(target_arch = "wasm32") {
+            ConditionalCompilationPointerWidth::Wasm32
+        } else if cfg!(target_pointer_width = "64") {
             ConditionalCompilationPointerWidth::Bits64
         } else {
             ConditionalCompilationPointerWidth::Bits32

@@ -25,6 +25,9 @@ thiserror.workspace = true
 calcvba-project.workspace = true
 calcvba-com = { workspace = true, features = ["fixture-typelibs"] }
 
+[target.'cfg(target_family = "wasm")'.dev-dependencies]
+calcvba-jit = { workspace = true, features = ["imported-host"] }
+
 [target.'cfg(target_os = "windows")'.dev-dependencies]
 windows-sys = { version = "0.59", features = [
     "Win32_Foundation",

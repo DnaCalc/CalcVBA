@@ -130,6 +130,7 @@ fn synchronization_faults_refuse_entry_and_remain_visible_when_native_ignores_th
     });
 }
 #[test]
+#[cfg_attr(target_family = "wasm", ignore = "catches a panic")]
 fn callback_unwind_refreshes_writes_and_restores_all_scopes() {
     let state = State::new();
     let mut context = TypedContext {

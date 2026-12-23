@@ -287,6 +287,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "needs a thread")]
     fn current_thread_counts_ignore_sibling_thread_allocations_and_frees() {
         let before = current_thread_live_handle_counts();
         let (allocated_tx, allocated_rx) = std::sync::mpsc::channel();

@@ -9,26 +9,28 @@
 //! `Variant` therefore never produces a wrong result — at worst a redundant
 //! `Coerce` on assignment to a typed variable.
 
-use calcvba_bundle::coreir::{CoerceTarget, CoreArg, CoreBinOp, CoreCallee, CoreConst, CoreValue};
+use calcvba_bundle::coreir::{
+    CoerceTarget, CoreArg, CoreBinOp, CoreCallee, CoreConst, CoreLongPtrWidth, CoreValue,
+};
 use calcvba_bundle::native::NativeImplId;
 use calcvba_bundle::{ArrayElementType, AssignmentTargetKind, NumericCoerceTarget, NumericMode};
-use calcvba_symbol::cond_comp::{ConditionalCompilationPointerWidth, ConditionalCompilationTarget};
+use calcvba_symbol::cond_comp::ConditionalCompilationTarget;
 use calcvba_symbol::signature::{BuiltinType, VarTypeRef};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct TypeContext {
-    long_ptr_width: ConditionalCompilationPointerWidth,
+    long_ptr_width: CoreLongPtrWidth,
 }
 
 impl TypeContext {
     pub(crate) fn from_target(target: ConditionalCompilationTarget) -> Self {
         Self {
-            long_ptr_width: target.pointer_width,
+            long_ptr_width: target.long_ptr_width(),
         }
     }
 
     pub(crate) fn longptr_is_64(self) -> bool {
-        self.long_ptr_width == ConditionalCompilationPointerWidth::Bits64
+        self.long_ptr_width == CoreLongPtrWidth::Bits64
     }
 }
 

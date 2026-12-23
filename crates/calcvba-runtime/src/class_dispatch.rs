@@ -1436,6 +1436,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "needs a thread")]
     fn dual_vtable_qi_identity_get_ids_invoke_byref_exception_and_wrong_thread() {
         let descriptor = sample_widget_descriptor();
         let class_iid = descriptor.default_interface_iid.expect("default IID");

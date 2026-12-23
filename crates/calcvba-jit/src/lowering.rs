@@ -5875,24 +5875,28 @@ impl<'a> LowerFunc<'a> {
                 .ok()
                 .and_then(|index| index.checked_mul(JIT_CALL_ARG_NAME_DESC_SIZE as i32))
                 .ok_or_else(|| JitError::unsupported("M4-8 project call name offset overflow"))?;
+            // JitCallArgNameDesc stores the address in an i64 even on wasm32.
+            // Write the whole field so a reused stack slot cannot supply its high bits.
             let (ptr, len) = if let Some(name) = name {
                 let len = i32::try_from(name.len()).map_err(|_| {
                     JitError::unsupported("JIT project call argument name is too long")
                 })?;
-                (
-                    builder.ins().iconst(ptr_ty, name.as_ptr() as i64),
-                    builder.ins().iconst(types::I32, i64::from(len)),
-                )
+                (name.as_ptr() as usize as i64, len)
             } else {
-                (
-                    builder.ins().iconst(ptr_ty, 0),
-                    builder.ins().iconst(types::I32, -1),
-                )
+                (0, -1)
             };
+            let ptr = builder.ins().iconst(types::I64, ptr);
+            let len = builder.ins().iconst(types::I32, i64::from(len));
             builder.ins().stack_store(ptr, slot, base);
             builder
                 .ins()
                 .stack_store(len, slot, base + JIT_CALL_ARG_NAME_LEN_OFFSET);
+            let pad = builder.ins().iconst(types::I32, 0);
+            builder.ins().stack_store(
+                pad,
+                slot,
+                base + std::mem::offset_of!(JitCallArgNameDesc, _pad) as i32,
+            );
         }
         Ok(builder.ins().stack_addr(ptr_ty, slot, 0))
     }

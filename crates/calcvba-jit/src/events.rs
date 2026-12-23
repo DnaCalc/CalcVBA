@@ -32,6 +32,8 @@ impl EventExecutor for JitEventExecutor {
         let (state, run) = (self.state, self.run);
         // The host's own frames are between the handler and the run, and cannot be parked.
         let _wait = calcvba_hal::wait::scope(false);
+        // SAFETY: as for the state below.
+        let _stack = unsafe { crate::waiting::OnThisStack::enter(run) };
         let call = {
             // SAFETY: the executor is registered only while its run executes on this thread, and a
             // host call (the only place an event arrives) holds no borrow of the state.
@@ -154,10 +156,9 @@ impl EventExecutor for JitEventExecutor {
         args: Vec<Variant>,
     ) -> Result<Variant, MemberFault> {
         let nested = Self { ..*self };
-        let refused = Err(MemberFault::from_number(5));
         // SAFETY: the active run is suspended inside a host call, and no borrow of it is held.
         let outcome = unsafe {
-            crate::waiting::deliver(self.run, refused, move || {
+            crate::waiting::deliver(self.run, self.state, move || {
                 nested.run_procedure(unit, proc, &args)
             })
         };
@@ -178,10 +179,9 @@ impl EventExecutor for JitEventExecutor {
             description: default_error_message(5).into(),
             source: calcvba_runtime::Utf16String::new(),
         };
-        let refused = (Err(unavailable()), values.clone());
         // SAFETY: as in `call_project_procedure`.
         let outcome = unsafe {
-            crate::waiting::deliver(self.run, refused, move || {
+            crate::waiting::deliver(self.run, self.state, move || {
                 let result = nested.run_handler(unit, proc, me, &mut values);
                 (result, values)
             })
@@ -204,6 +204,8 @@ impl EventExecutor for JitEventExecutor {
         let (state, run) = (self.state, self.run);
         // As for `deliver_event`.
         let _wait = calcvba_hal::wait::scope(false);
+        // SAFETY: the active run is suspended inside a host call, and no borrow of it is held.
+        let _stack = unsafe { crate::waiting::OnThisStack::enter(run) };
         if aliases.len() != args.len()
             || aliases
                 .iter()

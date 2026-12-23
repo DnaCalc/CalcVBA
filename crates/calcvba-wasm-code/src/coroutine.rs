@@ -328,30 +328,30 @@ mod imp {
     /// Run `body` where it can start and resume coroutines. While it waits for one, this returns to
     /// the browser, whose next message or timer still comes only after `body`; microtasks may come
     /// before. The promise resolves when `body` has ended.
+    ///
+    /// From inside another one it is a plain call, in which no coroutine starts or goes on: the
+    /// JavaScript between the two could not wait.
     pub fn enter(body: impl FnOnce() + 'static) -> Promise {
-        if glue().is_none() {
+        let outer = CURRENT.take();
+        if outer.is_some() || glue().is_none() {
             body();
+            CURRENT.set(outer);
             return Promise::resolve(&JsValue::UNDEFINED);
         }
         let stack = ENTRY.take().unwrap_or_else(RustStack::new);
         let segment = Segment::new(Box::new(body), stack, None);
-        let outer = current();
-        if let Some(outer) = &outer {
-            outer.leave();
-        }
-        let ended = segment.run();
-        if let Some(outer) = &outer {
-            outer.arrive();
-        }
-        let done = Closure::once(move |_: JsValue| {
+        let ended = match segment.run() {
+            Ok(ended) => ended,
+            Err(error) => return Promise::reject(&error),
+        };
+        let done = Closure::once_into_js(move |_: JsValue| {
             ENTRY.set(Rc::into_inner(segment).map(|segment| segment.rust));
         });
-        let ended = match ended {
-            Ok(ended) => Promise::unchecked_from_js(ended).then(&done),
-            Err(error) => Promise::reject(&error),
-        };
-        done.forget();
-        ended
+        let then: Function = property(&ended, "then")
+            .expect("a promise has it")
+            .unchecked_into();
+        then.call1(&ended, &done)
+            .map_or_else(|error| Promise::reject(&error), JsCast::unchecked_into)
     }
 }
 

@@ -2080,7 +2080,8 @@ fn a_large_procedure_without_room_for_its_quick_code_is_optimized_at_once() {
             let compiled = JitEngine.compile_image(&[&program]).expect("compile");
             compiled.code.entry(0, 0).expect("quick code");
             assert_eq!(compiled.code.is_optimized(0, 0), Some(false));
-            compiled.code.set_quick_frame(0, 0, 1024 * 1024);
+            // The thread may get a larger stack than it asks for, one that another left.
+            compiled.code.set_quick_frame(0, 0, u32::MAX);
             let host = NullHostServices::new(HostPolicy::default());
             let outcome = compiled.run(&host).expect("run");
             assert!(!outcome.raised, "{:?}", outcome.err);

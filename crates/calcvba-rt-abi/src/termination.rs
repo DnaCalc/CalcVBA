@@ -37,6 +37,8 @@ pub fn drain_terminations<'h, T>(
     }
     let events = exec.events.automatic.clone();
     let _owner = exec.object_owner.enter();
+    // The drain itself could not go on after a wait.
+    let _wait = calcvba_hal::wait::scope(false);
     exec.draining = true;
     let guard = DrainGuard { context, state };
 

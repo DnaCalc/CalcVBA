@@ -92,6 +92,31 @@ impl UiInteractionHal for PromptHost {
             title if title.is_empty() => text(&call.prompt),
             title => format!("{title}: {}", text(&call.prompt)),
         };
+        match prompt.as_str() {
+            "leave" => {
+                // Answers without going on with the handler that waits.
+                let _start = wait::deliver(wait::Delivery::Start);
+                let _ = deliver();
+                assert!(wait::take_paused());
+                return Ok(Variant::from_i32(0));
+            }
+            "stray" => {
+                // Goes on with what waits as if it were another kind of call.
+                if wait::take_repeated() {
+                    let _resume = wait::deliver(wait::Delivery::Resume);
+                    return Ok(Variant::from_i32(run()));
+                }
+                let _start = wait::deliver(wait::Delivery::Start);
+                let _ = deliver();
+                assert!(wait::take_paused() && wait::request());
+                return Err(self.unanswered());
+            }
+            "nobody" => {
+                let _resume = wait::deliver(wait::Delivery::Resume);
+                return Ok(Variant::from_i32(raise()));
+            }
+            _ => {}
+        }
         if prompt == "raise" || prompt == "run" {
             return nested(if prompt == "run" { run } else { raise })
                 .map(Variant::from_i32)
@@ -1147,13 +1172,87 @@ End Function
     assert_eq!(run.call("Count").unwrap().as_i32(), Some(5));
 }
 
+/// A host that answers without going on with the handler that waits, or goes on with another one,
+/// has given that handler up: the run goes on, and nothing of the handler runs any more.
+fn a_handler_that_its_host_forgets_is_given_up(backend: Backend) {
+    let main = r#"
+Private Function Both(ByVal how As String) As Long
+    Both = 5
+    Debug.Print "answer " & (MsgBox(how) < 1)
+    Debug.Print "raised " & MsgBox("raise")
+End Function
+Public Function Leaves() As Long
+    Leaves = Both("leave")
+End Function
+Public Function Strays() As Long
+    Strays = Both("stray")
+End Function
+Public Function Nobody() As Long
+    Nobody = MsgBox("nobody")
+End Function
+Public Function Nested() As Long
+    Debug.Print "nested"
+End Function
+"#;
+    let handler = r#"
+Private Sub SheetDoc_Changed(ByVal Target As AlphaLib.Item)
+    Debug.Print "got " & MsgBox("ask")
+End Sub
+"#;
+    let run = with_document(main, handler, backend);
+    waits(run.start("Leaves"));
+    assert_eq!(run.log(), ["asked ask", "answer True", "asked ask"]);
+    assert_eq!(returned(run.answer(1)), 5);
+    assert_eq!(run.log(), ["got 1", "raised 1"]);
+    waits(run.start("Strays"));
+    waits(run.session.resume_waiting());
+    assert_eq!(run.log(), ["asked ask", "answer True", "asked ask"]);
+    assert_eq!(returned(run.answer(2)), 5);
+    assert_eq!(run.log(), ["got 2", "raised 1"]);
+    // Nothing waits, and nothing starts.
+    assert_eq!(returned(run.start("Nobody")), 2);
+    assert_eq!(run.log(), [""; 0]);
+}
+
+/// `Class_Terminate` runs where the last reference goes away, also between statements.
+fn class_terminate_cannot_wait(backend: Backend) {
+    let main = r#"
+Public Function Outer() As Long
+    Dim mine As New Watcher
+    mine.Name = "a"
+    Set mine = Nothing
+    Debug.Print "after"
+    Outer = MsgBox("own")
+End Function
+"#;
+    let class = r#"
+Public Name As String
+Private Sub Class_Terminate()
+    MsgBox "end " & Name
+    Debug.Print "never"
+End Sub
+"#;
+    let run = with_modules(main, "", class, backend).0;
+    waits(run.start("Outer"));
+    assert_eq!(run.log(), ["refused end a", "after", "asked own"]);
+    assert_eq!(returned(run.answer(4)), 4);
+}
+
 /// Every test here runs on each engine.
 macro_rules! on_each_engine {
     ($($name:ident)*) => {
         mod interpreter {
             $(#[test] fn $name() { super::$name(calcvba_host::Backend::Interpreter); })*
         }
-        // Under WASI nothing can park a JIT run.
+        /// Under WASI nothing can park a JIT run, so its host calls are told that they cannot wait.
+        #[cfg(all(feature = "jit", target_os = "wasi"))]
+        #[test]
+        fn a_jit_run_cannot_wait_under_wasi() {
+            let run = Run::new(TWO, Backend::Jit);
+            assert!(run.start("Two").is_err());
+            assert_eq!(run.log(), ["before a", "refused ap1"]);
+            a_call_that_cannot_wait_gets_the_hosts_error(Backend::Jit);
+        }
         #[cfg(all(feature = "jit", not(target_os = "wasi")))]
         mod jit {
             $(#[test] fn $name() { super::$name(calcvba_host::Backend::Jit); })*
@@ -1168,6 +1267,35 @@ macro_rules! on_each_engine {
                 });
                 wasm_bindgen_futures::JsFuture::from(run).await.unwrap();
             })*
+
+            /// Outside `enter`, and inside one that a run's own host call makes, a run that waits
+            /// stays as it is.
+            #[wasm_bindgen_test::wasm_bindgen_test]
+            async fn a_run_goes_on_only_inside_enter() {
+                use calcvba_wasm_code::coroutine::{available, enter};
+                let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+                let inside = slot.clone();
+                let run = enter(move || {
+                    let run = super::Run::new(super::TWO, calcvba_host::Backend::Jit);
+                    super::waits(run.start("Two"));
+                    let nested = std::rc::Rc::new(std::cell::Cell::new(None));
+                    let seen = nested.clone();
+                    let _ = enter(move || seen.set(Some(available())));
+                    assert_eq!(nested.get(), Some(false));
+                    assert!(available());
+                    super::waits(run.answer(6));
+                    *inside.borrow_mut() = Some(run);
+                });
+                wasm_bindgen_futures::JsFuture::from(run).await.unwrap();
+                let run = slot.take().unwrap();
+                assert!(matches!(run.answer(7), Err(super::Error::Backend(_))));
+                run.session.cancel_waiting();
+                assert!(matches!(run.call("Counted"), Err(super::Error::Reentry)));
+                let run = enter(move || {
+                    assert_eq!(super::returned(run.session.resume_waiting()), 1617);
+                });
+                wasm_bindgen_futures::JsFuture::from(run).await.unwrap();
+            }
         }
     };
 }
@@ -1193,4 +1321,6 @@ on_each_engine! {
     a_run_that_waits_can_use_up_its_stack
     a_run_given_up_lets_go_of_its_objects
     class_initialize_waits_with_the_statement_that_makes_the_object
+    a_handler_that_its_host_forgets_is_given_up
+    class_terminate_cannot_wait
 }

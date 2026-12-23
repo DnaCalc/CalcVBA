@@ -539,8 +539,8 @@ impl<'p> CompiledImage<'p> {
             parked: Vec::new(),
         };
         let run_root = &raw mut run;
-        crate::waiting::note_run(run_root);
         let state = exec_state_as_raw(exec);
+        crate::waiting::note_run(run_root, state);
         let mut bridge_ctx = JitProcInvokeCtx {
             run: run_root,
             state,

@@ -4,9 +4,9 @@
 //! calculation with one use in its own block, which is written inside that use. Integers of 8 and
 //! 16 bits are held in an `i32` whose upper bits mean nothing until an instruction needs them.
 
-use crate::flow::Flow;
+use crate::flow::{self, Flow, Route};
 use cranelift_codegen::entity::SecondaryMap;
-use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
+use cranelift_codegen::ir::condcodes::{CondCode, FloatCC, IntCC};
 use cranelift_codegen::ir::{
     self, ArgumentExtension, Block, BlockArg, BlockCall, ExternalName, Function, Inst,
     InstructionData, Opcode, StackSlot, Type, Value, ValueDef, types,
@@ -15,7 +15,7 @@ use cranelift_module::FuncId;
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap};
 use wasm_encoder::{
-    BlockType, Encode, Ieee32, Ieee64, InstructionSink, MemArg, MemArgTarget, ValType,
+    BlockType, BranchHint, Encode, Ieee32, Ieee64, InstructionSink, MemArg, MemArgTarget, ValType,
 };
 
 /// The bytes of a call to a function whose place is only known when its module is put together.
@@ -42,6 +42,10 @@ pub struct Body {
     pub(crate) locals: Vec<ValType>,
     pub(crate) code: Vec<u8>,
     pub(crate) patches: Vec<(usize, Patch)>,
+    /// Where the code branches between a part that rarely runs and one that often does, and
+    /// whether the branch is usually taken. An engine then keeps values in registers for the
+    /// latter.
+    hints: Vec<(usize, bool)>,
     pub(crate) types: Vec<Signature>,
     /// Calls of a Rust function by its address, with the index in `types`.
     pub(crate) constant_callees: Vec<(u32, usize)>,
@@ -109,7 +113,10 @@ struct Writer<'f> {
     flow: Flow,
     body: Body,
     places: SecondaryMap<Value, Option<Place>>,
+    /// The uses that are not written yet.
     uses: SecondaryMap<Value, u32>,
+    /// All uses.
+    counted: SecondaryMap<Value, u32>,
     /// Used in the block that makes it and nowhere else.
     short: SecondaryMap<Value, bool>,
     /// Locals of values that are not needed any more.
@@ -122,6 +129,8 @@ struct Writer<'f> {
     frame_sizes: Vec<usize>,
     state: u32,
     blocks: Vec<Block>,
+    /// By block.
+    cold: Vec<bool>,
 }
 
 pub(crate) fn translate(func: &Function) -> Result<Body, String> {
@@ -142,7 +151,14 @@ pub(crate) fn translate(func: &Function) -> Result<Body, String> {
         successors.push(targets.collect());
         tables.push(func.dfg.insts[last].opcode() == Opcode::BrTable);
     }
-    let flow = Flow::new(0, &successors, &tables);
+    let weight = |block: &Block| func.layout.block_insts(*block).count();
+    let shape = flow::Blocks {
+        successors,
+        table: tables,
+        cold: blocks.iter().map(|b| func.layout.is_cold(*b)).collect(),
+        weight: blocks.iter().map(weight).collect(),
+    };
+    let flow = Flow::new(&shape);
     let own = signature(&func.signature)?;
     let mut writer = Writer {
         func,
@@ -152,11 +168,13 @@ pub(crate) fn translate(func: &Function) -> Result<Body, String> {
             locals: Vec::new(),
             code: Vec::new(),
             patches: Vec::new(),
+            hints: Vec::new(),
             types: Vec::new(),
             constant_callees: Vec::new(),
         },
         places: SecondaryMap::new(),
         uses: SecondaryMap::new(),
+        counted: SecondaryMap::new(),
         short: SecondaryMap::with_default(true),
         free: HashMap::new(),
         scopes: Vec::new(),
@@ -165,10 +183,26 @@ pub(crate) fn translate(func: &Function) -> Result<Body, String> {
         frame_sizes: Vec::new(),
         state: 0,
         blocks,
+        cold: leads_to_cold(&shape.successors, shape.cold),
     };
     writer.survey(&number);
     writer.write(&number)?;
     Ok(writer.body)
+}
+
+/// The blocks that rarely run: those marked so, and those that only lead there.
+fn leads_to_cold(successors: &[Vec<usize>], mut cold: Vec<bool>) -> Vec<bool> {
+    let mut changed = true;
+    while std::mem::take(&mut changed) {
+        for (block, targets) in successors.iter().enumerate().rev() {
+            let leads = !targets.is_empty() && targets.iter().all(|target| cold[*target]);
+            if leads && !cold[block] {
+                cold[block] = true;
+                changed = true;
+            }
+        }
+    }
+    cold
 }
 
 impl Writer<'_> {
@@ -206,11 +240,17 @@ impl Writer<'_> {
                 }
             }
         }
+        let mut reached = vec![false; self.blocks.len()];
+        for (node, block) in self.flow.block.iter().enumerate() {
+            if self.flow.dispatcher != Some(node) {
+                reached[*block] |= self.flow.position[node] != usize::MAX;
+            }
+        }
         let reachable: Vec<Block> = self
             .blocks
             .iter()
             .copied()
-            .filter(|block| self.flow.position[number[*block]] != usize::MAX)
+            .filter(|block| reached[number[*block]])
             .collect();
         for block in &reachable {
             for inst in func.layout.block_insts(*block) {
@@ -256,6 +296,7 @@ impl Writer<'_> {
                 };
             }
         }
+        self.counted = self.uses.clone();
         // What only an unused calculation uses is still calculated; that is rare and harmless.
         self.share_locals(&reachable, &home, number);
     }
@@ -272,7 +313,14 @@ impl Writer<'_> {
         number: &SecondaryMap<Block, usize>,
     ) {
         let func = self.func;
-        let mut predecessors = vec![Vec::new(); self.blocks.len()];
+        let nodes = self.flow.block.len();
+        let mut nodes_of = vec![Vec::new(); self.blocks.len()];
+        for (node, block) in self.flow.block.iter().enumerate() {
+            if self.flow.position[node] != usize::MAX && self.flow.dispatcher != Some(node) {
+                nodes_of[*block].push(node);
+            }
+        }
+        let mut predecessors = vec![Vec::new(); nodes];
         let mut used = Vec::new();
         let first = self.blocks[0];
         for block in reachable {
@@ -292,27 +340,59 @@ impl Writer<'_> {
                     .branch_destination(&func.dfg.jump_tables, &func.dfg.exception_tables)
             });
             for call in calls {
-                predecessors[number[call.block(&func.dfg.value_lists)]].push(here);
+                for from in &nodes_of[here] {
+                    predecessors[self.target(*from, *call, number)].push(*from);
+                }
             }
         }
         used.sort_unstable();
         used.dedup();
+        // Without a dispatcher a value lives in all blocks from the first to the last, and the
+        // loops there are enough to know: by position, where each starts and ends.
+        let loops = self.flow.dispatcher.is_none().then(|| {
+            let mut loops: Vec<(usize, usize)> = Vec::new();
+            for (node, from) in predecessors.iter().enumerate() {
+                let start = self.flow.position[node];
+                let end = from.iter().map(|from| self.flow.position[*from]).max();
+                loops.extend(end.filter(|end| *end >= start).map(|end| (start, end)));
+            }
+            loops.sort_unstable();
+            loops
+        });
         let mut spans = Vec::new();
-        let mut seen = vec![usize::MAX; self.blocks.len()];
+        let mut seen = vec![usize::MAX; nodes];
         for uses in used.chunk_by(|a, b| a.0 == b.0) {
             let value = uses[0].0;
+            let homes = &nodes_of[home[value]];
+            let used_in = uses.iter().flat_map(|(_, block)| &nodes_of[*block]);
             let mut span = (usize::MAX, 0);
-            let mut left = vec![home[value]];
-            left.extend(uses.iter().map(|(_, block)| *block));
-            while let Some(block) = left.pop() {
-                if seen[block] == spans.len() {
+            if let Some(loops) = &loops {
+                for node in homes.iter().chain(used_in) {
+                    let at = self.flow.position[*node];
+                    span = (span.0.min(at), span.1.max(at));
+                }
+                // A value from before a loop is needed until the loop ends.
+                let inside = loops.partition_point(|(header, _)| *header <= span.0);
+                for (header, end) in &loops[inside..] {
+                    if *header > span.1 {
+                        break;
+                    }
+                    span.1 = span.1.max(*end);
+                }
+                spans.push((span.0, span.1, value));
+                continue;
+            }
+            let mut left = homes.clone();
+            left.extend(used_in);
+            while let Some(node) = left.pop() {
+                if seen[node] == spans.len() {
                     continue;
                 }
-                seen[block] = spans.len();
-                let at = self.flow.position[block];
+                seen[node] = spans.len();
+                let at = self.flow.position[node];
                 span = (span.0.min(at), span.1.max(at));
-                if block != home[value] {
-                    left.extend(&predecessors[block]);
+                if self.flow.block[node] != home[value] {
+                    left.extend(&predecessors[node]);
                 }
             }
             spans.push((span.0, span.1, value));
@@ -443,13 +523,34 @@ impl Writer<'_> {
         }
     }
 
-    /// Push 0 for zero and something else for any other integer.
-    fn push_condition(&mut self, value: Value) -> Result<(), String> {
-        self.push_unsigned(value)?;
-        if self.ty(value) == types::I64 {
-            self.sink().i64_const(0).i64_ne();
+    /// Push 0 for zero and something else for any other integer, or with `zero` the opposite.
+    fn push_condition(&mut self, value: Value, zero: bool) -> Result<(), String> {
+        let func = self.func;
+        let made = self.resolve(value);
+        if self.places[made] == Some(Place::Inside)
+            && let Some(inst) = self.maker(made)
+            && let InstructionData::IntCompare { cond, args, .. } = func.dfg.insts[inst]
+        {
+            let cond = if zero { cond.complement() } else { cond };
+            if cond == IntCC::NotEqual && self.is_zero(args[1]) && self.ty(args[0]) != types::I64 {
+                return self.push_unsigned(args[0]);
+            }
+            return self.compare(cond, &args);
         }
+        self.push_unsigned(value)?;
+        match (zero, self.ty(value) == types::I64) {
+            (true, true) => self.sink().i64_eqz(),
+            (true, false) => self.sink().i32_eqz(),
+            (false, true) => self.sink().i64_const(0).i64_ne(),
+            (false, false) => return Ok(()),
+        };
         Ok(())
+    }
+
+    fn is_zero(&self, value: Value) -> bool {
+        let maker = self.maker(self.resolve(value));
+        let data = maker.map(|inst| self.func.dfg.insts[inst]);
+        matches!(data, Some(InstructionData::UnaryImm { opcode: Opcode::Iconst, imm }) if imm.bits() == 0)
     }
 
     fn push_address(&mut self, value: Value) -> Result<(), String> {
@@ -521,7 +622,7 @@ impl Writer<'_> {
         if self.flow.dispatcher.is_some() {
             self.state = self.new_local(ValType::I32);
         }
-        let mut tasks = vec![Task::Tree(self.flow.order[0])];
+        let mut tasks = vec![Task::Tree(self.flow.root)];
         while let Some(task) = tasks.pop() {
             match task {
                 Task::Tree(node) => {
@@ -573,22 +674,27 @@ impl Writer<'_> {
         number: &SecondaryMap<Block, usize>,
         tasks: &mut Vec<Task>,
     ) -> Result<(), String> {
-        if let Some((hub, reached)) = &self.flow.dispatcher
-            && *hub == node
-        {
-            let labels: Vec<u32> = reached
-                .iter()
-                .map(|target| self.label(|scope| matches!(scope, Scope::Before(n) if n == target)))
-                .collect::<Result<_, _>>()?;
+        if let Some(routes) = self.flow.routes.remove(&node) {
+            if self.flow.dispatcher == Some(node) {
+                return self.route(&routes);
+            }
             let state = self.state;
-            self.sink()
-                .local_get(state)
-                .br_table(labels.iter().copied(), labels[0]);
-            return Ok(());
+            self.sink().local_get(state).if_(BlockType::Empty);
+            self.scopes.push(Scope::Other);
+            self.route(&routes)?;
+            self.scopes.pop();
+            self.sink().end();
         }
-        let block = self.blocks[node];
+        let block = self.blocks[self.flow.block[node]];
         let func = self.func;
         for inst in func.layout.block_insts(block) {
+            // Written before, when this block has a copy.
+            for result in func.dfg.inst_results(inst) {
+                if self.short[*result] && matches!(self.places[*result], Some(Place::Local(_))) {
+                    self.places[*result] = None;
+                    self.uses[*result] = self.counted[*result];
+                }
+            }
             if func.dfg.insts[inst].opcode().is_terminator() {
                 return self.terminator(node, inst, number, tasks);
             }
@@ -597,26 +703,58 @@ impl Writer<'_> {
         Err("a block without a terminator".into())
     }
 
+    /// Say whether the branch that is written next is usually taken.
+    fn hint(&mut self, taken: Option<bool>) {
+        let at = self.body.code.len();
+        self.body.hints.extend(taken.map(|taken| (at, taken)));
+    }
+
     fn label(&self, is: impl Fn(&Scope) -> bool) -> Result<u32, String> {
         let found = self.scopes.iter().rev().position(is);
         Ok(found.ok_or("a jump to a block that is not open")? as u32)
     }
 
-    /// The number of a target behind the dispatcher.
-    fn dispatched(&self, target: usize) -> Option<usize> {
-        let (_, reached) = self.flow.dispatcher.as_ref()?;
-        // The first is the function's own first block, which nothing jumps to.
-        let at = reached.iter().skip(1).position(|node| *node == target)?;
-        Some(at + 1)
+    /// Go where the number of the dispatcher leads. Another number falls through to the end of
+    /// the scope this is in. The number becomes 0 on arrival, so that the headers of loops can
+    /// tell the next pass from a jump into the loop.
+    fn route(&mut self, routes: &[Route]) -> Result<(), String> {
+        let state = self.state;
+        let last = routes.iter().map(|route| route.number).max().unwrap_or(0);
+        if routes.iter().any(|route| !route.arrives) {
+            self.sink().block(BlockType::Empty);
+            self.scopes.push(Scope::Other);
+            let labels = self.route_labels(routes, last, false)?;
+            self.sink().local_get(state).br_table(labels, 0);
+            self.scopes.pop();
+            self.sink().end();
+        }
+        let labels = self.route_labels(routes, last, true)?;
+        self.sink()
+            .local_get(state)
+            .i32_const(0)
+            .local_set(state)
+            .br_table(labels, 0);
+        Ok(())
+    }
+
+    fn route_labels(
+        &self,
+        routes: &[Route],
+        last: usize,
+        arrive: bool,
+    ) -> Result<Vec<u32>, String> {
+        let mut labels = vec![0; last + 1];
+        for route in routes.iter().filter(|route| route.arrives == arrive) {
+            labels[route.number] =
+                self.label(|scope| matches!(scope, Scope::Before(node) if *node == route.next))?;
+        }
+        Ok(labels)
     }
 
     /// The label of a jump that needs nothing else, `None` when the target's code belongs here.
     fn jump_label(&self, from: usize, target: usize) -> Result<Option<u32>, String> {
-        if let (Some(_), Some((hub, _))) = (self.dispatched(target), &self.flow.dispatcher) {
-            return self
-                .label(|scope| matches!(scope, Scope::Loop(node) if node == hub))
-                .map(Some);
-        }
+        let detour = self.flow.detour(from, target);
+        let target = detour.map_or(target, |detour| detour.through);
         if self.flow.position[target] <= self.flow.position[from] {
             self.label(|scope| matches!(scope, Scope::Loop(node) if *node == target))
                 .map(Some)
@@ -628,21 +766,27 @@ impl Writer<'_> {
         }
     }
 
-    fn target(&self, call: BlockCall, number: &SecondaryMap<Block, usize>) -> usize {
-        number[call.block(&self.func.dfg.value_lists)]
+    fn target(&self, from: usize, call: BlockCall, number: &SecondaryMap<Block, usize>) -> usize {
+        let block = number[call.block(&self.func.dfg.value_lists)];
+        self.flow.target(from, block)
     }
 
     /// Give the target's parameters their values, and the dispatcher its number.
-    fn pass(&mut self, call: BlockCall, target: usize) -> Result<(), String> {
+    fn pass(&mut self, from: usize, call: BlockCall, target: usize) -> Result<(), String> {
         let func = self.func;
-        let params = func.dfg.block_params(self.blocks[target]);
+        let params = func.dfg.block_params(self.blocks[self.flow.block[target]]);
         let args: Vec<_> = call.args(&func.dfg.value_lists).collect();
         let mut passed = Vec::with_capacity(args.len());
         for (param, arg) in params.iter().zip(args) {
             let BlockArg::Value(arg) = arg else {
                 return Err("a jump with the result of a call".into());
             };
-            if self.resolve(arg) != *param {
+            let arg = self.resolve(arg);
+            // One may have got the local of the other, which ends here.
+            let same = self.places[arg] == self.places[*param]
+                && matches!(self.places[arg], Some(Place::Local(_)))
+                && !self.short[arg];
+            if arg != *param && !same {
                 self.push(arg)?;
                 passed.push(*param);
             }
@@ -650,16 +794,17 @@ impl Writer<'_> {
         for param in passed.into_iter().rev() {
             self.define(param)?;
         }
-        if let Some(state) = self.dispatched(target) {
-            let local = self.state;
-            self.sink().i32_const(state as i32).local_set(local);
+        if let Some(detour) = self.flow.detour(from, target) {
+            let state = self.state;
+            let number = detour.number as i32;
+            self.sink().i32_const(number).local_set(state);
         }
         Ok(())
     }
 
     /// Whether [`Self::pass`] would write anything.
-    fn passes(&self, call: BlockCall, target: usize) -> bool {
-        call.len(&self.func.dfg.value_lists) > 0 || self.dispatched(target).is_some()
+    fn passes(&self, from: usize, call: BlockCall, target: usize) -> bool {
+        call.len(&self.func.dfg.value_lists) > 0 || self.flow.detour(from, target).is_some()
     }
 
     fn branch(
@@ -669,8 +814,8 @@ impl Writer<'_> {
         number: &SecondaryMap<Block, usize>,
         tasks: &mut Vec<Task>,
     ) -> Result<(), String> {
-        let target = self.target(call, number);
-        self.pass(call, target)?;
+        let target = self.target(from, call, number);
+        self.pass(from, call, target)?;
         match self.jump_label(from, target)? {
             Some(label) => {
                 self.sink().br(label);
@@ -693,15 +838,17 @@ impl Writer<'_> {
                 self.branch(node, destination, number, tasks)
             }
             InstructionData::Brif { arg, blocks, .. } => {
-                self.push_condition(arg)?;
                 let mut size = [0; 2];
+                let [first, second] =
+                    blocks.map(|call| self.cold[self.flow.block[self.target(node, call, number)]]);
+                // Which of the two is usual, when one is.
+                let usual = (first != second).then_some(usize::from(first));
                 for (index, call) in blocks.into_iter().enumerate() {
-                    let target = self.target(call, number);
+                    let target = self.target(node, call, number);
                     match self.jump_label(node, target)? {
-                        Some(label) if !self.passes(call, target) => {
-                            if index == 1 {
-                                self.sink().i32_eqz();
-                            }
+                        Some(label) if !self.passes(node, call, target) => {
+                            self.push_condition(arg, index == 1)?;
+                            self.hint(usual.map(|usual| usual == index));
                             self.sink().br_if(label);
                             tasks.push(Task::Branch(node, blocks[1 - index]));
                             return Ok(());
@@ -712,9 +859,8 @@ impl Writer<'_> {
                 }
                 // The smaller part goes inside, so that long code does not nest ever deeper.
                 let inner = usize::from(size[1] < size[0]);
-                if inner == 1 {
-                    self.sink().i32_eqz();
-                }
+                self.push_condition(arg, inner == 1)?;
+                self.hint(usual.map(|usual| usual == inner));
                 self.sink().if_(BlockType::Empty);
                 self.scopes.push(Scope::Other);
                 tasks.push(Task::Branch(node, blocks[1 - inner]));
@@ -728,8 +874,8 @@ impl Writer<'_> {
                 let mut stubs: Vec<BlockCall> = Vec::new();
                 let mut wanted = Vec::with_capacity(calls.len());
                 for call in calls {
-                    let target = self.target(*call, number);
-                    if self.passes(*call, target) {
+                    let target = self.target(node, *call, number);
+                    if self.passes(node, *call, target) {
                         let same = |stub: &BlockCall| {
                             let lists = &func.dfg.value_lists;
                             stub.block(lists) == call.block(lists)
@@ -761,8 +907,8 @@ impl Writer<'_> {
                 for stub in stubs {
                     self.scopes.pop();
                     self.sink().end();
-                    let target = self.target(stub, number);
-                    self.pass(stub, target)?;
+                    let target = self.target(node, stub, number);
+                    self.pass(node, stub, target)?;
                     let label = self.jump_label(node, target)?;
                     self.sink()
                         .br(label.ok_or("a jump table's target without a label")?);
@@ -855,10 +1001,7 @@ impl Writer<'_> {
                 self.body.code.push(0);
             }
             InstructionData::CondTrap { opcode, arg, .. } => {
-                self.push_condition(arg)?;
-                if opcode == Opcode::Trapz {
-                    self.sink().i32_eqz();
-                }
+                self.push_condition(arg, opcode == Opcode::Trapz)?;
                 self.sink().if_(BlockType::Empty).unreachable().end();
                 return Ok(());
             }
@@ -1339,7 +1482,7 @@ impl Writer<'_> {
             Opcode::Select | Opcode::SelectSpectreGuard => {
                 self.push(args[1])?;
                 self.push(args[2])?;
-                self.push_condition(args[0])?;
+                self.push_condition(args[0], false)?;
                 self.sink().select();
             }
             Opcode::Bitselect if matches!(ty, types::I8 | types::I16 | types::I32 | types::I64) => {
@@ -1366,7 +1509,7 @@ impl Writer<'_> {
             }
             Opcode::Bmask => {
                 // All ones for anything but zero.
-                self.push_condition(args[0])?;
+                self.push_condition(args[0], false)?;
                 self.sink().i32_eqz().i32_const(1).i32_sub();
                 if wide {
                     self.sink().i64_extend_i32_s();
@@ -1554,6 +1697,15 @@ impl Writer<'_> {
                 | IntCC::SignedGreaterThan
                 | IntCC::SignedGreaterThanOrEqual
         );
+        if cond == IntCC::Equal && self.is_zero(args[1]) {
+            self.push_unsigned(args[0])?;
+            if ty == types::I64 {
+                self.sink().i64_eqz();
+            } else {
+                self.sink().i32_eqz();
+            }
+            return Ok(());
+        }
         for arg in args {
             if signed {
                 self.push_signed(*arg)?;
@@ -1674,8 +1826,9 @@ pub(crate) fn memory(offset: u64) -> MemArg {
 }
 
 impl Body {
-    /// The locals and the code as a module's code section holds them.
-    pub(crate) fn encode(&self, code: Vec<u8>) -> Vec<u8> {
+    /// The locals and the code as a module's code section holds them, and the hints about its
+    /// branches.
+    pub(crate) fn encode(&self, code: Vec<u8>) -> (Vec<u8>, Vec<BranchHint>) {
         let mut runs: Vec<(u32, ValType)> = Vec::new();
         for ty in &self.locals {
             match runs.last_mut() {
@@ -1689,7 +1842,12 @@ impl Body {
             count.encode(&mut bytes);
             ty.encode(&mut bytes);
         }
+        let hint = |(at, taken): &(usize, bool)| BranchHint {
+            branch_func_offset: (bytes.len() + at) as u32,
+            branch_hint_value: u32::from(*taken),
+        };
+        let hints = self.hints.iter().map(hint).collect();
         bytes.extend(code);
-        bytes
+        (bytes, hints)
     }
 }

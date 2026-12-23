@@ -26,6 +26,46 @@ Not yet timed on Windows, where memory allocations cost about twice as much and 
 The JIT's own share of FileLines is under 1 ms on Linux; the rest on Windows is the first open of the new file (see below). Dict on
 Windows uses Microsoft's Dictionary, so both engines spend their time in the COM call, which this work leaves alone.
 
+## Windows, December 23: b9f6845d4, record buffers and single calls again
+
+GOVERT-OMEN with 22 to 30% other load, against 4312513567c1 in the same quarter of an hour, three rounds each in turn. The PC was slower
+than in the morning: the old version's single calls took about 1.3 times as long. So compare within a table, not with the section below.
+Excel ran once, before the rounds; its second run was stopped by a dialog at its start. All checksums agree.
+
+**RecordBuffer (5,000 elements) takes 1.45 ms on the JIT instead of 12.7**, nearly nine times faster. Excel took 1.24 ms, so it is now
+close, still slightly behind. VM3 is unchanged (17.5 and 20.1).
+
+**No other workload changed clearly**: single rounds of one version differ by up to two times. The JIT is ahead of Excel in 22 of 25
+workloads. Behind, besides RecordBuffer, are FileLines (15.2 ms, Excel 5.1) and Dict (13.6, Excel 12.5).
+
+**Single calls** (CallTimes.bas, median of four processes, ns; Excel's figures are the morning's, on a quieter PC, which favors Excel):
+
+| | Excel | 4312513 | b9f6845d4 |
+| --- | ---: | ---: | ---: |
+| `Format(d, "yyyy-mm-dd")` | 768 | 10,200 | 2,270 |
+| `Format(x, "0.00")` | 638 | 5,180 | 352 |
+| an element of an array of records, passed to a procedure | 52 | 2,970 | 319 |
+| `Sw l(1), l(2)`: two array elements ByRef | 39 | 1,740 | 228 |
+| `"abc" Like "a*c"` | 39 | 1,100 | 78 |
+| `CDbl("12.5")` | 65 | 658 | 39 |
+| `Val("12.5")` | 104 | 599 | 33 |
+| a ParamArray call with three numbers | 300 | 1,920 | 1,010 |
+| `OneV(a, 1)`: a Double array as Variant | 91 | 801 | 430 |
+| `OneV(v)` | 78 | 514 | 163 |
+| `CStr(i)` | 78 | 482 | 202 |
+| `DatePart` | 1,580 | 749 | 339 |
+| `IIf` | 130 | 241 | 85 |
+
+Of 49 kinds with a measurable Excel time, 20 are ahead or level (within 10%), in spite of the slower PC.
+The widest gaps left: `For Each` over a Double array (9 times Excel's time), an array element of records or `Long` passed ByRef (6 each),
+`OneV(a, 1)` (5), a function that returns an array (4) and `Rnd` (4).
+
+**Possibly slower**: copying an array of 1,000 Strings (101 to 158 µs) and of 10,000 Variants (122 to 180). An earlier set on the same day,
+with 34 to 74% other load, shows the same direction (132 to 152 and 155 to 199). Variants still copy faster than in Excel (266).
+
+[CalcVBA TSV](../../conformance/perf/vba-bench/windows-20261223-b9f6845d4.tsv), [Excel TSV](../../conformance/perf/vba-bench/excel-20261223c.tsv),
+[call times](../../conformance/perf/vba-bench/windows-calltimes-20261223b.txt). The TSV and the call times hold both versions.
+
 ## Windows, December 23: 4312513567c1, and what single calls cost
 
 Median of three rounds, Excel 16.0.20625 before and after them, on GOVERT-OMEN with 17 to 22% other load. The test program was built on

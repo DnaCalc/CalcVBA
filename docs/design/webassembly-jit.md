@@ -23,11 +23,11 @@ is its place in that table. That is what a Rust function pointer is on WebAssemb
 compiled code and compiled code calls the runtime helpers through ordinary pointers, and pointers to
 strings, arrays and Variants mean the same on both sides.
 
-The program needs three things from its host, given by `set_host` or, with the feature
-`imported-host`, by imports named `calcvba_code`
-([code.mjs](../../examples/browser/code.mjs) supplies them): add places to the function table,
-instantiate a module, empty places. The program must be linked with `--export-table` and
-`--growable-table`. Without a host `BackendPolicy::Automatic` selects VM3 as before, and an explicit
+The program needs three things from its host: add places to the function table, instantiate a
+module, empty places. A program built with wasm-bindgen turns on the feature `bindgen-host` and
+needs no more; it is linked with `--growable-table`. With the feature `imported-host` they are
+imports named `calcvba_code` ([code.mjs](../../examples/browser/code.mjs) supplies them), and
+`set_host` takes any other; then `--export-table` is needed as well. Without a host `BackendPolicy::Automatic` selects VM3 as before, and an explicit
 request for the JIT fails.
 
 ## Decisions
@@ -49,14 +49,27 @@ make code a fast path. It is the largest of the next steps.
 
 **Loops stay loops.** WebAssembly has no jump, only blocks and loops. `flow.rs` rebuilds them from
 the control flow graph with the dominator tree method (N. Ramsey, "Beyond Relooper", ICFP 2022).
-Where a jump enters a loop from the side, which `Resume`, `On Error GoTo` and `GoTo` can do, those
-blocks are reached through one loop with a jump table around the procedure. The other loops in it
-stay loops.
+Jumps into the middle of a loop need more. `Resume` and `On Error GoTo` make them from code that
+rarely runs, to any statement. An innermost loop gets a copy of its body for them, which does the
+rest of one pass and goes on to the loop, so the loop itself is entered at its start only. Loops
+around it are entered through their headers, which look at a number first. The handler is reached
+through a loop with a jump table around the procedure. A `GoTo` into a loop puts the loop's start
+behind that table too, and such a loop is slow. A counting loop takes 1.3 times as long in a
+procedure with an error handler as in one without; before the copies it was 2.2.
+
+**Rarely used branches are marked** in the standard section `metadata.code.branch_hint`, so that the
+engine keeps values in registers on the usual path. Chrome reads it; Node 22 needs
+`--experimental-wasm-branch-hinting`.
+
+**Locals are shared.** V8 gives every local a place in the frame of a call, so values that cross
+blocks share locals when they don't live at the same time. Without that, deep recursion ended the
+program.
 
 **Stack slots live in memory of their own.** Compiled code gives helpers addresses of stack slots, and WebAssembly's own stack has no
-addresses. So `stack.rs` keeps 2 MB. The engine doesn't tell how much of its own stack is left, so
-each call also takes 64 bytes there as a stand-in, and error 28 ("Out of stack space") comes from the same check as
-on the desktop.
+addresses. So `stack.rs` keeps 2.2 MB. The engine doesn't tell how much of its own stack is left, so
+each call also takes room there for its locals, by a measured estimate of V8's frames, and calls
+through Rust count too. Error 28 ("Out of stack space") then comes from the same check as on the
+desktop, before the engine's default stack of about 1 MB is full.
 
 **The target is described as `pulley32`.** Cranelift's optimizer and builder want a target. This is
 its only one with 32-bit addresses. Nothing is compiled for it.

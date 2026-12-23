@@ -1038,6 +1038,11 @@ impl<'a> LowerFunc<'a> {
                 targets.set_entry(id.0 as u128, self.block_after_fault(builder, id)?);
             }
             targets.emit(builder, target, invalid_target);
+            // With the blocks that the switch is made of.
+            builder.set_cold_block(dispatch);
+            for block in invalid_target.as_u32()..builder.func.dfg.num_blocks() as u32 {
+                builder.set_cold_block(ir::Block::from_u32(block));
+            }
             builder.switch_to_block(invalid_target);
             let fault = builder.ins().iconst(types::I32, i64::from(ST_FAULT));
             builder.ins().return_(&[fault]);

@@ -32,8 +32,8 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use wasm_encoder::{
-    CodeSection, ConstExpr, ElementSection, Elements, EntityType, FunctionSection, HeapType,
-    ImportSection, MemoryType, RefType, TableType, TypeSection, ValType,
+    BranchHints, CodeSection, ConstExpr, ElementSection, Elements, EntityType, FunctionSection,
+    HeapType, ImportSection, MemoryType, RefType, TableType, TypeSection, ValType,
 };
 
 /// What only the program around the WebAssembly instance can do.
@@ -336,6 +336,7 @@ impl WasmModule {
         let mut numbers: HashMap<&Signature, u32> = HashMap::new();
         let mut functions = FunctionSection::new();
         let mut code = CodeSection::new();
+        let mut hints = BranchHints::new();
         for (_, body) in bodies {
             let mut number = |signature| {
                 *numbers.entry(signature).or_insert_with(|| {
@@ -377,7 +378,11 @@ impl WasmModule {
                     },
                 }
             }
-            code.raw(&body.encode(bytes));
+            let (bytes, branches) = body.encode(bytes);
+            if !branches.is_empty() {
+                hints.function_hints(code.len(), branches);
+            }
+            code.raw(&bytes);
         }
         let mut type_section = TypeSection::new();
         for (params, results) in types {
@@ -385,7 +390,7 @@ impl WasmModule {
                 .ty()
                 .function(params.iter().copied(), results.iter().copied());
         }
-        Ok(module(&type_section, &functions, &code, first))
+        Ok(module(&type_section, &functions, &hints, &code, first))
     }
 }
 
@@ -415,7 +420,13 @@ fn have_signatures(calls: &[(u32, Signature)]) -> ModuleResult<Vec<bool>> {
     functions.function(0);
     let mut section = CodeSection::new();
     section.function(&code);
-    let made = host.instantiate(&module(&types, &functions, &section, place));
+    let made = host.instantiate(&module(
+        &types,
+        &functions,
+        &BranchHints::new(),
+        &section,
+        place,
+    ));
     made.map_err(|why| {
         give_places(place, 1);
         failed(why)
@@ -435,6 +446,7 @@ fn have_signatures(calls: &[(u32, Signature)]) -> ModuleResult<Vec<bool>> {
 fn module(
     types: &TypeSection,
     functions: &FunctionSection,
+    hints: &BranchHints,
     code: &CodeSection,
     first: u32,
 ) -> Vec<u8> {
@@ -468,6 +480,7 @@ fn module(
         .section(&imports)
         .section(functions)
         .section(&elements)
+        .section(hints)
         .section(code);
     module.finish()
 }

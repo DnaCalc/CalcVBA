@@ -209,6 +209,14 @@ pub fn service_validate(member: &TypeLibMemberMetadata) -> bool {
         }
 }
 
+fn is_put(member: &TypeLibMemberMetadata) -> bool {
+    matches!(
+        member.invoke_kind,
+        crate::TypeLibMemberInvokeKind::PropertyPut
+            | crate::TypeLibMemberInvokeKind::PropertyPutRef
+    )
+}
+
 /// Map each supplied argument position of a service-backed early call to its
 /// declared index in `member.parameter_types`. For `PropertyPut`/`PropertyPutRef`,
 /// the last supplied argument binds to the trailing value parameter (`RHS`), and
@@ -225,12 +233,7 @@ pub fn service_param_indices(
     if supplied > indices.len() {
         return None;
     }
-    let is_put = matches!(
-        member.invoke_kind,
-        crate::TypeLibMemberInvokeKind::PropertyPut
-            | crate::TypeLibMemberInvokeKind::PropertyPutRef
-    );
-    if is_put && !indices.is_empty() {
+    if is_put(member) && !indices.is_empty() {
         if supplied == 0 {
             return None;
         }
@@ -266,10 +269,20 @@ pub struct ServiceParameters<'m> {
 }
 impl<'m> ServiceParameters<'m> {
     pub fn new(member: &'m TypeLibMemberMetadata, supplied: usize, has_named: bool) -> Self {
+        // An argument fills the parameter at its own position, but the value of a property Let or
+        // Set fills the last one. This runs at every call.
+        let (visible, placed) = match supplied {
+            0 => (Vec::new(), None),
+            _ if is_put(member) => (
+                visible_indices(member),
+                service_param_indices(member, supplied, has_named),
+            ),
+            _ => (visible_indices(member), None),
+        };
         Self {
             member,
-            visible: visible_indices(member),
-            placed: service_param_indices(member, supplied, has_named),
+            visible,
+            placed,
         }
     }
     /// The index in `parameter_types` of the parameter that argument `argument` fills.

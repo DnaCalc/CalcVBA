@@ -16,7 +16,7 @@ path = "src/bin/run_modules.rs"
 [features]
 default = ["jit"]
 jit = ["dep:calcvba-jit"]
-browser-worker = []
+browser-worker = ["calcvba-jit?/imported-host"]
 
 [dependencies]
 calcvba-host-api.workspace = true
@@ -40,6 +40,7 @@ serde_json.workspace = true
 [dev-dependencies]
 calcvba-com-matrix.workspace = true
 calcvba-jit = { workspace = true, features = ["test-decline"] }
+calcvba-wasm-code = { workspace = true, features = ["imported-host"] }
 calcvba-office.workspace = true
 calcvba-runtime = { workspace = true, features = ["live-counters"] }
 calcvba-com = { workspace = true, features = ["fixture-typelibs"] }

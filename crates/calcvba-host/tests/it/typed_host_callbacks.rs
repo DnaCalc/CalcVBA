@@ -95,6 +95,7 @@ fn direct_native_primary_entry_and_api_slots_match_for_mixed_object_argument_pos
 }
 
 #[test]
+#[cfg_attr(target_family = "wasm", ignore = "catches a panic")]
 fn host_slots_refuse_wrong_interface_bounds_and_native_signature() {
     for backend in support::backends() {
         let session = Provider::default()

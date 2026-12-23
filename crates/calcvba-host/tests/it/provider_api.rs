@@ -309,7 +309,8 @@ fn automatic_backend_respects_platform_and_build_capability() {
         any(
             target_os = "windows",
             target_os = "linux",
-            target_os = "macos"
+            target_os = "macos",
+            target_family = "wasm"
         )
     )) {
         api::Backend::Jit

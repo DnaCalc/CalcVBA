@@ -813,6 +813,7 @@ fn global_receiver_survives_reentrant_replacement_without_borrowing_the_global_c
 }
 
 #[test]
+#[cfg_attr(target_family = "wasm", ignore = "catches a panic")]
 fn cancellation_budget_fault_and_panic_release_frames_and_leave_the_session_usable() {
     for backend in support::backends() {
         for failure in [0, 11, 5, -1] {

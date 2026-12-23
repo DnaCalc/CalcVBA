@@ -11,9 +11,9 @@ usage:
   native       calcvba-run-modules on this machine (Linux, macOS or Windows), VM3 or the JIT
   wasmtime     its wasm32-wasip1 build under Wasmtime, VM3
   node         the same build under Node's WASI (node:wasi, Node 20 or later), VM3
-  chromium     the browser worker in a headless Chromium or Edge, VM3
+  chromium     the browser worker in a headless Chromium or Edge, on the engine it was built with
   node-worker  the browser worker's module and JavaScript in a Node worker thread (V8 without
-               a browser: its IndexedDB is a stand-in), VM3
+               a browser: its IndexedDB is a stand-in), likewise
 
 Build the runner first:
   native:   cargo build -p calcvba-host --bin calcvba-run-modules
@@ -21,8 +21,10 @@ Build the runner first:
             cargo build -p calcvba-host --no-default-features --bin calcvba-run-modules \\
                 --target wasm32-wasip1
   chromium, node-worker:
-            cargo rustc -p calcvba-host --no-default-features --features browser-worker \\
-                --target wasm32-unknown-unknown --lib --crate-type cdylib
+            cargo rustc -p calcvba-host --features browser-worker \\
+                --target wasm32-unknown-unknown --lib --crate-type cdylib -- \\
+                -Clink-arg=--export-table -Clink-arg=--growable-table
+            (with --no-default-features before --features for VM3; say --backend jit or vm3)
             (the browser worker of examples/browser, driven by a headless Chromium such as
             Playwright's chrome-headless-shell; each run is one runVba call with a fresh virtual
             C: drive and its own settings store)
@@ -228,7 +230,7 @@ def browser_site(work):
     """The browser worker's files in one folder."""
     site = work / "site"
     site.mkdir()
-    for name in ("runner.mjs", "worker.mjs"):
+    for name in ("runner.mjs", "worker.mjs", "code.mjs"):
         shutil.copy(ROOT / "examples/browser" / name, site / name)
     shutil.copy(ROOT / "target/wasm32-unknown-unknown/debug/calcvba_host.wasm", site)
     return site
@@ -553,7 +555,7 @@ def main():
     parser.add_argument("--jobs", type=int, default=4)
     parser.add_argument("--out", required=True)
     args = parser.parse_args()
-    if args.backend == "jit" and args.host != "native":
+    if args.backend == "jit" and args.host in ("wasmtime", "node"):
         parser.error("the JIT runs on native hosts only")
     if args.host_settings and args.host != "native":
         parser.error("--host-settings is for native hosts")

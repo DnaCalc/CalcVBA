@@ -85,6 +85,7 @@ fn all_agree(report: &Report) {
 }
 
 #[test]
+#[cfg_attr(target_family = "wasm", ignore = "needs a thread")]
 fn dictionary_calls_agree_with_vba_on_both_engines() {
     all_agree(&matrix(Server::Dictionary));
 }

@@ -4,6 +4,9 @@
 It excludes four registry-writing COM record fixtures, just as the previous
 NoRegistry check did. It does not run live Excel tests.
 
+`run-wasm.mjs` runs a WebAssembly build of a test suite or program in Node and
+instantiates what the JIT writes. Its header has the commands.
+
 `vbacli` runs CalcVBASkills, the agent CLI over the compiler (see
 `tools/calcvba-skills/skills/calcvba-skills/SKILL.md`); it builds the release
 binary on first use.

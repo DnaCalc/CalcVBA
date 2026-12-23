@@ -10,7 +10,7 @@ import time
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("executable", type=Path, help="release calcvba-differential `it` test executable")
+    parser.add_argument("executable", type=Path, help="release calcvba-differential `it` test executable, or the same for wasm32-wasip1 (.wasm, run in Node)")
     parser.add_argument("directory", type=Path, help="new scratch directory")
     parser.add_argument("--only", action="append", help="select a workload, repeatable")
     parser.add_argument("--backend", choices=("vm3", "jit"), action="append")
@@ -28,6 +28,10 @@ def main():
         parser.error("--timeout must be between 1 and 900 seconds")
 
     executable = args.executable.resolve(strict=True)
+    command = [executable]
+    if executable.suffix == ".wasm":
+        runner = Path(__file__).resolve().parents[3] / "scripts" / "run-wasm.mjs"
+        command = ["node", "--no-warnings", "--stack-size=3900", runner, executable]
     args.directory.mkdir(parents=True)
     failed = False
     deadline = time.monotonic() + 900
@@ -43,14 +47,15 @@ def main():
                 size = str(args.size or case["size"])
                 scratch = args.directory / f"{backend}-{name}"
                 scratch.mkdir()
-                os.environ.update(VBA_BENCH_BACKEND=backend, VBA_BENCH_ONLY=name, VBA_BENCH_SIZE=size)
+                os.environ.update(VBA_BENCH_BACKEND=backend, VBA_BENCH_ONLY=name, VBA_BENCH_SIZE=size,
+                                  CALCVBA_WASM_CHILD="1", CALCVBA_WASM_ROOT=str(scratch.resolve()))
                 with (scratch / "run.log").open("wb") as log:
                     remaining = deadline - time.monotonic()
                     status = "suite timeout"
                     if remaining > 0:
                         try:
                             result = subprocess.run(
-                                [executable, "--ignored", "--nocapture", "--exact", "vba_bench::vba_bench"],
+                                [*command, "--ignored", "--nocapture", "--exact", "vba_bench::vba_bench"],
                                 cwd=scratch, stdout=log, stderr=subprocess.STDOUT,
                                 timeout=min(args.timeout, remaining),
                             )

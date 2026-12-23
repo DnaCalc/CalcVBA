@@ -1231,6 +1231,7 @@ End Sub
 /// `End` closes the files `Open` opened (the End statement page: "files opened by using the
 /// Open statement are closed"): after it, `FreeFile` gives the file number the ended run held.
 #[test]
+#[cfg_attr(target_family = "wasm", ignore = "needs a temporary folder")]
 fn end_closes_the_files_open_opened() {
     let directory = std::env::temp_dir().join(format!("calcvba-end-files-{}", std::process::id()));
     std::fs::create_dir_all(&directory).unwrap();
@@ -1359,6 +1360,7 @@ End Function
 }
 
 #[test]
+#[cfg_attr(target_family = "wasm", ignore = "needs a temporary folder")]
 fn guarded_end_refuses_to_flush_a_preopened_file() {
     use calcvba_hal::{Capability, Decision, HalProfileId, HostPolicy, PolicyHost};
 

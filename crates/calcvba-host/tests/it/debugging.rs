@@ -771,6 +771,7 @@ Private Function Twice(ByVal n As {ty}) As Long\n    Twice = CLng(n) * 2\nEnd Fu
     /// End statement page). The source sees the event handled, as a WithEvents source does (Excel
     /// probe events8end) and as a handler nested on a macro's run gives it.
     #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "needs a temporary folder")]
     fn end_in_an_idle_document_event_resets_the_project_and_closes_its_files() {
         let directory =
             std::env::temp_dir().join(format!("calcvba-event-end-{}", std::process::id()));

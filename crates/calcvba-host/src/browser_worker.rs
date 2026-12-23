@@ -4,7 +4,7 @@ use calcvba_hal::{
     callbacks::HostCallbacks,
     model::{HostPolicy, UiVirtualizationMode},
 };
-use calcvba_runtime::{date, print_display_text, regional};
+use calcvba_runtime::{Variant, date, print_display_text, regional};
 use std::sync::Arc;
 
 const COMPILE_ERROR: u32 = 5;
@@ -263,10 +263,40 @@ fn execute(
                 "A parameterless public Main is required".to_string(),
             )
         })?;
-    let mut vm = calcvba_vm3::Vm3::activate(&program, host.services())
-        .map_err(|error| (EXECUTION_ERROR, error.to_string()))?;
-    let result = vm
-        .invoke_function_values(calcvba_ir::FuncId(entry.index), Vec::new())
-        .map_err(|error| (EXECUTION_ERROR, error.to_string()))?;
+    let entry = calcvba_ir::FuncId(entry.index);
+    let result = run(&program, entry, host).map_err(|error| (EXECUTION_ERROR, error))?;
     Ok(print_display_text(&result))
+}
+
+#[cfg(feature = "jit")]
+fn run(
+    program: &calcvba_ir::CalcProgram,
+    entry: calcvba_ir::FuncId,
+    host: &BrowserWorkerHost,
+) -> Result<Variant, String> {
+    let image = calcvba_jit::JitEngine
+        .compile_image(&[program])
+        .map_err(|error| error.to_string())?;
+    let mut outcome = image
+        .invoke_function_values(host.services(), entry, &[], u64::MAX)
+        .map_err(|error| error.to_string())?;
+    if outcome.raised {
+        let error = outcome.err;
+        return Err(format!(
+            "uncaught error {}: {}",
+            error.number, error.description
+        ));
+    }
+    Ok(outcome.values.pop().unwrap_or_else(Variant::empty))
+}
+
+#[cfg(not(feature = "jit"))]
+fn run(
+    program: &calcvba_ir::CalcProgram,
+    entry: calcvba_ir::FuncId,
+    host: &BrowserWorkerHost,
+) -> Result<Variant, String> {
+    calcvba_vm3::Vm3::activate(program, host.services())
+        .and_then(|mut vm| vm.invoke_function_values(entry, Vec::new()))
+        .map_err(|error| error.to_string())
 }

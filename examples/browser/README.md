@@ -1,12 +1,18 @@
 # Run CalcVBA in a browser worker
 
-Build the VM3 WebAssembly module and place it beside the JavaScript modules.
+Build the WebAssembly module and place it beside the JavaScript modules.
 
 ```sh
-cargo rustc -p calcvba-host --no-default-features --features browser-worker \
-  --target wasm32-unknown-unknown --lib --crate-type cdylib
-cp target/wasm32-unknown-unknown/debug/calcvba_host.wasm examples/browser/
+cargo rustc --release -p calcvba-host --features browser-worker \
+  --target wasm32-unknown-unknown --lib --crate-type cdylib -- \
+  -Clink-arg=--export-table -Clink-arg=--growable-table
+cp target/wasm32-unknown-unknown/release/calcvba_host.wasm examples/browser/
 ```
+
+VBA is compiled to WebAssembly in the worker
+([design](../../docs/design/webassembly-jit.md)). Add `--no-default-features` for a smaller module
+that runs VBA on VM3, the interpreter. A page whose security policy forbids making code needs that
+one.
 
 Serve the directory over HTTPS or loopback HTTP. For modal dialogs, send
 `Cross-Origin-Opener-Policy: same-origin` and
@@ -30,7 +36,7 @@ const text = await runVba(source, {
 The source contains a parameterless public `Main` procedure. Supply sibling
 modules with `modules`, an array of `{ name, source, class }` records. Omit
 `class` for standard modules. The worker checks the project in Windows-faithful
-mode and runs it on VM3. `runVba` resolves to the text of a function result or
+mode. `runVba` resolves to the text of a function result or
 an empty string after a Sub. Pass an `AbortSignal` as `signal` to cancel the
 worker.
 

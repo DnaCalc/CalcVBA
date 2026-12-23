@@ -19,7 +19,8 @@ calcvba-vm3.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]
-criterion = "0.5"
+# Without its threads, so that the crate builds for WebAssembly.
+criterion = { version = "0.5", default-features = false, features = ["cargo_bench_support", "plotters"] }
 calcvba-bind.workspace = true
 calcvba-bundle.workspace = true
 calcvba-diagnostics.workspace = true
@@ -27,6 +28,7 @@ calcvba-com = { workspace = true, features = ["fixture-typelibs"] }
 calcvba-host.workspace = true
 calcvba-office.workspace = true
 calcvba-project.workspace = true
+calcvba-wasm-code = { workspace = true, features = ["imported-host"] }
 
 [target.'cfg(windows)'.dev-dependencies]
 windows-sys = { version = "0.59", features = [

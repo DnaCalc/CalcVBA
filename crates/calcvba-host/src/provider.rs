@@ -442,7 +442,7 @@ impl api::RuntimeProvider for Provider {
         api::ProviderInfo {
             host_api_abi: api::HOST_API_ABI,
             typed_entry_abi: api::TYPED_ENTRY_ABI,
-            jit_available: cfg!(feature = "jit"),
+            jit_available: crate::jit_available(),
             allocator: "linked Rust; each owner drops its own allocations",
         }
     }

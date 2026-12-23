@@ -37,6 +37,19 @@ pub use debug::{DebugInstall, DebugInstaller, DebugTarget, FrameCompiler};
 mod project_graph;
 pub mod provider;
 
+/// What the JIT needs of the page or worker around a WebAssembly build.
+#[cfg(all(feature = "jit", target_family = "wasm"))]
+pub use calcvba_jit::wasm_code;
+
+/// Whether this build can run the JIT here. On WebAssembly somebody has to instantiate its code
+/// ([`wasm_code::set_host`]).
+pub fn jit_available() -> bool {
+    #[cfg(all(feature = "jit", target_family = "wasm"))]
+    return wasm_code::has_host();
+    #[cfg(not(all(feature = "jit", target_family = "wasm")))]
+    return cfg!(feature = "jit");
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Backend {
     Interpreter,

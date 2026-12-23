@@ -1,3 +1,5 @@
+import { codeImports } from "./code.mjs";
+
 async function runWithSettings(key, execute) {
     const database = await new Promise((resolve, reject) => {
         const request = indexedDB.open(`calcvba-settings:${key}`, 1);
@@ -52,7 +54,9 @@ self.onmessage = async ({ data }) => {
             return { buffer, result: result[1] };
         };
         let message, settings, files;
+        let wasm;
         const imports = {
+            calcvba_code: codeImports(() => wasm),
             calcvba_browser: {
                 report(kind, ptr, len) {
                     const text = read(ptr, len);
@@ -105,7 +109,7 @@ self.onmessage = async ({ data }) => {
         const response = await fetch(new URL("./calcvba_host.wasm", import.meta.url));
         if (!response.ok) throw new Error("Could not load the CalcVBA WebAssembly module");
         const { instance } = await WebAssembly.instantiate(await response.arrayBuffer(), imports);
-        const wasm = instance.exports;
+        wasm = instance.exports;
         const allocate = text => {
             const bytes = encoder.encode(text);
             const pointer = wasm.calcvba_source_alloc(bytes.length) >>> 0;

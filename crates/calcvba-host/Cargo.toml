@@ -17,6 +17,7 @@ path = "src/bin/run_modules.rs"
 default = ["jit"]
 jit = ["dep:calcvba-jit"]
 browser-worker = ["calcvba-jit?/imported-host"]
+bindgen-host = ["jit", "calcvba-jit/bindgen-host"]
 
 [dependencies]
 calcvba-host-api.workspace = true

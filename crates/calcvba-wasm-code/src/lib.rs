@@ -10,6 +10,8 @@
 // `cranelift_module::Module` sets the error type.
 #![allow(clippy::result_large_err)]
 
+#[cfg(all(feature = "bindgen-host", target_family = "wasm"))]
+mod bindgen;
 mod body;
 mod flow;
 mod stack;
@@ -51,8 +53,17 @@ thread_local! {
     static FREE: RefCell<Vec<(u32, u32)>> = const { RefCell::new(Vec::new()) };
 }
 
-#[cfg(not(all(feature = "imported-host", target_family = "wasm")))]
+#[cfg(not(all(
+    any(feature = "imported-host", feature = "bindgen-host"),
+    target_family = "wasm"
+)))]
 const FIRST_HOST: Option<&'static dyn Host> = None;
+#[cfg(all(
+    feature = "bindgen-host",
+    not(feature = "imported-host"),
+    target_family = "wasm"
+))]
+const FIRST_HOST: Option<&'static dyn Host> = Some(&bindgen::Bindgen);
 #[cfg(all(feature = "imported-host", target_family = "wasm"))]
 const FIRST_HOST: Option<&'static dyn Host> = Some(&imported::Imported);
 

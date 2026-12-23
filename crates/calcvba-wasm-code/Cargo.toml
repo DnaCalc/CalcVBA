@@ -16,6 +16,8 @@ wasm-encoder = { version = "0.264", default-features = false, features = ["std"]
 [target.'cfg(target_family = "wasm")'.dependencies]
 # Only to describe a target with 32-bit addresses to Cranelift's optimizer; no Pulley code is made.
 cranelift-codegen = { workspace = true, features = ["pulley"] }
+js-sys = { version = "0.3.94", optional = true }
+wasm-bindgen = { version = "0.2.117", optional = true }
 
 [dev-dependencies]
 cranelift-codegen = { workspace = true, features = ["pulley"] }
@@ -23,8 +25,10 @@ cranelift-frontend.workspace = true
 
 [features]
 # Reach the host through imports of the program itself: `grow`, `instantiate` and `clear` in
-# `calcvba_code`. A program built with wasm-bindgen calls `set_host` instead.
+# `calcvba_code`. Any other program calls `set_host`.
 imported-host = []
+# Reach the host through wasm-bindgen, for a program built with it.
+bindgen-host = ["dep:js-sys", "dep:wasm-bindgen"]
 
 [lints]
 workspace = true

@@ -35,6 +35,8 @@ calcvba-wasm-code.workspace = true
 default = []
 # On WebAssembly: the program imports what instantiates compiled code (`calcvba-wasm-code`).
 imported-host = ["calcvba-wasm-code/imported-host"]
+# The same through wasm-bindgen, for a program built with it.
+bindgen-host = ["calcvba-wasm-code/bindgen-host"]
 # Test-only: decline procedures named *JitDeclineMarker* (host failed-reload test).
 test-decline = []
 

@@ -1515,19 +1515,22 @@ pub(crate) fn byref_variant_reference(
     }
     let owner = alias.frame?;
     let index = alias.index as usize;
-    let declared = match alias.area {
-        AREA_LOCAL => run.frames.get(owner)?.local_types.get(index)?.clone(),
-        AREA_TEMP => run.frames.get(owner)?.temp_types.get(index)?.clone(),
+    let declared: &CalcTy = match alias.area {
+        AREA_LOCAL => run.frames.get(owner)?.local_types.get(index)?,
+        AREA_TEMP => run.frames.get(owner)?.temp_types.get(index)?,
         AREA_GLOBAL if owner < run.program_count && !run.programs.is_null() => {
             // SAFETY: `programs` holds `program_count` images of programs the run borrows.
             let program = unsafe { &*(*run.programs.add(owner)).program };
-            program.globals.get(index)?.ty.clone()
+            &program.globals.get(index)?.ty
         }
         _ => return None,
     };
+    // SAFETY: the types belong to a frame's template or a program, which outlive this call and
+    // which nothing writes.
+    let declared = unsafe { &*std::ptr::from_ref(declared) };
     let cell = slot_alias_mut(run, alias)?;
     // SAFETY: the caller's slot outlives the callee and keeps its declared type.
-    unsafe { calcvba_rt_abi::byref_variant_payload(param_ty, &declared, cell) }
+    unsafe { calcvba_rt_abi::byref_variant_payload(param_ty, declared, cell) }
 }
 
 pub(crate) fn slot_mut(run: &mut JitRun, area: u32, index: u32) -> Option<&mut Variant> {

@@ -99,6 +99,12 @@ impl ComFault {
 pub trait ComEnumerator {
     /// The next item, or `None` at the end.
     fn next_item(&mut self) -> Result<Option<Variant>, ComFault>;
+
+    /// The next item if this can give it without a call to any object: `None` says nothing about
+    /// whether there is one, and then the enumeration is where it was.
+    fn next_item_at_hand(&mut self) -> Option<Variant> {
+        None
+    }
 }
 
 impl ComEnumerator for calcvba_runtime::collection::CollectionCursor {
@@ -106,6 +112,10 @@ impl ComEnumerator for calcvba_runtime::collection::CollectionCursor {
         Ok(calcvba_runtime::collection::CollectionCursor::next_item(
             self,
         ))
+    }
+
+    fn next_item_at_hand(&mut self) -> Option<Variant> {
+        calcvba_runtime::collection::CollectionCursor::next_item(self)
     }
 }
 

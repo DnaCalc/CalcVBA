@@ -1688,6 +1688,40 @@ impl SafeArray {
         }
     }
 
+    /// The texts of the elements in storage order with `between` between them, or `None` when
+    /// one is not a text.
+    pub fn joined_text(&self, between: &[u16]) -> Option<Result<BStr, String>> {
+        let count = self.len();
+        if count == 0 {
+            return Some(BStr::joined(0, between, |_| &[]));
+        }
+        let data = self.data();
+        // SAFETY: an array with elements has storage for `count` of the type its descriptor
+        // names, and nothing changes them while `self` is borrowed.
+        unsafe {
+            match self.element_vartype() {
+                VT_BSTR_VALUE => {
+                    let texts = core::slice::from_raw_parts(data.cast::<*mut u16>(), count);
+                    Some(BStr::joined(count, between, |index| {
+                        crate::bstr::raw_bstr_payload_units(texts[index])
+                    }))
+                }
+                VT_VARIANT_VALUE => {
+                    let cells = core::slice::from_raw_parts(data.cast::<Variant>(), count);
+                    let texts = cells
+                        .iter()
+                        .all(|cell| cell.raw_vt() == VarType::String as u16);
+                    texts.then(|| {
+                        BStr::joined(count, between, |index| {
+                            cells[index].borrowed_string_units().unwrap_or_default()
+                        })
+                    })
+                }
+                _ => None,
+            }
+        }
+    }
+
     fn data(&self) -> *mut u8 {
         // SAFETY: `self.header` is this value's live descriptor.
         unsafe { (*self.header.as_ptr()).pv_data.cast::<u8>() }
@@ -1807,6 +1841,14 @@ impl SafeArray {
         Self::allocate(&bounds, ElementType::Intrinsic(kind), true)
     }
 
+    /// A one-dimensional array of zeroes of a number type.
+    pub fn zeroed_vector(bound: SafeArrayBound, element_vt: u16) -> Result<Self, String> {
+        let kind = SafeArrayElementKind::from_vartype(element_vt)
+            .filter(|kind| Self::supports_zeroed_scalar_payload(*kind))
+            .ok_or_else(|| "the elements are not numbers".to_string())?;
+        Self::allocate(&[bound], ElementType::Intrinsic(kind), true)
+    }
+
     pub fn from_variants(values: Vec<Variant>) -> Self {
         let len = values.len();
         Self::from_bounds_and_variants(
@@ -1821,14 +1863,32 @@ impl SafeArray {
     /// based at `lower`. An empty one has vt 0 at `psa-4`, as Excel's has (the Variant
     /// features stay, so its elements are still Variants).
     pub fn array_literal(lower: i32, values: Vec<Variant>) -> Result<Self, String> {
-        let count = u32::try_from(values.len()).map_err(|_| "array literal too long")?;
-        let empty = values.is_empty();
-        let array = if lower == 0 {
-            Self::from_variants(values)
-        } else {
-            Self::from_variants_nd(vec![SafeArrayBound { count, lower }], values)
-        };
-        if empty {
+        let mut values = values.into_iter();
+        let count = values.len();
+        Self::array_literal_of(lower, count, || values.next())?
+            .ok_or_else(|| "array literal ended early".to_string())
+    }
+
+    /// [`Self::array_literal`] with the elements made one by one in their places; `None` when
+    /// `next` gives none for one of them.
+    pub fn array_literal_of(
+        lower: i32,
+        elements: usize,
+        mut next: impl FnMut() -> Option<Variant>,
+    ) -> Result<Option<Self>, String> {
+        let count = u32::try_from(elements).map_err(|_| "array literal too long")?;
+        let kind = ElementType::Intrinsic(SafeArrayElementKind::Variant);
+        let array = Self::allocate(&[SafeArrayBound { count, lower }], kind, true)?;
+        let data = array.data().cast::<Variant>();
+        for index in 0..elements {
+            crate::vba_record::owning_boundary("safearray-intrinsic-element-clone")?;
+            let Some(value) = next() else {
+                return Ok(None);
+            };
+            // SAFETY: the payload has `elements` zeroed slots, which own nothing.
+            unsafe { data.add(index).write(value) };
+        }
+        if elements == 0 {
             // SAFETY: a live descriptor this handle owns; its last four hidden bytes are the vt.
             unsafe {
                 hidden_bytes(array.header.as_ptr())
@@ -1837,7 +1897,7 @@ impl SafeArray {
                     .write_unaligned(0);
             }
         }
-        Ok(array)
+        Ok(Some(array))
     }
 
     pub fn from_variants_nd(bounds: Vec<SafeArrayBound>, values: Vec<Variant>) -> Self {

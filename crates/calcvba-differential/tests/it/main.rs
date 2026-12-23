@@ -77,6 +77,7 @@ mod jit_local_type_carriers;
 mod jit_optimised_loop_errors;
 mod jit_portable_vm3_parity;
 mod jit_project_objects;
+mod jit_short_ways;
 mod jit_udt_class_aggregates;
 mod jit_unary_variant;
 mod jit_variant_numbers;

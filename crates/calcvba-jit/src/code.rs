@@ -419,6 +419,10 @@ impl InitialSlots {
             Variant::raw_vt_is_trivial_copy(cell.raw_vt())
                 || (cell.raw_vt() == VarType::Object as u16 && cell.as_object_ref().is_none())
                 || (cell.raw_vt() == VarType::String as u16 && cell.raw_bstr_ptr().is_null())
+                // An array without storage; one of records also holds their layout.
+                || (cell.raw_vt() & 0xF000 == 0x2000
+                    && cell.raw_safearray_ptr().is_null()
+                    && cell.record_array_layout().is_none())
         };
         let owned = (0..cells.len() as u32)
             .filter(|index| !is_bits(&cells[*index as usize]))

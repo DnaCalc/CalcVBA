@@ -245,8 +245,10 @@ fn m8_dao_execute_and_open_recordset_return_trust() {
 fn m9_dao_login_timeout_put_round_trip() {
     // read-before (default, != 45), set 45, read-after. verdict = IIf(before <> 45
     // And after = 45, 45, 0) = 45. Value != default (30) and != other tests.
+    // DAO keeps one engine state per process, so each leg first puts the value back, as A5 does.
     let body = "Dim verdict As Long\n\
          Dim before As Long\n\
+         eng.LoginTimeout = 20\n\
          before = eng.LoginTimeout\n\
          eng.LoginTimeout = 45\n\
          Dim after As Long\n\
@@ -255,8 +257,8 @@ fn m9_dao_login_timeout_put_round_trip() {
     let late = run_clean(&dao_late(body, false));
     let early = run_clean_with_references_prefer_vtable(&dao_early(body, true), dao_ref());
     let do_run = run_clean_with_references_dispatch_only(&dao_early(body, true), dao_ref());
-    // get + put + get = 3 eligible vtable calls on the in-process DBEngine.
-    assert_differential("M9", late, early, Some(do_run), find_verdict, 45, Some(3));
+    // put + get + put + get = 4 eligible vtable calls on the in-process DBEngine.
+    assert_differential("M9", late, early, Some(do_run), find_verdict, 45, Some(4));
 }
 
 // ── M10 (P0 GAP): DAO Fields.Append fld (object-as-[in]-interface arg) ────────

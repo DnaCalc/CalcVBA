@@ -11,7 +11,8 @@ mod library_object;
 mod termination;
 pub use call_policy::{
     byref_variant_payload, coerce_project_argument, order_project_arguments,
-    param_array_write_values, require_object, validate_project_argument, write_param_array_aliases,
+    param_array_write_values, require_byref_type, require_object, validate_project_argument,
+    write_param_array_aliases,
 };
 pub use class_descriptor::{
     MemberAccess, coerce_value_for_runtime_type, decode_native_class_metadata,
@@ -22,9 +23,9 @@ pub use class_descriptor::{
 };
 pub use default_member::{
     ClassOperandPick, ObjectMemberRoute, VBA_COLLECTION_ROUTE_KEY, class_operand_pick,
-    collection_member_name, has_no_default_value, indexed_object, indexes_result,
-    late_write_reads_getter, may_have_default_value, object_member_route, object_receiver,
-    project_has_default_get, read_default_value, resolve_project_default_member,
+    collection_member_name, document_member_object, has_no_default_value, indexed_object,
+    indexes_result, late_write_reads_getter, may_have_default_value, object_member_route,
+    object_receiver, project_has_default_get, read_default_value, resolve_project_default_member,
 };
 pub use library_object::{invoke_library_object, normalize_call_by_name_err_fault};
 pub use termination::drain_terminations;

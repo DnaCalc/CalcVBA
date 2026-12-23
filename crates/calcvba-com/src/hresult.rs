@@ -12,7 +12,8 @@
 /// |----------------------------------|--------------|----------------|
 /// | `DISP_E_UNKNOWNNAME`             | `0x80020006` | 438            |
 /// | `DISP_E_MEMBERNOTFOUND`          | `0x80020003` | 438            |
-/// | `DISP_E_BADPARAMCOUNT`           | `0x8002000E` | 449            |
+/// | `DISP_E_BADPARAMCOUNT`           | `0x8002000E` | 450            |
+/// | `DISP_E_NOTACOLLECTION`          | `0x80020011` | 451            |
 /// | `DISP_E_PARAMNOTFOUND`           | `0x80020004` | 449            |
 /// | `DISP_E_TYPEMISMATCH`            | `0x80020005` | 13             |
 /// | `DISP_E_BADVARTYPE`              | `0x80020008` | 13             |
@@ -27,16 +28,17 @@
 /// (e.g. `0x800A0C84` → `0x0C84` = 3204, `0x800A01C9` → `0x01C9` = 457), which
 /// is why an `EXCEPINFO`-less server error still surfaces its real number.
 ///
-/// `DISP_E_BADPARAMCOUNT` maps to 449 ("Argument not optional"): VBA surfaces a
-/// missing required argument (the `Scripting.Dictionary.Add "onlyKey"` shape) as
-/// 449, not 450.
+/// Excel 16.0.20625 (dc-jp0gj, dc-z44a0), on a late-bound `Scripting.Dictionary`: an argument
+/// missing (`d.Add "onlyKey"`), one too many and a `Let` of a read-only property are all 450,
+/// and `d.Keys(0)`, an index into a result that is no object, is 451.
 pub fn map_com_hresult_vba_number(hresult: Option<u32>) -> i32 {
     let Some(hr) = hresult else {
         return 5;
     };
     match hr {
         0x8002_0006 | 0x8002_0003 => 438, // DISP_E_UNKNOWNNAME / DISP_E_MEMBERNOTFOUND
-        0x8002_000E => 449,               // DISP_E_BADPARAMCOUNT (missing required arg → 449)
+        0x8002_000E => 450,               // DISP_E_BADPARAMCOUNT
+        0x8002_0011 => 451,               // DISP_E_NOTACOLLECTION
         0x8002_0004 => 449,               // DISP_E_PARAMNOTFOUND
         0x8002_0005 | 0x8002_0008 => 13,  // DISP_E_TYPEMISMATCH / DISP_E_BADVARTYPE
         0x8002_000A => 6,                 // DISP_E_OVERFLOW

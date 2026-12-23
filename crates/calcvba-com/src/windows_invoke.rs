@@ -4741,7 +4741,8 @@ mod vba_error_number_tests {
     fn hresult_table_maps_canonical_automation_codes() {
         assert_eq!(map_com_hresult_vba_number(Some(0x8002_0003)), 438); // DISP_E_MEMBERNOTFOUND
         assert_eq!(map_com_hresult_vba_number(Some(0x8002_0006)), 438); // DISP_E_UNKNOWNNAME
-        assert_eq!(map_com_hresult_vba_number(Some(0x8002_000E)), 449); // DISP_E_BADPARAMCOUNT
+        assert_eq!(map_com_hresult_vba_number(Some(0x8002_000E)), 450); // DISP_E_BADPARAMCOUNT
+        assert_eq!(map_com_hresult_vba_number(Some(0x8002_0011)), 451); // DISP_E_NOTACOLLECTION
         assert_eq!(map_com_hresult_vba_number(Some(0x8002_0004)), 449); // DISP_E_PARAMNOTFOUND
         assert_eq!(map_com_hresult_vba_number(Some(0x8002_0005)), 13); // DISP_E_TYPEMISMATCH
         assert_eq!(map_com_hresult_vba_number(Some(0x8002_0008)), 13); // DISP_E_BADVARTYPE
@@ -4806,10 +4807,10 @@ mod vba_error_number_tests {
             vba_number_from_dispatch_codes(Some(0x8002_0009), Some(0x8002_000Bu32 as i32), None),
             9
         );
-        // No scode/wcode → the bare HRESULT table (BADPARAMCOUNT → 449).
+        // No scode/wcode → the bare HRESULT table (BADPARAMCOUNT → 450).
         assert_eq!(
             vba_number_from_dispatch_codes(Some(0x8002_000E), None, None),
-            449
+            450
         );
         // Nothing at all → 5.
         assert_eq!(vba_number_from_dispatch_codes(None, None, None), 5);

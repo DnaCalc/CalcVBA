@@ -560,6 +560,19 @@ impl HostObjectServices for Node {
                     help_context: None,
                 });
             }
+            (NodeKind::Sheet(name), Some("Name"))
+                if matches!(call.kind, DynamicMemberKind::Get) =>
+            {
+                return Ok(Variant::from_string(name.clone()));
+            }
+            (NodeKind::Sheet(_), Some("Title")) => {
+                let mut cells = self.world.cells.borrow_mut();
+                if matches!(call.kind, DynamicMemberKind::Let) {
+                    cells.insert("title".into(), args[0].clone());
+                    return Ok(Variant::empty());
+                }
+                return Ok(cells.get("title").cloned().unwrap_or_else(Variant::empty));
+            }
             _ => {}
         }
         // A form the host shows loads and unloads itself (frm1); the test records it.
@@ -1488,6 +1501,70 @@ fn typed_interface_slot_accepts_a_document_module() {
                 panic!("{backend:?} {name}: expected String, got {value:?}");
             };
             assert_eq!(text.as_str(), "Main", "{backend:?} {name}");
+        }
+    }
+}
+
+/// A document module's instance in an `Object` variable has the module's own members and those of
+/// the host's object (Excel, dc-so7zp: a form passed `As Object` answers StartUpPosition, Left and
+/// Width, read and written). What neither has is error 438.
+#[test]
+fn a_document_held_as_object_answers_for_its_host_object() {
+    let mut project = api::Project::module(
+        "Api",
+        "Private Function Read(ByVal o As Object) As String\n    Dim r As String, i As Long\n    \
+         On Error Resume Next\n    For i = 1 To 2\n        \
+         r = r & o.Name & \" \"\n        o.Title = \"T\" & i\n        r = r & o.Title & \" \"\n        \
+         o.Marker = i\n        r = r & o.Marker & \" \" & o.Own() & \" \"\n        \
+         r = r & CallByName(o, \"Name\", VbGet) & \" \"\n        \
+         r = r & Err.Number & \" \"\n        o.Absent\n        r = r & Err.Number & \"|\"\n        \
+         Err.Clear\n    Next\n    Read = r\nEnd Function\n\
+         Public Function Late() As String\n    Late = Read(Doc1)\nEnd Function\n\
+         Public Function LateMe() As String\n    LateMe = Doc1.Myself().Name\nEnd Function\n",
+    );
+    project.modules.push(api::SourceModule {
+        name: "Doc1".into(),
+        source: "Public Marker As Long\nPublic Function Own() As String\n    Own = \"own\"\nEnd Function\n\
+                 Public Function Myself() As Object\n    Set Myself = Me\nEnd Function\n"
+            .into(),
+    });
+    project.references = vec![
+        api::TypeLibraryReference::named("AlphaLib"),
+        api::TypeLibraryReference::named("BetaLib"),
+    ];
+    for backend in [Backend::Interpreter, Backend::Jit]
+        .into_iter()
+        .filter(|b| *b != Backend::Jit || cfg!(feature = "jit"))
+    {
+        let world = Rc::new(World::default());
+        let root_obj = make_object(world.clone(), NodeKind::Root);
+        let host = Arc::new(TestHost {
+            base: HostBuilder::new().build(),
+            root: std::sync::Mutex::new(Some(Variant::from_object_ref(root_obj.object_ref()))),
+        });
+        let module = Provider::with_host(host)
+            .with_type_libraries(Rc::new(TwoLibResolver))
+            .with_document_modules(vec![("Doc1".into(), "AlphaLib.SheetDoc".into())])
+            .compile(&project)
+            .unwrap();
+        let session = module.into_session(backend).unwrap();
+        let sheet = make_object(world.clone(), NodeKind::Sheet("Main".into()));
+        session.attach_document("Doc1", &sheet).unwrap();
+        for (name, expected) in [
+            ("Late", "Main T1 1 own Main 0 438|Main T2 2 own Main 0 438|"),
+            ("LateMe", "Main"),
+        ] {
+            let proc = session.bind("Api", name, ProcedureKind::Function).unwrap();
+            let mut budget = api::TypedContext {
+                remaining_blocks: 100_000,
+            };
+            let value = session
+                .call_values(&proc, &[], &mut budget)
+                .unwrap_or_else(|e| panic!("{backend:?} {name}: {e:?}"));
+            let api::Value::String(text) = value else {
+                panic!("{backend:?} {name}: expected String, got {value:?}");
+            };
+            assert_eq!(text.as_str(), expected, "{backend:?} {name}");
         }
     }
 }

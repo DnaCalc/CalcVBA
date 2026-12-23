@@ -387,3 +387,33 @@ fn a_default_instance_is_passed_to_a_byref_parameter_of_another_object_type() {
         assert_contains_string(run_project_closure(executor, &[app]), "4|4|Square");
     }
 }
+
+/// Excel 16.0.20625 (dc-hu4zt): the name of a document module is no variable, so `Set
+/// ThisWorkbook = Nothing` does not compile; a variable that holds the document can be set.
+#[test]
+fn a_document_modules_name_cannot_be_set() {
+    let app = |body: &str| {
+        let main = format!(
+            "Public result As Variant\nSub Main()\n    Dim held As Object\n    \
+             Set held = Book\n{body}    result = \"ran\"\nEnd Sub\n"
+        );
+        let modules = vec![
+            proc_module("Main", &main),
+            module("Book", ModuleKind::Document, "Public n As Long\n"),
+        ];
+        project("App", modules, vec![])
+    };
+    for executor in [Executor::Vm3, Executor::Jit] {
+        let kept = run_project_closure(executor, &[app("    Set held = Nothing\n")]);
+        assert_contains_string(kept, "ran");
+        let refused = run_project_closure(executor, &[app("    Set Book = Nothing\n")]);
+        let why = format!(
+            "{:?}",
+            refused.result.expect_err("the module does not compile")
+        );
+        assert!(
+            why.to_lowercase().contains("invalid use of property"),
+            "{executor:?}: {why}"
+        );
+    }
+}

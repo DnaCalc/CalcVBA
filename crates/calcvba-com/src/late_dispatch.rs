@@ -572,6 +572,7 @@ mod tests {
     const DISP_E_MEMBERNOTFOUND: HResult = 0x8002_0003u32 as i32;
     const DISP_E_EXCEPTION: HResult = 0x8002_0009u32 as i32;
     const DISP_E_BADPARAMCOUNT: HResult = 0x8002_000Eu32 as i32;
+    const DISP_E_NOTACOLLECTION: HResult = 0x8002_0011u32 as i32;
 
     unsafe extern "system" fn query(
         this: *mut c_void,
@@ -712,6 +713,7 @@ mod tests {
                 1 => DISP_E_BADPARAMCOUNT,
                 // Text: a property; the put keeps nothing, the get answers a String.
                 2 if flags & (DISPATCH_PROPERTYPUT | DISPATCH_PROPERTYPUTREF) != 0 => 0,
+                2 if !cells.is_empty() => DISP_E_NOTACOLLECTION,
                 2 => {
                     result.write(Variant::from_string("answer"));
                     0
@@ -914,8 +916,17 @@ mod tests {
             call(Some("Sum"), Kind::Method, positional(1), &mut one)
                 .unwrap_err()
                 .number,
-            449,
+            450,
             "DISP_E_BADPARAMCOUNT"
+        );
+        // An argument of a member that takes none and returns no object to index: Excel's 451 on
+        // `d.Keys(0)` of a late-bound Dictionary (16.0.20625, dc-z44a0).
+        assert_eq!(
+            call(Some("Text"), Kind::Get, positional(1), &mut one)
+                .unwrap_err()
+                .number,
+            451,
+            "DISP_E_NOTACOLLECTION"
         );
         // A cell VBA does not take, as the result or left in a ByRef argument, is error 458
         // and the argument keeps its value.

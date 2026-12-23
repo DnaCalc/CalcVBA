@@ -83,6 +83,72 @@ pub fn order_project_arguments<'a, A>(
     Ok(ordered)
 }
 
+/// A late-bound call hands a variable, an element or a field over as its own storage, so one
+/// whose declared type is not the ByRef parameter's is error 13 (Excel 16.0.20625, dc-titv0:
+/// every pair of number types, Date, Boolean, String, object and Variant, and arrays of them, by
+/// position, by name and through `CallByName`). A Variant parameter takes them all, an object
+/// variable goes for any object and a fixed-length string for a String. A Variant parameter of
+/// the caller that refers to a typed variable (`cell`) has that variable's type. Records are not
+/// measured and pass. An early-bound call with such a variable does not compile.
+pub fn require_byref_type(
+    formal: &CalcLocal,
+    declared: &CalcTy,
+    cell: Option<&Variant>,
+) -> Result<(), ArithError> {
+    if !formal.param.as_ref().is_some_and(|param| param.by_ref) {
+        return Ok(());
+    }
+    let referred = match declared {
+        CalcTy::Variant => cell
+            .and_then(Variant::byref_target)
+            .and_then(|(vt, _)| referred_type(vt)),
+        _ => None,
+    };
+    if same_byref_type(&formal.ty, referred.as_ref().unwrap_or(declared)) {
+        Ok(())
+    } else {
+        Err(ArithError::type_mismatch())
+    }
+}
+
+fn same_byref_type(formal: &CalcTy, declared: &CalcTy) -> bool {
+    let unmeasured =
+        |ty: &CalcTy| matches!(ty, CalcTy::Record(_) | CalcTy::Decimal | CalcTy::ProcRef);
+    match (formal, declared) {
+        (CalcTy::Variant, _)
+        | (CalcTy::Object(_), CalcTy::Object(_))
+        | (CalcTy::Str, CalcTy::FixedStr(_)) => true,
+        (CalcTy::Array(formal, _), CalcTy::Array(declared, _)) => {
+            **formal == **declared || unmeasured(formal) || unmeasured(declared)
+        }
+        _ => formal == declared || unmeasured(formal) || unmeasured(declared),
+    }
+}
+
+/// The type of what a `VT_BYREF` cell of type `vt` refers to; `None` for a Variant.
+fn referred_type(vt: u16) -> Option<CalcTy> {
+    let scalar = match vt & 0x0FFF {
+        2 => CalcTy::Integer,
+        3 => CalcTy::Long,
+        4 => CalcTy::Single,
+        5 => CalcTy::Double,
+        6 => CalcTy::Currency,
+        7 => CalcTy::Date,
+        8 => CalcTy::Str,
+        9 => CalcTy::Object(calcvba_ir::ObjClass::Untyped),
+        11 => CalcTy::Bool,
+        17 => CalcTy::Byte,
+        20 => CalcTy::LongLong,
+        12 if vt & 0x2000 != 0 => CalcTy::Variant,
+        _ => return None,
+    };
+    Some(if vt & 0x2000 != 0 {
+        CalcTy::Array(Box::new(scalar), calcvba_ir::ArrayShape::Dynamic)
+    } else {
+        scalar
+    })
+}
+
 /// Initialize a private argument cell for a ByVal formal or a ByRef expression.
 pub fn coerce_project_argument(value: &Variant, formal: &CalcLocal) -> Result<Variant, ArithError> {
     validate_project_argument(value, formal)?;

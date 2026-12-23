@@ -651,6 +651,30 @@ fn parse_registry_typelib_version(version_text: &str) -> Result<(u16, u16), Stri
     Ok((major, minor))
 }
 
+/// The version of a key under a library's `TypeLib\{id}` (`c.0` is 12.0): its parts are
+/// hexadecimal.
+#[cfg(any(test, target_os = "windows"))]
+fn typelib_key_version(key: &str) -> Option<(u16, u16)> {
+    let (major, minor) = key.trim().split_once('.')?;
+    let part = |text| u16::from_str_radix(text, 16).ok();
+    Some((part(major)?, part(minor)?))
+}
+
+#[cfg(any(test, target_os = "windows"))]
+fn newest_typelib_version<'a>(keys: impl Iterator<Item = &'a str>) -> Option<(u16, u16)> {
+    keys.filter_map(typelib_key_version).max()
+}
+
+#[cfg(test)]
+#[test]
+fn a_library_without_a_named_version_is_the_newest_registered() {
+    let newest = |keys: &[&str]| newest_typelib_version(keys.iter().copied());
+    assert_eq!(newest(&["c.0"]), Some((12, 0)), "DAO of ACE");
+    assert_eq!(newest(&["2.8", "6.1", "6.0"]), Some((6, 1)));
+    assert_eq!(newest(&["9.0", "a.0"]), Some((10, 0)));
+    assert_eq!(newest(&["win64", ""]), None);
+}
+
 #[cfg(target_os = "windows")]
 fn split_prog_id_name(prog_id_name: &str) -> Result<(String, Option<String>), String> {
     let trimmed = prog_id_name.trim();
@@ -2421,8 +2445,17 @@ pub fn resolve_typelib_identity_from_registry(
     if let Some(ref libid_str) = request.libid_hint {
         let guid = crate::windows_client::parse_guid_canonical(libid_str)
             .ok_or_else(|| format!("invalid LIBID GUID: {}", libid_str))?;
-        let major = request.major_version_hint.unwrap_or(1);
-        let minor = request.minor_version_hint.unwrap_or(0);
+        // A reference that names no version (`DAO`, 12.0) is the newest one registered.
+        let registered = match request.major_version_hint {
+            Some(_) => None,
+            None => reg_enum_subkeys(&format!(r"TypeLib\{}", guid_to_string(&guid)))
+                .ok()
+                .and_then(|keys| newest_typelib_version(keys.iter().map(String::as_str))),
+        };
+        let (major, minor) = registered.unwrap_or((
+            request.major_version_hint.unwrap_or(1),
+            request.minor_version_hint.unwrap_or(0),
+        ));
         let lcid = request.lcid_hint.unwrap_or(0);
 
         let ptlib = load_typelib_from_registry(&guid, major, minor, lcid)?;
@@ -2563,7 +2596,7 @@ pub fn discover_registered_typelib_identities_by_name(
             let Some(importlib) = registry_typelib_importlib_for_version(&version_subkey) else {
                 continue;
             };
-            let Ok((major, minor)) = parse_registry_typelib_version(&version_key) else {
+            let Some((major, minor)) = typelib_key_version(&version_key) else {
                 continue;
             };
             matches.push(TypeLibResolvedIdentity {

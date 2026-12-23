@@ -715,12 +715,14 @@ impl NameResolver for ProgramResolver {
 /// `Excel.Range`); a member is identified within its interface by its dispid + accessor,
 /// so a get and a put that share a dispid are distinct entries. (Grouping by the
 /// per-member `interface_iid` and reconciling alias names is a later refinement; the
-/// per-member IID is preserved on each descriptor regardless.)
+/// per-member IID is preserved on each descriptor regardless.) Whether it is called as a dual
+/// member also counts: the binder calls an application object's own instance by DISPID and a
+/// variable of the same class through the vtable.
 #[derive(Default)]
 struct ComInterner {
     interfaces: Vec<ComInterface>,
     iface_of: HashMap<String, usize>,
-    method_of: HashMap<(String, i32, TypeLibMemberInvokeKind), ComMethodRef>,
+    method_of: HashMap<(String, i32, TypeLibMemberInvokeKind, bool), ComMethodRef>,
 }
 
 impl ComInterner {
@@ -751,7 +753,12 @@ impl ComInterner {
             let name = meta.name.to_ascii_lowercase();
             for (member, descriptor) in meta.members.iter().enumerate() {
                 self.method_of.insert(
-                    (name.clone(), descriptor.token, descriptor.invoke_kind),
+                    (
+                        name.clone(),
+                        descriptor.token,
+                        descriptor.invoke_kind,
+                        descriptor.is_dual,
+                    ),
                     ComMethodRef {
                         iface: IfaceId(index),
                         member,
@@ -776,7 +783,12 @@ impl ComInterner {
     }
     fn intern(&mut self, interface_name: &str, member: &TypeLibMemberMetadata) -> ComMethodRef {
         let folded = interface_name.to_ascii_lowercase();
-        let key = (folded.clone(), member.token, member.invoke_kind);
+        let key = (
+            folded.clone(),
+            member.token,
+            member.invoke_kind,
+            member.is_dual,
+        );
         if let Some(&existing) = self.method_of.get(&key) {
             return existing;
         }
@@ -3766,6 +3778,12 @@ impl<'a> Lowerer<'a> {
         place: &coreir::CorePlace,
     ) -> Result<(CalcPlace, Option<ArgWriteback>)> {
         if Self::is_simple_place(place) {
+            if let Some(PlaceShape::Ty(CalcTy::FixedStr(_))) = self.place_shape(place, false) {
+                // The callee writes a String of any length: it gets one, and what it leaves is
+                // stored at the variable's length (Excel 16.0.20625, dc-titv0).
+                let (temp, writeback) = self.copy_in_place_as(place, Some(CalcTy::Str))?;
+                return Ok((temp, Some(writeback)));
+            }
             Ok((self.simple_place(place)?, None))
         } else if matches!(place, coreir::CorePlace::Field { .. })
             && !real::place_has_call(place)
@@ -3800,8 +3818,18 @@ impl<'a> Lowerer<'a> {
     /// SECOND `original` snapshot temp captured at copy-in, so the post-call write-back can be
     /// change-gated (vm2's `Op::Copy` of `tmp` into `original`).
     fn copy_in_place(&mut self, place: &coreir::CorePlace) -> Result<(CalcPlace, ArgWriteback)> {
+        self.copy_in_place_as(place, None)
+    }
+
+    /// [`Self::copy_in_place`] into temporaries of the type `ty`, by default the place's own.
+    fn copy_in_place_as(
+        &mut self,
+        place: &coreir::CorePlace,
+        ty: Option<CalcTy>,
+    ) -> Result<(CalcPlace, ArgWriteback)> {
         self.hold_place(place)?;
         let (value, value_ty) = self.lower_place_load(place)?;
+        let value_ty = ty.unwrap_or(value_ty);
         let t = self.new_temp(value_ty.clone());
         self.emit(CalcInst::Assign {
             dst: CalcPlace::Temp(t),

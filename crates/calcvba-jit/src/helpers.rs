@@ -4337,6 +4337,29 @@ pub(crate) unsafe fn invoke_project_member_to_slot_for_jit(
     let member = match member {
         Ok(member) => member,
         Err(fault) => {
+            if early_member.is_none()
+                && let Some(host) = calcvba_rt_abi::document_member_object(&object, name)
+            {
+                // SAFETY: this helper inherits the live unique state handle; all other inputs
+                // are owned values or live typed references for this call.
+                return unsafe {
+                    invoke_foreign_member_to_slot_for_jit(
+                        state,
+                        run,
+                        host,
+                        ProjectMemberInvocation {
+                            public_only,
+                            from_call_by_name,
+                            name,
+                            early_member,
+                            kind,
+                            args,
+                            names,
+                            dst,
+                        },
+                    )
+                };
+            }
             // The object the getter returns takes the value, as on VM3.
             if let Err(fault) = calcvba_rt_abi::late_write_reads_getter(
                 object.class_descriptor(),
@@ -5549,6 +5572,19 @@ pub(crate) unsafe extern "C" fn rt_jit_call_by_name_to_slot(
             // SAFETY: the active JIT entry owns this same-thread error state.
             return unsafe { rt_raise_runtime_error_number(state, 438) };
         }
+        // The last argument of `VbLet` and `VbSet` is the property's new value, as
+        // `CalcCallArg::of_call_by_name` has it.
+        let mut args = args.to_vec();
+        if matches!(
+            kind,
+            ProjectMemberKind::PropertyLet | ProjectMemberKind::PropertySet
+        ) && let Some(last) = args.last_mut()
+            && last.kind == JIT_CALL_ARG_BYREF_ALIAS
+        {
+            last.kind = JIT_CALL_ARG_BYVAL_VARIANT;
+            last.aux = JIT_VARIANT_OPERAND_PLACE;
+        }
+        let args = args.as_slice();
         // SAFETY: the checked JIT entry owns the live unique state and run;
         // descriptors, member name, and destination metadata remain live.
         unsafe {

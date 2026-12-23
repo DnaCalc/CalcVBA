@@ -264,6 +264,11 @@ impl<'a> ProcLower<'a> {
             DispatchRoute::ProjectMember { kind } => {
                 self.bind_project_call(name, binding, *kind, arglist, statement)
             }
+            // `DAO.DBEngine`: the library's application object itself.
+            DispatchRoute::ComObjectRoot { type_name, prog_id } if arglist.is_none() => {
+                let class = prog_id.as_ref().unwrap_or(type_name);
+                Ok(self.app_object_receiver(type_name, class))
+            }
             // `Range("A1")`: a member of the library's application object.
             DispatchRoute::AppObjectMember { type_name, class } => {
                 let recv = self.app_object_receiver(type_name, class);
@@ -1292,6 +1297,10 @@ impl<'a> ProcLower<'a> {
             && expr.kind() != SyntaxKind::ParenExpr
             && !self.is_object_default_member_index_expr(expr)
             && let Ok((place, _)) = self.bind_place(expr)
+            // `obj.field` is a property's value, as for a project call (Excel 16.0.20625,
+            // dc-titv0: a late call leaves it alone).
+            && !(expr.kind() == SyntaxKind::MemberExpr
+                && matches!(place, CorePlace::Field { .. }))
         {
             return Ok(CoreArg::ByRef(place));
         }
@@ -1537,8 +1546,9 @@ impl<'a> ProcLower<'a> {
         let mut args = Vec::with_capacity(last_supplied + 1);
         for (slot_index, slot) in slots.into_iter().take(last_supplied + 1).enumerate() {
             match slot {
-                Some(arg) => args.push(arg),
-                None => {
+                // An argument left empty (`d.Add , 1`) is one the call does not give.
+                Some(arg) if !matches!(arg, CoreArg::Omitted) => args.push(arg),
+                _ => {
                     let param_index = visible[slot_index];
                     if com_param_is_optional(member, param_index) {
                         args.push(CoreArg::Omitted);
@@ -2046,31 +2056,36 @@ impl<'a> ProcLower<'a> {
         };
         let mut args = Vec::with_capacity(items.len());
         for item in items {
-            match item {
-                ArgItem::Omitted => args.push(CoreArg::Omitted),
-                // A named argument passes ByRef like a positional one (Excel: `o.Bump n:=lk`
-                // updates `lk`); a parenthesized expression stays a value.
-                ArgItem::Named { name, value } => {
-                    self.reject_udt_expr(value)?;
-                    let (value, by_ref) =
-                        match self.bind_arg_byref(value, true, CallSitePassing::Default)? {
-                            CoreArg::ByRef(place) => (CoreValue::Load(place.clone()), Some(place)),
-                            CoreArg::ByVal(value) => (value, None),
-                            _ => unreachable!("bind_arg_byref yields ByRef or ByVal"),
-                        };
-                    args.push(CoreArg::Named {
-                        name: name.text.to_string(),
-                        value,
-                        by_ref,
-                    });
-                }
-                ArgItem::Positional(expr, passing) => {
-                    self.reject_udt_expr(expr)?;
-                    args.push(self.bind_arg_byref(expr, true, passing)?);
-                }
-            }
+            args.push(self.bind_late_dispatch_arg(item)?);
         }
         Ok(args)
+    }
+
+    /// One argument of [`Self::bind_late_dispatch_args`], or one that `CallByName` hands on.
+    fn bind_late_dispatch_arg(&mut self, item: ArgItem<'_>) -> Result<CoreArg, BindError> {
+        match item {
+            ArgItem::Omitted => Ok(CoreArg::Omitted),
+            // A named argument passes ByRef like a positional one (Excel: `o.Bump n:=lk`
+            // updates `lk`); a parenthesized expression stays a value.
+            ArgItem::Named { name, value } => {
+                self.reject_udt_expr(value)?;
+                let (value, by_ref) =
+                    match self.bind_arg_byref(value, true, CallSitePassing::Default)? {
+                        CoreArg::ByRef(place) => (CoreValue::Load(place.clone()), Some(place)),
+                        CoreArg::ByVal(value) => (value, None),
+                        _ => unreachable!("bind_arg_byref yields ByRef or ByVal"),
+                    };
+                Ok(CoreArg::Named {
+                    name: name.text.to_string(),
+                    value,
+                    by_ref,
+                })
+            }
+            ArgItem::Positional(expr, passing) => {
+                self.reject_udt_expr(expr)?;
+                self.bind_arg_byref(expr, true, passing)
+            }
+        }
     }
 
     /// A late-bound argument (no static signature) must not be a project UDT.
@@ -3143,8 +3158,8 @@ impl<'a> ProcLower<'a> {
 
     /// `CallByName(Object, ProcName$, CallType, [Args…])` — dispatch by a runtime
     /// member name. Object/ProcName/CallType are forwarded as the first three
-    /// operands; the remaining arguments are passed by value (no static callee
-    /// signature is known at the call site).
+    /// operands; the rest are the arguments of a late-bound call, a variable by reference
+    /// (Excel 16.0.20625, dc-titv0: a Long for `ByRef ... As Integer` is error 13).
     fn bind_callbyname(&mut self, arglist: Option<SyntaxNode<'_>>) -> Result<Bound, BindError> {
         let items = match arglist {
             Some(a) => a.arg_items(),
@@ -3158,13 +3173,8 @@ impl<'a> ProcLower<'a> {
         let mut args: Vec<CoreArg> = Vec::with_capacity(items.len());
         for (i, item) in items.into_iter().enumerate() {
             let arg = match item {
+                item if i >= 3 => self.bind_late_dispatch_arg(item)?,
                 ArgItem::Positional(expr, _) => CoreArg::ByVal(self.bind_expr(expr)?.value),
-                ArgItem::Named { name, value } if i >= 3 => CoreArg::Named {
-                    name: name.text.to_string(),
-                    value: self.bind_expr(value)?.value,
-                    by_ref: None,
-                },
-                ArgItem::Omitted if i >= 3 => CoreArg::Omitted,
                 _ => {
                     return Err(BindError::Malformed(
                         "CallByName Object/ProcName/CallType must be positional".into(),
@@ -4323,6 +4333,16 @@ impl<'a> ProcLower<'a> {
                     // Emit descriptor-ordered args; typed COM named args are
                     // validated/reordered here, while ByRef still aliases from the
                     // typelib's [out]/[in,out] parameter type.
+                    if let Some(indices) = com_result_index(com_member, arglist) {
+                        let result =
+                            self.bind_member_call_on(recv, member, None, allow_statement_only_sub)?;
+                        return self.index_call_result(
+                            member,
+                            result,
+                            indices,
+                            allow_statement_only_sub,
+                        );
+                    }
                     let excel_range_sort = member.eq_ignore_ascii_case("Sort")
                         && is_excel_range(interface_name, com_member);
                     let method_args =
@@ -4333,11 +4353,11 @@ impl<'a> ProcLower<'a> {
                                 BindError::WrongNumberOfArgumentsOrInvalidPropertyAssignment
                                 | BindError::NamedArgumentNotFound { .. },
                             ) if arglist.is_some()
-                                && member_kind == ProjectMemberKind::PropertyGet
                                 && visible_com_param_indices(com_member).is_empty() =>
                             {
-                                return self.bind_com_property_get_default_member_call(
+                                return self.bind_com_result_default_member_call(
                                     member,
+                                    member_kind,
                                     interface_name,
                                     com_member,
                                     recv.value,
@@ -4426,9 +4446,12 @@ impl<'a> ProcLower<'a> {
         }
     }
 
-    fn bind_com_property_get_default_member_call(
+    /// `recv.member(args)` where the member takes no argument: the arguments go to the default
+    /// member of the object it returns.
+    fn bind_com_result_default_member_call(
         &mut self,
         property_name: &str,
+        property_kind: ProjectMemberKind,
         interface_name: &str,
         property_member: &TypeLibMemberMetadata,
         recv: CoreValue,
@@ -4437,7 +4460,7 @@ impl<'a> ProcLower<'a> {
         let property_args = self.bind_com_args(None, property_member)?;
         let property_value = self.early_com_call(
             ComCallSelector::Named(property_name),
-            ProjectMemberKind::PropertyGet,
+            property_kind,
             interface_name,
             property_member,
             recv,
@@ -4662,6 +4685,21 @@ impl<'a> ProcLower<'a> {
                 .borrow_mut()
                 .insert(name.clone());
         }
+        let mut member = Box::new(member.clone());
+        // An application object's instance may be the host's own (Excel hands its `Application`
+        // in for `Global`), and only the members' DISPIDs are its contract: it need not answer
+        // `QueryInterface` for the interface. So it is called through `IDispatch` by DISPID. What
+        // a variable of the class holds did answer, and is called as any dual object is.
+        if matches!(
+            &recv,
+            CoreValue::Call {
+                callee: CoreCallee::Native(NativeImplId::AppObject),
+                ..
+            }
+        ) && self.g.env.is_app_object_type(interface_name)
+        {
+            member.is_dual = false;
+        }
         let mut args = vec![CoreArg::ByVal(recv)];
         args.append(&mut method_args);
         CoreValue::Call {
@@ -4669,7 +4707,7 @@ impl<'a> ProcLower<'a> {
                 name: selector.name().to_string(),
                 kind: Some(kind),
                 interface_name: interface_name.to_string(),
-                member: Box::new(member.clone()),
+                member,
             },
             args,
         }
@@ -4921,6 +4959,20 @@ fn ensure_byval_type_compatible(
         return Err(BindError::TypeMismatch);
     }
     Ok(())
+}
+
+/// The arguments that index the Variant a type library's member without parameters returns
+/// (`d.Keys(0)` on a typed `Scripting.Dictionary`; Excel 16.0.20625, dc-jp0gj).
+fn com_result_index<'t>(
+    member: &TypeLibMemberMetadata,
+    arglist: Option<SyntaxNode<'t>>,
+) -> Option<SyntaxNode<'t>> {
+    let arglist = arglist?;
+    (visible_com_param_indices(member).is_empty()
+        && matches!(com_member_return_type(member), VarTypeRef::Variant)
+        && member.return_type.is_some()
+        && !arglist.arg_items().is_empty())
+    .then_some(arglist)
 }
 
 /// Arguments supplied to a parameterless function are applied to its return value.

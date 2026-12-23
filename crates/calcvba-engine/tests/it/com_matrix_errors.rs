@@ -168,23 +168,23 @@ fn e7_dao_create_database_bad_path_3024() {
     run_err_oracle("E7", late, early, 3044);
 }
 
-// ── E8 (P0): Dictionary Add("onlyKey") → 449 (arg-count) ─────────────────────
+// ── E8 (P0): Dictionary Add("onlyKey") → 450 late, a compile error early ─────────────────────
 
 #[test]
 #[ignore = "live COM; run explicitly"]
-fn e8_dictionary_add_missing_arg_449() {
-    // Add with a single argument (missing the required Item) is an argument-count
-    // error. The vtable gate vs the IDispatch layer may surface this differently per
-    // transport — highest divergence probability. Real VBA number 449 (argument not
-    // optional) / 450 (wrong number of arguments) depending on layer; assert 449.
+fn e8_dictionary_add_missing_arg() {
+    // Excel on Add with only its Key (16.0.20625, dc-z44a0): 450 through Object; a typed
+    // Dictionary does not compile.
     let body = "On Error Resume Next\n\
          d.Add \"onlyKey\"\n\
          errNum = Err.Number\n\
          errDesc = Err.Description\n\
          On Error GoTo 0\n";
-    let late = run_clean(&dict_err_late(body));
-    let early = run_clean_with_references(&dict_err_early(body), scripting_ref());
-    run_err_oracle("E8", late, early, 449);
+    let late = run_clean(&dict_err_late(body)).expect("the late call runs");
+    assert_eq!(extract_err(&late).0, Some(450));
+    let early = run_clean_with_references(&dict_err_early(body), scripting_ref())
+        .expect_err("the typed call does not compile");
+    assert!(early.contains("Argument not optional: Item"), "{early}");
 }
 
 // ── E10: DAO fail-then-succeed (stale IErrorInfo) → 3xxx then 0 ──────────────

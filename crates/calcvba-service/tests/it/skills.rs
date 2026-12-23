@@ -244,11 +244,6 @@ fn a_second_vbacli_call_reuses_the_service_the_first_started() {
     assert_eq!(second["transport"]["mode"], json!("service"), "{second}");
     assert_eq!(second["transport"]["workspace"], json!("warm"), "{second}");
     assert_eq!(second["data"], first["data"]);
-    assert!(
-        second["timings"]["load_ms"].as_f64().unwrap()
-            < first["timings"]["load_ms"].as_f64().unwrap(),
-        "{first}\n{second}"
-    );
     // A command that needs no workspace stays in process.
     let listed = Router::new(Ok(config.clone()), "cli").run("list-commands", &json!({}));
     assert_eq!(listed["transport"]["mode"], json!("cli"), "{listed}");

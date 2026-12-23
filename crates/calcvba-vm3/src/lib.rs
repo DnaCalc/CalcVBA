@@ -4575,15 +4575,25 @@ impl<'h> Vm3<'h> {
                     let m = match resolved {
                         Ok(member) => member,
                         Err(fault) => {
-                            calcvba_rt_abi::late_write_reads_getter(
-                                descriptor,
-                                if call.default_member { "" } else { &call.name },
-                                runtime_kind,
-                                pargs.len(),
-                                call.public_only || obj_bundle != cur_prog,
-                                fault,
-                            )
-                            .map_err(Vm3Error::Fault)?;
+                            let name = if call.default_member { "" } else { &call.name };
+                            // The general path asks a document's host object for the member.
+                            let host = self
+                                .eval_packed_op(top, cur_prog, code, call.recv)?
+                                .as_object_ref()
+                                .and_then(|object| {
+                                    calcvba_rt_abi::document_member_object(&object, name)
+                                });
+                            if host.is_none() {
+                                calcvba_rt_abi::late_write_reads_getter(
+                                    descriptor,
+                                    name,
+                                    runtime_kind,
+                                    pargs.len(),
+                                    call.public_only || obj_bundle != cur_prog,
+                                    fault,
+                                )
+                                .map_err(Vm3Error::Fault)?;
+                            }
                             let inst = &self.exec.programs[cur_prog].program.funcs[cur_func.0]
                                 .blocks[call.inst.block as usize]
                                 .instrs[call.inst.inst as usize];
@@ -4842,7 +4852,10 @@ impl<'h> Vm3<'h> {
                 FastCallArg::ByRef(place) => {
                     let loc = self.resolve_packed(top, cur_prog, place);
                     let ox_place = place.to_ox(code.num_locals);
-                    match self.byref_reference(&ox_place, Some(&formal.ty)) {
+                    let reference = self
+                        .require_byref_type(&ox_place, formal)
+                        .and_then(|()| self.byref_reference(&ox_place, Some(&formal.ty)));
+                    match reference {
                         Ok(Some(reference)) => {
                             frame.slots[li] = reference;
                             Ok(())
@@ -6350,8 +6363,9 @@ impl<'h> Vm3<'h> {
                     )));
                 }
                 let err_object = recv_v.as_object_ref();
+                let args = CalcCallArg::of_call_by_name(args, matches!(ct, 4 | 8));
                 let ret = self
-                    .dispatch_member_by_name(recv_v, &member_name, invoke_kind, args, true)
+                    .dispatch_member_by_name(recv_v, &member_name, invoke_kind, &args, true)
                     .map_err(|err| match (err, err_object.as_ref()) {
                         (Vm3Error::Fault(fault), Some(obj)) => {
                             Vm3Error::Fault(calcvba_rt_abi::normalize_call_by_name_err_fault(
@@ -7964,6 +7978,28 @@ impl<'h> Vm3<'h> {
         None
     }
 
+    /// [`calcvba_rt_abi::require_byref_type`] for the variable `place` names. A temporary is a
+    /// variable only as the reference to an element or a field.
+    fn require_byref_type(
+        &self,
+        place: &CalcPlace,
+        formal: &calcvba_ir::CalcLocal,
+    ) -> Result<(), Vm3Error> {
+        let frame = self.frames.last().expect("executing frame");
+        let program = self.exec.programs[frame.prog].program;
+        let function = &program.funcs[frame.func.0];
+        let cell = self.read_loc_ref(self.resolve(place))?;
+        let declared = match place {
+            CalcPlace::Local(id) => &function.locals[id.0].ty,
+            CalcPlace::Global(id) => &program.globals[id.0].ty,
+            CalcPlace::Temp(_) if cell.is_none_or(|cell| cell.byref_target().is_none()) => {
+                return Ok(());
+            }
+            CalcPlace::Temp(id) => &function.temps[id.0],
+        };
+        calcvba_rt_abi::require_byref_type(formal, declared, cell).map_err(arith_fault)
+    }
+
     fn project_call_args(
         &self,
         target_prog: usize,
@@ -8001,15 +8037,21 @@ impl<'h> Vm3<'h> {
                 (lowered, name)
             })
             .collect::<Vec<_>>();
-        Ok(
+        let ordered: Vec<CalcArg> =
             calcvba_rt_abi::order_project_arguments(callee, com_class, actuals, |arg| {
                 matches!(arg, CalcArg::Omitted)
             })
             .map_err(Vm3Error::Fault)?
             .into_iter()
             .map(|arg| arg.unwrap_or(CalcArg::Omitted))
-            .collect(),
-        )
+            .collect();
+        let hidden = calcvba_rt_abi::hidden_me_receiver_param_count(callee);
+        for (arg, formal) in ordered.iter().zip(callee.locals.iter().skip(hidden)) {
+            if let CalcArg::ByRef(place) = arg {
+                self.require_byref_type(place, formal)?;
+            }
+        }
+        Ok(ordered)
     }
 
     fn dispatch_project_default_member(
@@ -8166,6 +8208,12 @@ impl<'h> Vm3<'h> {
         ) {
             Ok(member) => member,
             Err(fault) => {
+                if early_member.is_none()
+                    && let Some(host) = calcvba_rt_abi::document_member_object(&object, name)
+                {
+                    let member = calcvba_com::call::ComMember::Name(name);
+                    return self.dispatch_com_method(host, member, invoke_kind, args);
+                }
                 return self.let_through_getter(me, name, runtime_kind, args, public_only, fault);
             }
         };

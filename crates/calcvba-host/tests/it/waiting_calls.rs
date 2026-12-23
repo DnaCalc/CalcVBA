@@ -1018,3 +1018,95 @@ End Function
     waits(run.answer(1));
     assert_eq!(returned(run.answer(1)), 1234);
 }
+
+/// `Class_Initialize` waits with the statement that makes the object: `New`, the first use of an
+/// `As New` variable, and the first use of a default instance. Each object is made once.
+#[test]
+fn class_initialize_waits_with_the_statement_that_makes_the_object() {
+    let class = r#"
+Public Answer As Long
+Private Sub Class_Initialize()
+    Made = Made + 1
+    Debug.Print "making " & Made
+    Answer = MsgBox("first")
+    Answer = Answer * 10 + MsgBox("second")
+    If Answer = 99 Then Err.Raise 1234
+End Sub
+"#;
+    let main = r#"
+Public Made As Long
+Public Function Makes() As Long
+    Dim plain As Asker, lazy As New Asker
+    Set plain = New Asker
+    Debug.Print "made"
+    Makes = plain.Answer * 100 + lazy.Answer
+End Function
+Public Function Default() As Long
+    On Error GoTo Failed
+    Default = Asker.Answer + Asker.Answer
+    Exit Function
+Failed:
+    Default = -Err.Number
+End Function
+Public Function Count() As Long
+    Count = Made
+End Function
+"#;
+    let mut attributes = sym::ModuleAttributes::named("Asker");
+    attributes.vb_predeclared_id = true;
+    let unit = |name: &str, module_kind, attributes, source: &str| sym::ModuleUnit {
+        module_name: name.into(),
+        module_kind,
+        attributes,
+        source: source.into(),
+    };
+    let manifest = sym::SymbolProjectManifest {
+        project_name: "Askers".into(),
+        project_kind: sym::ProjectKind::Library,
+        modules: vec![
+            unit(
+                "Main",
+                sym::ModuleKind::Procedural,
+                sym::ModuleAttributes::named("Main"),
+                main,
+            ),
+            unit("Asker", sym::ModuleKind::Class, attributes, class),
+        ],
+        references: vec![],
+        reference_projects: vec![],
+        conditional_constants: Default::default(),
+        conditional_compilation_target: Default::default(),
+        codepage: None,
+    };
+    let module =
+        Module::load_project_graph(&[manifest], &calcvba_symbol::CatalogTypeLibResolver).unwrap();
+    let run = Run::load(module, Backend::Interpreter);
+    waits(run.start("Makes"));
+    waits(run.answer(1));
+    waits(run.answer(2));
+    waits(run.answer(3));
+    assert_eq!(returned(run.answer(4)), 1234);
+    assert_eq!(
+        run.log(),
+        [
+            "making 1",
+            "asked first",
+            "asked second",
+            "made",
+            "making 2",
+            "asked first",
+            "asked second"
+        ]
+    );
+    // A default instance that a cancelled run was making is made anew, and so is one that failed.
+    waits(run.start("Default"));
+    run.session.cancel_waiting();
+    waits(run.start("Default"));
+    waits(run.answer(9));
+    assert_eq!(returned(run.answer(9)), -1234);
+    waits(run.start("Default"));
+    waits(run.answer(1));
+    assert_eq!(returned(run.answer(2)), 24);
+    assert_eq!(returned(run.start("Default")), 24);
+    assert_eq!(run.call("Count").unwrap().as_i32(), Some(5));
+}

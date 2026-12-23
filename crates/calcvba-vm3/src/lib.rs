@@ -1159,6 +1159,7 @@ impl<'h> Vm3<'h> {
         let handler = self.parked_handlers.last().map(|parked| parked.base);
         while let Some(parked) = self.parked_handlers.pop() {
             debug_assert_eq!(parked.base, self.frames.len());
+            self.forget_initializing(&parked);
             self.frames.extend(parked.frames);
         }
         let call = self.resumable.take();
@@ -1172,6 +1173,30 @@ impl<'h> Vm3<'h> {
         self.repeat_host_call = false;
         self.cur = self.frames[base].prog;
         let _ = self.finish_function(base, saved, Ok(()));
+    }
+
+    /// A default instance whose `Class_Initialize` never ends is none: the next use makes another.
+    fn forget_initializing(&mut self, parked: &ParkedHandler) {
+        let Some(frame) = parked.frames.first() else {
+            return;
+        };
+        let program = &mut self.exec.programs[frame.prog];
+        let initializes = |class: usize| program.program.classes[class].initialize;
+        let is_parked = |instance: &Variant| {
+            frame.local(0).and_then(Variant::as_object_ref) == instance.as_object_ref()
+        };
+        let class = program
+            .predeclared_singletons
+            .iter()
+            .find(|(class, instance)| {
+                initializes(**class) == Some(frame.func) && is_parked(instance)
+            })
+            .map(|(class, _)| *class);
+        if let Some(instance) = class.and_then(|class| program.predeclared_singletons.remove(&class))
+            && let Some(object) = instance.as_object_ref()
+        {
+            object.mark_initialization_failed();
+        }
     }
 
     fn enter_function(
@@ -7330,6 +7355,10 @@ impl<'h> Vm3<'h> {
             .ok_or_else(|| Vm3Error::Malformed(format!("unknown class {class_idx}")))?;
         let has_terminate = class.terminate.is_some();
         let initialize = class.initialize;
+        if let Some(value) = self.initializing(initialize) {
+            self.initialize(class_idx, &value)?;
+            return Ok(value);
+        }
         let instance_id = self.exec.next_instance_id;
         self.exec.next_instance_id += 1;
         let object = ObjectRef::from_project_instance(
@@ -7339,20 +7368,37 @@ impl<'h> Vm3<'h> {
             has_terminate,
             descriptor,
         );
-        let value = Variant::from_object_ref(object.clone());
-        if let Some(init) = initialize {
-            let result = self.run_proc_with_me(
-                self.cur,
-                init,
-                Variant::from_object_ref(object.clone()),
-                &[],
-            );
-            if result.is_err() {
-                object.mark_initialization_failed();
-            }
-            result?;
-        }
+        let value = Variant::from_object_ref(object);
+        self.initialize(class_idx, &value)?;
         Ok(value)
+    }
+
+    /// The instance whose `Class_Initialize` is parked at the instruction being made again.
+    fn initializing(&self, initialize: Option<FuncId>) -> Option<Variant> {
+        let parked = self.parked_handlers.last()?;
+        let frame = parked.frames.first()?;
+        (calcvba_hal::wait::allowed()
+            && parked.base == self.frames.len()
+            && frame.prog == self.cur
+            && Some(frame.func) == initialize)
+            .then(|| frame.local(0).cloned())?
+    }
+
+    /// Runs `Class_Initialize`, if the class has one, or goes on with it where it waited.
+    fn initialize(&mut self, class_idx: usize, instance: &Variant) -> Result<(), Vm3Error> {
+        let Some(initialize) = self.cur_program().classes[class_idx].initialize else {
+            return Ok(());
+        };
+        match self.run_method(self.cur, initialize, instance.clone(), &[]) {
+            Ok(_) => Ok(()),
+            Err(Vm3Error::Waiting) => Err(Vm3Error::Waiting),
+            Err(error) => {
+                if let Some(object) = instance.as_object_ref() {
+                    object.mark_initialization_failed();
+                }
+                Err(error)
+            }
+        }
     }
 
     /// A `VB_PredeclaredId` auto-instance (`Class1.Foo` with no explicit `New`): allocate the
@@ -7363,7 +7409,19 @@ impl<'h> Vm3<'h> {
             .predeclared_singletons
             .get(&class_idx)
         {
-            return Ok(existing.clone());
+            let existing = existing.clone();
+            let initialize = self.cur_program().classes[class_idx].initialize;
+            let waited = self.initializing(initialize).is_some_and(|parked| {
+                match (parked.as_object_ref(), existing.as_object_ref()) {
+                    (Some(parked), Some(existing)) => parked == existing,
+                    _ => false,
+                }
+            });
+            return if waited {
+                self.initialize_predeclared(class_idx, existing)
+            } else {
+                Ok(existing)
+            };
         }
         if self
             .exec
@@ -7385,7 +7443,6 @@ impl<'h> Vm3<'h> {
             .get(class_idx)
             .ok_or_else(|| Vm3Error::Malformed(format!("unknown class {class_idx}")))?;
         let has_terminate = class.terminate.is_some();
-        let initialize = class.initialize;
         let instance_id = self.exec.next_instance_id;
         self.exec.next_instance_id += 1;
         let object = ObjectRef::from_project_instance(
@@ -7401,18 +7458,22 @@ impl<'h> Vm3<'h> {
         self.exec.programs[self.cur]
             .predeclared_singletons
             .insert(class_idx, value.clone());
-        if let Some(init) = initialize
-            && let Err(err) = self.run_proc_with_me(self.cur, init, value.clone(), &[])
-        {
-            if let Some(object) = value.as_object_ref() {
-                object.mark_initialization_failed();
-            }
+        self.initialize_predeclared(class_idx, value)
+    }
+
+    /// [`Self::initialize`] for the default instance, which a failure takes away again.
+    fn initialize_predeclared(
+        &mut self,
+        class_idx: usize,
+        instance: Variant,
+    ) -> Result<Variant, Vm3Error> {
+        let result = self.initialize(class_idx, &instance);
+        if result.as_ref().is_err_and(|error| !matches!(error, Vm3Error::Waiting)) {
             self.exec.programs[self.cur]
                 .predeclared_singletons
                 .remove(&class_idx);
-            return Err(err);
         }
-        Ok(value)
+        result.map(|()| instance)
     }
 
     /// Assign the storage slot behind a `VB_PredeclaredId` class name. Real VBA treats

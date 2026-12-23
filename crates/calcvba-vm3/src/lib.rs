@@ -301,7 +301,12 @@ struct Frame {
     /// This activation's identity, unique within the VM: a debugger step tells recursion,
     /// sibling calls and unwinding apart by it rather than by procedure or depth.
     activation: u64,
+    /// The handlers a `RaiseEvent` of this frame has yet to run, while one of them waits.
+    raising: Option<Vec<EventTarget>>,
 }
+
+/// One handler of a raised event: its subscription order, its object, procedure and program.
+type EventTarget = (u64, Variant, usize, usize);
 
 impl Frame {
     #[inline]
@@ -1312,6 +1317,7 @@ impl<'h> Vm3<'h> {
         self.waiting_handler = enclosing;
         if let Err(Vm3Error::Waiting) = outcome {
             self.park(base, self.cur);
+            calcvba_hal::wait::pause();
             return Err(Vm3Error::Waiting);
         }
         let frame = self.frames.get(base);
@@ -1468,6 +1474,7 @@ impl<'h> Vm3<'h> {
                 frame.gosub_stack.clear();
             }
             frame.saved_active_error = None;
+            frame.raising = None;
             self.cache.frame_pool.push(frame);
         }
     }
@@ -1552,6 +1559,7 @@ impl<'h> Vm3<'h> {
                 saved_active_error: None,
                 gosub_stack: Vec::new(),
                 activation,
+                raising: None,
             }
         };
         if !code.non_empty_locals.is_empty() {
@@ -1707,6 +1715,15 @@ impl<'h> Vm3<'h> {
                             fr.at_block_start = false;
                             self.route_fault(fault)?;
                             continue 'dispatch;
+                        }
+                        Err(Vm3Error::Waiting) => {
+                            // A method or an event handler of the project that this instruction
+                            // called is parked: the same instruction goes on with it.
+                            let fr = &mut self.frames[top];
+                            fr.block = BlockId(cur_block as usize);
+                            fr.pc = pc - 1;
+                            fr.at_block_start = false;
+                            return Err(Vm3Error::Waiting);
                         }
                         Err(other) => return Err(other),
                     }
@@ -6079,8 +6096,17 @@ impl<'h> Vm3<'h> {
                 // Collect subscribers whose binding holds this source and routes this event,
                 // then run each handler in VBA subscription order with the sink as `me` and
                 // the event args; an unhandled error propagates to the raiser.
-                let mut targets: Vec<(u64, Variant, usize, usize)> = Vec::new();
+                // A handler that waited is the first of those its raise kept.
+                let kept = self
+                    .frames
+                    .last_mut()
+                    .and_then(|frame| frame.raising.take());
+                let resumed = kept.is_some();
+                let mut targets: Vec<EventTarget> = kept.unwrap_or_default();
                 for (key, binding) in &self.exec.events.withevents {
+                    if resumed {
+                        break;
+                    }
                     if object_identity(&binding.source) != source_id {
                         continue;
                     }
@@ -6101,8 +6127,19 @@ impl<'h> Vm3<'h> {
                     }
                 }
                 targets.sort_by_key(|(order, ..)| *order);
-                for (_, sink, handler, owner_bundle) in targets {
-                    self.run_proc_with_me(owner_bundle, FuncId(handler), sink, args)?;
+                for index in 0..targets.len() {
+                    let (_, sink, handler, owner_bundle) = targets[index].clone();
+                    match self.run_method(owner_bundle, FuncId(handler), sink, args) {
+                        Ok(_) => {}
+                        Err(Vm3Error::Waiting) => {
+                            targets.drain(..index);
+                            if let Some(frame) = self.frames.last_mut() {
+                                frame.raising = Some(targets);
+                            }
+                            return Err(Vm3Error::Waiting);
+                        }
+                        Err(error) => return Err(error),
+                    }
                 }
                 // After internal WithEvents fan-out, deliver to advised COM connection-point
                 // sinks directly on the source object (dc-yqq0.27), keeping `self.event_scope()`
@@ -7401,6 +7438,40 @@ impl<'h> Vm3<'h> {
         Ok(())
     }
 
+    /// [`Self::run_proc_with_me`] for a method or an event handler that may wait when the
+    /// instruction that calls it may. A wait parks its frames and unwinds to the outermost
+    /// procedure; made again after the answer, the call goes on with them.
+    fn run_method(
+        &mut self,
+        target_prog: usize,
+        proc: FuncId,
+        me: Variant,
+        args: &[CalcArg],
+    ) -> Result<Variant, Vm3Error> {
+        if !calcvba_hal::wait::allowed() {
+            return self.run_proc_with_me(target_prog, proc, me, args);
+        }
+        let base = self.frames.len();
+        let enclosing = self.waiting_handler.replace(base);
+        let parked = self.parked_handlers.pop_if(|parked| {
+            parked.base == base
+                && parked
+                    .frames
+                    .first()
+                    .is_some_and(|frame| frame.prog == target_prog && frame.func == proc)
+        });
+        let result = match parked {
+            Some(parked) => {
+                self.frames.extend(parked.frames);
+                self.repeat_host_call = true;
+                self.finish_proc_with_me(base, parked.cur)
+            }
+            None => self.run_proc_with_me(target_prog, proc, me, args),
+        };
+        self.waiting_handler = enclosing;
+        result
+    }
+
     /// Run a procedure to completion **synchronously** with `me` as its hidden first local —
     /// the lifecycle/event entry point (`Class_Initialize`/`Class_Terminate`/event handlers).
     ///
@@ -7479,7 +7550,16 @@ impl<'h> Vm3<'h> {
         for (loc, aliases) in pending_param_array_aliases {
             self.param_array_aliases.insert(loc, aliases);
         }
+        self.finish_proc_with_me(base, saved_cur)
+    }
+
+    /// Run the frame pushed at `base` to its end and give the caller its state back.
+    fn finish_proc_with_me(&mut self, base: usize, saved_cur: usize) -> Result<Variant, Vm3Error> {
         let result = self.run_loop(base);
+        if let Err(Vm3Error::Waiting) = result {
+            self.park(base, saved_cur);
+            return Err(Vm3Error::Waiting);
+        }
         // The function result is the pushed frame's return local (the nested `run_loop` broke
         // at the frame's `Return` without copying it out). Capture it before unwinding.
         let ret = self
@@ -7612,6 +7692,7 @@ impl<'h> Vm3<'h> {
     ) -> Result<Variant, Vm3Error> {
         if let Err(Vm3Error::Waiting) = outcome {
             self.park(base, saved_cur);
+            calcvba_hal::wait::pause();
             return Err(Vm3Error::Waiting);
         }
         // Capture the result from the pushed frame's return local before unwinding (the nested
@@ -7652,13 +7733,13 @@ impl<'h> Vm3<'h> {
         outcome.map(|()| ret)
     }
 
-    /// Set aside the frames of a nested activation that waits, and tell the host that it does.
+    /// Set aside the frames of a nested activation that waits. One that the host started also
+    /// tells the host, with `wait::pause`.
     fn park(&mut self, base: usize, cur: usize) {
         let frames = self.frames.split_off(base);
         self.parked_handlers
             .push(ParkedHandler { base, frames, cur });
         self.cur = cur;
-        calcvba_hal::wait::pause();
     }
 
     fn maybe_drain(&mut self) {
@@ -8067,7 +8148,7 @@ impl<'h> Vm3<'h> {
                 let com_class = object.class_descriptor().is_com_class();
                 let proc_args = self.project_call_args(obj_bundle, proc, com_class, args)?;
                 // Run the method body in the object's program (target_prog = obj_bundle).
-                self.run_proc_with_me(obj_bundle, proc, me, &proc_args)
+                self.run_method(obj_bundle, proc, me, &proc_args)
             }
             calcvba_runtime::RuntimeMemberBacking::Field(field_token) => self
                 .dispatch_project_field_member(&object, member, field_token, requested_kind, args),

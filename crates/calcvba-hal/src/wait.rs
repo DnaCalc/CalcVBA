@@ -2,13 +2,14 @@
 //! running procedure can wait, and the engine parks the run at the call instead of raising its
 //! error. Resuming makes the same call again, and the host then answers it.
 //!
-//! A call made directly by the outermost procedures of a run that the host started as resumable can
-//! wait, and so can one in an event handler, or in a procedure of the same project
-//! (`Application.Run`), that the host delivers with [`deliver`]. When such a handler parks, the host
-//! call that raised the event parks its own run in turn, and delivers the handler again with
-//! [`Delivery::Resume`] when that call is made again. Every other nested entry (a worksheet
-//! function, another project's macro) runs on the host's own stack, which cannot be parked, so it
-//! enters with waiting refused.
+//! A call made by the procedures of a run that the host started as resumable can wait, also in a
+//! method called through `As Object` and in a handler of the project's own `RaiseEvent`, but not in
+//! `Class_Initialize`, `Class_Terminate` or a default member. So can one in an event handler, or in
+//! a procedure of the same project (`Application.Run`), that the host delivers with [`deliver`].
+//! When such a handler parks, the host call that raised the event parks its own run in turn, and
+//! delivers the handler again with [`Delivery::Resume`] when that call is made again. Every other
+//! nested entry (a worksheet function, another project's macro) runs on the host's own stack, which
+//! cannot be parked, so it enters with waiting refused.
 
 use std::cell::Cell;
 

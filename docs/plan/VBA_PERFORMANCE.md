@@ -1,5 +1,44 @@
 # VBA performance against Excel
 
+## Windows, December 23: 9334e2a12, calls that pass variables
+
+GOVERT-OMEN with 17 to 28% other load, against b9f6845d4 in the same ten minutes, three rounds each in turn, Excel once before and once
+after. All checksums agree. The changes measured are the ones of the next section.
+
+**Single calls** (CallTimes.bas, median of four processes, ns; Excel three times, right after them). Excel was about 1.5 to 2 times slower
+than in the morning on a quieter PC, so both of its figures are here:
+
+| | Excel, morning | Excel, now | b9f6845d4 | 9334e2a12 |
+| --- | ---: | ---: | ---: | ---: |
+| `Sw l(1), l(2)`: two array elements ByRef | 39 | 78 | 195 | under 13 |
+| an element of an array of records, passed to a procedure | 52 | 78 | 300 | 20 |
+| `One(a, 1)`: reads an element of an array | 65 | 91 | 124 | 13 |
+| `SumA(a)` | 91 | 169 | 176 | 26 |
+| `SetA l, 2` | 65 | 91 | 130 | 13 |
+| `PtX(p)`: a field of a record | 39 | 78 | 130 | 13 |
+| `Sw u, w`: two numbers ByRef | 52 | 78 | 137 | 13 |
+| `Rnd` | 39 | 65 | 143 | 26 |
+| `For Each` over a Double array, each element | 26 | 39 | 215 | 52 |
+| copying 10,000 Variants (µs) | 266 | 436 | 127 | 67 |
+| copying 1,000 Strings (µs) | 74 | 154 | 118 | 125 |
+
+Of 49 kinds with a measurable Excel time, 38 are ahead or level (within 10%) of Excel now, and 31 of its morning figures; b9f6845d4
+had 30 and 20.
+
+**The widest gaps left**, as times Excel's time (now, morning): Currency arithmetic (3.5, 3.5), a function that returns an array
+(2.4, 4.0), `OneV(a, 1)` with a Double array as Variant (2.3, 3.2), `Join` (2.2, 3.3), a ParamArray call (1.9, 3.2),
+`Format(d, "yyyy-mm-dd")` (1.7, 3.1), `For Each` over a Collection (1.7, 3.0), copying 10,000 Doubles (1.5, 3.0; 6 µs against 4 and 2),
+`CStr(i)` (1.4, 2.3).
+
+**Workloads**: the JIT is ahead of Excel in 22 of 25. Behind are FileLines (17.2 ms, Excel 4.1), Dict (10.9, Excel 9.3) and RecordBuffer
+(1.13, Excel 0.87). None of the 25 changed clearly from b9f6845d4: single rounds of one version differ by up to two times.
+
+**The copy of 1,000 Strings did not get slower**, which the section on b9f6845d4 left open: 125 µs against 118, with runs from 100 to 297. The copy of
+10,000 Variants is now about twice as fast as before.
+
+[CalcVBA TSV](../../conformance/perf/vba-bench/windows-20261223-9334e2a12.tsv), [Excel TSV](../../conformance/perf/vba-bench/excel-20261223d.tsv),
+[call times](../../conformance/perf/vba-bench/windows-calltimes-20261223c.txt). The TSV and the call times hold both versions.
+
 ## Linux, December 23: calls that pass variables, and `For Each` over arrays
 
 Cloud container, `CallTimes.bas`, ns for each call, against b9f6845d4 (two runs each in turn; the clock's step is 13 ns).

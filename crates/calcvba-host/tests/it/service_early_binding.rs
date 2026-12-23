@@ -2433,6 +2433,62 @@ End Sub"#,
     );
 }
 
+/// Its own WithEvents variables do not keep a form that was never shown (Excel 16.0.20625).
+#[test]
+fn a_hidden_copy_that_watches_something_terminates_with_its_last_reference() {
+    with_form(
+        r#"Public Trace As String
+Public Function Probe(ByVal doc As AlphaLib.SheetDoc) As String
+    Dim a As Panel, b As Panel, c As Panel
+    Set a = New Panel
+    Set a.Page = doc
+    Set a = Nothing
+    Trace = Trace & UserForms.Count & " "
+    Set b = New Panel
+    Set c = New Panel
+    Set b.Other = c
+    Set b = Nothing
+    Probe = Trace & UserForms.Count
+End Function"#,
+        r#"Public WithEvents Page As AlphaLib.SheetDoc
+Public WithEvents Other As Panel
+Public Event Rang()
+Private Sub Page_Changed(ByVal Target As AlphaLib.Item)
+    Trace = Trace & "P"
+End Sub
+Private Sub Other_Rang()
+    Trace = Trace & "R"
+End Sub
+Private Sub UserForm_Initialize()
+    Trace = Trace & "I"
+End Sub
+Private Sub UserForm_Terminate()
+    Trace = Trace & "T"
+End Sub"#,
+        |session, backend, typed, _, _| {
+            let window = Rc::new(FormWindow::default());
+            (session.register_user_form("Panel", &window.object())).unwrap();
+            let doc = make_object(Rc::new(World::default()), NodeKind::Sheet("Main".into()));
+            let probe = (session.bind("Api", "Probe", ProcedureKind::Function)).unwrap();
+            let text = if typed {
+                let mut context = api::TypedContext {
+                    remaining_blocks: 10_000,
+                };
+                let arguments = [api::ValueSlot::Object(doc.argument())];
+                match session.call_values(&probe, &arguments, &mut context) {
+                    Ok(api::Value::String(text)) => text.to_string(),
+                    other => panic!("{backend:?}: {other:?}"),
+                }
+            } else {
+                let arguments = [Variant::from_object_ref(doc.object_ref())];
+                let value = session.call_bound(&probe, &arguments, 10_000).unwrap();
+                value.as_bstr().unwrap().to_string()
+            };
+            assert_eq!(text, "IT0 IIT1", "{backend:?} typed={typed}");
+        },
+    );
+}
+
 #[test]
 fn host_close_targets_only_the_supplied_copy_without_a_terminate_handler() {
     with_form(
@@ -3061,6 +3117,17 @@ Public Function Dies(ByVal doc As AlphaLib.SheetDoc) As String
     Dies = doc.Lookup("last").Value
     Dies = Dies & " went on"
 End Function
+Public Function DiesOfBoth(ByVal doc As AlphaLib.SheetDoc) As String
+    Dim held As Both, bell As Bell
+    Set bell = New Bell
+    Set held = New Both
+    Set held.Source = doc
+    Set held.Rung = bell
+    Set held = Nothing
+    DiesOfBoth = doc.Lookup("both").Value
+    bell.Ring
+    DiesOfBoth = DiesOfBoth & " " & doc.Lookup("both").Value
+End Function
 Public Function Break(ByVal doc As AlphaLib.SheetDoc) As String
     Dim held As Watcher
     On Error Resume Next
@@ -3094,8 +3161,24 @@ Private Sub Class_Terminate()
     Source.Lookup("last").Value = 8
 End Sub
 "#;
+    const BELL: &str = "Public Event Rang()\nPublic Sub Ring()\nRaiseEvent Rang\nEnd Sub\n";
+    const BOTH: &str = r#"
+Public WithEvents Source As AlphaLib.SheetDoc
+Public WithEvents Rung As Bell
+Private Sub Rung_Rang()
+    Source.Lookup("both").Value = 2
+End Sub
+Private Sub Class_Terminate()
+    Source.Lookup("both").Value = 1
+End Sub
+"#;
     let mut project = api::Project::module("Api", API);
-    for (name, source) in [("Watcher", WATCHER), ("Mortal", MORTAL)] {
+    for (name, source) in [
+        ("Watcher", WATCHER),
+        ("Mortal", MORTAL),
+        ("Bell", BELL),
+        ("Both", BOTH),
+    ] {
         project.modules.push(api::SourceModule {
             name: name.into(),
             source: source.into(),
@@ -3111,7 +3194,7 @@ End Sub
     });
     let module = Provider::with_host(host)
         .with_type_libraries(Rc::new(TwoLibResolver))
-        .with_class_modules(vec!["Watcher".into(), "Mortal".into()])
+        .with_class_modules(["Watcher", "Mortal", "Bell", "Both"].map(Into::into).into())
         .compile(&project)
         .unwrap();
     for backend in [Backend::Interpreter, Backend::Jit]
@@ -3165,6 +3248,12 @@ End Sub
                 Some("7 went on"),
                 "{place}"
             );
+            // So does a watcher of the library and of a class of the project (Excel 16.0.20625). A
+            // class that raises events runs on the general route only.
+            if !typed {
+                let answer = call("DiesOfBoth", NodeKind::Sheet("Main".into()));
+                assert_eq!(answer.unwrap(), "1 1", "{place}");
+            }
             // An error the handler leaves ends the macro, past its On Error Resume Next.
             assert!(
                 matches!(

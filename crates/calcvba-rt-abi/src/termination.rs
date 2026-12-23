@@ -41,11 +41,13 @@ pub fn drain_terminations<'h, T>(
     let guard = DrainGuard { context, state };
 
     loop {
-        let form = state(guard.context)
-            .events
-            .automatic
-            .borrow()
-            .unreferenced_form();
+        let form = {
+            let events = &state(guard.context).events;
+            events.automatic.borrow().unreferenced_form(|owner| {
+                let of_owner = |key: &&i64| (**key >> 32) as i32 == owner.raw();
+                events.withevents.keys().filter(of_owner).count() as u32
+            })
+        };
         if let Some((owner, form)) = form {
             // Last release bypasses QueryClose. Keep Me and the controls
             // available for Terminate, then disconnect just this instance.
@@ -61,6 +63,7 @@ pub fn drain_terminations<'h, T>(
                 }
             }
             (form.retire)(&owner);
+            cleanup_terminated_owner(guard.context, state, owner.raw());
             continue;
         }
         // What the last one let go of may have been another's last holder.

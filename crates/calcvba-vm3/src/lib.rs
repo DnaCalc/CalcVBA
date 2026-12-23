@@ -9652,7 +9652,8 @@ impl<'h> Vm3<'h> {
                 .values()
                 .filter(|sink| object_identity(&sink.owner) == owner_raw as u32 as usize)
                 .count() as u32;
-            let retained_event_refs = event_binding_refs + com_sink_refs;
+            // A variable on an object of the host's own library holds the owner too.
+            let retained_event_refs = event_binding_refs + com_sink_refs + owner.event_holds();
             // `owner` is one temporary AddRef taken while inspecting the values. If every
             // remaining non-temporary reference is either in `values` or in the event fabric,
             // break the event-owner cycle before dropping `values` so the object can terminate.

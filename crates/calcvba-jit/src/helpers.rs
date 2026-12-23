@@ -2881,7 +2881,8 @@ pub(crate) unsafe fn clear_jit_withevents_owners_before_releasing_values<'a>(
         if event_binding_refs == 0 {
             continue;
         }
-        let retained_event_refs = event_binding_refs;
+        // A variable on an object of the host's own library holds the owner too.
+        let retained_event_refs = event_binding_refs + owner.event_holds();
         if owner.strong_count() == retained_event_refs + releasing_refs + 1 {
             exec.events
                 .withevents

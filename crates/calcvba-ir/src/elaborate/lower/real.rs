@@ -524,7 +524,10 @@ impl Lowerer<'_> {
                 ..
             } => Some(numeric_coerce_type(*ty)),
             CoreValue::Load(place) => self.place_ty(place),
-            CoreValue::WithTemp(id) => Some(self.temps.get(self.with_temps.get(id)?.0)?.clone()),
+            CoreValue::WithTemp(id) => match self.with_receivers.get(id)? {
+                WithReceiver::Temp(t) => self.temps.get(t.0).cloned(),
+                WithReceiver::Record(place) => self.place_ty(place),
+            },
             CoreValue::Binary {
                 op: CoreBinOp::Pow, ..
             } => Some(CalcTy::Double),

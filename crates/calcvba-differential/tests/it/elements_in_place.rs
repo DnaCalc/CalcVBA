@@ -28,7 +28,9 @@ fn check(classes: &[(&str, &str)], main: &str, expected: &str) {
     for engine in [Executor::Vm3, Executor::Jit] {
         let outcome = run_modules(engine, &modules, "Main");
         assert!(outcome.unsupported.is_none(), "{:?}", outcome.unsupported);
-        let values = outcome.result.expect("the project runs");
+        let values = outcome
+            .result
+            .unwrap_or_else(|e| panic!("{engine:?} {e} {:?}", outcome.err));
         assert!(
             values.contains(&expected),
             "{engine:?} {values:?} has no {expected:?}\n{main}"
@@ -72,6 +74,25 @@ fn failures_and_effects_keep_their_order() {
          \x20   Note UBound(a(1).P.V): Fault\n    r = r & \"| \" & w\nEnd Sub\n",
         "E9 E9 E9 E9 E9 E9 E9 E9 E6 Long:10 E13 E6 E6 E0 Long:5 Long:2 E9 Long:2 E0 Long:10 E0 E9 \
          | 5 2 1 1 2 1 1 ",
+    );
+}
+
+/// `With` finds its record once, with the error of that, and shows what happens to it meanwhile.
+#[test]
+fn a_with_block_reaches_the_record_itself() {
+    check(
+        &[],
+        "Sub Main()\n    Dim a() As Whole, b As Whole, i As Long\n    On Error Resume Next\n\
+         \x20   With a(1)\n        r = \"in\"\n    End With\n    Fault\n    ReDim a(1 To 3)\n\
+         \x20   With a(4)\n        r = \"in\"\n    End With\n    Fault\n    i = 2\n    With a(i)\n        i = 3\n\
+         \x20       .L = 5: Note a(2).L: a(2).L = 6: Note .L\n        Fill .P, 2\n\
+         \x20       With .P\n            .V(1) = 8: .N = \"q\": Note a(2).P.V(1): Note UBound(.S)\n\
+         \x20           a(2).P.N = \"z\": Note .N\n        End With\n\
+         \x20       With .Q(2)\n            .F(3) = 4: .D = 1.5: Note a(2).Q(2).F(3) + a(2).Q(2).D\n        End With\n\
+         \x20       b = a(2): .L = 7: Note b.L\n    End With\n    With b\n        g = b: .L = 1: Note g.L\n\
+         \x20       ReDim Preserve .P.V(0 To 9): Note UBound(b.P.V): Note .P.V(1)\n    End With\n\
+         \x20   With a(At(1))\n        .L = 3: Note .L\n    End With\n    Note Len(w)\nEnd Sub\n",
+        "E9 E9 Long:5 Long:6 Long:8 Long:2 String:z Double:5.5 Long:6 Long:6 Long:9 Long:8 Long:3 Long:2 ",
     );
 }
 

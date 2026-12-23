@@ -988,9 +988,9 @@ struct Lowerer<'a> {
     has_error_handler: bool,
     /// Numeric line metadata parallel to Core label ids.
     label_lines: Vec<Option<i32>>,
-    /// The temp holding each in-scope `With` receiver (by the binder's `With` id), so
-    /// `WithTemp(id)` references read it.
-    with_temps: HashMap<usize, TempId>,
+    /// Each in-scope `With` receiver (by the binder's `With` id), which `WithTemp(id)`
+    /// references read.
+    with_receivers: HashMap<usize, WithReceiver>,
     /// The values of the current statement worked out ahead of their turn, by node.
     ready: HashMap<*const CoreValue, (CalcOperand, CalcTy)>,
     /// How many floating values wait for the one being lowered.
@@ -1072,7 +1072,7 @@ impl<'a> Lowerer<'a> {
             labels: HashMap::new(),
             has_error_handler: false,
             label_lines: inputs.label_lines,
-            with_temps: HashMap::new(),
+            with_receivers: HashMap::new(),
             ready: HashMap::new(),
             waiting: 0,
             late_errors: Vec::new(),
@@ -1884,23 +1884,31 @@ impl<'a> Lowerer<'a> {
                 Ok(())
             }
             CoreStmt::With { id, receiver, body } => {
-                // Evaluate the receiver once into a temp the body's `WithTemp(id)` reads.
-                let (recv, recv_ty) = self.lower_whole_value(receiver)?;
-                let t = self.new_temp(recv_ty);
-                self.emit(CalcInst::Assign {
-                    dst: CalcPlace::Temp(t),
-                    value: recv,
-                });
-                let prev = self.with_temps.insert(*id, t);
+                // A record is found once and stays where it is: the body reaches it through its
+                // place. Any other receiver is evaluated once into a temp.
+                let held = if let CoreValue::Load(place) = receiver
+                    && self.find_record(place)?
+                {
+                    WithReceiver::Record(place.clone())
+                } else {
+                    let (recv, recv_ty) = self.lower_whole_value(receiver)?;
+                    let t = self.new_temp(recv_ty);
+                    self.emit(CalcInst::Assign {
+                        dst: CalcPlace::Temp(t),
+                        value: recv,
+                    });
+                    WithReceiver::Temp(t)
+                };
+                let prev = self.with_receivers.insert(*id, held);
                 self.lower_block(body)?;
                 self.finish_to(CalcTerminator::Jump(s_next), s_next);
                 // Restore any shadowed outer `With` binding.
                 match prev {
                     Some(p) => {
-                        self.with_temps.insert(*id, p);
+                        self.with_receivers.insert(*id, p);
                     }
                     None => {
-                        self.with_temps.remove(id);
+                        self.with_receivers.remove(id);
                     }
                 }
                 Ok(())
@@ -2999,11 +3007,16 @@ impl<'a> Lowerer<'a> {
             CoreValue::LetValue(inner) => self.lower_let_value(inner),
             CoreValue::Call { callee, args } => self.lower_call(callee, args),
             CoreValue::WithTemp(id) => {
-                let t = self.with_temps.get(id).copied().ok_or_else(|| {
+                let held = self.with_receivers.get(id).cloned().ok_or_else(|| {
                     ElaborateError::Malformed(format!("unbound With receiver temp {id}"))
                 })?;
-                let ty = self.temps.get(t.0).cloned().unwrap_or(CalcTy::Variant);
-                Ok((CalcOperand::temp(t), ty))
+                match held {
+                    WithReceiver::Temp(t) => {
+                        let ty = self.temps.get(t.0).cloned().unwrap_or(CalcTy::Variant);
+                        Ok((CalcOperand::temp(t), ty))
+                    }
+                    WithReceiver::Record(place) => self.lower_place_load(&place),
+                }
             }
             CoreValue::Ptr { kind, operand } => {
                 let (base, path) = match operand {
@@ -4485,6 +4498,46 @@ impl<'a> Lowerer<'a> {
         })
     }
 
+    /// Find the record at `place`, or raise the error of that, without copying it: `false`, with
+    /// nothing emitted, when `place` is no such record or that needs a copy.
+    fn find_record(&mut self, place: &coreir::CorePlace) -> Result<bool> {
+        fn has_reference(field: &ArrayElementType) -> bool {
+            match field {
+                ArrayElementType::Record(_)
+                | ArrayElementType::FixedArray { .. }
+                | ArrayElementType::FixedString(_) => false,
+                ArrayElementType::DynamicArray(element) => {
+                    !matches!(element.as_ref(), ArrayElementType::DynamicArray(_))
+                        && has_reference(element)
+                }
+                _ => true,
+            }
+        }
+        // A reference to one of its fields finds the record.
+        let field = match self.place_shape(place, true) {
+            Some(PlaceShape::Ty(CalcTy::Record(id))) => self
+                .record_layouts
+                .get(id.0)
+                .and_then(|fields| fields.iter().position(has_reference)),
+            Some(PlaceShape::Field(ArrayElementType::Record(fields))) => {
+                fields.iter().position(has_reference)
+            }
+            _ => None,
+        };
+        let Some(field) = field else {
+            return Ok(false);
+        };
+        if !self.resolver.byref_references || real::place_has_call(place) {
+            return Ok(false);
+        }
+        let (base, mut path) = self.lower_addr_place(place)?;
+        path.push(CalcAddrStep::Field(field));
+        let t = CalcPlace::Temp(self.new_temp(CalcTy::Variant));
+        self.emit(CalcInst::MakeRef { dst: t, base, path });
+        self.emit(CalcInst::ReleaseRef { src: t });
+        Ok(true)
+    }
+
     /// `value` reads a variable, element, UDT field or class field declared with a numeric type.
     fn is_declared_number(&self, value: &CoreValue) -> bool {
         let CoreValue::Load(place) = value else {
@@ -4869,6 +4922,14 @@ fn is_fixed_integer_ty(ty: &CalcTy) -> bool {
         ty,
         CalcTy::Byte | CalcTy::Integer | CalcTy::Long | CalcTy::LongLong
     )
+}
+
+/// What a `With` block's `.member`s belong to.
+#[derive(Clone)]
+enum WithReceiver {
+    Temp(TempId),
+    /// The place of a record.
+    Record(coreir::CorePlace),
 }
 
 /// A number a Long always holds.

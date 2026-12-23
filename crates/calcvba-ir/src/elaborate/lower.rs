@@ -3778,6 +3778,12 @@ impl<'a> Lowerer<'a> {
         place: &coreir::CorePlace,
     ) -> Result<(CalcPlace, Option<ArgWriteback>)> {
         if Self::is_simple_place(place) {
+            if let Some(PlaceShape::Ty(CalcTy::FixedStr(_))) = self.place_shape(place, false) {
+                // The callee writes a String of any length: it gets one, and what it leaves is
+                // stored at the variable's length (Excel 16.0.20625, dc-titv0).
+                let (temp, writeback) = self.copy_in_place_as(place, Some(CalcTy::Str))?;
+                return Ok((temp, Some(writeback)));
+            }
             Ok((self.simple_place(place)?, None))
         } else if matches!(place, coreir::CorePlace::Field { .. })
             && !real::place_has_call(place)
@@ -3812,8 +3818,18 @@ impl<'a> Lowerer<'a> {
     /// SECOND `original` snapshot temp captured at copy-in, so the post-call write-back can be
     /// change-gated (vm2's `Op::Copy` of `tmp` into `original`).
     fn copy_in_place(&mut self, place: &coreir::CorePlace) -> Result<(CalcPlace, ArgWriteback)> {
+        self.copy_in_place_as(place, None)
+    }
+
+    /// [`Self::copy_in_place`] into temporaries of the type `ty`, by default the place's own.
+    fn copy_in_place_as(
+        &mut self,
+        place: &coreir::CorePlace,
+        ty: Option<CalcTy>,
+    ) -> Result<(CalcPlace, ArgWriteback)> {
         self.hold_place(place)?;
         let (value, value_ty) = self.lower_place_load(place)?;
+        let value_ty = ty.unwrap_or(value_ty);
         let t = self.new_temp(value_ty.clone());
         self.emit(CalcInst::Assign {
             dst: CalcPlace::Temp(t),

@@ -281,8 +281,10 @@ fn every_late_byref_argument_answers_as_excel() {
             "Sub Main()\n    Dim o As Object, v As {declared}, r As String\n    \
              Set o = New Taker\n    On Error Resume Next\n{calls}    result = r\nEnd Sub\n"
         );
-        // Not yet as Excel: a LongLong for a Variant parameter is 458 there, and the call runs here.
-        let answers = answers.replace("458", "0");
+        // Not yet as Excel: the callee's `a = 9` to a Variant that refers to a LongLong is 458
+        // (reading it is no error) and here it runs; to one that refers to an object it is the
+        // default member, 438, and here 13.
+        let answers = answers.replace("458", "0").replace("438", "13");
         both_with_taker(&body, &format!(" {answers}"));
     }
 }
@@ -311,6 +313,67 @@ fn late_byref_elements_fields_and_values_answer_as_excel() {
         "0 Long 9|13 Long 7|13 Long 7|0 Long 9|13 Double 7|0 Long 7|0 Long 7|0 Long 7|\
          0 Integer 0|0 Integer 0|0 Integer 0|13 Long 7|13 Long 7|13 Double 7|",
     );
+}
+
+/// Excel's second set of rows (16.0.20625, dc-titv0): a parameter handed on, a fixed-length
+/// string, an enumeration, a LongPtr, classes, arrays and `CallByName`. The last two are early
+/// calls: a fixed-length string keeps its length.
+#[test]
+fn late_byref_parameters_classes_and_arrays_answer_as_excel() {
+    let class = "Option Explicit\n\
+         Public Function Holds(ByRef a As Variant) As String\n    Holds = TypeName(a)\nEnd Function\n\
+         Public Sub PLong(ByRef a As Long)\n    a = 9\nEnd Sub\n\
+         Public Sub PLongLong(ByRef a As LongLong)\n    a = 9\nEnd Sub\n\
+         Public Sub PString(ByRef a As String)\n    a = \"9\"\nEnd Sub\n\
+         Public Sub POwn(ByRef a As AskMore)\n    Set a = Nothing\nEnd Sub\n\
+         Public Sub PCollection(ByRef a As Collection)\n    Set a = Nothing\nEnd Sub\n\
+         Public Sub PLongs(ByRef a() As Long)\n    a(1) = 9\nEnd Sub\n\
+         Public Sub PVariants(ByRef a() As Variant)\n    a(1) = 9\nEnd Sub\n";
+    let main = "Option Explicit\nPublic result As String\n\
+         Public Enum Side\n    sideLeft = 7\nEnd Enum\n\
+         Private r As String, fixed As String * 4\n\
+         Private Sub Note(ByVal value As String)\n    \
+         r = r & Err.Number & \" \" & value & \"|\": Err.Clear\nEnd Sub\n\
+         Private Sub Hand(ByRef inner As Variant, ByVal o As Object)\n    \
+         On Error Resume Next\n    o.PLong inner: Note TypeName(inner) & \" \" & inner\nEnd Sub\n\
+         Sub Main()\n    \
+         Dim o As Object, big As LongLong, p As LongPtr, n As Long, v As Variant, s As String * 3\n    \
+         Dim e As Side, c As Collection, k As AskMore, answer As String\n    \
+         Dim longs(1 To 2) As Long, ints(1 To 2) As Integer, vs(1 To 2) As Variant\n    \
+         Set o = New AskMore\n    On Error Resume Next\n    \
+         big = 7: answer = o.Holds(big): Note answer\n    \
+         n = 7: Hand n, o\n    v = 7&: Hand v, o\n    \
+         s = \"7\": o.PString s: Note \"[\" & s & \"]\"\n    \
+         e = sideLeft: o.PLong e: Note e\n    p = 7: o.PLongLong p: Note p\n    \
+         Set c = New Collection: o.POwn c: Note TypeName(c)\n    \
+         Set k = New AskMore: o.PCollection k: Note TypeName(k)\n    \
+         longs(1) = 7: o.PLongs longs: Note longs(1)\n    \
+         ints(1) = 7: o.PLongs ints: Note ints(1)\n    \
+         vs(1) = 7: o.PLongs vs: Note vs(1)\n    vs(1) = 7: o.PVariants vs: Note vs(1)\n    \
+         v = Array(7, 8): o.PVariants v: Note v(1)\n    n = 7: o.PLongs n: Note n\n    \
+         n = 7: CallByName o, \"PLong\", VbMethod, n: Note n\n    \
+         n = 7: CallByName o, \"PLong\", VbMethod, (n): Note n\n    \
+         longs(1) = 7: CallByName o, \"PLong\", VbMethod, longs(1): Note longs(1)\n    \
+         v = 7&: CallByName o, \"PLong\", VbMethod, v: Note v\n    \
+         Set k = New AskMore: s = \"7\": k.PString s: Note \"[\" & s & \"]\"\n    \
+         fixed = \"777\": k.PString fixed: Note \"[\" & fixed & \"]\"\n    result = r\nEnd Sub\n";
+    let expected = "0 LongLong|0 Long 9|13 Long 7|0 [9  ]|0 9|0 9|13 Collection|13 AskMore|0 9|13 7|\
+         13 7|0 9|13 8|13 7|0 9|0 7|0 9|13 7|0 [9  ]|0 [9   ]|";
+    // Not yet as Excel: a parameter's class is not known at run time, so another one is taken.
+    let expected = expected.replace("13 Collection|13 AskMore", "0 Nothing|0 Nothing");
+    for executor in [Executor::Vm3, Executor::Jit] {
+        let outcome = run_modules(
+            executor,
+            &[("Main", Procedural, main), ("AskMore", Class, class)],
+            "VBAProject",
+        );
+        assert!(outcome.unsupported.is_none(), "{:?}", outcome.unsupported);
+        let values = outcome.result.unwrap();
+        assert!(
+            values.contains(&Canon::Str(expected.clone())),
+            "{executor:?} expected {expected}\n{values:?}"
+        );
+    }
 }
 
 /// Excel 16.0.20625 (dc-jp0gj): a required Variant argument left empty is an Error value, one

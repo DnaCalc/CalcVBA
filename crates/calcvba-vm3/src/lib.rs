@@ -7951,18 +7951,16 @@ impl<'h> Vm3<'h> {
         let frame = self.frames.last().expect("executing frame");
         let program = self.exec.programs[frame.prog].program;
         let function = &program.funcs[frame.func.0];
+        let cell = self.read_loc_ref(self.resolve(place))?;
         let declared = match place {
             CalcPlace::Local(id) => &function.locals[id.0].ty,
             CalcPlace::Global(id) => &program.globals[id.0].ty,
-            CalcPlace::Temp(id) => {
-                let cell = self.read_loc_ref(self.resolve(place))?;
-                if cell.is_none_or(|cell| cell.byref_target().is_none()) {
-                    return Ok(());
-                }
-                &function.temps[id.0]
+            CalcPlace::Temp(_) if cell.is_none_or(|cell| cell.byref_target().is_none()) => {
+                return Ok(());
             }
+            CalcPlace::Temp(id) => &function.temps[id.0],
         };
-        calcvba_rt_abi::require_byref_type(formal, declared).map_err(arith_fault)
+        calcvba_rt_abi::require_byref_type(formal, declared, cell).map_err(arith_fault)
     }
 
     fn project_call_args(

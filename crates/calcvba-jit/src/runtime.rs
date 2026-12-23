@@ -2479,7 +2479,8 @@ pub(crate) unsafe fn seed_jit_member_frame_args(
                 // A temporary is a variable only as the reference to an element or a field.
                 if (alias.area != AREA_TEMP || cell.byref_target().is_some())
                     && let Some(declared) = alias_declared_type(run, alias)
-                    && let Err(error) = calcvba_rt_abi::require_byref_type(param, declared)
+                    && let Err(error) =
+                        calcvba_rt_abi::require_byref_type(param, declared, Some(cell))
                 {
                     // SAFETY: the enclosing call owns the live same-thread error state.
                     return unsafe { calcvba_rt_abi::seat_fault(state, Fault::from_arith(error)) };

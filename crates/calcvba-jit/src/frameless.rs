@@ -193,11 +193,9 @@ impl<'p> Candidates<'p> {
                         }
                     }
                     // One that gives up often would take all the work of its caller with it.
-                    own.fits &= callee.fits
-                        && !callee.cut
-                        && !callee.writes
-                        && !callee.changes
-                        && !(own.writes && callee.reads);
+                    let undone = callee.cut || callee.writes || callee.changes;
+                    let stale = own.writes && callee.reads;
+                    own.fits &= callee.fits && !undone && !stale;
                     changed |= callee.reads && !own.reads;
                     own.reads |= callee.reads;
                 }

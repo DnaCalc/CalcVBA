@@ -28,7 +28,7 @@ const SCALE: f64 = 10_000.0;
 const TINY: f64 = f64::from_bits((1023 - 1000) << 52);
 
 /// Whether the processor has the fused multiply-add that gives a product's exact error.
-pub(crate) fn can_check() -> bool {
+fn has_fma() -> bool {
     #[cfg(target_arch = "x86_64")]
     {
         std::is_x86_feature_detected!("fma") && std::is_x86_feature_detected!("avx")
@@ -48,6 +48,16 @@ trait Machine {
     fn sub(&mut self, a: Self::N, b: Self::N) -> Self::N;
     fn mul(&mut self, a: Self::N, b: Self::N) -> Self::N;
     fn div(&mut self, a: Self::N, b: Self::N) -> Self::N;
+    fn has_fma(&self) -> bool;
+    /// Corrections and bounds can afford a rounding of the product too.
+    fn mul_add(&mut self, a: Self::N, b: Self::N, c: Self::N) -> Self::N {
+        if self.has_fma() {
+            self.fused(a, b, c)
+        } else {
+            let product = self.mul(a, b);
+            self.add(product, c)
+        }
+    }
     /// `a * b + c`, rounded once.
     fn fused(&mut self, a: Self::N, b: Self::N, c: Self::N) -> Self::N;
     fn neg(&mut self, a: Self::N) -> Self::N;
@@ -191,28 +201,88 @@ impl<M: Machine> Checked<'_, M> {
         }
     }
 
+    /// Veltkamp's split of a Double into 26 leading bits and the rest.
+    fn split_factor(&mut self, x: M::N) -> (M::N, M::N) {
+        let m = &mut *self.machine;
+        let splitter = m.constant(((1 << 27) + 1) as f64);
+        let shifted = m.mul(splitter, x);
+        let large = m.sub(shifted, x);
+        let high = m.sub(shifted, large);
+        (high, m.sub(x, high))
+    }
+
+    /// The exact difference between a product and its rounded value.
+    fn product_error(&mut self, a: M::N, b: M::N, product: M::N) -> M::N {
+        let m = &mut *self.machine;
+        if m.has_fma() {
+            let minus = m.neg(product);
+            return m.fused(a, b, minus);
+        }
+        // Leave room for the splitter and for the product of the leading parts.
+        // A product has at most 106 bits. At 2^-969 even its last bit fits (2^-1074).
+        let most = m.constant(f64::from_bits((1023 + 996) << 52));
+        let least = m.constant(f64::from_bits((1023 - 969) << 52));
+        let (a_size, b_size, size) = (m.abs(a), m.abs(b), m.abs(product));
+        let (a_fits, b_fits) = (m.at_most(a_size, most), m.at_most(b_size, most));
+        // A zero factor makes the product exactly zero. Testing the product itself
+        // for zero would also admit underflow.
+        let zero = m.constant(0.0);
+        let (a_zero, b_zero) = (m.at_most(a_size, zero), m.at_most(b_size, zero));
+        let exact_zero = m.either(a_zero, b_zero);
+        let (large, small) = (m.at_most(least, size), m.at_most(size, most));
+        let factors = m.both(a_fits, b_fits);
+        let range = m.both(large, small);
+        let safe = m.either(range, exact_zero);
+        self.require(factors);
+        self.require(safe);
+
+        // Dekker's product. Subtract the rounded product before adding the cross terms.
+        let (ah, al) = self.split_factor(a);
+        let (bh, bl) = self.split_factor(b);
+        let m = &mut *self.machine;
+        let leading = m.mul(ah, bh);
+        let error = m.sub(leading, product);
+        let (cross_a, cross_b) = (m.mul(al, bh), m.mul(ah, bl));
+        let error = m.add(error, cross_a);
+        let error = m.add(error, cross_b);
+        let tail = m.mul(al, bl);
+        m.add(error, tail)
+    }
+
+    /// What remains of `a` after dividing it by `b` and rounding to `q`.
+    fn remainder(&mut self, a: M::N, b: M::N, q: M::N) -> M::N {
+        let m = &mut *self.machine;
+        if m.has_fma() {
+            let minus = m.neg(q);
+            return m.fused(minus, b, a);
+        }
+        let product = m.mul(q, b);
+        let left = m.sub(a, product);
+        let error = self.product_error(q, b, product);
+        self.machine.sub(left, error)
+    }
+
     fn product(&mut self, a: Term<M::N>, b: Term<M::N>) -> Term<M::N> {
         // The product of two small `low`s is nothing beside the bound.
         let (a, b) = (self.small(a), self.small(b));
+        let high = self.machine.mul(a.high, b.high);
+        let mut low = self.product_error(a.high, b.high, high);
         let m = &mut *self.machine;
-        let high = m.mul(a.high, b.high);
-        let minus = m.neg(high);
-        let mut low = m.fused(a.high, b.high, minus);
         let size = m.abs(high);
         let (rounding, tiny) = (m.constant(ROUNDING), m.constant(TINY));
-        let mut bound = m.fused(size, rounding, tiny);
+        let mut bound = m.mul_add(size, rounding, tiny);
         if let Some(rest) = a.rest {
-            low = m.fused(rest.low, b.high, low);
+            low = m.mul_add(rest.low, b.high, low);
             let mut times = m.abs(b.high);
             if let Some(other) = b.rest {
                 times = m.add(times, other.bound);
             }
-            bound = m.fused(rest.bound, times, bound);
+            bound = m.mul_add(rest.bound, times, bound);
         }
         if let Some(rest) = b.rest {
-            low = m.fused(rest.low, a.high, low);
+            low = m.mul_add(rest.low, a.high, low);
             let times = m.abs(a.high);
-            bound = m.fused(rest.bound, times, bound);
+            bound = m.mul_add(rest.bound, times, bound);
         }
         let exact = a.rest.is_none() && b.rest.is_none();
         Term {
@@ -228,14 +298,13 @@ impl<M: Machine> Checked<'_, M> {
 
     fn quotient(&mut self, a: Term<M::N>, b: Term<M::N>) -> Term<M::N> {
         let b = self.small(b);
+        let high = self.machine.div(a.high, b.high);
+        let mut left = self.remainder(a.high, b.high, high);
         let m = &mut *self.machine;
-        let high = m.div(a.high, b.high);
         let one = m.constant(1.0);
         let inverse = m.div(one, b.high);
-        let minus = m.neg(high);
         let size = m.abs(high);
         let (rounding, tiny) = (m.constant(ROUNDING), m.constant(TINY));
-        let mut left = m.fused(minus, b.high, a.high);
         let mut bound = tiny;
         if let Some(rest) = a.rest {
             left = m.add(left, rest.low);
@@ -243,8 +312,9 @@ impl<M: Machine> Checked<'_, M> {
         }
         let mut divisor = None;
         if let Some(rest) = b.rest {
-            left = m.fused(minus, rest.low, left);
-            bound = m.fused(size, rest.bound, bound);
+            let minus = m.neg(high);
+            left = m.mul_add(minus, rest.low, left);
+            bound = m.mul_add(size, rest.bound, bound);
             // The divisor is known to a quarter, so twice the bound below covers it.
             let four = m.constant(4.0);
             let (known, whole) = (m.mul(rest.bound, four), m.abs(b.high));
@@ -254,8 +324,8 @@ impl<M: Machine> Checked<'_, M> {
         let inverse = m.abs(inverse);
         let two = m.constant(2.0);
         let twice = m.mul(inverse, two);
-        let own = m.fused(size, rounding, tiny);
-        let bound = m.fused(bound, twice, own);
+        let own = m.mul_add(size, rounding, tiny);
+        let bound = m.mul_add(bound, twice, own);
         if let Some(divisor) = divisor {
             self.require(divisor);
         }
@@ -275,8 +345,8 @@ impl<M: Machine> Checked<'_, M> {
         let m = &mut *self.machine;
         let (scale, inverse) = (m.constant(SCALE), m.constant(1.0 / SCALE));
         let high = m.div(scaled, scale);
-        let minus = m.neg(high);
-        let left = m.fused(minus, scale, scaled);
+        let left = self.remainder(scaled, scale, high);
+        let m = &mut *self.machine;
         let low = m.mul(left, inverse);
         // Nothing here is near the smallest Double, and 0 is exact.
         let (size, rounding) = (m.abs(high), m.constant(ROUNDING));
@@ -382,15 +452,15 @@ impl<M: Machine> Checked<'_, M> {
         let m = &mut *self.machine;
         let scale = m.constant(SCALE);
         let high = m.mul(term.high, scale);
-        let minus = m.neg(high);
         // Scaling is exact: the bound only grows with the value, and a little for what is
         // rounded here.
-        let mut low = m.fused(term.high, scale, minus);
+        let mut low = self.product_error(term.high, scale, high);
+        let m = &mut *self.machine;
         let (size, rounding, tiny) = (m.abs(high), m.constant(ROUNDING), m.constant(TINY));
-        let mut bound = m.fused(size, rounding, tiny);
+        let mut bound = m.mul_add(size, rounding, tiny);
         if let Some(rest) = term.rest {
-            low = m.fused(rest.low, scale, low);
-            bound = m.fused(rest.bound, scale, bound);
+            low = m.mul_add(rest.low, scale, low);
+            bound = m.mul_add(rest.bound, scale, bound);
         }
         let answer = self.stored_whole(Term {
             high,
@@ -418,7 +488,7 @@ impl<M: Machine> Checked<'_, M> {
         if let Some(rest) = term.rest {
             // A unit of the Double more covers the rounding to a Double on the way.
             let (size, unit) = (m.abs(term.high), m.constant(f64::EPSILON));
-            let bound = m.fused(size, unit, rest.bound);
+            let bound = m.mul_add(size, unit, rest.bound);
             let (above, below) = (m.add(rest.low, bound), m.sub(rest.low, bound));
             let (above, below) = (m.add(term.high, above), m.add(term.high, below));
             let (above, below) = (m.single(above), m.single(below));
@@ -588,6 +658,9 @@ impl Machine for Emitter<'_, '_> {
     fn div(&mut self, a: Value, b: Value) -> Value {
         self.builder.ins().fdiv(a, b)
     }
+    fn has_fma(&self) -> bool {
+        has_fma()
+    }
     fn fused(&mut self, a: Value, b: Value, c: Value) -> Value {
         self.builder.ins().fma(a, b, c)
     }
@@ -755,7 +828,7 @@ impl LowerFunc<'_> {
             NumericCoerceTarget::Currency => Lane::Currency,
             _ => return self.emit_general(builder, module, plain::OPERATE),
         };
-        let inline = can_check() && (covers(steps) || (is_next(steps) && lane == Lane::Integer));
+        let inline = covers(steps) || (is_next(steps) && lane == Lane::Integer);
         if self.is_reference(*dst)
             || self.place_lane(*dst)? != Some(lane)
             || !(inline || lane == Lane::Double)
@@ -860,7 +933,7 @@ impl LowerFunc<'_> {
             Some(Lane::Single) => RealStep::LoadSingle,
             _ => return Ok(false),
         };
-        if !can_check() || self.is_reference(dst) || self.place_lane(dst)? != Some(Lane::Currency) {
+        if self.is_reference(dst) || self.place_lane(dst)? != Some(Lane::Currency) {
             return Ok(false);
         }
         let Some(operand) = self.real_operand(builder, module, step, src)? else {
@@ -939,7 +1012,9 @@ mod tests {
     use super::*;
     use RealStep::*;
 
-    struct Now;
+    struct Now {
+        fma: bool,
+    }
 
     impl Machine for Now {
         type N = f64;
@@ -958,6 +1033,9 @@ mod tests {
         }
         fn div(&mut self, a: f64, b: f64) -> f64 {
             a / b
+        }
+        fn has_fma(&self) -> bool {
+            self.fma
         }
         fn fused(&mut self, a: f64, b: f64, c: f64) -> f64 {
             a.mul_add(b, c)
@@ -997,15 +1075,15 @@ mod tests {
         }
     }
 
-    fn checked<T>(work: impl FnOnce(&mut Checked<'_, Now>) -> T) -> T {
+    fn checked<T>(fma: bool, work: impl FnOnce(&mut Checked<'_, Now>) -> T) -> T {
         work(&mut Checked {
-            machine: &mut Now,
+            machine: &mut Now { fma },
             holds: None,
         })
     }
 
-    fn inline(steps: &[RealStep], operands: &[f64], guess: bool) -> Option<f64> {
-        checked(|checked| {
+    fn inline(steps: &[RealStep], operands: &[f64], guess: bool, fma: bool) -> Option<f64> {
+        checked(fma, |checked| {
             let term = checked.run(steps, operands).expect("covered steps");
             let bounds_hold = checked.holds;
             let answer = checked.stored(term, guess);
@@ -1093,7 +1171,7 @@ mod tests {
     }
 
     /// Compare with the 64-bit evaluation; the part of the expressions left to the helper.
-    fn compare(seed: u64, count: usize, rough: bool) -> f64 {
+    fn compare(seed: u64, count: usize, rough: bool, fma: bool) -> f64 {
         let mut rng = Rng(seed);
         let mut left = 0;
         for _ in 0..count {
@@ -1109,7 +1187,7 @@ mod tests {
             let to = NumericCoerceTarget::Double;
             let stored = calcvba_eval::real::evaluate(&steps, &raw, to, false);
             let of = |work: fn(&mut Checked<'_, Now>, Term<f64>) -> Answer<f64, bool>| {
-                let answer = checked(|checked| {
+                let answer = checked(fma, |checked| {
                     let term = checked.run(&steps, &operands).expect("covered steps");
                     work(checked, term)
                 });
@@ -1141,7 +1219,7 @@ mod tests {
                 );
             }
             for guess in [false, true] {
-                match inline(&steps, &operands, guess) {
+                match inline(&steps, &operands, guess, fma) {
                     None => left += usize::from(!guess),
                     Some(value) => {
                         let expected = stored.as_ref().map(|s| (s.raw, s.error.is_some())).ok();
@@ -1159,72 +1237,110 @@ mod tests {
 
     #[test]
     fn what_the_check_lets_through_is_the_64_bit_result() {
-        if !can_check() {
-            return;
-        }
         // CALCVBA_REAL_CASES asks for more of them.
         let count = std::env::var("CALCVBA_REAL_CASES")
             .ok()
             .and_then(|count| count.parse().ok())
             .unwrap_or(100_000);
         let seed = 0x9E37_79B9_7F4A_7C15 ^ (count as u64) << 20;
-        let left = compare(seed, count, false);
-        let rough = compare(seed ^ 0xABCD, count, true);
-        println!("left to the helper: {left:.4}, of rough operands {rough:.4}");
-        assert!(left < 0.08, "{left}");
+        for fma in [false, true] {
+            let left = compare(seed, count, false, fma);
+            let rough = compare(seed ^ 0xABCD, count, true, fma);
+            println!("FMA {fma}, left to the helper: {left:.4}, of rough operands {rough:.4}");
+            assert!(left < 0.08, "{left}");
+        }
+    }
+
+    #[test]
+    fn split_products_and_division_remainders_keep_the_low_bits() {
+        let small = 1.5f64.next_up() * 2f64.powi(-485);
+        for (a, b) in [(small, small), (1.1, 1.3), (1.1e299, 1.3e-299)] {
+            let product = a * b;
+            checked(false, |checked| {
+                let error = checked.product_error(a, b, product);
+                assert_eq!(checked.holds, Some(true));
+                assert_eq!(error, a.mul_add(b, -product));
+            });
+        }
+        for b in [3.0, 49.0] {
+            let q = 1.0 / b;
+            checked(false, |checked| {
+                let left = checked.remainder(1.0, b, q);
+                assert_eq!(checked.holds, Some(true));
+                assert_eq!(left, (-q).mul_add(b, 1.0));
+            });
+        }
+    }
+
+    #[test]
+    fn unsafe_splits_leave_the_whole_expression_to_the_helper() {
+        for (op, a, b) in [
+            (Mul, 1e300, 1e-300),
+            (Mul, 1e-150, 1e-150),
+            (Mul, 1e-200, 1e-200),
+            (Div, 1.0, 1e300),
+            (Div, 1.0, 1e-300),
+            (Div, 1e-300, 1e-300),
+        ] {
+            let steps = [LoadDouble, LoadDouble, op, LoadDouble, Add];
+            for guess in [false, true] {
+                assert_eq!(inline(&steps, &[a, b, 1.0], guess, false), None);
+            }
+        }
     }
 
     #[test]
     fn single_operations() {
-        if !can_check() {
-            return;
-        }
-        let mut rng = Rng(77);
-        for op in [Add, Sub, Mul, Div] {
-            let steps = [LoadDouble, LoadDouble, op];
-            let mut left = 0;
-            for i in 0..100_000 {
-                let operands = [rng.operand(i % 2 == 0), rng.operand(i % 2 == 0)];
-                let raw = operands.map(f64::to_bits);
-                let to = NumericCoerceTarget::Double;
-                match inline(&steps, &operands, false) {
-                    Some(value) => {
-                        let stored = calcvba_eval::real::evaluate(&steps, &raw, to, false);
-                        let stored = stored.expect("a value").raw;
-                        assert_eq!(value.to_bits(), stored, "{op:?} {operands:?}");
+        for fma in [false, true] {
+            let mut rng = Rng(77);
+            for op in [Add, Sub, Mul, Div] {
+                let steps = [LoadDouble, LoadDouble, op];
+                let mut left = 0;
+                for i in 0..100_000 {
+                    let operands = [rng.operand(i % 2 == 0), rng.operand(i % 2 == 0)];
+                    let raw = operands.map(f64::to_bits);
+                    let to = NumericCoerceTarget::Double;
+                    match inline(&steps, &operands, false, fma) {
+                        Some(value) => {
+                            let stored = calcvba_eval::real::evaluate(&steps, &raw, to, false);
+                            let stored = stored.expect("a value").raw;
+                            assert_eq!(value.to_bits(), stored, "{op:?} {operands:?}");
+                        }
+                        None => left += i % 2,
                     }
-                    None => left += i % 2,
                 }
+                assert!(left < 500, "{op:?}: {left} of 50000 left to the helper");
             }
-            assert!(left < 500, "{op:?}: {left} of 50000 left to the helper");
         }
     }
 
     #[test]
     fn a_double_becomes_the_nearest_currency() {
-        let mut rng = Rng(9);
-        let mut left = 0;
-        for i in 0..200_000 {
-            let value = match i % 4 {
-                // Halves of a ten-thousandth, and their neighbours.
-                0 => (rng.below(1 << 40) as f64 + 0.5) / SCALE,
-                1 => rng.below(1 << 30) as f64 / 32.0,
-                _ => rng.operand(i % 4 == 2),
-            };
-            let answer = checked(|checked| {
-                checked.stored_currency(Term {
-                    high: value,
-                    rest: None,
-                })
-            });
-            if answer.holds {
-                let stored = calcvba_eval::typed::currency_from_f64(value);
-                assert_eq!(stored.ok(), Some(answer.value as i64), "{value:e}");
-            } else {
-                left += usize::from(i % 4 == 3);
+        for fma in [false, true] {
+            let mut rng = Rng(9);
+            let mut left = 0;
+            for i in 0..200_000 {
+                let value = match i % 4 {
+                    // Halves of a ten-thousandth, and their neighbours.
+                    0 => (rng.below(1 << 40) as f64 + 0.5) / SCALE,
+                    1 => rng.below(1 << 30) as f64 / 32.0,
+                    _ => rng.operand(i % 4 == 2),
+                };
+                let answer = checked(fma, |checked| {
+                    checked.stored_currency(Term {
+                        high: value,
+                        rest: None,
+                    })
+                });
+                if answer.holds {
+                    let stored = calcvba_eval::typed::currency_from_f64(value);
+                    assert_eq!(stored.ok(), Some(answer.value as i64), "{value:e}");
+                } else {
+                    left += usize::from(i % 4 == 3);
+                }
             }
+            assert!(left < 500, "{left} of 50000 left to the helper");
         }
-        assert!(left < 500, "{left} of 50000 left to the helper");
     }
 
     #[test]
@@ -1241,7 +1357,7 @@ mod tests {
                 _ => (counter + step).next_up(),
             };
             let operands = [counter, step, limit];
-            let [under, over, holds] = checked(|checked| checked.beyond(operands));
+            let [under, over, holds] = checked(has_fma(), |checked| checked.beyond(operands));
             if holds {
                 known += 1;
                 let raw = operands.map(f64::to_bits);

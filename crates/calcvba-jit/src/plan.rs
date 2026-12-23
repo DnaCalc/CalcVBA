@@ -140,6 +140,9 @@ pub(crate) struct Plan {
     /// Temporaries written once and read once, later in the same block: the read may take the
     /// value instead of copying it.
     pub(crate) movable: HashSet<usize>,
+    /// The operands, by address, that are the last read of a temporary with several: the
+    /// assignment that reads them may take the value too.
+    pub(crate) last_reads: HashSet<usize>,
     /// How often each temporary is written and read in the whole procedure.
     pub(crate) uses: Vec<(usize, usize)>,
     /// Temporaries for a UDT array element that compiled code reads or writes in place. Where
@@ -147,6 +150,9 @@ pub(crate) struct Plan {
     in_place: HashSet<usize>,
     /// By block position and instruction index.
     pub(crate) boundaries: HashMap<(usize, usize), Release>,
+    /// What to release on the way to a block when a fault leads there: the next boundary only
+    /// releases what other paths leave. With the first temporary the block doesn't need.
+    pub(crate) after_fault: HashMap<BlockId, (usize, Release)>,
     /// The procedure has an `On Error GoTo label` or `Resume Next`, so a fault can stay in it.
     pub(crate) handles_errors: bool,
     /// The numbers in fields of its own object that a class member reads or writes, by token,
@@ -234,6 +240,18 @@ impl Facts {
             ..Self::unreached(temps)
         }
     }
+    /// What temporaries from `first` on may own must be released.
+    fn release_from(&self, first: usize) -> Release {
+        if self.special.any_from(first) {
+            return Release::All;
+        }
+        let owning: Vec<usize> = self.owning.iter_from(first).collect();
+        if owning.is_empty() {
+            Release::Nothing
+        } else {
+            Release::Temps(owning)
+        }
+    }
     /// What holds on this path and on `other`; whether that is less than before.
     fn meet(&mut self, other: &Self) -> bool {
         let defined = self.defined.combine(&other.defined, |a, b| a & b);
@@ -273,6 +291,13 @@ impl Facts {
                     self.special.set(temp.0, true);
                 }
             }
+        }
+        // Only the lock needs the full helper, and the call that needed it has returned.
+        if let CalcInst::ReleaseRef {
+            src: CalcPlace::Temp(temp),
+        } = inst
+        {
+            self.special.set(temp.0, false);
         }
         if matches!(inst, CalcInst::AddrOf { .. }) {
             self.special.set(temps, true);
@@ -584,7 +609,35 @@ impl Plan {
             return HashSet::new();
         };
         at_start[*entry] = Facts::entry(temps);
-        let mut dispatch = Facts::unreached(temps);
+        let mut returned = Facts::unreached(temps);
+        let mut faulted = Facts::unreached(temps);
+        // Where a fault leads to the start of a statement, the temporaries it left are released
+        // on the way (`after_fault`), so they don't burden the statement's other paths.
+        let boundary = |id: &BlockId| match func.blocks[*position.get(id)?].instrs.first() {
+            Some(CalcInst::StmtBoundary {
+                clear_temps_from, ..
+            }) => Some((*clear_temps_from).min(temps)),
+            _ => None,
+        };
+        // The step of a loop has no boundary. It needs what the last statement of the loop's body
+        // keeps, and nothing of that statement itself, which may not have come so far.
+        let mut kept: HashMap<BlockId, usize> = HashMap::new();
+        for block in &func.blocks {
+            if let CalcTerminator::FaultDispatch {
+                resume,
+                resume_next,
+            } = &block.terminator
+                && let Some(first) = boundary(resume)
+            {
+                let kept = kept.entry(*resume_next).or_insert(first);
+                *kept = first.max(*kept);
+            }
+        }
+        let targets: Vec<(BlockId, Option<usize>)> = self
+            .runtime_targets
+            .iter()
+            .map(|id| (*id, boundary(id).or_else(|| kept.get(id).copied())))
+            .collect();
         let mut pending: Vec<usize> = (0..func.blocks.len()).rev().collect();
         let mut queued = vec![true; func.blocks.len()];
         while let Some(index) = pending.pop() {
@@ -618,12 +671,26 @@ impl Plan {
                 CalcTerminator::FaultDispatch { .. }
                 | CalcTerminator::Resume
                 | CalcTerminator::ResumeNext
-                | CalcTerminator::ResumeLabel(_)
-                | CalcTerminator::GoSubReturn => {
+                | CalcTerminator::ResumeLabel(_) => {
                     // One meeting point for all of them keeps this linear in the statements.
-                    if dispatch.meet(&facts) {
-                        for to in &self.runtime_targets {
-                            flow(*to, &dispatch);
+                    if faulted.meet(&facts) {
+                        for (to, first) in &targets {
+                            match first {
+                                Some(first) => {
+                                    let mut facts = faulted.clone();
+                                    facts.owning.clear_from(*first);
+                                    facts.special.clear_from(*first);
+                                    flow(*to, &facts);
+                                }
+                                None => flow(*to, &faulted),
+                            }
+                        }
+                    }
+                }
+                CalcTerminator::GoSubReturn => {
+                    if returned.meet(&facts) {
+                        for (to, _) in &targets {
+                            flow(*to, &returned);
                         }
                     }
                 }
@@ -638,7 +705,139 @@ impl Plan {
                 flow(target, &faulting);
             }
         }
+        for (id, first) in targets {
+            if let Some(first) = first {
+                let release = faulted.release_from(first);
+                if release != Release::Nothing {
+                    self.after_fault.insert(id, (first, release));
+                }
+            }
+        }
         self.read_facts(func, at_start)
+    }
+
+    /// Fill `last_reads`. A statement boundary clears the temporaries of the statement before it,
+    /// so what another path or a repeated statement writes again counts as not read here.
+    fn find_last_reads(&mut self, func: &CalcFunc, escaped: &[bool]) {
+        let temps = func.temps.len();
+        let taken = |inst| match inst {
+            &CalcInst::Assign {
+                ref value,
+                dst: CalcPlace::Local(_) | CalcPlace::Temp(_) | CalcPlace::Global(_),
+            }
+            | &CalcInst::Box { src: ref value, .. } => match value {
+                CalcOperand::Use(CalcPlace::Temp(temp))
+                    if matches!(
+                        func.temps[temp.0],
+                        CalcTy::Variant | CalcTy::Str | CalcTy::Array(..)
+                    ) && !escaped[temp.0]
+                        && !self.movable.contains(&temp.0) =>
+                {
+                    Some((value, temp.0))
+                }
+                _ => None,
+            },
+            _ => None,
+        };
+        if !func
+            .blocks
+            .iter()
+            .flat_map(|block| &block.instrs)
+            .any(|inst| taken(inst).is_some())
+        {
+            return;
+        }
+        let position: HashMap<BlockId, usize> = func
+            .blocks
+            .iter()
+            .enumerate()
+            .map(|(index, block)| (block.id, index))
+            .collect();
+        let mut at_start = vec![Bits::new(temps, false); func.blocks.len()];
+        let join = |live: &mut Bits, at_start: &[Bits], id: &BlockId| {
+            if let Some(index) = position.get(id) {
+                live.combine(&at_start[*index], |a, b| a | b);
+            }
+        };
+        let after = |index: usize, at_start: &[Bits]| {
+            let block = &func.blocks[index];
+            let mut live = Bits::new(temps, false);
+            for id in calcvba_ir::terminator_successors(&block.terminator) {
+                join(&mut live, at_start, &id);
+            }
+            if matches!(
+                block.terminator,
+                CalcTerminator::FaultDispatch { .. }
+                    | CalcTerminator::Resume
+                    | CalcTerminator::ResumeNext
+                    | CalcTerminator::ResumeLabel(_)
+                    | CalcTerminator::GoSubReturn
+            ) {
+                for id in &self.runtime_targets {
+                    join(&mut live, at_start, id);
+                }
+            }
+            for operand in terminator_operands(&block.terminator) {
+                if let CalcOperand::Use(CalcPlace::Temp(temp)) = operand {
+                    live.set(temp.0, true);
+                }
+            }
+            live
+        };
+        // Before `inst`, given what is live after it.
+        let step = |live: &mut Bits, inst: &CalcInst| {
+            if let CalcInst::StmtBoundary {
+                clear_temps_from, ..
+            } = inst
+            {
+                live.clear_from((*clear_temps_from).min(temps));
+            }
+            for operand in operands(inst) {
+                if let CalcOperand::Use(CalcPlace::Temp(temp)) = operand {
+                    live.set(temp.0, true);
+                }
+            }
+            for place in written_places(inst) {
+                if let CalcPlace::Temp(temp) = place {
+                    live.set(temp.0, true);
+                }
+            }
+        };
+        let faulting = |index: usize, live: &mut Bits, at_start: &[Bits]| {
+            if self.handles_errors
+                && let Some(id) = &func.blocks[index].fault_target
+            {
+                join(live, at_start, id);
+            }
+        };
+        loop {
+            let mut changed = false;
+            for index in (0..func.blocks.len()).rev() {
+                let mut live = after(index, &at_start);
+                for inst in func.blocks[index].instrs.iter().rev() {
+                    step(&mut live, inst);
+                }
+                faulting(index, &mut live, &at_start);
+                changed |= at_start[index].combine(&live, |a, b| a | b);
+            }
+            if !changed {
+                break;
+            }
+        }
+        let mut found = HashSet::new();
+        for index in 0..func.blocks.len() {
+            let mut live = after(index, &at_start);
+            faulting(index, &mut live, &at_start);
+            for inst in func.blocks[index].instrs.iter().rev() {
+                if let Some((operand, temp)) = taken(inst)
+                    && !live.get(temp)
+                {
+                    found.insert(std::ptr::from_ref(operand) as usize);
+                }
+                step(&mut live, inst);
+            }
+        }
+        self.last_reads = found;
     }
 
     fn read_facts(&mut self, func: &CalcFunc, at_start: Vec<Facts>) -> HashSet<usize> {
@@ -671,17 +870,8 @@ impl Plan {
                 } = inst
                 {
                     let first = (*clear_temps_from).min(temps);
-                    let release = if facts.special.any_from(first) {
-                        Release::All
-                    } else {
-                        let owning: Vec<usize> = facts.owning.iter_from(first).collect();
-                        if owning.is_empty() {
-                            Release::Nothing
-                        } else {
-                            Release::Temps(owning)
-                        }
-                    };
-                    self.boundaries.insert((index, at), release);
+                    self.boundaries
+                        .insert((index, at), facts.release_from(first));
                 }
                 facts.step(inst, func, self);
             }
@@ -699,6 +889,7 @@ impl Plan {
                     && !escaped[*temp]
             })
             .collect();
+        self.find_last_reads(func, &escaped);
         self.uses = (0..temps)
             .map(|temp| (writes[temp], reads[temp].0))
             .collect();

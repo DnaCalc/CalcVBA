@@ -368,7 +368,7 @@ impl<'a> LowerFunc<'a> {
         Ok(())
     }
 
-    fn inline_state(&self) -> &Inline {
+    pub(crate) fn inline_state(&self) -> &Inline {
         self.inline.as_ref().expect("inline state")
     }
 
@@ -1779,6 +1779,19 @@ impl<'a> LowerFunc<'a> {
         Ok(Some(builder.ins().iadd_imm(base, i64::from(offset))))
     }
 
+    /// As [`Self::slot_cell`], and also the slot of a whole array.
+    fn owning_cell(
+        &self,
+        builder: &mut FunctionBuilder<'_>,
+        place: CalcPlace,
+    ) -> Result<Option<Value>, JitError> {
+        if !matches!(self.place_ty(place)?, CalcTy::Array(..)) || self.is_reference(place) {
+            return self.slot_cell(builder, place);
+        }
+        let (base, offset) = self.slot_address(place)?;
+        Ok(Some(builder.ins().iadd_imm(base, i64::from(offset))))
+    }
+
     /// The address of a cell holding an operand's value: its slot, a literal's cell, or a
     /// scratch cell at `position`.
     pub(crate) fn operand_cell(
@@ -2280,9 +2293,13 @@ impl<'a> LowerFunc<'a> {
         let CalcOperand::Use(CalcPlace::Temp(temp)) = operand else {
             return plain::COPY;
         };
-        let released = matches!(self.func.temps[temp.0], CalcTy::Variant | CalcTy::Str)
-            && self.refined(temp.0).is_none();
-        if released && self.inline_state().plan.movable.contains(&temp.0) {
+        let released = matches!(
+            self.func.temps[temp.0],
+            CalcTy::Variant | CalcTy::Str | CalcTy::Array(..)
+        ) && self.refined(temp.0).is_none();
+        let plan = &self.inline_state().plan;
+        let last = std::ptr::from_ref(operand) as usize;
+        if released && (plan.movable.contains(&temp.0) || plan.last_reads.contains(&last)) {
             plain::TAKE
         } else {
             plain::COPY
@@ -2337,23 +2354,30 @@ impl<'a> LowerFunc<'a> {
                 return Ok(());
             }
         }
-        if !matches!(dst_ty, CalcTy::Variant | CalcTy::Str) {
+        let whole_array = matches!(dst_ty, CalcTy::Array(..)) && self.takes(value) == plain::TAKE;
+        if !matches!(dst_ty, CalcTy::Variant | CalcTy::Str) && !whole_array {
             return general(builder, module);
         }
-        let Some(source) = self.operand_cell(builder, module, value, 0)? else {
+        let source = match value {
+            CalcOperand::Use(place) if self.takes(value) == plain::TAKE => {
+                self.owning_cell(builder, *place)?
+            }
+            _ => self.operand_cell(builder, module, value, 0)?,
+        };
+        let Some(source) = source else {
             return general(builder, module);
         };
-        let Some(out) = self.slot_cell(builder, dst)? else {
+        let Some(out) = self.owning_cell(builder, dst)? else {
             return general(builder, module);
         };
         let addresses = matches!(dst, CalcPlace::Temp(_))
             && matches!(value, CalcOperand::Const(CalcConst::Str(_)));
-        let how = if addresses {
-            plain::ADDRESS_LITERAL
-        } else {
-            self.takes(value)
+        let how = match self.takes(value) {
+            _ if addresses => plain::ADDRESS_LITERAL,
+            plain::TAKE if !matches!(dst, CalcPlace::Temp(_)) => plain::TAKE_INTO_VARIABLE,
+            how => how,
         };
-        if *dst_ty == CalcTy::Str {
+        if *dst_ty != CalcTy::Variant {
             let take = builder.ins().iconst(types::I32, i64::from(how));
             let address = plain::rt_jit_plain_copy as *const u8;
             return self.emit_plain(builder, module, address, &[source, out, take], general);
@@ -2455,7 +2479,13 @@ impl<'a> LowerFunc<'a> {
         };
         let mut cells = Vec::with_capacity(args.len());
         for (position, arg) in args.iter().enumerate() {
-            let Some(cell) = self.operand_cell(builder, module, arg, position)? else {
+            let cell = match arg {
+                CalcOperand::Use(place) if id == NativeImplId::Join && position == 0 => {
+                    self.owning_cell(builder, *place)?
+                }
+                _ => self.operand_cell(builder, module, arg, position)?,
+            };
+            let Some(cell) = cell else {
                 return Ok(false);
             };
             cells.push(cell);
@@ -3733,20 +3763,11 @@ impl<'a> LowerFunc<'a> {
         module: &mut impl Module,
         temps: &[usize],
     ) -> Result<(), JitError> {
-        let release = |builder: &mut FunctionBuilder<'_>, module: &mut _| {
-            let pointer = Module::target_config(module).pointer_type();
-            let list = self.literals.list(temps);
-            let list = builder.ins().iconst(pointer, list as i64);
-            let count = builder.ins().iconst(types::I32, temps.len() as i64);
-            let args = [self.inline_state().temps, list, count];
-            let address = plain::rt_jit_release_temps as *const u8;
-            call_address(builder, module, address, &args, None);
-        };
         let variants = temps
             .iter()
             .all(|temp| self.func.temps[*temp] == CalcTy::Variant);
         if temps.len() > 4 || !variants {
-            release(builder, module);
+            self.call_temps_release(builder, module, temps);
             return Ok(());
         }
         let mut owns = None;
@@ -3768,10 +3789,25 @@ impl<'a> LowerFunc<'a> {
         let [work, next] = self.branches(builder);
         builder.ins().brif(owns, work, &[], next, &[]);
         self.enter(builder, work);
-        release(builder, module);
+        self.call_temps_release(builder, module, temps);
         builder.ins().jump(next, &[]);
         self.enter(builder, next);
         Ok(())
+    }
+
+    pub(crate) fn call_temps_release(
+        &self,
+        builder: &mut FunctionBuilder<'_>,
+        module: &mut impl Module,
+        temps: &[usize],
+    ) {
+        let pointer = module.target_config().pointer_type();
+        let list = self.literals.list(temps);
+        let list = builder.ins().iconst(pointer, list as i64);
+        let count = builder.ins().iconst(types::I32, temps.len() as i64);
+        let args = [self.inline_state().temps, list, count];
+        let address = plain::rt_jit_release_temps as *const u8;
+        call_address(builder, module, address, &args, None);
     }
 
     /// Branch to a cold block raising `fault` when `condition` holds.

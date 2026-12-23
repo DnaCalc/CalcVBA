@@ -3385,7 +3385,10 @@ fn lset_record_field_is_byte_copyable(field: &ArrayElementType) -> bool {
 fn let_value(val: crate::Bound) -> crate::Bound {
     let may_hold_object = matches!(val.ty, VarTypeRef::Variant | VarTypeRef::Object(_))
         && match &val.value {
-            CoreValue::Const(_) | CoreValue::Unary { .. } | CoreValue::Binary { .. } => false,
+            CoreValue::Const(_)
+            | CoreValue::Unary { .. }
+            | CoreValue::Binary { .. }
+            | CoreValue::ArrayLiteral { .. } => false,
             CoreValue::Call {
                 callee: CoreCallee::Native(id),
                 ..

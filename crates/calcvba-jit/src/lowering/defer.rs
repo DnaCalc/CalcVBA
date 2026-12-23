@@ -45,6 +45,7 @@ pub(super) fn surely_lowers(programs: &[&CalcProgram], imports: Imports) -> Vec<
                         state: Value::from_u32(0),
                         current_fault_target: None,
                         runtime_dispatch: None,
+                        after_fault: HashMap::new(),
                         site: None,
                         inline: None,
                     };

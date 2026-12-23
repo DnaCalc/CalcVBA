@@ -1671,6 +1671,23 @@ impl SafeArray {
         Some(unsafe { data.add(flat * element_size_of(self)) })
     }
 
+    /// The text of element `flat` (storage order) where it is: of a String array, or a String in
+    /// a Variant array.
+    pub fn element_text(&self, flat: usize) -> Option<&[u16]> {
+        let element = self.element_address(flat)?;
+        // SAFETY: the address is of a live element of the type the descriptor names, which this
+        // array owns and nothing changes while `self` is borrowed.
+        unsafe {
+            match self.element_vartype() {
+                VT_BSTR_VALUE => Some(crate::bstr::raw_bstr_payload_units(
+                    *element.cast::<*mut u16>(),
+                )),
+                VT_VARIANT_VALUE => (*element.cast::<Variant>()).borrowed_string_units(),
+                _ => None,
+            }
+        }
+    }
+
     fn data(&self) -> *mut u8 {
         // SAFETY: `self.header` is this value's live descriptor.
         unsafe { (*self.header.as_ptr()).pv_data.cast::<u8>() }
@@ -1697,11 +1714,16 @@ impl SafeArray {
         let array = Self::allocate(&bounds, ElementType::Intrinsic(kind), values.is_some())?;
         if let Some(values) = values {
             let data = array.data();
-            for (index, value) in values.iter().enumerate() {
+            for (index, value) in values.into_iter().enumerate() {
                 crate::vba_record::owning_boundary("safearray-intrinsic-element-clone")?;
+                if kind == SafeArrayElementKind::Variant {
+                    // SAFETY: as below; the slot takes the value over.
+                    unsafe { data.cast::<Variant>().add(index).write(value) };
+                    continue;
+                }
                 // SAFETY: the payload has `values.len()` zeroed slots of `kind`; each index is
                 // written once over its zeroed (resource-free) state.
-                unsafe { encode_element_variant(kind, data, index, value)? };
+                unsafe { encode_element_variant(kind, data, index, &value)? };
             }
         }
         Ok(array)
@@ -3216,7 +3238,19 @@ impl SafeArray {
             None => ElementType::Intrinsic(self.intrinsic_kind()?),
         };
         let mut copy = Self::allocate(&bounds, element, !data.is_null())?;
-        if !data.is_null() {
+        let plain = self.record.is_none() && !self.intrinsic_kind()?.owns_resources();
+        if !data.is_null() && plain {
+            crate::vba_record::owning_boundary("safearray-intrinsic-element-clone")?;
+            // SAFETY: both payloads hold `self.len()` elements of the same size, which own
+            // nothing, and the new one overlaps no other.
+            unsafe {
+                core::ptr::copy_nonoverlapping(
+                    data,
+                    copy.data(),
+                    self.len() * element_size_of(self),
+                );
+            }
+        } else if !data.is_null() {
             let target = copy.data();
             for index in 0..self.len() {
                 match &self.record {
@@ -3236,6 +3270,17 @@ impl SafeArray {
                         // SAFETY: both payloads hold `self.len()` elements of `kind`; the
                         // zeroed target slot is written once.
                         unsafe {
+                            if kind == SafeArrayElementKind::Variant {
+                                let held = &*data.cast::<Variant>().add(index);
+                                target.cast::<Variant>().add(index).write(held.try_clone()?);
+                                continue;
+                            }
+                            if kind == SafeArrayElementKind::BStr {
+                                let text = borrow_raw_bstr(*data.cast::<*mut u16>().add(index));
+                                let text = text.try_to_owned()?.into_raw_bstr();
+                                target.cast::<*mut u16>().add(index).write(text);
+                                continue;
+                            }
                             let value = decode_element_variant(kind, data, index)?;
                             encode_element_variant(kind, target, index, &value)?;
                         }

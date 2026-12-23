@@ -183,6 +183,13 @@ pub(crate) unsafe extern "C" fn rt_jit_text_store(
 pub(crate) const COPY: u32 = 0;
 pub(crate) const TAKE: u32 = 1;
 pub(crate) const ADDRESS_LITERAL: u32 = 2;
+/// [`TAKE`] into a variable: an array gets the storage kind of a variable's array.
+pub(crate) const TAKE_INTO_VARIABLE: u32 = 3;
+
+/// A whole array, not a reference to one.
+fn is_array(cell: &Variant) -> bool {
+    cell.raw_vt() & 0xF000 == 0x2000
+}
 
 pub(crate) unsafe extern "C" fn rt_jit_plain_copy(
     src: *mut Variant,
@@ -196,10 +203,17 @@ pub(crate) unsafe extern "C" fn rt_jit_plain_copy(
         // SAFETY: as the contract above, and the two cells are distinct.
         let (src, out) = unsafe { (&mut *src, &mut *out) };
         if !(is_plain(src) && is_plain(out)) {
-            return None;
+            let takes = matches!(how, TAKE | TAKE_INTO_VARIABLE);
+            let may_go = is_plain(out) || is_array(out) && !out.holds_locked_array();
+            if !(takes && may_go && (is_plain(src) || is_array(src))) {
+                return None;
+            }
+            if how == TAKE_INTO_VARIABLE {
+                src.adopt_assignment_target_fixedness(out);
+            }
         }
         match how {
-            TAKE => {
+            TAKE | TAKE_INTO_VARIABLE => {
                 // A literal may have been materialized only for its address.
                 // Moving that temporary into a String still counts as a copy.
                 if !src.raw_bstr_ptr().is_null() {
@@ -324,6 +338,12 @@ pub(crate) unsafe extern "C" fn rt_jit_release_temps(
             *cell = Variant::empty();
         }
     }
+}
+
+/// Release the temporaries of the running procedure from `first` on, with the run state they have.
+pub(crate) unsafe extern "C" fn rt_jit_clear_temps(run: *mut JitRun, first: usize) {
+    // SAFETY: compiled code passes its own live run.
+    crate::runtime::clear_current_statement_temps(unsafe { &mut *run }, first);
 }
 
 /// Run an operator of plain operands to its answer or its own error.
@@ -715,6 +735,8 @@ pub(crate) fn is_pure_library_function(id: NativeImplId) -> bool {
             | Space
             | StringRepeat
             | StrReverse
+            | Split
+            | Join
             | Abs
             | Int
             | Fix
@@ -795,9 +817,11 @@ pub(crate) unsafe extern "C" fn rt_jit_plain_library(
         let mut views: [std::mem::MaybeUninit<Variant>; MAX_LIBRARY_ARGUMENTS] =
             std::array::from_fn(|_| std::mem::MaybeUninit::uninit());
         let mut has_null = false;
+        let joins = NativeImplId::ALL.get(id as usize) == Some(&NativeImplId::Join);
         for (view, arg) in views.iter_mut().zip(args) {
             // SAFETY: as the contract above.
-            if !is_plain(unsafe { &**arg }) {
+            let cell = unsafe { &**arg };
+            if !(is_plain(cell) || joins && is_array(cell)) {
                 return DECLINED;
             }
             // SAFETY: as the contract above.

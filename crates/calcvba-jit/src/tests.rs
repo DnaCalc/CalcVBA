@@ -15807,7 +15807,7 @@ fn failing_local_and_extern_calls_restore_err_frames_and_real_paramarray_aliases
         index: 0,
     };
     let mut caller_frame = new_jit_frame(&program, 0, &program.funcs[0]).expect("frame");
-    caller_frame.temps[0] = caller_array;
+    caller_frame.temps[0] = caller_array.clone();
     let mut run = JitRun {
         globals: globals_table.as_mut_ptr(),
         global_count: globals_table.len(),
@@ -15835,6 +15835,8 @@ fn failing_local_and_extern_calls_restore_err_frames_and_real_paramarray_aliases
     }];
 
     for call_extern in [false, true] {
+        // Each call takes the array its caller made for it.
+        run.frames[0].temps[0] = caller_array.clone();
         exec.err_engine
             .raise(Fault::described(7, "saved caller Err"), "AliasTest");
         exec.err_engine.error_mode = calcvba_rt_abi::ErrorMode::Goto(BlockId(7));

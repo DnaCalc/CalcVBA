@@ -1,5 +1,39 @@
 # VBA performance against Excel
 
+## Linux, December 23, evening: Currency, arrays as arguments and results, dates as text
+
+Cloud container, ns for each call, against 9334e2a12 (three runs each in turn, median; the clock's step is 13 ns). These are the
+widest gaps the section below lists; its times against Excel are in the last column, and only a run on Windows can say what is left.
+
+| `CallTimes.bas` | 9334e2a12 | now | was, × Excel |
+| --- | ---: | ---: | ---: |
+| `Currency`: one addition and one multiplication | 39 | 13 | 3.5 |
+| `RetArr`: a function that returns an array | 586 | 300 | 2.4 |
+| `OneV(a, 1)`: a Double array as Variant | 143 | 78 | 2.3 |
+| `Join` of three texts | 182 | 91 | 2.2 |
+| a call with a ParamArray | 391 | 273 | 1.9 |
+| `Format(d, "yyyy-mm-dd")` | 977 | 130 | 1.7 |
+| `For Each` over a Collection, each element | 91 | 26 | 1.7 |
+| copying 10,000 Doubles (µs) | 5.9 | 2.0 | 1.5 |
+| `CStr(i)` | 91 | 65 | 1.4 |
+
+Currency alone, in a loop of its own:
+
+| | 9334e2a12 | now |
+| --- | ---: | ---: |
+| an addition and a multiplication | 52 | 6.5 |
+| a price times a Long | 48 | 6.5 |
+| times a Double | 102 | 10 |
+| Double to Currency and back | 43 | 17 |
+| `i / 7` into a Currency | 99 | 10 |
+| a comparison | 82 | 6.5 |
+
+The benchmark's checksums are the same, and its times are within the noise of this container. Amort seemed 20% slower in one of
+the two programs built, but runs the same number of instructions and is as fast in the other.
+
+RecordBuffer stays behind Excel: of about 1,900 instructions for each value, half go into entering and leaving `PushValue`, which has
+an ordinary frame because it resizes an array in a record. That is the next thing to make cheaper.
+
 ## Windows, December 23: 9334e2a12, calls that pass variables
 
 GOVERT-OMEN with 17 to 28% other load, against b9f6845d4 in the same ten minutes, three rounds each in turn, Excel once before and once

@@ -591,7 +591,12 @@ impl Session<'_> {
             Executable::Jit(image, state) => {
                 use calcvba_jit::waiting::Progress;
                 let progress = match calcvba_hal::wait::take_delivery() {
-                    Some(calcvba_hal::wait::Delivery::Resume) => Some(self.parked.take()?.resume()),
+                    Some(calcvba_hal::wait::Delivery::Resume) => {
+                        if !calcvba_jit::waiting::available() {
+                            return Some(Err(crate::cannot_go_on()));
+                        }
+                        Some(self.parked.take()?.resume())
+                    }
                     Some(_) if calcvba_jit::waiting::available() => {
                         state.try_borrow_mut().ok()?.take_ended();
                         // SAFETY: as in `call_bound_waiting`.

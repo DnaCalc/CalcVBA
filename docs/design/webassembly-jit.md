@@ -102,11 +102,17 @@ stack in memory changed along (`calcvba-wasm-code/src/coroutine.rs`).
 - **What a run entered on its thread goes with it**: its policies, its event executor and what its
   calls may do. While it is parked the thread is as it was before the run.
 - **Giving a run up resumes it with an end**, so that its frames let go of what they hold. No
-  handler and no `Class_Terminate` runs, as on VM3.
+  handler and no `Class_Terminate` runs, as on VM3. The same happens to a handler that the host
+  leaves parked when it answers the call that raised the event.
 - **A page enters the program with `coroutine::enter`** where macros start or go on, for example in
   its message handler. No JavaScript may be on the stack between that and the run. The program
   is linked with `-Clink-arg=--export=__stack_pointer` as well. While a run is on its own stack the
-  entry waits for it; only microtasks can come in between.
+  entry waits for it; only microtasks can come in between. Outside `enter`, and in one inside
+  another, a run cannot wait, go on or be given up: it stays parked, and one that is dropped
+  there leaks its stack.
+- **After a trap the page starts the program anew.** A Rust panic is one, because the program is
+  built without unwinding. Nothing on any stack was dropped, so nothing in that memory can be
+  relied on.
 
 One pause with its answer takes about a microsecond. The tests are VM3's own, run on every engine:
 `waiting_calls.rs` in `calcvba-host`, and `browser.rs` for Chrome.

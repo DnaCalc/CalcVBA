@@ -15,7 +15,7 @@ use std::cell::Cell;
 
 thread_local! {
     static ALLOWED: Cell<bool> = const { Cell::new(false) };
-    static PARK: Cell<Option<fn() -> bool>> = const { Cell::new(None) };
+    static PARKING: Cell<Option<Parking>> = const { Cell::new(None) };
     static REQUESTED: Cell<bool> = const { Cell::new(false) };
     static REPEATED: Cell<bool> = const { Cell::new(false) };
     static DELIVERY: Cell<Option<Delivery>> = const { Cell::new(None) };
@@ -73,39 +73,57 @@ pub fn take_paused() -> bool {
     PAUSED.take()
 }
 
+/// How an engine that keeps a waiting run on its stack parks it.
+#[derive(Clone, Copy)]
+pub struct Parking {
+    /// Leaves the stack. Returns when the run goes on, or `false` when it was given up.
+    pub park: fn() -> bool,
+    /// How many of the run's handlers and nested procedures are parked.
+    pub nested: fn() -> usize,
+    /// Gives up those parked since there were so many.
+    pub give_up_nested: fn(usize),
+}
+
 /// Restores what the enclosing entry allowed.
 #[must_use]
-pub struct WaitScope(bool, Option<fn() -> bool>);
+pub struct WaitScope {
+    allowed: bool,
+    parking: Option<Parking>,
+    repeated: bool,
+}
 
 impl Drop for WaitScope {
     fn drop(&mut self) {
-        ALLOWED.set(self.0);
-        PARK.set(self.1);
-        REPEATED.set(false);
+        ALLOWED.set(self.allowed);
+        PARKING.set(self.parking);
+        REPEATED.set(self.repeated);
     }
 }
 
 /// Engines: whether host calls until the scope drops may wait.
 pub fn scope(allowed: bool) -> WaitScope {
     REQUESTED.set(false);
-    WaitScope(ALLOWED.replace(allowed), PARK.take())
+    WaitScope {
+        allowed: ALLOWED.replace(allowed),
+        parking: PARKING.take(),
+        repeated: REPEATED.take(),
+    }
 }
 
 /// [`scope`] of an engine that parks a run by leaving its stack: host calls until the scope drops
-/// may wait, and [`until_answered`] parks them with `park`, which returns when the run goes on, or
-/// `false` when it was given up.
-pub fn parking_scope(park: fn() -> bool) -> WaitScope {
+/// may wait, and [`until_answered`] parks them.
+pub fn parking_scope(parking: Parking) -> WaitScope {
     let scope = scope(true);
-    PARK.set(Some(park));
+    PARKING.set(Some(parking));
     scope
 }
 
 /// What the host calls of a run that parks were allowed.
-pub struct Parked(bool, Option<fn() -> bool>);
+pub struct Parked(bool, Option<Parking>);
 
 /// Engines: the run is about to leave its stack, on which its scopes stay entered.
 pub fn parked() -> Parked {
-    Parked(ALLOWED.get(), PARK.get())
+    Parked(ALLOWED.get(), PARKING.get())
 }
 
 impl Parked {
@@ -113,7 +131,7 @@ impl Parked {
     pub fn attach(self) {
         REQUESTED.set(false);
         ALLOWED.set(self.0);
-        PARK.set(self.1);
+        PARKING.set(self.1);
     }
 }
 
@@ -121,20 +139,30 @@ impl Parked {
 pub struct GivenUp;
 
 /// Engines with a [`parking_scope`]: make a host call, and make it again after each wait it asks
-/// for.
+/// for. What the host delivered in it and left parked can never go on once the call has returned
+/// for good, so it is given up then.
 pub fn until_answered<T, E>(
     mut call: impl FnMut() -> Result<T, E>,
 ) -> Result<Result<T, E>, GivenUp> {
-    loop {
+    let Some(parking) = PARKING.get() else {
+        return Ok(call());
+    };
+    let nested = (parking.nested)();
+    let answered = loop {
         let result = call();
-        let Some(park) = PARK.get().filter(|_| result.is_err() && take_request()) else {
-            return Ok(result);
-        };
-        if !park() {
-            return Err(GivenUp);
+        REPEATED.set(false);
+        if result.is_ok() || !take_request() {
+            break Ok(result);
+        }
+        if !(parking.park)() {
+            break Err(GivenUp);
         }
         repeat();
+    };
+    if (parking.nested)() > nested {
+        (parking.give_up_nested)(nested);
     }
+    answered
 }
 
 /// Hosts: whether the call being made can wait for its answer.

@@ -5106,7 +5106,11 @@ pub(crate) unsafe extern "C" fn rt_jit_declare_call_to_slot(
             param_by_ref: &descriptor.param_by_ref,
             return_type,
         };
-        let invoke = host.dynlink().invoke_declare(&view, &call_args);
+        let invoke = {
+            // The library's own frames are below a callback, and cannot be parked.
+            let _wait = calcvba_hal::wait::scope(false);
+            host.dynlink().invoke_declare(&view, &call_args)
+        };
         let callback_failure = callbacks
             .as_mut()
             .and_then(|callbacks| callbacks.executor_mut().take_failure());

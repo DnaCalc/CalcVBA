@@ -157,6 +157,17 @@ struct ParkedHandler {
     cur: usize,
 }
 
+impl ParkedHandler {
+    /// Whether it is the procedure `func` of `unit`, called from the frame below `base`.
+    fn goes_on(&self, base: usize, unit: usize, func: FuncId) -> bool {
+        self.base == base
+            && self
+                .frames
+                .first()
+                .is_some_and(|frame| (frame.prog, frame.func) == (unit, func))
+    }
+}
+
 /// A resumable call: its first frame and the error state it interrupted.
 struct ResumableCall {
     base: usize,
@@ -1149,6 +1160,7 @@ impl<'h> Vm3<'h> {
             return Ok(CallProgress::Waiting);
         }
         let call = self.resumable.take().expect("the call outlives its run");
+        self.give_up_parked_handlers();
         self.finish_function(call.base, call.saved, outcome)
             .map(CallProgress::Finished)
     }
@@ -1173,6 +1185,24 @@ impl<'h> Vm3<'h> {
         self.repeat_host_call = false;
         self.cur = self.frames[base].prog;
         let _ = self.finish_function(base, saved, Ok(()));
+    }
+
+    /// Handlers still parked when the run that they are part of ends: the host answered the call
+    /// that raised their event without going on with them.
+    fn give_up_parked_handlers(&mut self) {
+        if self.parked_handlers.is_empty() {
+            return;
+        }
+        let halting = std::mem::replace(&mut self.halting, true);
+        let base = self.frames.len();
+        while let Some(parked) = self.parked_handlers.pop() {
+            self.forget_initializing(&parked);
+            self.frames.extend(parked.frames);
+        }
+        self.truncate_frames_with_withevents_cleanup(base);
+        self.prune_param_array_aliases_from_depth(base);
+        self.maybe_drain();
+        self.halting = halting;
     }
 
     /// A default instance whose `Class_Initialize` never ends is none: the next use makes another.
@@ -1269,7 +1299,7 @@ impl<'h> Vm3<'h> {
         let result = if delivery == Some(calcvba_hal::wait::Delivery::Resume) {
             let Some(parked) = self
                 .parked_handlers
-                .pop_if(|parked| parked.base == self.frames.len())
+                .pop_if(|parked| parked.goes_on(self.frames.len(), program, proc))
             else {
                 return Err(Vm3Error::Malformed("no handler is waiting".into()));
             };
@@ -1292,6 +1322,9 @@ impl<'h> Vm3<'h> {
         };
         self.waiting_handler = enclosing;
         self.cur = saved_cur;
+        if self.run_depth == 0 && !matches!(result, Err(Vm3Error::Waiting)) {
+            self.give_up_parked_handlers();
+        }
         result.map(|_| ())
     }
 
@@ -1322,7 +1355,7 @@ impl<'h> Vm3<'h> {
         if delivery == Some(calcvba_hal::wait::Delivery::Resume) {
             let parked = self
                 .parked_handlers
-                .pop_if(|parked| parked.base == base)
+                .pop_if(|parked| parked.goes_on(base, unit, func))
                 .ok_or_else(|| Vm3Error::Malformed("no procedure is waiting".into()))?;
             self.frames.extend(parked.frames);
             self.repeat_host_call = true;

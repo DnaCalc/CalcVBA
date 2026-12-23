@@ -1081,9 +1081,18 @@ impl<'a> Session<'a> {
             return Error::BudgetExceeded;
         }
         match &self.executable {
-            Executable::Interpreter(state) => state.borrow_mut().record_typed_entry_error(number),
+            Executable::Interpreter(state) => {
+                if let Ok(mut state) = state.try_borrow_mut() {
+                    state.record_typed_entry_error(number);
+                }
+            }
             #[cfg(feature = "jit")]
-            Executable::Jit(_, state) => state.borrow_mut().record_typed_entry_error(number),
+            Executable::Jit(_, state) => {
+                // A run that waits keeps its state, and its own `Err`.
+                if let Ok(mut state) = state.try_borrow_mut() {
+                    state.record_typed_entry_error(number);
+                }
+            }
         }
         Error::Runtime {
             number,
@@ -1649,6 +1658,9 @@ impl<'a> Session<'a> {
             }
             #[cfg(feature = "jit")]
             Executable::Jit(..) => {
+                if !calcvba_jit::waiting::available() {
+                    return Err(cannot_go_on());
+                }
                 let parked = self.parked.take().ok_or(Error::Reentry)?;
                 Ok(self.jit_progress(parked.resume()))
             }
@@ -1670,9 +1682,14 @@ impl<'a> Session<'a> {
             }
         }
     }
-    /// Give up the parked run, if any.
+    /// Give up the parked run, if any. On a page a JIT run ends on its own stack, so from outside
+    /// `calcvba_wasm_code::coroutine::enter` it stays parked.
     pub fn cancel_waiting(&self) {
         if !self.waiting.get() {
+            return;
+        }
+        #[cfg(feature = "jit")]
+        if matches!(self.executable, Executable::Jit(..)) && !calcvba_jit::waiting::available() {
             return;
         }
         let _codepage =
@@ -1719,6 +1736,8 @@ impl<'a> Session<'a> {
         if waiting {
             return Ok(CallProgress::Waiting);
         }
+        // Handlers that the host left waiting ended with the run.
+        self.automatic.forget_parked();
         let (ended, terminated) = match &self.executable {
             Executable::Interpreter(state) => {
                 let mut state = state.try_borrow_mut().map_err(|_| Error::Reentry)?;
@@ -1826,6 +1845,10 @@ fn jit_value(
 #[cfg(feature = "jit")]
 fn no_stack() -> Error {
     Error::Backend("no memory for the stack of a run that may wait".into())
+}
+#[cfg(feature = "jit")]
+fn cannot_go_on() -> Error {
+    Error::Backend("a run that waits goes on only inside `coroutine::enter`".into())
 }
 #[cfg(feature = "jit")]
 fn jit_error(error: calcvba_jit::JitError) -> Error {

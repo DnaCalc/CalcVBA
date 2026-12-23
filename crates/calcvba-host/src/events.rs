@@ -272,14 +272,12 @@ impl AutomaticEvents {
     ) -> Result<(), i32> {
         let state = self.state.borrow().clone();
         let delivery = calcvba_hal::wait::delivery();
-        let parked = (delivery == Some(calcvba_hal::wait::Delivery::Resume))
-            .then(|| {
-                let mut parked = self.parked.borrow_mut();
-                parked.pop_if(|(waits, began, _)| (*waits, *began) == (key, generation))
-            })
-            .flatten();
-        let owner = if let Some((_, _, owner)) = parked {
-            owner
+        let owner = if delivery == Some(calcvba_hal::wait::Delivery::Resume) {
+            let mut parked = self.parked.borrow_mut();
+            parked
+                .pop_if(|(waits, began, _)| (*waits, *began) == (key, generation))
+                .ok_or(5)?
+                .2
         } else {
             let state = state.borrow();
             let Some(binding) = state

@@ -1,6 +1,6 @@
 use crate::Fault;
 use calcvba_runtime::{
-    ObjectRef, ObjectRefExt, RuntimeClassDescriptor, RuntimeMemberDescriptor,
+    ObjectRef, ObjectRefExt, RuntimeClassDescriptor, RuntimeMemberBacking, RuntimeMemberDescriptor,
     RuntimeMemberInvokeKind, VarType, Variant,
 };
 
@@ -63,6 +63,32 @@ pub fn resolve_project_default_member(
 
 pub(crate) fn takes_no_arguments(member: &RuntimeMemberDescriptor) -> bool {
     member.params.iter().all(|p| p.optional || p.param_array)
+}
+
+/// Whether the arguments of a late read index what the member returns, as it takes none itself:
+/// `bag.Things(1)` with a function or a field `Things`. [`indexed_object`] says what they index.
+/// A name given to an argument must be one of a function's own (448).
+pub fn indexes_result(
+    member: &RuntimeMemberDescriptor,
+    kind: RuntimeMemberInvokeKind,
+    args: usize,
+    named: bool,
+) -> bool {
+    use RuntimeMemberInvokeKind::{Method, PropertyGet};
+    let field = matches!(member.backing, RuntimeMemberBacking::Field(_));
+    args > 0
+        && matches!(kind, Method | PropertyGet)
+        && (field || (!named && member.params.is_empty() && member.return_type.is_some()))
+}
+
+/// The object whose default member takes the index; a member that returned none is error 451.
+/// Excel 16.0.20625, dc-jp0gj.
+pub fn indexed_object(value: Variant) -> Result<Variant, Fault> {
+    if value.vtype() == VarType::Object {
+        Ok(value)
+    } else {
+        Err(Fault::standard(451))
+    }
 }
 
 /// Arithmetic and conversions follow object defaults until a non-object value

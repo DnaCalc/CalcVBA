@@ -173,6 +173,8 @@ impl AutomaticEvents {
                 interface: provider::interface_id(iid),
                 dispatch_id: native.dispatch_member_id.ok_or(13)?,
                 parameters,
+                // The binding of a document or form is numbered below zero.
+                own_module: binding < 0,
             };
             plans.push((route.handler, descriptor));
         }
@@ -195,7 +197,6 @@ impl AutomaticEvents {
         };
         let old = state.borrow_mut().bindings.remove(&key);
         drop(old);
-        // The binding of a document or form is numbered below zero.
         if binding >= 0 {
             state.borrow_mut().variables = true;
         }

@@ -7875,6 +7875,18 @@ impl<'h> Vm3<'h> {
             }
         };
         match member.backing {
+            calcvba_runtime::RuntimeMemberBacking::Proc(proc)
+                if calcvba_rt_abi::indexes_result(member, runtime_kind, args.len(), false) =>
+            {
+                let result =
+                    self.run_proc_with_values(obj_bundle, FuncId(proc), me, Vec::new(), false)?;
+                let result = calcvba_rt_abi::indexed_object(result).map_err(Vm3Error::Fault)?;
+                self.dispatch_default_member_values(
+                    result,
+                    TypeLibMemberInvokeKind::PropertyGet,
+                    args,
+                )
+            }
             calcvba_runtime::RuntimeMemberBacking::Proc(proc) => {
                 self.run_proc_with_values(obj_bundle, FuncId(proc), me, args, false)
             }
@@ -8016,6 +8028,25 @@ impl<'h> Vm3<'h> {
         requested_kind: calcvba_runtime::RuntimeMemberInvokeKind,
         args: &[CalcCallArg],
     ) -> Result<Variant, Vm3Error> {
+        let named = args
+            .iter()
+            .any(|arg| matches!(arg, CalcCallArg::Named { .. }));
+        if calcvba_rt_abi::indexes_result(member, requested_kind, args.len(), named) {
+            let result = self.dispatch_resolved_project_member(
+                object,
+                me,
+                obj_bundle,
+                member,
+                requested_kind,
+                &[],
+            )?;
+            let result = calcvba_rt_abi::indexed_object(result).map_err(Vm3Error::Fault)?;
+            return self.dispatch_default_member(
+                result,
+                TypeLibMemberInvokeKind::PropertyGet,
+                args,
+            );
+        }
         match member.backing {
             calcvba_runtime::RuntimeMemberBacking::Proc(proc) => {
                 let proc = FuncId(proc);
@@ -8046,15 +8077,9 @@ impl<'h> Vm3<'h> {
         match requested_kind {
             RuntimeMemberInvokeKind::PropertyGet | RuntimeMemberInvokeKind::Method => {
                 let raw = self.read_project_field_as_new(object, field_token)?;
-                if args.is_empty() {
-                    let target_ty = member.return_type.unwrap_or(RuntimeValueType::Variant);
-                    calcvba_rt_abi::coerce_value_for_runtime_type(&raw, target_ty)
-                        .map_err(Vm3Error::Fault)
-                } else if raw.vtype() == VarType::Object {
-                    self.dispatch_default_member(raw, TypeLibMemberInvokeKind::PropertyGet, args)
-                } else {
-                    Err(Vm3Error::Fault(Fault::new(450, default_error_message(450))))
-                }
+                let target_ty = member.return_type.unwrap_or(RuntimeValueType::Variant);
+                calcvba_rt_abi::coerce_value_for_runtime_type(&raw, target_ty)
+                    .map_err(Vm3Error::Fault)
             }
             RuntimeMemberInvokeKind::PropertyLet => {
                 let [arg] = args else {
@@ -8105,14 +8130,13 @@ impl<'h> Vm3<'h> {
                     let target_ty = member.return_type.unwrap_or(RuntimeValueType::Variant);
                     calcvba_rt_abi::coerce_value_for_runtime_type(&raw, target_ty)
                         .map_err(Vm3Error::Fault)
-                } else if raw.vtype() == VarType::Object {
+                } else {
+                    let raw = calcvba_rt_abi::indexed_object(raw).map_err(Vm3Error::Fault)?;
                     self.dispatch_default_member_values(
                         raw,
                         TypeLibMemberInvokeKind::PropertyGet,
                         args,
                     )
-                } else {
-                    Err(Vm3Error::Fault(Fault::new(450, default_error_message(450))))
                 }
             }
             RuntimeMemberInvokeKind::PropertyLet => {

@@ -4299,7 +4299,19 @@ pub(crate) unsafe fn invoke_project_member_to_slot_for_jit(
             return written.map_or_else(|status| status, |_| ST_OK);
         }
     };
-    let value = match member.backing {
+    // The arguments of a member that takes none index what it returns, as on VM3.
+    let named = names.iter().any(|name| name.len >= 0);
+    let (args, names, index) =
+        if calcvba_rt_abi::indexes_result(member, runtime_kind, args.len(), named) {
+            // SAFETY: this shared run borrow ends with the read.
+            match collection_call_arg_values_for_jit(unsafe { &*run }, args) {
+                Ok(index) => (&[][..], &[][..], Some((index, names))),
+                Err(status) => return status,
+            }
+        } else {
+            (args, names, None)
+        };
+    let mut value = match member.backing {
         calcvba_runtime::RuntimeMemberBacking::Proc(proc) => {
             // SAFETY: this helper inherits the live unique state handle; `run`, argument
             // descriptors, names, and the owned receiver remain live and nonaliasing.
@@ -4329,7 +4341,6 @@ pub(crate) unsafe fn invoke_project_member_to_slot_for_jit(
                     field_token,
                     runtime_kind,
                     args,
-                    names,
                 )
             } {
                 Ok(value) => value,
@@ -4341,6 +4352,21 @@ pub(crate) unsafe fn invoke_project_member_to_slot_for_jit(
             return unsafe { rt_raise_runtime_error_number(state, 438) };
         }
     };
+    if let Some((index, names)) = index {
+        // SAFETY: the live roots; the object and its index are owned and no borrow is held.
+        let indexed = unsafe {
+            calcvba_rt_abi::indexed_object(value)
+                .map_err(|fault| calcvba_rt_abi::seat_fault(state, fault))
+                .and_then(|object| {
+                    let get = ProjectMemberKind::PropertyGet;
+                    invoke_member_values(run, state, object, "", true, get, &index, names)
+                })
+        };
+        value = match indexed {
+            Ok(value) => value,
+            Err(status) => return status,
+        };
+    }
     if let Some((area, index)) = dst {
         // SAFETY: member entry returned and no typed run borrow is live.
         let run = unsafe { &mut *run };
@@ -4365,7 +4391,6 @@ unsafe fn invoke_project_field_member_for_jit(
     field_token: i32,
     requested_kind: calcvba_runtime::RuntimeMemberInvokeKind,
     args: &[JitCallArgDesc],
-    names: &[JitCallArgNameDesc],
 ) -> Result<Variant, i32> {
     use calcvba_runtime::{RuntimeMemberInvokeKind, RuntimeValueType};
     match requested_kind {
@@ -4373,33 +4398,14 @@ unsafe fn invoke_project_field_member_for_jit(
             // SAFETY: inherited live roots contract.
             let raw =
                 unsafe { project_field_get_with_as_new_for_jit(run, state, object, field_token) }?;
-            if args.is_empty() {
-                let target_ty = member.return_type.unwrap_or(RuntimeValueType::Variant);
-                calcvba_rt_abi::coerce_value_for_runtime_type(&raw, target_ty).map_err(|fault| {
-                    // SAFETY: inherited live state contract.
-                    if let Some(exec) = unsafe { jit_exec_state_mut(state) } {
-                        exec.err_engine.raise(fault, current_unit_source(run));
-                    }
-                    ST_FAULT
-                })
-            } else if raw.vtype() == VarType::Object {
-                // SAFETY: inherited live roots contract.
-                let argv = collection_call_arg_values_for_jit(unsafe { &*run }, args)?;
-                let _ = names;
-                // SAFETY: inherited live roots contract.
-                unsafe {
-                    invoke_project_default_member_values(
-                        run,
-                        state,
-                        raw,
-                        ProjectMemberKind::PropertyGet,
-                        &argv,
-                    )
-                }
-            } else {
+            let target_ty = member.return_type.unwrap_or(RuntimeValueType::Variant);
+            calcvba_rt_abi::coerce_value_for_runtime_type(&raw, target_ty).map_err(|fault| {
                 // SAFETY: inherited live state contract.
-                Err(unsafe { rt_raise_runtime_error_number(state, 450) })
-            }
+                if let Some(exec) = unsafe { jit_exec_state_mut(state) } {
+                    exec.err_engine.raise(fault, current_unit_source(run));
+                }
+                ST_FAULT
+            })
         }
         RuntimeMemberInvokeKind::PropertyLet => {
             let [arg] = args else {
@@ -7689,7 +7695,6 @@ unsafe fn project_enumerator_elements(
                     member,
                     field_token,
                     calcvba_runtime::RuntimeMemberInvokeKind::PropertyGet,
-                    &[],
                     &[],
                 )
             }?

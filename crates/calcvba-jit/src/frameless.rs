@@ -320,14 +320,16 @@ fn signature(func: &CalcFunc, known: Known) -> Result<ir::Signature, JitError> {
     let me = hidden_me_receiver_param_count(func);
     let register = |index: usize| match taken(func, index) {
         Some(Taken::Number(lane)) => Ok(lane.register()),
-        Some(Taken::Array(_) | Taken::Record) => Ok(types::I64),
+        Some(Taken::Array(_) | Taken::Record) => Ok(POINTER),
         None => Err(JitError::unsupported(
             "a frameless procedure holds only numbers",
         )),
     };
     let mut signature = ir::Signature::new(cranelift_codegen::isa::CallConv::Tail);
-    signature.params = vec![AbiParam::new(types::I64); 3];
-    signature.params.extend(vec![AbiParam::new(types::I64); me]);
+    signature.params = [POINTER, types::I64, types::I64]
+        .map(AbiParam::new)
+        .to_vec();
+    signature.params.extend(vec![AbiParam::new(POINTER); me]);
     for index in me..func.param_count {
         signature.params.push(AbiParam::new(register(index)?));
     }

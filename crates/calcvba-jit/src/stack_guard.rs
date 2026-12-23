@@ -17,16 +17,28 @@ thread_local! {
     static STACK_LOW: Cell<Option<usize>> = const { Cell::new(None) };
 }
 
+/// Compiled WebAssembly keeps its own stack ([`calcvba_wasm_code::stack_bounds`]): the address
+/// of a Rust variable says nothing about it.
+#[cfg(target_family = "wasm")]
+fn here() -> usize {
+    calcvba_wasm_code::stack_bounds().1
+}
+
+#[cfg(not(target_family = "wasm"))]
+#[inline(always)]
+fn here() -> usize {
+    let marker = 0u8;
+    std::ptr::addr_of!(marker) as usize
+}
+
 /// True when fewer than [`RESERVE_BYTES`] of the current thread's native stack remain.
 pub(crate) fn native_stack_nearly_exhausted() -> bool {
-    let marker = 0u8;
-    (std::ptr::addr_of!(marker) as usize) < native_stack_limit()
+    here() < native_stack_limit()
 }
 
 /// Whether a frame of `bytes` would still leave [`RESERVE_BYTES`] of the current thread's stack.
 pub(crate) fn native_stack_has(bytes: usize) -> bool {
-    let marker = 0u8;
-    (std::ptr::addr_of!(marker) as usize).saturating_sub(bytes) >= native_stack_limit()
+    here().saturating_sub(bytes) >= native_stack_limit()
 }
 
 /// The address below which the current thread's native stack is nearly used up; 0 when unknown.
@@ -102,7 +114,17 @@ fn thread_stack_low() -> Option<usize> {
     }
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+#[cfg(target_family = "wasm")]
+fn thread_stack_low() -> Option<usize> {
+    Some(calcvba_wasm_code::stack_bounds().0)
+}
+
+#[cfg(not(any(
+    target_os = "linux",
+    target_os = "windows",
+    target_os = "macos",
+    target_family = "wasm"
+)))]
 fn thread_stack_low() -> Option<usize> {
     None
 }

@@ -233,7 +233,7 @@ fn compile_resumable_entry(
     };
     let mut module = UnpublishedModule(Some(JITModule::new(configuration.builder())));
     let mut signature = module.make_signature();
-    signature.params = vec![AbiParam::new(types::I64); 3];
+    signature.params = [POINTER, POINTER, types::I64].map(AbiParam::new).to_vec();
     signature.returns.push(AbiParam::new(types::I32));
     let id = module
         .declare_function(&format!("ox$resume$p{p}$f{f}"), Linkage::Local, &signature)
@@ -369,11 +369,11 @@ fn compile_resumable_entry(
             // Release transient global receiver borrows after completing
             // the instruction, before its continuation can be published.
             let mut clear = ir::Signature::new(module.target_config().default_call_conv);
-            clear.params.push(AbiParam::new(types::I64));
+            clear.params.push(AbiParam::new(POINTER));
             let sig = b.import_signature(clear);
             let address = b
                 .ins()
-                .iconst(types::I64, activation::scratch_clear as *const u8 as i64);
+                .iconst(POINTER, activation::scratch_clear as *const u8 as i64);
             b.ins().call_indirect(sig, address, &[frame]);
             let next = next_pc.unwrap_or_else(|| b.ins().iconst(types::I32, i64::from(pc + 1)));
             b.ins().store(
@@ -418,7 +418,7 @@ pub(crate) fn machine_type(ty: ScalarType) -> ir::Type {
         | ScalarType::Record
         | ScalarType::Array
         | ScalarType::Void
-        | ScalarType::Interface(_) => types::I64,
+        | ScalarType::Interface(_) => POINTER,
     }
 }
 
@@ -636,7 +636,7 @@ impl ScalarLower<'_> {
     fn load_slot(&self, b: &mut FunctionBuilder<'_>, index: usize, ty: ScalarType) -> Value {
         match self.slots {
             PhysicalSlots::Native(pointers) => {
-                let pointer = b.ins().stack_load(types::I64, pointers, (index * 8) as i32);
+                let pointer = b.ins().stack_load(POINTER, pointers, (index * 8) as i32);
                 if matches!(ty, ScalarType::Variant | ScalarType::Record) {
                     pointer
                 } else if matches!(ty, ScalarType::Boolean | ScalarType::Integer) {
@@ -674,7 +674,7 @@ impl ScalarLower<'_> {
                     )
                 } else {
                     let overflow = b.ins().load(
-                        types::I64,
+                        POINTER,
                         ir::MemFlagsData::new(),
                         frame,
                         std::mem::offset_of!(RawActivation, overflow_slots) as i32,
@@ -693,14 +693,14 @@ impl ScalarLower<'_> {
                     8,
                     3,
                 ));
-                let ptr = b.ins().stack_addr(types::I64, output, 0);
-                let global = b.ins().iconst(types::I64, index as i64);
+                let ptr = b.ins().stack_addr(POINTER, output, 0);
+                let global = b.ins().iconst(POINTER, index as i64);
                 let kind = b.ins().iconst(types::I32, i64::from(activation::kind(ty)));
                 self.helper(
                     b,
                     activation::slot_read as *const u8,
                     &[frame, global, kind, ptr],
-                    &[types::I64, types::I64, types::I32, types::I64],
+                    &[POINTER, POINTER, types::I32, POINTER],
                 );
                 b.ins().stack_load(machine_type(ty), output, 0)
             }
@@ -719,7 +719,7 @@ impl ScalarLower<'_> {
             b,
             activation::check_object_interface as *const u8,
             &[pointer, low, high],
-            &[types::I64; 3],
+            &[POINTER, types::I64, types::I64],
         );
     }
 
@@ -734,7 +734,7 @@ impl ScalarLower<'_> {
         signature.params = types.iter().copied().map(AbiParam::new).collect();
         signature.returns.push(AbiParam::new(types::I32));
         let sig = b.import_signature(signature);
-        let address = b.ins().iconst(ir::types::I64, pointer as i64);
+        let address = b.ins().iconst(POINTER, pointer as i64);
         let call = b.ins().call_indirect(sig, address, args);
         let status = b.inst_results(call)[0];
         let failed = b.ins().icmp_imm(ir::condcodes::IntCC::NotEqual, status, 0);
@@ -754,7 +754,7 @@ impl ScalarLower<'_> {
     ) {
         match self.slots {
             PhysicalSlots::Native(pointers) => {
-                let pointer = b.ins().stack_load(types::I64, pointers, (index * 8) as i32);
+                let pointer = b.ins().stack_load(POINTER, pointers, (index * 8) as i32);
                 let value = if matches!(ty, ScalarType::Boolean | ScalarType::Integer) {
                     b.ins().ireduce(types::I16, value)
                 } else if ty == ScalarType::Byte {
@@ -789,7 +789,7 @@ impl ScalarLower<'_> {
                     );
                 } else {
                     let overflow = b.ins().load(
-                        types::I64,
+                        POINTER,
                         ir::MemFlagsData::new(),
                         frame,
                         std::mem::offset_of!(RawActivation, overflow_slots) as i32,
@@ -811,14 +811,14 @@ impl ScalarLower<'_> {
                 let zero = b.ins().iconst(types::I64, 0);
                 b.ins().stack_store(zero, input, 0);
                 b.ins().stack_store(value, input, 0);
-                let ptr = b.ins().stack_addr(types::I64, input, 0);
-                let index = b.ins().iconst(types::I64, index as i64);
+                let ptr = b.ins().stack_addr(POINTER, input, 0);
+                let index = b.ins().iconst(POINTER, index as i64);
                 let kind = b.ins().iconst(types::I32, i64::from(activation::kind(ty)));
                 self.helper(
                     b,
                     activation::slot_write as *const u8,
                     &[frame, index, kind, ptr],
-                    &[types::I64, types::I64, types::I32, types::I64],
+                    &[POINTER, POINTER, types::I32, POINTER],
                 );
             }
         }
@@ -860,7 +860,7 @@ impl ScalarLower<'_> {
             }
             // Nothing, and vbNullString's null BSTR (an owned String slot needs no free).
             CalcOperand::Const(CalcConst::Nothing | CalcConst::NullStr) => {
-                b.ins().iconst(types::I64, 0)
+                b.ins().iconst(POINTER, 0)
             }
             CalcOperand::Const(CalcConst::Str(text)) => {
                 let PhysicalSlots::Frame(frame) = self.slots else {
@@ -871,16 +871,16 @@ impl ScalarLower<'_> {
                     8,
                     3,
                 ));
-                let out = b.ins().stack_addr(types::I64, output, 0);
-                let bytes = b.ins().iconst(types::I64, text.as_ptr() as i64);
-                let length = b.ins().iconst(types::I64, text.len() as i64);
+                let out = b.ins().stack_addr(POINTER, output, 0);
+                let bytes = b.ins().iconst(POINTER, text.as_ptr() as i64);
+                let length = b.ins().iconst(POINTER, text.len() as i64);
                 self.helper(
                     b,
                     activation::literal_string as *const u8,
                     &[frame, bytes, length, out],
-                    &[types::I64; 4],
+                    &[POINTER; 4],
                 );
-                b.ins().stack_load(types::I64, output, 0)
+                b.ins().stack_load(POINTER, output, 0)
             }
             CalcOperand::Const(CalcConst::Empty | CalcConst::Null | CalcConst::Missing) => {
                 let PhysicalSlots::Frame(frame) = self.slots else {
@@ -891,7 +891,7 @@ impl ScalarLower<'_> {
                     8,
                     3,
                 ));
-                let out = b.ins().stack_addr(types::I64, output, 0);
+                let out = b.ins().stack_addr(POINTER, output, 0);
                 let null = b.ins().iconst(
                     types::I32,
                     match operand {
@@ -904,9 +904,9 @@ impl ScalarLower<'_> {
                     b,
                     activation::constant_variant as *const u8,
                     &[frame, null, out],
-                    &[types::I64, types::I32, types::I64],
+                    &[POINTER, types::I32, POINTER],
                 );
-                b.ins().stack_load(types::I64, output, 0)
+                b.ins().stack_load(POINTER, output, 0)
             }
         };
         // A Boolean is its -1/0 word: `/` of Booleans divides them as Doubles.
@@ -952,7 +952,7 @@ impl ScalarLower<'_> {
             self.fail_if(b, wrong, 438);
         }
         let count = b.ins().load(
-            types::I64,
+            POINTER,
             ir::MemFlagsData::new(),
             header,
             std::mem::offset_of!(ObjectHeader, slot_count) as i32,
@@ -964,7 +964,7 @@ impl ScalarLower<'_> {
         );
         self.fail_if(b, invalid, 438);
         let table = b.ins().load(
-            types::I64,
+            POINTER,
             ir::MemFlagsData::new(),
             header,
             std::mem::offset_of!(ObjectHeader, slots) as i32,
@@ -986,13 +986,13 @@ impl ScalarLower<'_> {
             .icmp_imm(ir::condcodes::IntCC::NotEqual, actual, i64::from(expected));
         self.fail_if(b, wrong, 13);
         let entry = b.ins().load(
-            types::I64,
+            POINTER,
             ir::MemFlagsData::new(),
             slot,
             std::mem::offset_of!(NativeSlot, entry) as i32,
         );
         let data = b.ins().load(
-            types::I64,
+            POINTER,
             ir::MemFlagsData::new(),
             slot,
             std::mem::offset_of!(NativeSlot, data) as i32,
@@ -1020,15 +1020,15 @@ impl ScalarLower<'_> {
             b.ins().stack_store(zero, input, (i * 8) as i32);
             b.ins().stack_store(value, input, (i * 8) as i32);
         }
-        let args = b.ins().stack_addr(types::I64, input, 0);
+        let args = b.ins().stack_addr(POINTER, input, 0);
         let output = b.create_sized_stack_slot(StackSlotData::new(
             StackSlotKind::ExplicitSlot,
             std::mem::size_of::<Variant>().max(8) as u32,
             3,
         ));
-        let out = b.ins().stack_addr(types::I64, output, 0);
+        let out = b.ins().stack_addr(POINTER, output, 0);
         let mut signature = ir::Signature::new(self.call_conv);
-        signature.params = vec![AbiParam::new(types::I64); 4];
+        signature.params = vec![AbiParam::new(POINTER); 4];
         signature.returns.push(AbiParam::new(types::I32));
         let signature = b.import_signature(signature);
         let call = b
@@ -1054,7 +1054,7 @@ impl ScalarLower<'_> {
                     b,
                     activation::result_drop as *const u8,
                     &[kind, out],
-                    &[types::I32, types::I64],
+                    &[types::I32, POINTER],
                 );
             }
             return;
@@ -1066,7 +1066,7 @@ impl ScalarLower<'_> {
                 self.store_slot(b, index, plan.result, value);
             }
             PhysicalSlots::Frame(frame) => {
-                let index = b.ins().iconst(types::I64, index as i64);
+                let index = b.ins().iconst(POINTER, index as i64);
                 let kind = b
                     .ins()
                     .iconst(types::I32, i64::from(activation::kind(plan.result)));
@@ -1084,10 +1084,10 @@ impl ScalarLower<'_> {
                     activation::result_write_checked as *const u8,
                     &[frame, index, kind, out, low, high],
                     &[
-                        types::I64,
-                        types::I64,
+                        POINTER,
+                        POINTER,
                         types::I32,
-                        types::I64,
+                        POINTER,
                         types::I64,
                         types::I64,
                     ],
@@ -1100,12 +1100,12 @@ impl ScalarLower<'_> {
             let PhysicalSlots::Frame(frame) = self.slots else {
                 unreachable!("admitted owning value operation");
             };
-            let descriptor = b.ins().iconst(types::I64, inst as *const CalcInst as i64);
+            let descriptor = b.ins().iconst(POINTER, inst as *const CalcInst as i64);
             self.helper(
                 b,
                 calcvba_rt_abi::host_entry::value::evaluate as *const u8,
                 &[frame, descriptor, self.runtime],
-                &[types::I64; 3],
+                &[POINTER; 3],
             );
             return;
         }
@@ -1154,7 +1154,7 @@ impl ScalarLower<'_> {
                     self.fail_if(b, wrong, 438);
                 }
                 let count = b.ins().load(
-                    types::I64,
+                    POINTER,
                     ir::MemFlagsData::new(),
                     header,
                     std::mem::offset_of!(ObjectHeader, slot_count) as i32,
@@ -1166,7 +1166,7 @@ impl ScalarLower<'_> {
                 );
                 self.fail_if(b, out_of_bounds, 438);
                 let table = b.ins().load(
-                    types::I64,
+                    POINTER,
                     ir::MemFlagsData::new(),
                     header,
                     std::mem::offset_of!(ObjectHeader, slots) as i32,
@@ -1193,13 +1193,13 @@ impl ScalarLower<'_> {
                 );
                 self.fail_if(b, wrong, 13);
                 let entry = b.ins().load(
-                    types::I64,
+                    POINTER,
                     ir::MemFlagsData::new(),
                     native,
                     std::mem::offset_of!(NativeSlot, entry) as i32,
                 );
                 let data = b.ins().load(
-                    types::I64,
+                    POINTER,
                     ir::MemFlagsData::new(),
                     native,
                     std::mem::offset_of!(NativeSlot, data) as i32,
@@ -1209,10 +1209,10 @@ impl ScalarLower<'_> {
                     8,
                     3,
                 ));
-                let result_ptr = b.ins().stack_addr(types::I64, result, 0);
+                let result_ptr = b.ins().stack_addr(POINTER, result, 0);
                 let mut call_args = vec![data, self.runtime];
                 let mut call_sig = ir::Signature::new(self.call_conv);
-                call_sig.params = vec![AbiParam::new(types::I64); 2];
+                call_sig.params = vec![AbiParam::new(POINTER); 2];
                 if let Some(arg) = args.first() {
                     let value = match arg {
                         calcvba_ir::CalcCallArg::Operand(op) => {
@@ -1230,7 +1230,7 @@ impl ScalarLower<'_> {
                     call_sig.params.push(AbiParam::new(types::I32));
                 }
                 call_args.push(result_ptr);
-                call_sig.params.push(AbiParam::new(types::I64));
+                call_sig.params.push(AbiParam::new(POINTER));
                 call_sig.returns.push(AbiParam::new(types::I32));
                 let sig = b.import_signature(call_sig);
                 let call = b.ins().call_indirect(sig, entry, &call_args);
@@ -1254,12 +1254,12 @@ impl ScalarLower<'_> {
                         let PhysicalSlots::Frame(frame) = self.slots else {
                             unreachable!("actual Variant requires owning storage");
                         };
-                        let index = b.ins().iconst(types::I64, i as i64);
+                        let index = b.ins().iconst(POINTER, i as i64);
                         self.helper(
                             b,
                             activation::clear_variant as *const u8,
                             &[frame, index],
-                            &[types::I64; 2],
+                            &[POINTER; 2],
                         );
                         continue;
                     }
@@ -1369,13 +1369,13 @@ impl ScalarLower<'_> {
                 b.ins().stack_store(before, result, 0);
                 let pointer = value::plain_real as *const u8;
                 let mut signature = ir::Signature::new(self.call_conv);
-                signature.params = vec![AbiParam::new(types::I64); 3];
+                signature.params = vec![AbiParam::new(POINTER); 3];
                 signature.returns.push(AbiParam::new(types::I32));
                 let signature = b.import_signature(signature);
-                let pointer = b.ins().iconst(types::I64, pointer as i64);
-                let inst = b.ins().iconst(types::I64, inst as *const CalcInst as i64);
-                let cells = b.ins().stack_addr(types::I64, cells, 0);
-                let out = b.ins().stack_addr(types::I64, result, 0);
+                let pointer = b.ins().iconst(POINTER, pointer as i64);
+                let inst = b.ins().iconst(POINTER, inst as *const CalcInst as i64);
+                let cells = b.ins().stack_addr(POINTER, cells, 0);
+                let out = b.ins().stack_addr(POINTER, result, 0);
                 let call = b
                     .ins()
                     .call_indirect(signature, pointer, &[inst, cells, out]);

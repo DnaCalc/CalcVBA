@@ -210,7 +210,7 @@ impl LowerFunc<'_> {
         );
         go_on(builder, holds);
         Ok(Some(if named {
-            builder.ins().load(types::I64, trusted(), cell, PAYLOAD)
+            builder.ins().load(POINTER, trusted(), cell, PAYLOAD)
         } else {
             builder.ins().iadd_imm(cell, i64::from(PAYLOAD))
         }))

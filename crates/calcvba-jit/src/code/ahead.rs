@@ -7,6 +7,7 @@
 //! image happens on the calling thread, once all are done.
 
 use super::*;
+#[cfg(not(target_family = "wasm"))]
 use cranelift_module::ModuleReloc;
 use std::collections::{HashSet, VecDeque};
 use std::sync::OnceLock;
@@ -29,6 +30,7 @@ enum Work {
 }
 
 /// Relocatable machine code.
+#[cfg(not(target_family = "wasm"))]
 pub(super) struct Code {
     id: ClifFuncId,
     align: u64,
@@ -38,8 +40,25 @@ pub(super) struct Code {
     pub(super) frame: u32,
 }
 
+/// The body of a WebAssembly function.
+#[cfg(target_family = "wasm")]
+pub(super) struct Code {
+    id: ClifFuncId,
+    body: calcvba_wasm_code::Body,
+    /// The size of its native stack frame, which WebAssembly does not tell.
+    pub(super) frame: u32,
+}
+
+#[cfg(target_family = "wasm")]
 impl Code {
-    pub(super) fn define(&self, module: &mut JITModule) -> Result<(), JitError> {
+    pub(super) fn define(self, module: &mut JITModule) -> Result<(), JitError> {
+        module.define_body(self.id, self.body).map_err(module_err)
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+impl Code {
+    pub(super) fn define(self, module: &mut JITModule) -> Result<(), JitError> {
         module
             .define_function_bytes(self.id, self.align, &self.bytes, &self.relocs)
             .map_err(module_err)
@@ -222,10 +241,11 @@ impl NativeCode<'_> {
                 ))),
             };
             let made = made.and_then(|(code, later)| {
+                let (id, frame) = (code.id, code.frame);
                 self.with_module(|module| code.define(module))
                     .map_err(|error| self.no_code(job.at, job.frameless, &error))
                     .map_err(Failure::Code)?;
-                Ok((code.id, later.map(|function| (function, code.frame))))
+                Ok((id, later.map(|function| (function, frame))))
             });
             match made {
                 Ok((id, later)) => defined.push((job.at, job.frameless, id, later)),
@@ -324,6 +344,17 @@ impl Job {
     }
 }
 
+#[cfg(target_family = "wasm")]
+pub(super) fn compile(
+    isa: &dyn cranelift_codegen::isa::TargetIsa,
+    id: ClifFuncId,
+    function: ir::Function,
+) -> Result<Code, cranelift_codegen::CodegenError> {
+    let body = calcvba_wasm_code::compile(isa, function)?;
+    Ok(Code { id, body, frame: 0 })
+}
+
+#[cfg(not(target_family = "wasm"))]
 pub(super) fn compile(
     isa: &dyn cranelift_codegen::isa::TargetIsa,
     id: ClifFuncId,

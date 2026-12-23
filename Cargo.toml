@@ -28,6 +28,7 @@ members = [
     "crates/calcvba-rt-abi",
     "crates/calcvba-eval",
     "crates/calcvba-vm3",
+    "crates/calcvba-wasm-code",
     "crates/calcvba-debug-wire",
     "crates/calcvba-debug-agent",
     "crates/calcvba-dap",
@@ -91,6 +92,7 @@ calcvba-bind = { path = "crates/calcvba-bind" }
 calcvba-ir = { path = "crates/calcvba-ir" }
 calcvba-rt-abi = { path = "crates/calcvba-rt-abi" }
 calcvba-eval = { path = "crates/calcvba-eval" }
+calcvba-wasm-code = { path = "crates/calcvba-wasm-code" }
 calcvba-vm3 = { path = "crates/calcvba-vm3" }
 calcvba-debug-wire = { path = "crates/calcvba-debug-wire" }
 calcvba-debug-agent = { path = "crates/calcvba-debug-agent" }
@@ -108,7 +110,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 regex = "1"
 libc = "0.2"
-cranelift-codegen = "0.133.1"
+# Without "timing": it reads a clock, and a browser build of Rust has none.
+cranelift-codegen = { version = "0.133.1", default-features = false, features = ["std", "unwind", "host-arch"] }
 cranelift-frontend = "0.133.1"
 cranelift-jit = "0.133.1"
 cranelift-module = "0.133.1"

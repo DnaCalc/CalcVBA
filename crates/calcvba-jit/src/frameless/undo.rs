@@ -72,9 +72,9 @@ impl Changes {
         let all = writes
             .filter(|inst| changes(inst))
             .map(|_| {
-                let [address, before] = std::array::from_fn(|_| {
-                    let variable = builder.declare_var(types::I64);
-                    let none = builder.ins().iconst(types::I64, 0);
+                let [address, before] = [POINTER, types::I64].map(|ty| {
+                    let variable = builder.declare_var(ty);
+                    let none = builder.ins().iconst(ty, 0);
                     builder.def_var(variable, none);
                     variable
                 });

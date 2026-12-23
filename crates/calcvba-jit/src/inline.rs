@@ -3235,7 +3235,7 @@ impl<'a> LowerFunc<'a> {
         let array_cell = match self.reference(array) {
             // A reference to an array of records leads to a cell, or has no payload.
             Some(Reference { payload, header }) => {
-                let none = builder.ins().iconst(types::I64, 0);
+                let none = builder.ins().iconst(POINTER, 0);
                 Some(builder.ins().select(payload, header, none))
             }
             None => self.any_cell(builder, &CalcOperand::Use(array))?,
@@ -3744,8 +3744,7 @@ impl<'a> LowerFunc<'a> {
             return Ok(());
         };
         let proc = std::mem::offset_of!(plain::MemberEntry, proc) as i32;
-        let proc = builder.ins().stack_load(types::I64, entry, proc);
-        let proc = builder.ins().ireduce(types::I32, proc);
+        let proc = builder.ins().stack_load(types::I32, entry, proc);
         self.emit_leave_with_result_of(builder, module, proc, status, dst);
         builder.ins().jump(next, &[]);
         self.enter(builder, next);
@@ -4419,7 +4418,10 @@ fn collection_method(inputs: &ProjectMemberCallInputs<'_>) -> Option<CollectionM
 /// The `VARTYPE` and size of an element that may own what it holds.
 fn owning_shape(kind: ElementKind) -> (u16, u32) {
     if kind == ElementKind::Text {
-        (VarType::String as u16, size_of::<*mut u16>() as u32)
+        (
+            VarType::String as u16,
+            calcvba_automation::abi::POINTER_SLOT_SIZE as u32,
+        )
     } else {
         let vartype = calcvba_automation::safe_array::VT_VARIANT_VALUE;
         (vartype, SLOT_SIZE as u32)

@@ -204,12 +204,14 @@ impl LowerFunc<'_> {
         builder.ins().brif(vartype, record, &[], other, &[]);
         self.enter(builder, record);
         // A record of another program has its description in the second pointer.
-        let info = builder.ins().load(types::I64, trusted(), cell, PAYLOAD + 8);
+        let info = builder
+            .ins()
+            .load(POINTER, trusted(), cell, PAYLOAD + POINTER.bytes() as i32);
         builder.ins().brif(info, other, &[], owned, &[]);
         self.enter(builder, owned);
-        let held = builder.ins().load(types::I64, trusted(), cell, PAYLOAD);
+        let held = builder.ins().load(POINTER, trusted(), cell, PAYLOAD);
         let start = calcvba_automation::vba_record::VbaRecord::START_OFFSET as i32;
-        Ok(builder.ins().load(types::I64, trusted(), held, start))
+        Ok(builder.ins().load(POINTER, trusted(), held, start))
     }
 
     /// Walk to where `way` leads. Control goes to `other` for an array that is not allocated or
@@ -458,7 +460,7 @@ impl LowerFunc<'_> {
         for (nth, subscript) in (0i32..).zip(subscripts) {
             builder.ins().stack_store(subscript, list, nth * 4);
         }
-        let list = builder.ins().stack_addr(types::I64, list, 0);
+        let list = builder.ins().stack_addr(POINTER, list, 0);
         let (area, index) = place_addr(*place);
         let [area, index, count] = [i64::from(area), i64::from(index), i64::from(count)]
             .map(|value| builder.ins().iconst(types::I32, value));
@@ -619,7 +621,7 @@ impl LowerFunc<'_> {
         let in_memory = self.inline_state().steps_in_memory.get();
         let [other, next] = self.branches(builder);
         let found = self.emit_way(builder, module, &way, other)?;
-        let none = builder.ins().iconst(types::I64, 0);
+        let none = builder.ins().iconst(POINTER, 0);
         let array = |nth: usize| found.arrays.get(nth).copied().unwrap_or(none);
         let args = [
             self.run,
@@ -628,7 +630,7 @@ impl LowerFunc<'_> {
             found.address,
             array(0),
             array(1),
-            builder.ins().iconst(types::I64, layout),
+            builder.ins().iconst(POINTER, layout),
         ];
         let address = plain::rt_jit_plain_reference as *const u8;
         self.emit_plain(builder, module, address, &args, &general)?;
@@ -732,12 +734,11 @@ impl LowerFunc<'_> {
             _ => return Ok(0),
         };
         use calcvba_automation::safe_array::layout;
-        let descriptor = builder.ins().load(types::I64, trusted(), cell, offset);
+        let descriptor = builder.ins().load(POINTER, trusted(), cell, offset);
         require(builder, descriptor);
-        let rank =
-            builder
-                .ins()
-                .uload16(types::I64, trusted(), descriptor, layout::DIMENSIONS as i32);
+        let rank = builder
+            .ins()
+            .uload16(POINTER, trusted(), descriptor, layout::DIMENSIONS as i32);
         // The descriptor has the last dimension first.
         let entry = builder.ins().iadd_imm(rank, -dimension);
         let exists = builder

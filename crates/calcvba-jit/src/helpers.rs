@@ -132,8 +132,13 @@ pub(crate) fn native_isa(
             .set(name, value)
             .map_err(|err| JitError::Compile(err.to_string()))?;
     }
+    #[cfg(not(target_family = "wasm"))]
     let isa_builder = cranelift_native::builder()
         .map_err(|msg| JitError::Compile(format!("native ISA unavailable: {msg}")))?;
+    // Any target with 32-bit addresses does: only its description is used.
+    #[cfg(target_family = "wasm")]
+    let isa_builder = cranelift_codegen::isa::lookup_by_name("pulley32")
+        .map_err(|error| JitError::Compile(error.to_string()))?;
     let isa = isa_builder
         .finish(settings::Flags::new(flag_builder))
         .map_err(|err| JitError::Compile(err.to_string()))?;

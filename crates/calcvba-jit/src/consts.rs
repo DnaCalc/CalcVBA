@@ -5,6 +5,12 @@ use super::*;
 pub const JIT_NOT_IMPLEMENTED_MESSAGE: &str =
     "JIT execution is not implemented for this OxIR shape";
 
+/// The type of an address in compiled code.
+pub(crate) const POINTER: ir::Type = if cfg!(target_pointer_width = "32") {
+    types::I32
+} else {
+    types::I64
+};
 pub(crate) const AREA_GLOBAL: u32 = 0;
 pub(crate) const AREA_LOCAL: u32 = 1;
 pub(crate) const AREA_TEMP: u32 = 2;

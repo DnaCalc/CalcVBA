@@ -70,7 +70,13 @@ use cranelift_codegen::ir::{
 };
 use cranelift_codegen::settings::{self, Configurable};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
+#[cfg(not(target_family = "wasm"))]
 use cranelift_jit::{JITBuilder, JITModule};
+// The same on WebAssembly, where compiled code is WebAssembly too.
+#[cfg(target_family = "wasm")]
+pub use calcvba_wasm_code as wasm_code;
+#[cfg(target_family = "wasm")]
+use calcvba_wasm_code::{WasmBuilder as JITBuilder, WasmModule as JITModule};
 use cranelift_module::{FuncId as ClifFuncId, Linkage, Module, default_libcall_names};
 use std::collections::HashMap;
 use std::ffi::c_void;

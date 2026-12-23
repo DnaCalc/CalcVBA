@@ -11,9 +11,7 @@ serde_json.workspace = true
 calcvba-host-api.workspace = true
 cranelift-codegen.workspace = true
 cranelift-frontend.workspace = true
-cranelift-jit.workspace = true
 cranelift-module.workspace = true
-cranelift-native.workspace = true
 calcvba-automation.workspace = true
 calcvba-bundle.workspace = true
 calcvba-com.workspace = true
@@ -26,12 +24,25 @@ calcvba-lib.workspace = true
 foldhash = "0.2"
 thiserror.workspace = true
 
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+cranelift-jit.workspace = true
+cranelift-native.workspace = true
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+calcvba-wasm-code.workspace = true
+
 [features]
 default = []
+# On WebAssembly: the program imports what instantiates compiled code (`calcvba-wasm-code`).
+imported-host = ["calcvba-wasm-code/imported-host"]
 # Test-only: decline procedures named *JitDeclineMarker* (host failed-reload test).
 test-decline = []
+
 [lints]
 workspace = true
 
-[dev-dependencies]
+[target.'cfg(target_family = "wasm")'.dev-dependencies]
+calcvba-wasm-code = { workspace = true, features = ["imported-host"] }
+
+[target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
 region = "3"

@@ -2033,6 +2033,7 @@ fn a_procedure_with_a_floating_expression_waits() {
 
 /// A large procedure runs quick code, then optimized code made on another thread, and its
 /// answers are the same.
+#[cfg(not(target_family = "wasm"))] // No quick code without threads.
 #[test]
 fn a_large_procedure_is_optimized_after_its_second_call() {
     let mut program = straight_line_program();
@@ -2067,6 +2068,7 @@ fn a_large_procedure_is_optimized_after_its_second_call() {
 }
 
 /// A thread with little stack left runs the optimized code from the first call.
+#[cfg(not(target_family = "wasm"))] // No quick code without threads.
 #[test]
 fn a_large_procedure_without_room_for_its_quick_code_is_optimized_at_once() {
     std::thread::Builder::new()
@@ -2090,6 +2092,7 @@ fn a_large_procedure_without_room_for_its_quick_code_is_optimized_at_once() {
 }
 
 /// An image can go while a thread still optimizes one of its procedures.
+#[cfg(not(target_family = "wasm"))] // No quick code without threads.
 #[test]
 fn an_image_waits_for_the_thread_that_optimizes_its_code() {
     let mut program = straight_line_program();
@@ -16057,4 +16060,23 @@ fn the_first_refused_procedure_is_reported_whichever_thread_lowers_it() {
         let message = refused.expect_err("refused").to_string();
         assert!(message.contains("Proc23:"), "{message}");
     }
+}
+
+/// Machine code would not notice another signature; WebAssembly stops at the call.
+#[cfg(target_family = "wasm")]
+#[test]
+fn every_helper_has_the_signature_that_compiled_code_calls() {
+    let mut builder = runtime::JitConfiguration::native()
+        .expect("target")
+        .builder();
+    helpers::register_symbols(&mut builder);
+    builder.symbol("another", helpers::rt_jit_load_i32 as *const u8);
+    let mut module = JITModule::new(builder);
+    helpers::declare_imports(&mut module).expect("imports");
+    let nothing = module.make_signature();
+    module
+        .declare_function("another", Linkage::Import, &nothing)
+        .expect("import");
+    let wrong = module.mismatched_imports().expect("a check");
+    assert_eq!(wrong, ["another"]);
 }

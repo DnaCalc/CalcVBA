@@ -1,0 +1,30 @@
+[package]
+name = "calcvba-wasm-code"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Cranelift Module backend that writes WebAssembly instead of machine code."
+
+[dependencies]
+cranelift-codegen.workspace = true
+cranelift-control = "0.133.1"
+cranelift-module.workspace = true
+wasm-encoder = { version = "0.264", default-features = false, features = ["std"] }
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+# Only to describe a target with 32-bit addresses to Cranelift's optimizer; no Pulley code is made.
+cranelift-codegen = { workspace = true, features = ["pulley"] }
+
+[dev-dependencies]
+cranelift-codegen = { workspace = true, features = ["pulley"] }
+cranelift-frontend.workspace = true
+
+[features]
+# Reach the host through imports of the program itself: `grow`, `instantiate` and `clear` in
+# `calcvba_code`. A program built with wasm-bindgen calls `set_host` instead.
+imported-host = []
+
+[lints]
+workspace = true

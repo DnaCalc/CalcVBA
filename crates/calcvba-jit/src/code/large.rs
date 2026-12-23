@@ -57,6 +57,10 @@ pub(super) fn quick_code(
     id: ClifFuncId,
     function: &ir::Function,
 ) -> Option<(Code, Box<ir::Function>)> {
+    // WebAssembly has no registers to allocate, and no thread to optimize on.
+    if cfg!(target_family = "wasm") {
+        return None;
+    }
     static ISA: OnceLock<Option<Arc<dyn cranelift_codegen::isa::TargetIsa>>> = OnceLock::new();
     let dfg = &function.dfg;
     if dfg.num_insts() + dfg.num_values() < LARGE || !configuration.optimizes() {
@@ -200,7 +204,7 @@ impl NativeCode<'_> {
     }
 
     /// Wait until every large procedure called twice has its optimized code ready.
-    #[cfg(test)]
+    #[cfg(all(test, not(target_family = "wasm")))]
     pub(crate) fn wait_for_optimized(&self) {
         while self.large.borrow().values().any(|large| {
             matches!(&large.optimized, Optimized::Making(_, thread) if !thread.is_finished())
@@ -209,14 +213,14 @@ impl NativeCode<'_> {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, not(target_family = "wasm")))]
     pub(crate) fn set_quick_frame(&self, program: usize, proc: usize, bytes: u32) {
         let mut large = self.large.borrow_mut();
         large.get_mut(&(program, proc)).expect("quick code").frame = bytes;
     }
 
     /// Which form a call of the procedure runs next: `None` for one that is not large.
-    #[cfg(test)]
+    #[cfg(all(test, not(target_family = "wasm")))]
     pub(crate) fn is_optimized(&self, program: usize, proc: usize) -> Option<bool> {
         let large = self.large.borrow();
         let large = large.get(&(program, proc))?;

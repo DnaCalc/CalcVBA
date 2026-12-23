@@ -1136,7 +1136,7 @@ impl<'a> LowerFunc<'a> {
                 Release::Nothing => {}
                 Release::Temps(temps) => self.call_temps_release(builder, module, temps),
                 Release::All => {
-                    let first = builder.ins().iconst(types::I64, *first as i64);
+                    let first = builder.ins().iconst(POINTER, *first as i64);
                     let address = plain::rt_jit_clear_temps as *const u8;
                     call_address(builder, module, address, &[self.run, first], None);
                 }

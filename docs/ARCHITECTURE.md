@@ -26,7 +26,7 @@ source / .basproj / host project graph
   -> calcvba-bind: typed CoreProgram
   -> calcvba-ir: typed CFG CalcProgram / serialized CalcImage (.oxi)
        |-- calcvba-vm3: interpreter
-       `-- calcvba-jit: Cranelift native code
+       `-- calcvba-jit: Cranelift native code, or WebAssembly through calcvba-wasm-code
 ```
 
 The symbol layer uses the shared parser. Providers describe source projects,
@@ -53,6 +53,7 @@ Validation is ordinary executable code, not a formal proof.
 - `calcvba-rt-abi`: shared VM/JIT helpers, physical typed slots and owning calls.
 - `calcvba-vm3`: typed-CFG interpreter, frames, aliases, errors and class lifecycle.
 - `calcvba-jit`: Cranelift lowering, compiled entries and runtime helper calls.
+- `calcvba-wasm-code`: WebAssembly from Cranelift's IR, in place of `cranelift-jit` on WebAssembly.
 - `calcvba-aot`: Cranelift Module backend laying out direct native code for PE and ELF.
 - `calcvba-pe`: template finishing, helper manifest and checked native image patching.
 - `calcvba-native-template`: developer-built Windows and Linux runtime templates.
@@ -182,7 +183,7 @@ conventions.
 | Indirect procedure calls | The target must be a procedure-reference place. A statically known signature uses the supported direct-call carriers. The unknown-signature lowering has narrower Long and String call paths and limited result carriers. It needs an admitted signature candidate for other shapes. |
 | Classes, object tests and dispatch | Project class imports need a linked class export. The VBA-library `NewExtern` path has a Collection case. Other classes need a supported constructor instruction. Project and COM calls need argument descriptors for their by-value operands and ByRef aliases. |
 | VBA library imports | Legacy VBA `CallExtern` accepts the explicit library argument and result shapes in the lowering. `CallNative` built-ins use the shared runtime library. |
-| Native host calls and target support | Native COM and Declare calls depend on the available host, platform and call descriptor. Linux x64 supports the tested native Declare and export signatures. Host failures can surface as VBA runtime errors after compilation. WebAssembly hosts use VM3. |
+| Native host calls and target support | Native COM and Declare calls depend on the available host, platform and call descriptor. Linux x64 supports the tested native Declare and export signatures. Host failures can surface as VBA runtime errors after compilation. On WebAssembly the JIT writes WebAssembly ([design](design/webassembly-jit.md)). |
 | Internal representation | Unsupported instructions and terminators, metadata that exceeds the helper ABI and malformed internal places are diagnosed during compilation. A compiler defect and a VBA runtime error have distinct outcomes. |
 
 The source parity runner's `inspect` mode checks admission after shared binding
@@ -224,7 +225,9 @@ compiler or JIT. `calcvba-host::provider::Provider` composes the implementation.
 
 At the host API boundary, `RuntimeProvider::select_backend(BackendPolicy::Automatic)`
 selects JIT on Windows, Linux and macOS when the provider was built with JIT.
-WebAssembly (browser and WASI) and interpreter-only builds select VM3.
+So does WebAssembly when its page or worker instantiates compiled code
+(`calcvba_host::wasm_code::set_host`, or the feature `browser-worker`). Without that, and in
+interpreter-only builds, it selects VM3.
 Hosts select `Debugging` for a session with VBA debugging or `NoCodeGeneration`
 when their deployment prohibits executable memory. Pass the selected `Backend`
 to `load`, `load_graph` or `load_with_object_libraries`. Explicit `Interpreter`

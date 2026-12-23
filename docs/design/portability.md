@@ -135,7 +135,7 @@ Counts for Windows-dialect code (rows: 214):
   all guest writers have stopped.
 - **Environ:** whatever the embedder passes, plus the synthesised Windows names.
 - **No processes or dynamic linking:** Shell, every Declare without an emulation, COM, AddressOf and UserForms (no window system) are rejected.
-- **Execution:** no JIT (no runtime code generation), so VM3 runs.
+- **Execution:** VM3, unless the embedder supplies the three functions the JIT needs ([webassembly-jit.md](webassembly-jit.md)).
 - **Time:** clocks come from WASI. The time zone is what the embedder gives (often UTC), so Now is a host value with a configurable zone.
 
 ### WebAssembly: browser
@@ -145,7 +145,7 @@ Counts for Windows-dialect code (rows: 214):
 - **UI and blocking:** MsgBox and InputBox go to the page as a host callback. VBA is synchronous and the browser's main thread cannot block, so VBA runs in a worker. A synchronous channel to the page (shared memory and Atomics.wait) lets MsgBox wait for the user's answer. Without that, a project that uses modal UI is rejected for the browser.
 - **DoEvents and long loops** yield to the worker's event loop.
 - **Rejected:** Shell, Declare (bar emulations), COM (bar portable classes), SendKeys and AppActivate.
-- **Execution:** no JIT, so VM3 runs; maths comes from the model, as everywhere.
+- **Execution:** the JIT writes WebAssembly, which the worker instantiates ([webassembly-jit.md](webassembly-jit.md)). A build without it, or a page whose security policy forbids making code, runs VM3. Maths comes from the model, as everywhere.
 - **Time:** the clock is `Date.now`, the time zone is the browser's (`Intl`) unless the project fixes one, and Timer resolution is reduced by the browser.
 - **Locale:** from the project, falling back to the browser's language, never silently.
 
@@ -154,8 +154,9 @@ Counts for Windows-dialect code (rows: 214):
 ### Execution engine
 
 With `BackendPolicy::Automatic`, the host API selects JIT on Windows, Linux
-and macOS desktop builds with the `jit` feature. Browser and WASI hosts use VM3,
-as do builds of `calcvba-host` with default features disabled. A desktop host
+and macOS desktop builds with the `jit` feature, and on WebAssembly hosts that
+instantiate compiled code. Other WebAssembly hosts use VM3, as do builds of
+`calcvba-host` with default features disabled. A desktop host
 that cannot allocate executable memory, including a hardened macOS deployment
 without the JIT entitlement, supplies `BackendPolicy::NoCodeGeneration`.
 The host supplies `BackendPolicy::Debugging` for VBA debugger sessions. Both

@@ -2031,6 +2031,79 @@ fn a_procedure_with_a_floating_expression_waits() {
     assert_eq!(compiled.code.unlowered(0), [0, 1, 2]);
 }
 
+/// A large procedure runs quick code, then optimized code made on another thread, and its
+/// answers are the same.
+#[test]
+fn a_large_procedure_is_optimized_after_its_second_call() {
+    let mut program = straight_line_program();
+    let body = &mut program.funcs[0].blocks[0].instrs;
+    let (first, mut steps) = (body[0].clone(), body[1..].to_vec());
+    // n = (n + 5) * 2, then back to a small number: 300 times.
+    steps.push(CalcInst::Arith {
+        dst: CalcPlace::Local(LocalId(0)),
+        op: ArithOp::Mod,
+        lhs: CalcOperand::Use(CalcPlace::Local(LocalId(0))),
+        rhs: CalcOperand::Const(CalcConst::I32(1009)),
+        mode: NumericMode::Checked(NumericCoerceTarget::Long),
+    });
+    *body = std::iter::once(first)
+        .chain(steps.iter().cycle().take(900).cloned())
+        .collect();
+    body.push(CalcInst::Assign {
+        dst: CalcPlace::Global(GlobalId(0)),
+        value: CalcOperand::Use(CalcPlace::Local(LocalId(0))),
+    });
+    let expected = (0..300).fold(10, |n, _| (n + 5) * 2 % 1009);
+    let compiled = JitEngine.compile_image(&[&program]).expect("compile");
+    let host = NullHostServices::new(HostPolicy::default());
+    assert_eq!(compiled.code.is_optimized(0, 0), None);
+    for optimized in [false, false, true, true] {
+        let outcome = compiled.run(&host).expect("run");
+        assert!(!outcome.raised, "{:?}", outcome.err);
+        assert_eq!(outcome.values[0].as_i32(), Some(expected));
+        assert_eq!(compiled.code.is_optimized(0, 0), Some(optimized));
+        compiled.code.wait_for_optimized();
+    }
+}
+
+/// A thread with little stack left runs the optimized code from the first call.
+#[test]
+fn a_large_procedure_without_room_for_its_quick_code_is_optimized_at_once() {
+    std::thread::Builder::new()
+        .stack_size(1024 * 1024)
+        .spawn(|| {
+            let mut program = straight_line_program();
+            let body = &mut program.funcs[0].blocks[0].instrs;
+            *body = body.iter().cycle().take(900).cloned().collect();
+            let compiled = JitEngine.compile_image(&[&program]).expect("compile");
+            compiled.code.entry(0, 0).expect("quick code");
+            assert_eq!(compiled.code.is_optimized(0, 0), Some(false));
+            compiled.code.set_quick_frame(0, 0, 1024 * 1024);
+            let host = NullHostServices::new(HostPolicy::default());
+            let outcome = compiled.run(&host).expect("run");
+            assert!(!outcome.raised, "{:?}", outcome.err);
+            assert_eq!(compiled.code.is_optimized(0, 0), Some(true));
+        })
+        .expect("a thread")
+        .join()
+        .expect("the run");
+}
+
+/// An image can go while a thread still optimizes one of its procedures.
+#[test]
+fn an_image_waits_for_the_thread_that_optimizes_its_code() {
+    let mut program = straight_line_program();
+    let body = &mut program.funcs[0].blocks[0].instrs;
+    *body = body.iter().cycle().take(900).cloned().collect();
+    let compiled = JitEngine.compile_image(&[&program]).expect("compile");
+    let host = NullHostServices::new(HostPolicy::default());
+    for _ in 0..2 {
+        compiled.run(&host).expect("run");
+    }
+    assert_eq!(compiled.code.is_optimized(0, 0), Some(false));
+    drop(compiled);
+}
+
 #[test]
 fn a_procedure_whose_code_cannot_be_made_says_why_at_every_call() {
     let program = paramarray_no_alias_call_program();
@@ -15872,8 +15945,12 @@ fn symbol_sanitizer_keeps_stable_names() {
 #[cfg(target_arch = "x86_64")]
 #[test]
 fn jit_frames_larger_than_a_page_probe_each_page() {
-    for opt_level in ["speed", "none"] {
-        let isa = native_isa(opt_level).expect("isa");
+    for (opt_level, allocator) in [
+        ("speed", "backtracking"),
+        ("none", "backtracking"),
+        ("none", "single_pass"),
+    ] {
+        let isa = native_isa(opt_level, allocator).expect("isa");
         let mut context = cranelift_codegen::Context::new();
         context.func.signature = ir::Signature::new(isa.default_call_conv());
         context
@@ -15914,7 +15991,7 @@ fn jit_frames_larger_than_a_page_probe_each_page() {
 #[cfg(target_arch = "x86_64")]
 #[test]
 fn jit_code_with_a_frame_larger_than_a_page_runs_on_a_fresh_thread() {
-    let isa = native_isa("speed").expect("isa");
+    let isa = native_isa("speed", "backtracking").expect("isa");
     let mut module = JITModule::new(JITBuilder::with_isa(isa, default_libcall_names()));
     let mut context = module.make_context();
     context

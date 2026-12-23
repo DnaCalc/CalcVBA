@@ -100,11 +100,14 @@ pub(crate) struct Imports {
     pub(crate) mul_currency_slot: ClifFuncId,
 }
 
+/// `allocator`: `backtracking`, or `single_pass` for quicker compiling and slower code.
 pub(crate) fn native_isa(
     opt_level: &str,
+    allocator: &str,
 ) -> Result<std::sync::Arc<dyn cranelift_codegen::isa::TargetIsa>, JitError> {
     let flags = [
         ("opt_level", opt_level),
+        ("regalloc_algorithm", allocator),
         // The verifier checks this crate's lowering, a third of the time to generate code.
         (
             "enable_verifier",

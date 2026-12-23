@@ -96,14 +96,17 @@ impl JitConfiguration {
     }
     pub fn native_with_optimization(optimize: bool) -> Result<Self, JitError> {
         Ok(Self {
-            isa: native_isa(if optimize { "speed" } else { "none" })?,
+            isa: native_isa(if optimize { "speed" } else { "none" }, "backtracking")?,
         })
+    }
+    pub(crate) fn optimizes(&self) -> bool {
+        self.isa.flags().opt_level() != cranelift_codegen::settings::OptLevel::None
     }
     /// Process-local code identity. It includes private helper/carrier revision;
     /// this is not a persistent on-disk code format.
     pub fn identity(&self) -> String {
         format!(
-            "{}|{}|{}|private-helpers=6|typed=2|activation=1|carrier={}:{}|jit={}",
+            "{}|{}|{}|private-helpers=7|typed=2|activation=1|carrier={}:{}|jit={}",
             self.isa.triple(),
             self.isa.flags(),
             self.isa

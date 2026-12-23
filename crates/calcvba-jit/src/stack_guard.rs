@@ -23,6 +23,12 @@ pub(crate) fn native_stack_nearly_exhausted() -> bool {
     (std::ptr::addr_of!(marker) as usize) < native_stack_limit()
 }
 
+/// Whether a frame of `bytes` would still leave [`RESERVE_BYTES`] of the current thread's stack.
+pub(crate) fn native_stack_has(bytes: usize) -> bool {
+    let marker = 0u8;
+    (std::ptr::addr_of!(marker) as usize).saturating_sub(bytes) >= native_stack_limit()
+}
+
 /// The address below which the current thread's native stack is nearly used up; 0 when unknown.
 pub(crate) fn native_stack_limit() -> usize {
     let low = STACK_LOW.with(|cell| match cell.get() {

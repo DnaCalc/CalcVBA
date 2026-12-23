@@ -29,11 +29,21 @@ enum Work {
 }
 
 /// Relocatable machine code.
-struct Code {
+pub(super) struct Code {
     id: ClifFuncId,
     align: u64,
     bytes: Vec<u8>,
     relocs: Vec<ModuleReloc>,
+    /// The size of its native stack frame.
+    pub(super) frame: u32,
+}
+
+impl Code {
+    pub(super) fn define(&self, module: &mut JITModule) -> Result<(), JitError> {
+        module
+            .define_function_bytes(self.id, self.align, &self.bytes, &self.relocs)
+            .map_err(module_err)
+    }
 }
 
 enum Failure {
@@ -43,12 +53,15 @@ enum Failure {
     Code(JitError),
 }
 
+/// The code of a procedure, and the function to optimize later when this is quick code.
+type Made = (Code, Option<Box<ir::Function>>);
+
 struct Job {
     at: Place,
     frameless: bool,
     size: usize,
     work: std::sync::Mutex<Option<Work>>,
-    done: OnceLock<Result<Code, Failure>>,
+    done: OnceLock<Result<Made, Failure>>,
 }
 
 impl NativeCode<'_> {
@@ -208,17 +221,14 @@ impl NativeCode<'_> {
                     "a procedure was not compiled".into(),
                 ))),
             };
-            let made = made.and_then(|code| {
-                self.with_module(|module| {
-                    module
-                        .define_function_bytes(code.id, code.align, &code.bytes, &code.relocs)
-                        .map_err(|error| self.no_code(job.at, job.frameless, &error))
-                })
-                .map_err(Failure::Code)?;
-                Ok(code.id)
+            let made = made.and_then(|(code, later)| {
+                self.with_module(|module| code.define(module))
+                    .map_err(|error| self.no_code(job.at, job.frameless, &error))
+                    .map_err(Failure::Code)?;
+                Ok((code.id, later.map(|function| (function, code.frame))))
             });
             match made {
-                Ok(id) => defined.push((job.at, job.frameless, id)),
+                Ok((id, later)) => defined.push((job.at, job.frameless, id, later)),
                 Err(failure) => {
                     failed.insert(job.at);
                     let error = match failure {
@@ -240,7 +250,7 @@ impl NativeCode<'_> {
             }
         }
         self.with_module(|module| module.finalize_definitions().map_err(module_err))?;
-        for (at, frameless, id) in defined {
+        for (at, frameless, id, later) in defined {
             if failed.contains(&at) {
                 continue;
             }
@@ -251,7 +261,10 @@ impl NativeCode<'_> {
                 self.waiting.borrow_mut().remove(&at);
                 // SAFETY: every lowered body uses `entry_signature`, as in `generate`.
                 let entry = unsafe { std::mem::transmute::<*const u8, JitEntryFn>(pointer) };
-                self.entries[at.0][at.1].set(Some(entry));
+                match later {
+                    Some((function, frame)) => self.publish_quick(at, (entry, frame), function)?,
+                    None => self.entries[at.0][at.1].set(Some(entry)),
+                }
             }
         }
         asked_failed
@@ -297,7 +310,13 @@ impl Job {
             None => return,
         };
         let done = lowered.map_err(Failure::Lowering).and_then(|(id, body)| {
+            if !self.frameless
+                && let Some((code, body)) = large::quick_code(&later.configuration, id, &body)
+            {
+                return Ok((code, Some(body)));
+            }
             compile(&*later.configuration.isa, id, body)
+                .map(|code| (code, None))
                 .map_err(|why| Failure::Code(later.no_code(self.at, self.frameless, &why)))
         });
         // Each job is taken by one thread.
@@ -305,7 +324,7 @@ impl Job {
     }
 }
 
-fn compile(
+pub(super) fn compile(
     isa: &dyn cranelift_codegen::isa::TargetIsa,
     id: ClifFuncId,
     function: ir::Function,
@@ -320,6 +339,7 @@ fn compile(
         id,
         align: u64::from(code.buffer.alignment),
         bytes: code.code_buffer().to_vec(),
+        frame: (code.buffer.frame_layout()).map_or(0, |layout| layout.frame_to_fp_offset),
         relocs: relocs
             .map(|reloc| ModuleReloc::from_mach_reloc(reloc, &context.func, id))
             .collect(),

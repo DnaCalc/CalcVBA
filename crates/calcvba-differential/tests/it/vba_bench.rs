@@ -134,6 +134,11 @@ fn vba_bench() {
     }
     let project = source_dir.join("VBAProject.basproj");
     fs::write(&project, PROJECT).expect("write benchmark project");
+    // On Windows the first open of a file just written waits for up to 16 ms, whoever opens it
+    // (docs/plan/VBA_PERFORMANCE.md). That is no part of loading a project.
+    for file in fs::read_dir(&source_dir).expect("list the benchmark project") {
+        fs::read(file.expect("a benchmark file").path()).expect("read a benchmark file");
+    }
 
     let start = Instant::now();
     let manifests = load_project_closure(&project).expect("load benchmark project");

@@ -2433,6 +2433,22 @@ impl Variant {
         Self::from_core(VariantCore::record(raw.cast(), core::ptr::null_mut()))
     }
 
+    /// Whether this is a record that lies in other storage ([`VbaRecord::view`]).
+    #[inline]
+    pub fn is_record_view(&self) -> bool {
+        self.raw_vt() == VarType::Record as u16
+            && self.vba_record_ref().is_some_and(VbaRecord::is_view)
+    }
+
+    /// Give the storage a record view names the record in `value`; `Err` when `value` holds no
+    /// record of that shape.
+    pub fn assign_to_record_view(&mut self, value: &Variant) -> Result<(), String> {
+        match (self.vba_record_mut(), value.vba_record_ref()) {
+            (Some(view), Some(value)) => view.assign_to_view(value),
+            _ => Err("Type mismatch".to_string()),
+        }
+    }
+
     fn record_cell(&self) -> Option<RecordCell<'_>> {
         if self.vtype() != VarType::Record {
             return None;

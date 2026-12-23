@@ -460,6 +460,7 @@ pub const fn pure_body(id: NativeImplId) -> Option<PureBody> {
         Hex => pure::hex,
         Oct => pure::oct,
         CStr => pure::cstr,
+        Like => pure::like,
         Val => pure::val,
         CDate => pure::cdate,
         CDbl => pure::cdbl,
@@ -509,8 +510,8 @@ pub fn invoke_context_free(
         | InStrRev | LCase | UCase | Replace | Trim | LTrim | RTrim | StrComp | Chr | Asc
         | ChrW | AscW | Space | StringRepeat | StrReverse | Abs | Int | Fix | Sgn | Round | Sqr
         | Sin | Cos | Log | Exp | Atn | Tan | TimeSerial | Weekday | Hour | Minute | Second
-        | Hex | Oct | CStr | Val | CDate | CDbl | CSng | CInt | CLng | CByte | CBool | CCur
-        | Fv | Pv | Pmt | NPer | IPmt | PPmt | IsNumeric | IsObject | IsNull | IsEmpty => {
+        | Hex | Oct | CStr | Like | Val | CDate | CDbl | CSng | CInt | CLng | CByte | CBool
+        | CCur | Fv | Pv | Pmt | NPer | IPmt | PPmt | IsNumeric | IsObject | IsNull | IsEmpty => {
             match pure_body(id) {
                 Some(body) => body(args),
                 None => return Err(ContextFreeInvokeError::ContextRequired),
@@ -524,7 +525,6 @@ pub fn invoke_context_free(
         RSetStmt => pure::rset_stmt(args),
         Split => pure::split(args),
         Join => pure::join(args),
-        Like => pure::like(args),
         StrConv => pure::str_conv(args),
         Format => return Err(ContextFreeInvokeError::ContextRequired),
         FormatNumber => pure::format_number(args),

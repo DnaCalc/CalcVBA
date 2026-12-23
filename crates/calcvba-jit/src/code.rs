@@ -9,6 +9,7 @@ mod large;
 
 use super::*;
 use crate::frameless::Candidates;
+use calcvba_automation::vba_record::VbaRecordLayout;
 use std::cell::{Cell, OnceCell, RefCell};
 
 /// Data machine code names by address. A lowering thread collects the addresses; the thread
@@ -23,6 +24,8 @@ pub(crate) struct Literals {
     #[allow(clippy::vec_box)]
     sites: RefCell<Vec<Box<crate::plain::MemberSite>>>,
     lists: RefCell<std::collections::HashSet<Box<[u32]>>>,
+    /// Records that calls take ByRef out of arrays and other records.
+    layouts: RefCell<Vec<std::sync::Arc<VbaRecordLayout>>>,
 }
 
 /// SAFETY: a lowering thread moves its collection once, to the image's thread. Until that one
@@ -59,6 +62,15 @@ impl Literals {
         }
         // The box, not the set's entry, holds the numbers: they stay where they are.
         lists.get(&list).expect("the list just added").as_ptr()
+    }
+
+    /// An address of the layout that is good as long as the machine code.
+    pub(crate) fn layout(
+        &self,
+        layout: &std::sync::Arc<VbaRecordLayout>,
+    ) -> *const VbaRecordLayout {
+        self.layouts.borrow_mut().push(layout.clone());
+        std::sync::Arc::as_ptr(layout)
     }
 
     pub(crate) fn site(&self, site: crate::plain::MemberSite) -> *const crate::plain::MemberSite {

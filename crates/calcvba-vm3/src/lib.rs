@@ -3443,7 +3443,7 @@ impl<'h> Vm3<'h> {
         if hi == 0x2000 || hi == 0x4000 || hi == 0x6000 {
             return None;
         }
-        if has_withevents && (old_vt == 9 || old_vt == 13) {
+        if has_withevents && (old_vt == 9 || old_vt == 13) || slot.is_record_view() {
             return None;
         }
         Some(slot)
@@ -9581,6 +9581,15 @@ impl<'h> Vm3<'h> {
                 }
                 return res;
             }
+        }
+        // A record parameter whose argument is an element or a field.
+        if old_vt == VarType::Record as u16
+            && v.raw_vt() == VarType::Record as u16
+            && slot.is_record_view()
+        {
+            return slot
+                .assign_to_record_view(&v)
+                .map_err(|e| Vm3Error::Fault(Fault::new(13, e)));
         }
         let old = std::mem::replace(slot, v);
         if !self.param_array_aliases.is_empty() {

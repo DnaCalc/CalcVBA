@@ -13,7 +13,7 @@ use crate::safe_array::{
     SafeArray, SafeArrayBound, VT_BSTR_VALUE, VT_DISPATCH_VALUE, VT_UNKNOWN_VALUE,
     VT_VARIANT_VALUE, element_index,
 };
-use crate::vba_record::{VbaRecordFieldKind, VbaRecordLayout};
+use crate::vba_record::{VbaRecord, VbaRecordFieldKind, VbaRecordLayout};
 use crate::{VarType, Variant};
 
 /// One step from a storage location into the storage it holds.
@@ -310,8 +310,9 @@ impl Location {
     /// The `VT_BYREF` cell a ByRef parameter bound to this storage gets, as VBA passes an array
     /// element or UDT field: `VT_BYREF | VT_VARIANT` for a Variant cell (the parameter is that
     /// cell) when `variant_cell`, else `VT_BYREF | vt` at a typed cell's payload or at the
-    /// storage itself. `None` for storage with no reference form here (a record, a fixed array
-    /// or a fixed-length string field), which the caller passes as a copy.
+    /// storage itself. A record is a view of the storage. `None` for storage with no reference
+    /// form here (a fixed array or a fixed-length string field), which the caller passes as a
+    /// copy.
     ///
     /// # Safety
     /// The location is live and outlives the reference.
@@ -332,6 +333,9 @@ impl Location {
                 Self::Memory(ptr, Storage::Plain(vt)) if *vt != 0 => {
                     Some(Variant::by_ref(*vt, *ptr))
                 }
+                Self::Memory(ptr, Storage::Record(layout)) => Some(Variant::from_vba_record(
+                    VbaRecord::view(*ptr, layout.clone()),
+                )),
                 Self::Memory(ptr, Storage::Bstr) => Some(Variant::by_ref(0x08, *ptr)),
                 Self::Memory(ptr, Storage::Object) => Some(Variant::by_ref(0x09, *ptr)),
                 Self::Memory(ptr, Storage::DynamicArray { element }) => {

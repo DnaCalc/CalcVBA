@@ -2096,6 +2096,19 @@ pub(crate) fn call_arg_variant_value(run: &JitRun, arg: JitCallArgDesc) -> Optio
     }
 }
 
+/// The array of a `ParamArray` argument, moved out of the temporary the call made for it: that
+/// temporary has no other reader.
+pub(crate) fn take_param_array(run: &mut JitRun, arg: JitCallArgDesc) -> Option<Variant> {
+    if arg.area == AREA_TEMP as i32
+        && let Some(cell) = slot_mut(run, AREA_TEMP, u32::try_from(arg.index).ok()?)
+        && cell.holds_array()
+        && cell.byref_target().is_none()
+    {
+        return Some(std::mem::replace(cell, Variant::empty()));
+    }
+    call_arg_variant_value(run, arg)
+}
+
 pub(crate) fn variant_long_i32_value(value: &Variant) -> Option<i32> {
     value
         .as_i32()
@@ -2136,10 +2149,10 @@ pub(crate) unsafe fn coerce_string_call_arg(
 pub(crate) unsafe fn coerce_call_arg_for_param(
     state: *mut RawExecState,
     param_ty: &CalcTy,
-    value: &Variant,
+    value: Variant,
 ) -> Result<Variant, i32> {
-    calcvba_rt_abi::require_object(value, param_ty)
-        .and_then(|()| calcvba_rt_abi::coerce_declared_value(value, param_ty))
+    calcvba_rt_abi::require_object(&value, param_ty)
+        .and_then(|()| calcvba_rt_abi::coerce_declared_owned(value, param_ty))
         // SAFETY: the enclosing call owns the live same-thread error state.
         .map_err(|error| unsafe { calcvba_rt_abi::seat_fault(state, Fault::from_arith(error)) })
 }
@@ -2317,7 +2330,7 @@ pub(crate) unsafe fn seed_jit_member_frame_args(
                 // SAFETY: the current compiled-run boundary owns the live unique state handle;
                 // typed references and owned values remain live and nonaliasing for this call.
                 frame.locals[param_index] =
-                    match unsafe { coerce_call_arg_for_param(state, &param.ty, &value) } {
+                    match unsafe { coerce_call_arg_for_param(state, &param.ty, value) } {
                         Ok(value) => value,
                         Err(status) => return status,
                     };
@@ -2329,7 +2342,7 @@ pub(crate) unsafe fn seed_jit_member_frame_args(
                 frame.locals[param_index] =
                     // SAFETY: the current compiled-run boundary owns the live unique state handle;
                     // typed references and owned values remain live and nonaliasing for this call.
-                    match unsafe { coerce_call_arg_for_param(state, &param.ty, &value) } {
+                    match unsafe { coerce_call_arg_for_param(state, &param.ty, value) } {
                         Ok(value) => value,
                         Err(status) => return status,
                     };
@@ -2437,7 +2450,7 @@ unsafe fn seed_omitted_param_default(
     };
     let value = calcvba_rt_abi::ox_const_variant(default);
     // SAFETY: forwarded from this function's contract.
-    match unsafe { coerce_call_arg_for_param(state, &param.ty, &value) } {
+    match unsafe { coerce_call_arg_for_param(state, &param.ty, value) } {
         Ok(value) => {
             frame.locals[param_index] = value;
             ST_OK
@@ -2581,6 +2594,21 @@ pub(crate) unsafe fn object_identity_for_is(
         .as_object_ref()
         .map(|object| object.is_identity())
         .unwrap_or(0))
+}
+
+/// [`call_return_variant`] of a cell whose frame ends: a value that is returned as it is moves.
+pub(crate) fn take_return_variant(ty: &CalcTy, cell: &mut Variant) -> Option<Variant> {
+    let moves = match ty {
+        CalcTy::Variant => true,
+        CalcTy::Object(_) => cell.vtype() == VarType::Object,
+        CalcTy::Record(_) => cell.vtype() == VarType::Record,
+        CalcTy::Array(..) => cell.vtype() == VarType::ArrayVariant,
+        _ => false,
+    };
+    if moves && cell.byref_target().is_none() {
+        return Some(std::mem::replace(cell, Variant::empty()));
+    }
+    call_return_variant(ty, cell)
 }
 
 pub(crate) fn call_return_variant(ty: &CalcTy, value: &Variant) -> Option<Variant> {

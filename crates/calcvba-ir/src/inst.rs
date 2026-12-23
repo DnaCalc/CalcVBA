@@ -489,7 +489,7 @@ pub enum CalcInst {
     /// `dst :=` a `VT_BYREF` reference to the array element or UDT field `base` + `path`
     /// names, for passing it ByRef: the callee reads and writes the storage itself, as in VBA
     /// (a Variant element is `VT_BYREF | VT_VARIANT`, the element cell; a typed one
-    /// `VT_BYREF | vt`). The elaborator emits it only for storage that has a reference form.
+    /// `VT_BYREF | vt`; for a record a record cell whose fields lie in that storage). The elaborator emits it only for storage that has a reference form.
     MakeRef {
         dst: CalcPlace,
         base: CalcAddrBase,

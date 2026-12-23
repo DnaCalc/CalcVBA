@@ -18,6 +18,7 @@ use calcvba_rt_abi::{EXEC_STEPS_OFFSET, ST_ABORT, StepBudget};
 use cranelift_frontend::Variable;
 use std::cell::{Cell, RefCell};
 
+mod places;
 pub(crate) mod variants;
 
 const SLOT_SIZE: usize = std::mem::size_of::<Variant>();
@@ -35,6 +36,7 @@ struct Reference {
 /// Where an array's descriptor puts an element.
 struct Element {
     address: Value,
+    descriptor: Value,
     data: Value,
     /// The lower bound and the count of each dimension, the last one first.
     bounds: Vec<(Value, Value)>,
@@ -1471,8 +1473,6 @@ impl<'a> LowerFunc<'a> {
         other: ir::Block,
     ) -> Result<Element, JitError> {
         use calcvba_automation::abi::VT_ARRAY;
-        use calcvba_automation::safe_array::layout;
-        let pointer = module.target_config().pointer_type();
         let require = |builder: &mut FunctionBuilder<'_>, condition: Value| {
             let next = builder.create_block();
             builder.ins().brif(condition, next, &[], other, &[]);
@@ -1509,7 +1509,27 @@ impl<'a> LowerFunc<'a> {
             require(builder, typed);
             (base, offset + PAYLOAD)
         };
-        let descriptor = builder.ins().load(pointer, trusted(), cell, offset);
+        self.emit_element_in(builder, module, (cell, offset), size, subscripts, other)
+    }
+
+    /// The same for the array whose descriptor the pointer at `slot` names.
+    fn emit_element_in(
+        &self,
+        builder: &mut FunctionBuilder<'_>,
+        module: &mut impl Module,
+        slot: (Value, i32),
+        size: u32,
+        subscripts: &[Value],
+        other: ir::Block,
+    ) -> Result<Element, JitError> {
+        use calcvba_automation::safe_array::layout;
+        let pointer = module.target_config().pointer_type();
+        let require = |builder: &mut FunctionBuilder<'_>, condition: Value| {
+            let next = builder.create_block();
+            builder.ins().brif(condition, next, &[], other, &[]);
+            self.enter(builder, next);
+        };
+        let descriptor = builder.ins().load(pointer, trusted(), slot.0, slot.1);
         require(builder, descriptor);
         let field = |offset: usize| offset as i32;
         let rank = builder
@@ -1537,6 +1557,7 @@ impl<'a> LowerFunc<'a> {
         let distance = builder.ins().imul_imm(position, i64::from(size));
         Ok(Element {
             address: builder.ins().iadd(data, distance),
+            descriptor,
             data,
             bounds,
         })
@@ -3217,40 +3238,7 @@ impl<'a> LowerFunc<'a> {
         }
         let in_memory = self.inline_state().steps_in_memory.get();
         let [other, next] = self.branches(builder);
-        // The cell that holds the record: a ByRef parameter's leads to the caller's.
-        let cell = match self.reference(record) {
-            Some(Reference { payload, header }) => {
-                let held = builder.create_block();
-                builder.ins().brif(payload, held, &[], other, &[]);
-                self.enter(builder, held);
-                header
-            }
-            None if self.is_reference(record) => {
-                return Err(JitError::Compile(
-                    "a record parameter has no reference".into(),
-                ));
-            }
-            None => {
-                let (base, offset) = self.slot_address(record)?;
-                builder.ins().iadd_imm(base, i64::from(offset))
-            }
-        };
-        let vartype = builder.ins().load(types::I16, trusted(), cell, 0);
-        let vartype = builder.ins().icmp_imm(
-            ir::condcodes::IntCC::Equal,
-            vartype,
-            i64::from(VarType::Record as u16),
-        );
-        let [record, owned] = self.branches(builder);
-        builder.ins().brif(vartype, record, &[], other, &[]);
-        self.enter(builder, record);
-        // A record of another program has its description in the second pointer.
-        let info = builder.ins().load(types::I64, trusted(), cell, PAYLOAD + 8);
-        builder.ins().brif(info, other, &[], owned, &[]);
-        self.enter(builder, owned);
-        let held = builder.ins().load(types::I64, trusted(), cell, PAYLOAD);
-        let start = calcvba_automation::vba_record::VbaRecord::START_OFFSET as i32;
-        let data = builder.ins().load(types::I64, trusted(), held, start);
+        let data = self.emit_record_data(builder, record, other)?;
         let address = builder.ins().iadd_imm(data, offset as i64);
         match (access, value) {
             (Ok(dst), _) => {

@@ -247,6 +247,115 @@ impl Weeks {
     };
 }
 
+/// `Format` of a number under one of the plain masks `0`, `0.00` and `#,##0.00` (any number of
+/// decimal places): the same digits as [`format_numeric`] gives, without taking the mask apart.
+/// `None` for any other value or mask.
+pub fn plain_number(value: &Variant, mask: &[u16]) -> Option<Vec<u16>> {
+    /// The digits of a Double in the notation of `{:e}`.
+    struct Digits {
+        text: [u8; 32],
+        length: usize,
+    }
+    impl core::fmt::Write for Digits {
+        fn write_str(&mut self, s: &str) -> core::fmt::Result {
+            let end = self.length + s.len();
+            let place = self.text.get_mut(self.length..end);
+            place.ok_or(core::fmt::Error)?.copy_from_slice(s.as_bytes());
+            self.length = end;
+            Ok(())
+        }
+    }
+    const UNIT_0: u16 = b'0' as u16;
+    const GROUPED: [u16; 5] = [b'#' as u16, b',' as u16, b'#' as u16, b'#' as u16, UNIT_0];
+
+    let (grouping, places) = match mask {
+        [UNIT_0, places @ ..] => (false, places),
+        _ => (true, mask.strip_prefix(&GROUPED)?),
+    };
+    let places = match places {
+        [] => 0,
+        [dot, zeros @ ..]
+            if *dot == u16::from(b'.')
+                && (1..=15).contains(&zeros.len())
+                && zeros.iter().all(|unit| *unit == UNIT_0) =>
+        {
+            zeros.len()
+        }
+        _ => return None,
+    };
+    let (number, significant) = match value.vtype() {
+        VarType::Double => (value.as_f64()?, 15),
+        VarType::Single => (f64::from(value.as_f32()?), 7),
+        VarType::Integer => (f64::from(value.as_i16()?), 15),
+        VarType::Long => (f64::from(value.as_i32()?), 15),
+        _ => return None,
+    };
+    if number.is_nan() || number.abs() >= 1e15 {
+        return None;
+    }
+    // The digits before the point and `places` after it, with one in front for a carry.
+    let mut digits = [0u8; 40];
+    let mut whole = 1;
+    if number != 0.0 {
+        let mut shown = Digits {
+            text: [0; 32],
+            length: 0,
+        };
+        core::fmt::Write::write_fmt(
+            &mut shown,
+            format_args!("{:.*e}", significant - 1, number.abs()),
+        )
+        .ok()?;
+        let shown = core::str::from_utf8(&shown.text[..shown.length]).ok()?;
+        let (mantissa, exponent) = shown.split_once('e')?;
+        let exponent: i32 = exponent.parse().ok()?;
+        whole = usize::try_from(exponent + 1).unwrap_or(0).max(1);
+        let keep = i32::try_from(whole + places).ok()?;
+        // Where the first digit goes, counted from the first one kept.
+        let first = i32::try_from(whole).ok()? - 1 - exponent;
+        let mut up = false;
+        let mantissa = mantissa.bytes().filter(u8::is_ascii_digit);
+        for (at, digit) in (first..).zip(mantissa) {
+            if at < keep {
+                digits[1 + usize::try_from(at).ok()?] = digit - b'0';
+            } else {
+                up = at == keep && digit >= b'5';
+                break;
+            }
+        }
+        for digit in digits[..=whole + places].iter_mut().rev() {
+            if !up {
+                break;
+            }
+            up = *digit == 9;
+            *digit = if up { 0 } else { *digit + 1 };
+        }
+    }
+    let (integer, fraction) = digits[..=whole + places].split_at(whole + 1);
+    // One zero stays before the point.
+    let integer = match integer.iter().position(|digit| *digit != 0) {
+        Some(first) => &integer[first..],
+        None => &integer[whole..],
+    };
+    let unit = |digit: &u8| UNIT_0 + u16::from(*digit);
+    let region = regional::current();
+    let mut out = Vec::with_capacity(32);
+    if number < 0.0 && digits.iter().any(|digit| *digit != 0) {
+        out.push(u16::from(b'-'));
+    }
+    for (at, digit) in integer.iter().enumerate() {
+        if grouping && at > 0 && (integer.len() - at).is_multiple_of(3) {
+            out.extend(region.group_separator.encode_utf16());
+        }
+        out.push(unit(digit));
+    }
+    if places > 0 {
+        out.extend(region.decimal_separator.encode_utf16());
+        out.extend(fraction.iter().map(unit));
+    }
+    Some(out)
+}
+
 /// True when the mask has an unquoted, unescaped string-format character.
 fn has_string_mask_chars(mask: &str) -> bool {
     let mut quoted = false;
@@ -631,37 +740,32 @@ fn is_date_mask(mask: &str) -> bool {
     if mask.eq_ignore_ascii_case("c") || mask.eq_ignore_ascii_case("ttttt") {
         return true;
     }
-    let chars: Vec<char> = mask.chars().collect();
-    let mut i = 0;
-    while i < chars.len() {
-        match chars[i] {
+    let mut chars = mask.chars();
+    while let Some(c) = chars.next() {
+        match c {
             '"' => {
-                i += 1;
-                while i < chars.len() && chars[i] != '"' {
-                    i += 1;
-                }
+                chars.find(|c| *c == '"');
             }
-            '\\' => i += 1,
+            '\\' => {
+                chars.next();
+            }
             '[' => {
-                while i < chars.len() && chars[i] != ']' {
-                    i += 1;
-                }
+                chars.find(|c| *c == ']');
             }
-            c if matches!(
-                c.to_ascii_lowercase(),
-                'y' | 'm' | 'd' | 'h' | 'n' | 's' | 'w' | 'q'
-            ) =>
-            {
-                return true;
-            }
-            _ => {
-                let rest = &chars[i..];
-                if starts_ci(rest, "a/p") || starts_ci(rest, "am/pm") || starts_ci(rest, "ampm") {
+            'y' | 'm' | 'd' | 'h' | 'n' | 's' | 'w' | 'q' => return true,
+            'Y' | 'M' | 'D' | 'H' | 'N' | 'S' | 'W' | 'Q' => return true,
+            'a' | 'A' => {
+                let rest = chars.as_str().as_bytes();
+                let starts = |token: &[u8]| {
+                    rest.get(..token.len())
+                        .is_some_and(|start| start.eq_ignore_ascii_case(token))
+                };
+                if starts(b"/p") || starts(b"m/pm") || starts(b"mpm") {
                     return true;
                 }
             }
+            _ => {}
         }
-        i += 1;
     }
     false
 }
@@ -1214,6 +1318,12 @@ fn format_date(value: &Variant, mask: &str, weeks: Weeks, calendar: Calendar) ->
             }
             _ => {}
         }
+        // Every token starts with a letter.
+        if !chars[i].is_ascii_alphabetic() {
+            out.push(chars[i]);
+            i += 1;
+            continue;
+        }
         let lower_case = chars[i].is_lowercase();
         let (text, advance, hour_token, calendar_token) = if starts_ci(rest, "yyyy") {
             (format!("{:04}", p.year), 4, false, true)
@@ -1347,12 +1457,10 @@ fn field(value: i64, width: usize) -> String {
 }
 
 fn starts_ci(rest: &[char], token: &str) -> bool {
-    let t: Vec<char> = token.chars().collect();
-    rest.len() >= t.len()
-        && rest[..t.len()]
-            .iter()
-            .zip(&t)
-            .all(|(a, b)| a.eq_ignore_ascii_case(b))
+    let mut rest = rest.iter();
+    token
+        .chars()
+        .all(|t| rest.next().is_some_and(|c| c.eq_ignore_ascii_case(&t)))
 }
 
 #[cfg(test)]
@@ -1375,6 +1483,59 @@ mod tests {
         assert_eq!(fmt(0.5, "0%"), "50%");
         assert_eq!(fmt(0.5, "0.0%"), "50.0%");
         assert_eq!(fmt(12345.0, "0.00E+00"), "1.23E+04");
+    }
+
+    #[test]
+    fn plain_masks_agree_with_the_general_way() {
+        let mut state = 0x9E37_79B9_7F4A_7C15u64;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        let masks = [
+            "0",
+            "0.0",
+            "0.00",
+            "0.0000000",
+            "#,##0",
+            "#,##0.00",
+            "0.000000000000000",
+        ];
+        let mut taken = 0;
+        let cases = std::env::var("CALCVBA_FORMAT_CASES")
+            .ok()
+            .and_then(|text| text.parse().ok())
+            .unwrap_or(20_000);
+        for case in 0..cases {
+            let bits = next();
+            let number = match case % 6 {
+                0 => f64::from_bits(bits),
+                1 => (bits % 2_000_001) as f64 / 100.0 - 10_000.0,
+                2 => (bits % 20_001) as f64 / 1000.0 - 10.0,
+                3 => bits as f64 / 2f64.powi((next() % 90) as i32),
+                4 => 10f64.powi((bits % 34) as i32 - 17) * if bits & 64 == 0 { 1.0 } else { -1.0 },
+                _ => (10f64.powi((bits % 16) as i32) - 0.5) / 10f64.powi((bits >> 8) as i32 & 15),
+            };
+            let value = match case % 4 {
+                0 => Variant::from_f32(number as f32),
+                1 => Variant::from_i32(bits as i32 >> (bits >> 40 & 31)),
+                _ => Variant::from_f64(number),
+            };
+            for mask in masks {
+                let units: Vec<u16> = mask.encode_utf16().collect();
+                if let Some(text) = plain_number(&value, &units) {
+                    taken += 1;
+                    assert_eq!(
+                        String::from_utf16_lossy(&text),
+                        apply(&value, mask),
+                        "{value:?} {mask}"
+                    );
+                }
+            }
+        }
+        assert!(taken > cases * 4);
     }
 
     #[test]

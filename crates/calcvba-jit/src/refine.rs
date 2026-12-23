@@ -401,6 +401,26 @@ fn result(program: &CalcProgram, func: &CalcFunc, states: &[State], inst: &CalcI
             };
             field.and_then(element_lane).map_or(State::Anything, number)
         }
+        CalcInst::RecordArrayGet {
+            record: CalcOperand::Use(place),
+            index,
+            ..
+        } => {
+            let field = match place_ty(program, func, *place) {
+                Ok(CalcTy::Record(id)) => program
+                    .record_layout(*id)
+                    .and_then(|fields| fields.get(*index)),
+                _ => None,
+            };
+            let element = match field {
+                Some(
+                    ArrayElementType::DynamicArray(element)
+                    | ArrayElementType::FixedArray { element, .. },
+                ) => element_lane(element),
+                _ => None,
+            };
+            element.map_or(State::Anything, number)
+        }
         CalcInst::Truthy { src, .. } => match of(src) {
             Operand::Unwritten => State::Unwritten,
             Operand::False => State::Known(Known::False),

@@ -343,8 +343,9 @@ impl Eq for VbaRecordLayout {}
 
 pub struct VbaRecord {
     layout: Arc<VbaRecordLayout>,
+    /// Its own storage; empty for a view ([`VbaRecord::view`]).
     data: Vec<u64>,
-    /// Where `data` starts, for compiled code; the buffer never moves.
+    /// Where its fields are: in `data`, which never moves, or in the storage a view names.
     start: *mut u8,
 }
 
@@ -953,6 +954,37 @@ impl VbaRecord {
         Ok(record)
     }
 
+    /// A record that lies in other storage, such as an element of an array: its fields are read
+    /// and written there, a clone has storage of its own, and dropping it leaves them alone.
+    ///
+    /// # Safety
+    /// `start` is a live record of `layout` for as long as the fields of the view are used, and
+    /// nothing else refers to it in Rust terms during such a use.
+    pub unsafe fn view(start: *mut u8, layout: Arc<VbaRecordLayout>) -> Self {
+        Self {
+            layout,
+            data: Vec::new(),
+            start,
+        }
+    }
+
+    /// Whether this is a [`Self::view`].
+    pub fn is_view(&self) -> bool {
+        self.data.is_empty()
+    }
+
+    /// Give the storage a view names the value of `value`.
+    pub(crate) fn assign_to_view(&mut self, value: &VbaRecord) -> Result<(), String> {
+        if !self.layout.matches_structural(value.layout()) {
+            return Err("Type mismatch".to_string());
+        }
+        let mut value = value.try_clone()?;
+        // SAFETY: the view's storage is a live record of the same shape, apart from the clone's.
+        // The clone then releases what was there.
+        unsafe { value.swap_with_raw(self.start) };
+        Ok(())
+    }
+
     /// Where in a record compiled code finds the address of its data.
     pub const START_OFFSET: usize = core::mem::offset_of!(Self, start);
 
@@ -969,11 +1001,11 @@ impl VbaRecord {
     }
 
     pub fn data_ptr(&self) -> *const u8 {
-        self.data.as_ptr().cast()
+        self.start
     }
 
     pub fn data_mut_ptr(&mut self) -> *mut u8 {
-        self.data.as_mut_ptr().cast()
+        self.start
     }
 
     pub fn field_handle(&self, index: usize) -> Option<VbaRecordFieldHandle> {
@@ -1072,11 +1104,12 @@ impl VbaRecord {
                 self.layout.size
             ));
         }
-        let buffer_bytes = self
-            .data
-            .len()
-            .checked_mul(core::mem::size_of::<u64>())
-            .ok_or_else(|| "record buffer byte length overflow".to_string())?;
+        // A view's storage is a whole record of the layout.
+        let buffer_bytes = if self.is_view() {
+            self.layout.size
+        } else {
+            core::mem::size_of_val(self.data.as_slice())
+        };
         if self.layout.size > buffer_bytes || end > buffer_bytes {
             return Err(format!(
                 "record field {index} extent is outside its owned buffer"
@@ -1092,7 +1125,7 @@ impl VbaRecord {
         // SAFETY: `checked_field_by_index` proved the offset and full field extent
         // are inside the live `Vec<u64>` buffer, and that the offset has the kind's
         // required alignment relative to the `u64`-aligned base.
-        Ok(unsafe { self.data.as_ptr().cast::<u8>().add(offset) })
+        Ok(unsafe { self.start.cast_const().add(offset) })
     }
 
     fn field_mut_ptr_by_index(&mut self, index: usize) -> Result<*mut u8, String> {
@@ -1101,7 +1134,7 @@ impl VbaRecord {
         note_field_pointer_projection();
         // SAFETY: the same extent/alignment proof as `field_ptr_by_index` applies;
         // `&mut self` supplies exclusive access to the buffer.
-        Ok(unsafe { self.data.as_mut_ptr().cast::<u8>().add(offset) })
+        Ok(unsafe { self.start.add(offset) })
     }
 
     pub fn lset_from(&mut self, source: &VbaRecord) -> Result<(), String> {
@@ -1406,6 +1439,7 @@ impl VbaRecord {
     /// `dst` must be distinct, writable, aligned, uninitialized storage of at least
     /// `layout.size()` bytes. The caller takes ownership of the record payload.
     pub unsafe fn move_into_raw(self, dst: *mut u8) {
+        assert!(!self.is_view(), "a view does not own its record");
         let this = core::mem::ManuallyDrop::new(self);
         // SAFETY: caller guarantees the distinct destination extent. `this` is a
         // complete initialized owner, and copying the exact layout size transfers
@@ -1434,7 +1468,10 @@ impl Clone for VbaRecord {
 
 impl Drop for VbaRecord {
     fn drop(&mut self) {
-        let data_ptr = self.data.as_mut_ptr().cast::<u8>();
+        if self.is_view() {
+            return;
+        }
+        let data_ptr = self.start;
         for field in self.layout.fields() {
             // SAFETY: each initialized field is dropped exactly once while the owning
             // record buffer is still live.

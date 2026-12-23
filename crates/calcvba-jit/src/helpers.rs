@@ -2901,6 +2901,14 @@ pub(crate) fn store_slot(state: *mut RawExecState, slot: &mut Variant, value: Va
         return unsafe { rt_raise_runtime_error_number(state, 10) };
     }
     let Some((vt, _)) = slot.byref_target() else {
+        // A record parameter whose argument is an element or a field.
+        if slot.is_record_view() && value.raw_vt() == VarType::Record as u16 {
+            return match slot.assign_to_record_view(&value) {
+                Ok(()) => ST_OK,
+                // SAFETY: only the active owning entry's error state is updated.
+                Err(_) => unsafe { rt_raise_runtime_error_number(state, 13) },
+            };
+        }
         *slot = value;
         return ST_OK;
     };
@@ -3725,9 +3733,9 @@ pub(crate) unsafe fn invoke_project_member_with_me(
             return_local.as_ref().and_then(|(local, ty)| {
                 run_ref
                     .frames
-                    .last()
-                    .and_then(|frame| frame.locals.get(*local))
-                    .and_then(|value| call_return_variant(ty, value))
+                    .last_mut()
+                    .and_then(|frame| frame.locals.get_mut(*local))
+                    .and_then(|value| take_return_variant(ty, value))
             })
         } else {
             None
@@ -3838,9 +3846,9 @@ pub(crate) unsafe fn invoke_project_procedure_values(
             return_local.as_ref().and_then(|(local, ty)| {
                 run_ref
                     .frames
-                    .last()
-                    .and_then(|frame| frame.locals.get(*local))
-                    .and_then(|value| call_return_variant(ty, value))
+                    .last_mut()
+                    .and_then(|frame| frame.locals.get_mut(*local))
+                    .and_then(|value| take_return_variant(ty, value))
             })
         } else {
             None
@@ -8950,8 +8958,9 @@ pub(crate) unsafe extern "C" fn rt_jit_enter(
                 // SAFETY: null, or a cell of the caller, which outlives the copy.
                 if let Some(value) = unsafe { arg.cell.as_ref() } {
                     // SAFETY: compiled code supplies its live execution state.
-                    let value =
-                        unsafe { coerce_call_arg_for_param(state, &func.locals[param].ty, value) };
+                    let value = unsafe {
+                        coerce_call_arg_for_param(state, &func.locals[param].ty, value.clone())
+                    };
                     match value {
                         Ok(value) => frame.locals[param] = value,
                         Err(status) => return status,
@@ -9043,9 +9052,9 @@ pub(crate) unsafe extern "C" fn rt_jit_direct_exit_noarg_func(
             }
             let Some(value) = run
                 .frames
-                .last()
-                .and_then(|frame| frame.locals.get(ret.0))
-                .and_then(|value| call_return_variant(ret_ty, value))
+                .last_mut()
+                .and_then(|frame| frame.locals.get_mut(ret.0))
+                .and_then(|value| take_return_variant(ret_ty, value))
             else {
                 return ST_FAULT;
             };
@@ -9174,7 +9183,12 @@ pub(crate) unsafe extern "C" fn rt_jit_direct_enter_proc_i32(
                     } else {
                         None
                     };
-                    let Some(value) = call_arg_variant_value(run, arg) else {
+                    let value = if param_info.variadic {
+                        take_param_array(run, arg)
+                    } else {
+                        call_arg_variant_value(run, arg)
+                    };
+                    let Some(value) = value else {
                         return ST_FAULT;
                     };
                     if param_info.variadic && value.safearray_bounds_len().is_none() {
@@ -9183,7 +9197,7 @@ pub(crate) unsafe extern "C" fn rt_jit_direct_enter_proc_i32(
                     // SAFETY: the current compiled-run boundary owns the live unique state handle;
                     // typed references and owned values remain live and nonaliasing for this call.
                     frame.locals[index] =
-                        match unsafe { coerce_call_arg_for_param(state, &param.ty, &value) } {
+                        match unsafe { coerce_call_arg_for_param(state, &param.ty, value) } {
                             Ok(value) => value,
                             Err(status) => return status,
                         };
@@ -9205,7 +9219,7 @@ pub(crate) unsafe extern "C" fn rt_jit_direct_enter_proc_i32(
                     frame.locals[index] =
                         // SAFETY: the current compiled-run boundary owns the live unique state handle;
                         // typed references and owned values remain live and nonaliasing for this call.
-                        match unsafe { coerce_call_arg_for_param(state, &param.ty, &value) } {
+                        match unsafe { coerce_call_arg_for_param(state, &param.ty, value) } {
                             Ok(value) => value,
                             Err(status) => return status,
                         };
@@ -9378,7 +9392,12 @@ pub(crate) unsafe extern "C" fn rt_jit_call_extern_proc_i32(
                         } else {
                             None
                         };
-                        let Some(value) = call_arg_variant_value(run, arg) else {
+                        let value = if param_info.variadic {
+                            take_param_array(run, arg)
+                        } else {
+                            call_arg_variant_value(run, arg)
+                        };
+                        let Some(value) = value else {
                             return ST_FAULT;
                         };
                         if param_info.variadic && value.safearray_bounds_len().is_none() {
@@ -9387,7 +9406,7 @@ pub(crate) unsafe extern "C" fn rt_jit_call_extern_proc_i32(
                         // SAFETY: the current compiled-run boundary owns the live unique state handle;
                         // typed references and owned values remain live and nonaliasing for this call.
                         frame.locals[index] =
-                            match unsafe { coerce_call_arg_for_param(state, &param.ty, &value) } {
+                            match unsafe { coerce_call_arg_for_param(state, &param.ty, value) } {
                                 Ok(value) => value,
                                 Err(status) => return status,
                             };
@@ -9410,7 +9429,7 @@ pub(crate) unsafe extern "C" fn rt_jit_call_extern_proc_i32(
                         frame.locals[index] =
                         // SAFETY: the current compiled-run boundary owns the live unique state handle;
                         // typed references and owned values remain live and nonaliasing for this call.
-                        match unsafe { coerce_call_arg_for_param(state, &param.ty, &value) } {
+                        match unsafe { coerce_call_arg_for_param(state, &param.ty, value) } {
                             Ok(value) => value,
                             Err(status) => return status,
                         };
@@ -9491,9 +9510,9 @@ pub(crate) unsafe extern "C" fn rt_jit_call_extern_proc_i32(
                 return_local.as_ref().and_then(|(local, ty)| {
                     run_ref
                         .frames
-                        .last()
-                        .and_then(|frame| frame.locals.get(*local))
-                        .and_then(|value| call_return_variant(ty, value))
+                        .last_mut()
+                        .and_then(|frame| frame.locals.get_mut(*local))
+                        .and_then(|value| take_return_variant(ty, value))
                 })
             } else {
                 None
@@ -9652,7 +9671,12 @@ pub(crate) unsafe extern "C" fn rt_jit_call_proc_i32(
                         } else {
                             None
                         };
-                        let Some(value) = call_arg_variant_value(run, arg) else {
+                        let value = if param_info.variadic {
+                            take_param_array(run, arg)
+                        } else {
+                            call_arg_variant_value(run, arg)
+                        };
+                        let Some(value) = value else {
                             return ST_FAULT;
                         };
                         if param_info.variadic && value.safearray_bounds_len().is_none() {
@@ -9661,7 +9685,7 @@ pub(crate) unsafe extern "C" fn rt_jit_call_proc_i32(
                         // SAFETY: the current compiled-run boundary owns the live unique state handle;
                         // typed references and owned values remain live and nonaliasing for this call.
                         frame.locals[index] =
-                            match unsafe { coerce_call_arg_for_param(state, &param.ty, &value) } {
+                            match unsafe { coerce_call_arg_for_param(state, &param.ty, value) } {
                                 Ok(value) => value,
                                 Err(status) => return status,
                             };
@@ -9684,7 +9708,7 @@ pub(crate) unsafe extern "C" fn rt_jit_call_proc_i32(
                         frame.locals[index] =
                         // SAFETY: the current compiled-run boundary owns the live unique state handle;
                         // typed references and owned values remain live and nonaliasing for this call.
-                        match unsafe { coerce_call_arg_for_param(state, &param.ty, &value) } {
+                        match unsafe { coerce_call_arg_for_param(state, &param.ty, value) } {
                             Ok(value) => value,
                             Err(status) => return status,
                         };
@@ -9765,9 +9789,9 @@ pub(crate) unsafe extern "C" fn rt_jit_call_proc_i32(
                 return_local.as_ref().and_then(|(local, ty)| {
                     run_ref
                         .frames
-                        .last()
-                        .and_then(|frame| frame.locals.get(*local))
-                        .and_then(|value| call_return_variant(ty, value))
+                        .last_mut()
+                        .and_then(|frame| frame.locals.get_mut(*local))
+                        .and_then(|value| take_return_variant(ty, value))
                 })
             } else {
                 None

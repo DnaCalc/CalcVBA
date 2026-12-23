@@ -9,6 +9,7 @@
 
 use super::*;
 use calcvba_automation::bstr::BStr;
+use calcvba_automation::vba_record::{VbaRecord, VbaRecordLayout};
 
 /// The operation was not done; run the general helper.
 pub(crate) const DECLINED: i32 = -1;
@@ -753,6 +754,10 @@ pub(crate) fn is_pure_library_function(id: NativeImplId) -> bool {
             | Oct
             | Val
             | CStr
+            | IIf
+            | Like
+            | Format
+            | DatePart
             | CBool
             | CByte
             | CInt
@@ -1197,4 +1202,125 @@ pub(crate) unsafe extern "C" fn rt_jit_enter_member(
         Some(())
     });
     if done { DONE } else { status }
+}
+
+/// `MakeRef`: let temporary `temp` name the storage at `address`, which holds a value of
+/// `vartype` (a record: of `layout`), and lock the arrays it lies in until the call returns.
+pub(crate) unsafe extern "C" fn rt_jit_plain_reference(
+    run: *mut JitRun,
+    temp: u32,
+    vartype: u32,
+    address: *mut u8,
+    first: *mut core::ffi::c_void,
+    second: *mut core::ffi::c_void,
+    layout: *const VbaRecordLayout,
+) -> i32 {
+    use calcvba_runtime::safe_array::{ArrayLock, VT_VARIANT_VALUE};
+    answered(|| {
+        // SAFETY: the running procedure's frame; compiled code just found `address` in live
+        // arrays and records, and `layout` is one its image keeps.
+        unsafe {
+            let frame = (*run).frames.last_mut()?;
+            let slot = frame.temps.get_mut(temp as usize)?;
+            *slot = if layout.is_null() {
+                let vartype = u16::try_from(vartype).ok()?;
+                let mut target = address;
+                // An element of a ParamArray may itself name the caller's variable.
+                if vartype == VT_VARIANT_VALUE
+                    && let Some((VT_VARIANT_VALUE, named)) =
+                        (*address.cast::<Variant>()).byref_target()
+                {
+                    target = named;
+                }
+                Variant::by_ref(vartype, target)
+            } else {
+                std::sync::Arc::increment_strong_count(layout);
+                Variant::from_vba_record(VbaRecord::view(address, std::sync::Arc::from_raw(layout)))
+            };
+            let temp = temp as usize;
+            frame.ref_locks.retain(|(held, _)| *held != temp);
+            for array in [first, second] {
+                if let Some(lock) = ArrayLock::new(array) {
+                    frame.ref_locks.push((temp, lock));
+                }
+            }
+        }
+        Some(())
+    })
+}
+
+/// Read an element of the array a Variant holds or refers to, whatever its type.
+pub(crate) unsafe extern "C" fn rt_jit_plain_any_element(
+    run: *const JitRun,
+    area: u32,
+    index: u32,
+    subscripts: *const i32,
+    count: u32,
+    out: *mut Variant,
+) -> i32 {
+    use calcvba_automation::abi::VT_ARRAY;
+    use calcvba_automation::safe_array::{VT_VARIANT_VALUE, layout};
+    answered(|| {
+        // SAFETY: as the contract above. An array in a cell or behind a reference has a live
+        // descriptor whose elements are of the type the cell names.
+        unsafe {
+            let cell = slot_ref(&*run, area, index)?.referenced_cell();
+            let (vartype, descriptor) = match cell.byref_target() {
+                Some((vartype, slot)) if vartype & VT_ARRAY != 0 => {
+                    (vartype, slot.cast::<*const u8>().read())
+                }
+                None if is_array(cell) => {
+                    (cell.raw_vt(), cell.raw_safearray_ptr().cast_const().cast())
+                }
+                _ => return None,
+            };
+            let out = &mut *out;
+            let count = count as usize;
+            if descriptor.is_null()
+                || !is_plain(out)
+                || usize::from(descriptor.add(layout::DIMENSIONS).cast::<u16>().read()) != count
+            {
+                return None;
+            }
+            let mut position = 0;
+            // The descriptor has the last dimension first.
+            for (entry, subscript) in std::slice::from_raw_parts(subscripts, count)
+                .iter()
+                .rev()
+                .enumerate()
+            {
+                let bound = descriptor.add(entry * layout::BOUND_SIZE);
+                let lower = bound.add(layout::LOWER_BOUND).cast::<i32>().read();
+                let length = bound.add(layout::COUNT).cast::<u32>().read();
+                let offset = i64::from(*subscript) - i64::from(lower);
+                let offset = u32::try_from(offset).ok().filter(|at| *at < length)?;
+                position = position * length as usize + offset as usize;
+            }
+            let data = descriptor.add(layout::DATA).cast::<*const u8>().read();
+            macro_rules! element {
+                ($type:ty) => {
+                    data.cast::<$type>().add(position).read()
+                };
+            }
+            *out = match vartype & !VT_ARRAY {
+                VT_VARIANT_VALUE => {
+                    let element = &*data.cast::<Variant>().add(position);
+                    if !is_plain(element) {
+                        return None;
+                    }
+                    element.clone()
+                }
+                vartype => match VarType::from_u16(vartype)? {
+                    VarType::Integer => Variant::from_i16(element!(i16)),
+                    VarType::Long => Variant::from_i32(element!(i32)),
+                    VarType::Double => Variant::from_f64(element!(f64)),
+                    VarType::Single => Variant::from_f32(element!(f32)),
+                    VarType::Byte => Variant::from_u8(element!(u8)),
+                    VarType::Boolean => Variant::from_bool(element!(i16) != 0),
+                    _ => return None,
+                },
+            };
+        }
+        Some(())
+    })
 }

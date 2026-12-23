@@ -140,3 +140,79 @@ fn numbers_in_fields_of_records() {
     let [vm3, jit] = answers(source, &[]);
     assert_eq!(jit, vm3);
 }
+
+/// A record that is an element or a field is passed ByRef as it is, not as a copy.
+#[test]
+fn records_in_arrays_and_records_as_arguments() {
+    agree(
+        "Private Type Inner\n    s As String\n    v As Variant\n    d(1) As Double\nEnd Type\n\
+         Private Type Rec\n    n As Long\n    i As Inner\n    a() As Inner\nEnd Type\n\
+         Public r As String\nPrivate g() As Rec\n\
+         Private Sub Change(p As Rec, ByVal by As Long)\n\
+         p.n = p.n + by: r = r & g(1).n & \";\": g(1).n = g(1).n + 1: r = r & p.n & \";\"\n\
+         p.i.s = p.i.s & \"x\": p.i.d(1) = by: Inside p.i, 2\nEnd Sub\n\
+         Private Sub Inside(p As Inner, ByVal n As Long)\n\
+         p.s = p.s & \"y\": p.v = Array(p.s, n): p.d(0) = p.d(0) + n\nEnd Sub\n\
+         Private Sub Exchange(a As Rec, b As Rec)\n    Dim t As Rec\n    t = a: a = b: b = t\nEnd Sub\n\
+         Private Sub Clear(p As Rec)\n    Dim fresh As Rec\n    p = p: p = fresh\nEnd Sub\n\
+         Private Sub Redo(p As Rec)\n    On Error Resume Next\n    ReDim g(0): r = r & Err.Number & \";\"\n    Err.Clear\n    p.n = 77\nEnd Sub\n\
+         Private Sub Fails(p As Rec)\n    p.n = 5: p.n = p.n \\ (p.n - 5)\nEnd Sub\n\
+         Private Function Copied(p As Rec) As Rec\n    Copied = p: Copied.n = Copied.n + 1\nEnd Function\n\
+         Public Sub Main()\n\
+         Dim i As Long, one As Rec, f(2) As Inner\n    ReDim g(3)\n    For i = 0 To 3: g(i).n = i * 10: g(i).i.s = \"s\" & i: Next\n\
+         For i = 1 To 2: Change g(1), i: Next\n\
+         r = r & g(1).n & g(1).i.s & g(1).i.v(0) & g(1).i.d(0) & g(1).i.d(1) & \"|\"\n\
+         Exchange g(1), g(2): r = r & g(1).n & g(1).i.s & \",\" & g(2).n & g(2).i.s & \",\" & g(2).i.v(1) & \"|\"\n\
+         Exchange g(3), g(3): r = r & g(3).n & g(3).i.s & \"|\"\n\
+         one = g(2): Exchange one, g(0): r = r & one.n & g(0).n & \"|\"\n\
+         Clear g(2): r = r & g(2).n & \"[\" & g(2).i.s & \"]\" & g(0).i.s & \"|\"\n\
+         Redo g(3): r = r & g(3).n & UBound(g) & \"|\"\n\
+         ReDim g(0).a(2): Inside g(0).a(1), 6: Inside f(2), 7\n\
+         r = r & g(0).a(1).s & g(0).a(1).d(0) & f(2).v(1) & \"|\"\n\
+         one = Copied(g(0)): r = r & one.n & g(0).n & one.a(1).s & \"|\"\n\
+         On Error Resume Next\n    Fails g(3): r = r & Err.Number & g(3).n & \";\"\n    Err.Clear\n\
+         Change g(4), 1: r = r & Err.Number & \"|\"\n    Err.Clear\n\
+         ReDim g(1): r = r & Err.Number & g(1).n\n\
+         End Sub\n",
+        "11;12;14;15;15s1xyxys1xyxy42|20s2,15s1xyxy,2|30s3|015|0[]s1xyxy|10;773|y67|1615y|\
+         115;9|00",
+    );
+}
+
+/// Elements of arrays of every kind that a Variant holds, and arrays that move into and out of
+/// calls.
+#[test]
+fn elements_of_arrays_in_variants_and_arrays_in_calls() {
+    let source = "Public r As String\nPrivate m As Variant\n\
+         Private Function Item(v As Variant, ByVal i As Long) As Variant\n    Item = v(i)\nEnd Function\n\
+         Private Function Own(ByVal v As Variant, ByVal i As Long) As Variant\n    Own = v(i): v(i) = v(1): Own = Own & v(i)\nEnd Function\n\
+         Private Function Cell(v As Variant, ByVal i As Long, ByVal j As Integer) As Variant\n    Cell = v(i, j)\nEnd Function\n\
+         Private Function Count(ParamArray p() As Variant) As String\n    Dim x As Variant\n\
+         For Each x In p: Count = Count & x & \",\": Next\n    If UBound(p) > 0 Then p(0) = p(0) + 1\n    Count = Count & UBound(p)\nEnd Function\n\
+         Private Function Whole(ParamArray p() As Variant) As Variant\n    Whole = p\nEnd Function\n\
+         Private Function Texts(ByVal n As Long) As String()\n    Dim t() As String\n    ReDim t(n): t(n) = \"t\" & n: Texts = t: t(n) = \"\"\nEnd Function\n\
+         Private Sub Look(v As Variant)\n    On Error Resume Next\n    Dim i As Long, x As Variant\n\
+         For i = 0 To 3\n    x = \"-\": x = v(i): r = r & TypeName(x) & x & Err.Number & \",\": Err.Clear\nNext\n    r = r & \";\"\nEnd Sub\n\
+         Public Sub Main()\n\
+         Dim a(1 To 2) As Integer, b(1 To 2) As Long, c(1 To 2) As Single, d(1 To 2) As Double, e(1 To 2) As Byte, f(1 To 2) As Boolean\n\
+         Dim g(1 To 2) As Currency, h(1 To 2) As Date, s(1 To 2) As String, v(1 To 2) As Variant, q(1 To 2, 3 To 5) As Double, z() As Long, o(1 To 2) As Object\n\
+         Dim i As Long, j As Long, k As Long, w As Variant\n\
+         a(1) = -3: b(1) = 70000: c(1) = 0.5: d(1) = 1 / 3: e(1) = 200: f(1) = True: g(1) = 1.25: h(1) = 1: s(1) = \"s\": v(1) = \"v\"\n\
+         a(2) = 1: b(2) = -1: c(2) = 2: d(2) = 1E+300: e(2) = 1: g(2) = -2: h(2) = 2.5: s(2) = \"\": v(2) = Array(1, 2)\n\
+         Look a: Look b: Look c: Look d: Look e: Look f: Look g: Look h: Look s: Look z: Look 5: Look Empty\n\
+         m = a: Look m: m = v: r = r & m(1) & m(2)(1) & Item(m(2), 0) & Item(v, 1) & \";\"\n\
+         For i = 1 To 2\n    For j = 3 To 5: q(i, j) = i * 10 + j: Next\nNext\n\
+         For i = 1 To 2\n    For j = 3 To 5: r = r & Cell(q, i, j) & \",\": Next\nNext\n\
+         For i = 1 To 2: r = r & Own(b, i) & b(i) & Own(s, i) & s(i) & \";\": Next\n\
+         w = Array(4, \"x\"): w = w(1): r = r & w & \";\"\n\
+         For i = 1 To 3\n    k = 5: r = r & Count(k, i, \"z\") & k & Count() & Count(i): w = Whole(i, k): w(0) = 9: r = r & w(0) & i & w(1) & \";\"\nNext\n\
+         s(1) = Texts(2)(2): w = Texts(3): r = r & s(1) & w(3) & UBound(Texts(4)) & \";\"\n\
+         r = r & IIf(k > 1, \"yes\", 2) & IIf(k = 1, \"yes\", Null) & (\"a[b\" Like \"a[[]b\") & (\"abc\" Like \"a?*\") & CStr(k) & CStr(-32768) & CStr(d(1)) & \";\"\n\
+         On Error Resume Next\n    r = r & Cell(q, 1, 6): r = r & Err.Number: Err.Clear\n    r = r & Cell(b, 1, 3): r = r & Err.Number: Err.Clear\n\
+         r = r & Item(q, 1): r = r & Err.Number: Err.Clear\n    r = r & CStr(Null): r = r & Err.Number\n\
+         End Sub\n";
+    let [vm3, jit] = answers(source, &[]);
+    assert_eq!(jit, vm3);
+    assert!(vm3.contains("5,1,z,26-11,0916;"), "{vm3}");
+    assert!(vm3.ends_with(";99994"), "{vm3}");
+}

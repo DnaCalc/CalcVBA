@@ -1064,6 +1064,17 @@ pub fn str_comp(args: &[Variant]) -> LibResult<Variant> {
 /// ranges), and an optional trailing compare mode (0=binary, 1=text).
 pub fn like(args: &[Variant]) -> LibResult<Variant> {
     let text = text_compare(args, 2)?;
+    if let (Some(subject), Some(pattern)) = (
+        need(args, 0)?.borrowed_string_units(),
+        need(args, 1)?.borrowed_string_units(),
+    ) && !pattern.contains(&u16::from(b'['))
+    {
+        return Ok(vbool(if text {
+            matches_wildcards(subject, pattern, fold_unit)
+        } else {
+            matches_wildcards(subject, pattern, |unit| unit)
+        }));
+    }
     let subject = string_units(need(args, 0)?)?;
     let pattern = string_units(need(args, 1)?)?;
     let tokens = like_tokens(&pattern, text)?;
@@ -1073,6 +1084,40 @@ pub fn like(args: &[Variant]) -> LibResult<Variant> {
         subject
     };
     Ok(vbool(like_match(&subject, &tokens)))
+}
+
+/// `Like` for a pattern without a list of characters. Only the last `*` met can still grow: a
+/// shorter match for an earlier one leaves at least as much text for the rest.
+fn matches_wildcards(subject: &[u16], pattern: &[u16], fold: impl Fn(u16) -> u16) -> bool {
+    const ANY: u16 = b'*' as u16;
+    const ONE: u16 = b'?' as u16;
+    const DIGIT: u16 = b'#' as u16;
+    let (mut s, mut p) = (0, 0);
+    // After the last `*`: where the pattern goes on, and what it was tried on.
+    let mut star = None;
+    while let Some(&unit) = subject.get(s) {
+        let matches = match pattern.get(p) {
+            Some(&ANY) => {
+                p += 1;
+                star = Some((p, s));
+                continue;
+            }
+            Some(&ONE) => true,
+            Some(&DIGIT) => (0x30..=0x39).contains(&unit),
+            Some(&wanted) => wanted == unit || fold(wanted) == fold(unit),
+            None => false,
+        };
+        if matches {
+            s += 1;
+            p += 1;
+        } else if let Some((after, from)) = star {
+            star = Some((after, from + 1));
+            (s, p) = (from + 1, after);
+        } else {
+            return false;
+        }
+    }
+    pattern[p..].iter().all(|unit| *unit == ANY)
 }
 
 /// One element of a compiled `Like` pattern. A `Like` runs over UTF-16 code units, so `?` is one
@@ -1488,6 +1533,12 @@ fn array_bytes(array: &SafeArray) -> LibResult<Vec<u8>> {
 /// general text; Null and Empty format as empty text.
 pub fn format(args: &[Variant], calendar: Calendar) -> LibResult<Variant> {
     let value = need(args, 0)?;
+    if let [_, mask] = args
+        && let Some(units) = mask.borrowed_string_units()
+        && let Some(text) = crate::format::plain_number(value, units)
+    {
+        return Ok(vunits(&text));
+    }
     // An unpaired surrogate in the mask is literal text: it goes through as a stand-in and
     // comes back as itself.
     let mask = match opt(args, 1) {
@@ -2633,7 +2684,11 @@ pub fn oct(args: &[Variant]) -> LibResult<Variant> {
     Ok(vstr(integer_width_radix(need(args, 0)?, 8)?))
 }
 pub fn cstr(args: &[Variant]) -> LibResult<Variant> {
-    Ok(vunits(&units_arg(need(args, 0)?)?))
+    let value = need(args, 0)?;
+    if value.vtype() == VarType::Null || value.borrowed_string_units().is_some() {
+        return Ok(vunits(&units_arg(value)?));
+    }
+    Ok(Variant::from_string(variant_to_vba_string(value)?))
 }
 pub fn str_fn(args: &[Variant]) -> LibResult<Variant> {
     let value = need(args, 0)?;
@@ -2666,6 +2721,11 @@ pub fn val(args: &[Variant]) -> LibResult<Variant> {
     let arg = need(args, 0)?;
     if arg.vtype() == VarType::Error {
         return Err(LibError::type_mismatch(default_error_message(13)));
+    }
+    if let Some(units) = arg.borrowed_string_units()
+        && let Some(number) = calcvba_runtime::coerce::plain_number_text(units)
+    {
+        return Ok(vf64(number));
     }
     let s = as_str(arg)?;
     let compact: String = s
@@ -2873,6 +2933,11 @@ fn conv_f64(value: &Variant) -> LibResult<f64> {
         return Ok(f64::from(code));
     }
     if value.vtype() == VarType::String {
+        if let Some(units) = value.borrowed_string_units()
+            && let Some(number) = calcvba_runtime::coerce::plain_number_text(units)
+        {
+            return Ok(number);
+        }
         return conv_number_text(&as_str(value)?);
     }
     as_f64(value)
@@ -5107,6 +5172,30 @@ mod tests {
     fn vs(s: &str) -> Variant {
         Variant::from_string(s.to_string())
     }
+    #[test]
+    fn wildcards_match_as_the_compiled_pattern_does() {
+        let mut state = 0x2545_F491_4F6C_DD1Du64;
+        let mut text = |alphabet: &[u8]| -> Vec<u16> {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (0..state >> 60)
+                .map(|at| alphabet[(state >> (at * 3)) as usize % alphabet.len()].into())
+                .collect()
+        };
+        let mut matched = 0;
+        for case in 0..50_000 {
+            let (subject, pattern) = (text(b"abA1"), text(b"ab*A?*#1"));
+            let folds = case % 2 == 1;
+            let fold = |unit| if folds { fold_unit(unit) } else { unit };
+            let folded: Vec<u16> = subject.iter().map(|unit| fold(*unit)).collect();
+            let expected = like_match(&folded, &like_tokens(&pattern, folds).unwrap());
+            assert_eq!(matches_wildcards(&subject, &pattern, fold), expected);
+            matched += usize::from(expected);
+        }
+        assert!(matched > 500, "{matched}");
+    }
+
     #[test]
     fn like_with_many_stars_does_not_backtrack_exponentially() {
         // Review row 51: 35 'a's against nine `*a` groups and a failing tail.

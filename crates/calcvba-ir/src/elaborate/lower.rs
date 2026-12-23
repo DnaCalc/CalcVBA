@@ -4565,25 +4565,23 @@ impl<'a> Lowerer<'a> {
     }
 
     /// The type of the element or UDT field `place` names when it can be passed ByRef as a
-    /// `VT_BYREF` reference: a scalar, String, object or Variant element or field, or a
-    /// dynamic-array field, reached from a variable through elements and UDT fields. `None`
-    /// for anything else (a record, a fixed-array field, a fixed-length string, a class field),
-    /// which keeps copy-in and copy-out.
+    /// `VT_BYREF` reference or a view of a record: a scalar, String, object, Variant or record
+    /// element or field, or a dynamic-array field, reached from a variable through elements and
+    /// UDT fields. `None` for anything else (a fixed-array field, a fixed-length string, a class
+    /// field), which keeps copy-in and copy-out.
     fn byref_reference_ty(&self, place: &coreir::CorePlace) -> Option<CalcTy> {
         use PlaceShape as Shape;
         // An element of a class's own array stays where it is while the reference locks the array.
         match self.place_shape(place, in_class_array(place))? {
-            Shape::Ty(
-                CalcTy::Record(_)
-                | CalcTy::FixedStr(_)
-                | CalcTy::Array(_, ArrayShape::Fixed { .. }),
-            ) => None,
+            Shape::Ty(CalcTy::FixedStr(_) | CalcTy::Array(_, ArrayShape::Fixed { .. })) => None,
             Shape::Ty(ty) => Some(ty),
             Shape::Field(
-                ArrayElementType::Record(_)
-                | ArrayElementType::FixedArray { .. }
-                | ArrayElementType::FixedString(_),
+                ArrayElementType::FixedArray { .. } | ArrayElementType::FixedString(_),
             ) => None,
+            Shape::Field(element @ ArrayElementType::Record(_)) => {
+                Some(self.ox_ty_for_array_element(&element))
+                    .filter(|ty| matches!(ty, CalcTy::Record(_)))
+            }
             Shape::Field(ArrayElementType::DynamicArray(element)) => {
                 (!matches!(*element, ArrayElementType::Record(_))).then(|| {
                     CalcTy::Array(

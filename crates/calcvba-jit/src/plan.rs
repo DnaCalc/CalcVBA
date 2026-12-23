@@ -280,10 +280,14 @@ impl Facts {
                 | CalcInst::MakeRef { .. }
                 | CalcInst::ArrayLiteral { .. }
         );
+        // A reference owns nothing. For a Variant the value of an object may take its place.
+        let refers = matches!(inst, CalcInst::MakeRef { dst: CalcPlace::Temp(temp), .. }
+            if !matches!(func.temps[temp.0], CalcTy::Variant | CalcTy::Record(_)));
         for place in written_places(inst) {
             if let CalcPlace::Temp(temp) = place {
                 self.defined.set(temp.0, true);
-                if Lane::of(&func.temps[temp.0]).is_none()
+                if !refers
+                    && Lane::of(&func.temps[temp.0]).is_none()
                     && plan.refined.ty(temp.0).is_none()
                     && !plan.in_place.contains(&temp.0)
                 {

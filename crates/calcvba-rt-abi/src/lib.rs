@@ -92,6 +92,15 @@ pub fn coerce_declared_value(value: &Variant, ty: &CalcTy) -> Result<Variant, Ar
     }
 }
 
+/// [`coerce_declared_value`] of a value the caller gives away: one that needs no conversion is
+/// moved, not copied.
+pub fn coerce_declared_owned(value: Variant, ty: &CalcTy) -> Result<Variant, ArithError> {
+    if declared_numeric_target(ty).is_some() || matches!(ty, CalcTy::Str | CalcTy::FixedStr(_)) {
+        return coerce_declared_value(&value, ty);
+    }
+    Ok(value)
+}
+
 pub fn declared_numeric_target(ty: &CalcTy) -> Option<NumericCoerceTarget> {
     Some(match ty {
         CalcTy::Byte => NumericCoerceTarget::Byte,

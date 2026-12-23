@@ -117,6 +117,35 @@ fn number_text_parts(s: &str) -> Option<(bool, &str)> {
     (pos == bytes.len()).then_some((negative, body))
 }
 
+/// The Double that `digits[.digits]` spells with at most 15 digits and no sign, blank or
+/// exponent, exactly as [`parse_vba_number`] and `Val` read it; `None` for any other text.
+pub fn plain_number_text(units: &[u16]) -> Option<f64> {
+    const POWERS: [f64; 16] = [
+        1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15,
+    ];
+    if units.len() > 16 {
+        return None;
+    }
+    let mut number = 0u64;
+    let mut digits = 0;
+    let mut point = None;
+    for unit in units {
+        match unit {
+            0x30..=0x39 => {
+                number = number * 10 + u64::from(unit - 0x30);
+                digits += 1;
+            }
+            0x2E if point.is_none() => point = Some(digits),
+            _ => return None,
+        }
+    }
+    if !(1..=15).contains(&digits) {
+        return None;
+    }
+    // Both are exact, so the quotient is the nearest Double.
+    Some(number as f64 / POWERS[digits - point.unwrap_or(digits)])
+}
+
 /// Parse a VBA number string (the grammar of `CDbl` and of an implicit String-to-number Let):
 /// blanks around the text, a leading, trailing or parenthesised sign, a `D` exponent like `E`,
 /// and the Automation radix forms `&HFF` / `&O17`. Rust-only spellings such as `NaN`/`inf` and
@@ -752,18 +781,38 @@ pub fn is_date_serial(serial: f64) -> bool {
     serial > -657_435.0 && serial < 2_958_466.0
 }
 
+/// The decimal digits of a whole number.
+fn whole_text(value: i64) -> BStr {
+    let mut digits = [0u16; 20];
+    let mut at = digits.len();
+    let mut rest = value.unsigned_abs();
+    loop {
+        at -= 1;
+        digits[at] = u16::from(b'0') + (rest % 10) as u16;
+        rest /= 10;
+        if rest == 0 {
+            break;
+        }
+    }
+    if value < 0 {
+        at -= 1;
+        digits[at] = u16::from(b'-');
+    }
+    BStr::from_utf16_units(&digits[at..]).expect("a few digits fit in a BSTR")
+}
+
 pub fn variant_to_vba_string(value: &Variant) -> Result<BStr, String> {
     let text = match value.vtype() {
         VarType::ByRef => return variant_to_vba_string(&value.try_clone()?),
         VarType::Empty => BStr::empty(),
-        VarType::Integer => BStr::from(format!("{}", value.as_i16().unwrap_or(0))),
-        VarType::Long | VarType::Int => BStr::from(format!("{}", value.as_i32().unwrap_or(0))),
-        VarType::LongLong => BStr::from(format!("{}", value.as_i64().unwrap_or(0))),
-        VarType::SignedByte => BStr::from(format!("{}", value.as_i8().unwrap_or(0))),
-        VarType::Byte => BStr::from(format!("{}", value.as_u8().unwrap_or(0))),
-        VarType::UnsignedInteger => BStr::from(format!("{}", value.as_u16().unwrap_or(0))),
+        VarType::Integer => whole_text(value.as_i16().unwrap_or(0).into()),
+        VarType::Long | VarType::Int => whole_text(value.as_i32().unwrap_or(0).into()),
+        VarType::LongLong => whole_text(value.as_i64().unwrap_or(0)),
+        VarType::SignedByte => whole_text(value.as_i8().unwrap_or(0).into()),
+        VarType::Byte => whole_text(value.as_u8().unwrap_or(0).into()),
+        VarType::UnsignedInteger => whole_text(value.as_u16().unwrap_or(0).into()),
         VarType::UnsignedLong | VarType::UnsignedInt => {
-            BStr::from(format!("{}", value.as_u32().unwrap_or(0)))
+            whole_text(value.as_u32().unwrap_or(0).into())
         }
         VarType::UnsignedLongLong => BStr::from(format!("{}", value.as_u64().unwrap_or(0))),
         VarType::Single => BStr::from(format_vba_single(value.as_f32().unwrap_or(0.0))),
@@ -1070,9 +1119,43 @@ pub fn write_display_text(value: &Variant) -> String {
 mod tests {
     use super::{
         NumberTextError, coerce_to, parse_bool_text, parse_vba_number, parse_vba_numeric_string,
-        print_display_text, variant_to_vba_string, write_display_text,
+        plain_number_text, print_display_text, variant_to_vba_string, write_display_text,
     };
     use crate::{VarType, Variant};
+
+    #[test]
+    fn whole_numbers_have_their_digits() {
+        for bits in 0..64 {
+            for near in [-1, 0, 1] {
+                for value in [(1i64 << bits).wrapping_add(near), i64::MIN + near.abs()] {
+                    assert_eq!(super::whole_text(value).to_string(), value.to_string());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn plain_number_text_reads_as_any_other() {
+        let mut state = 1u64;
+        for case in 0..100_000usize {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(case as u64);
+            let mut text = (state >> 14).to_string();
+            text.truncate(1 + case % 16);
+            if case % 3 > 0 {
+                text.insert(state as usize % (text.len() + 1), '.');
+            }
+            let units: Vec<u16> = text.encode_utf16().collect();
+            if let Some(number) = plain_number_text(&units) {
+                assert_eq!(parse_vba_number(&text), Ok(number), "{text}");
+            }
+        }
+        for text in ["", ".", "1.2.3", "-1", "1e3", " 1", "1234567890123456"] {
+            let units: Vec<u16> = text.encode_utf16().collect();
+            assert_eq!(plain_number_text(&units), None, "{text}");
+        }
+    }
 
     #[test]
     fn number_text_grammar_matches_excel() {

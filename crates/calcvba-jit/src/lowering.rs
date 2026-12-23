@@ -984,6 +984,10 @@ impl<'a> LowerFunc<'a> {
                         0 => self.emit_char_test(builder, module, at, rest),
                         _ => Ok(used),
                     })
+                    .and_then(|used| match used {
+                        0 => self.emit_bound_in_place(builder, module, at, rest),
+                        _ => Ok(used),
+                    })
                     .map_err(|error| Refused {
                         at: refused_at(block.id, inst, &error),
                         error,
@@ -1048,6 +1052,46 @@ impl<'a> LowerFunc<'a> {
         self.begin_inst(builder, inst)?;
         self.lower_inst(builder, module, inst)?;
         self.settle_writes(builder, module, inst)
+    }
+
+    /// `AddrOf`, or `MakeRef` through the helper that walks any path.
+    fn emit_address(
+        &self,
+        builder: &mut FunctionBuilder<'_>,
+        module: &mut impl Module,
+        inst: &CalcInst,
+        dst: CalcPlace,
+        (base, path): (&calcvba_ir::CalcAddrBase, &[calcvba_ir::CalcAddrStep]),
+    ) -> Result<(), JitError> {
+        // The helper reads the path's shape from this instruction (the compiled
+        // image borrows the OxProgram for its entire lifetime); the object and the
+        // subscripts are evaluated here, in path order, as operand descriptors.
+        let mut operands = Vec::new();
+        if let calcvba_ir::CalcAddrBase::ObjectField { object, .. } = base {
+            operands.push(self.lower_variant_operand(builder, object)?);
+        }
+        for step in path {
+            if let calcvba_ir::CalcAddrStep::Index(indices) = step {
+                for index in indices {
+                    operands.push(self.lower_variant_operand(builder, index)?);
+                }
+            }
+        }
+        let args = self.emit_variant_operand_descriptors(builder, module, &operands)?;
+        let inst_ptr = builder.ins().iconst(
+            module.target_config().pointer_type(),
+            std::ptr::from_ref(inst) as i64,
+        );
+        let (area, index) = place_addr(dst);
+        let area = builder.ins().iconst(types::I32, i64::from(area));
+        let index = builder.ins().iconst(types::I32, i64::from(index));
+        let callee = self.import(builder, module, self.imports.addr_of_slot);
+        let call = builder
+            .ins()
+            .call(callee, &[self.state, self.run, inst_ptr, args, area, index]);
+        let status = builder.inst_results(call)[0];
+        self.return_if_not_ok(builder, status);
+        Ok(())
     }
 
     fn clif_block(&self, id: BlockId) -> Result<ir::Block, JitError> {
@@ -1235,13 +1279,35 @@ impl<'a> LowerFunc<'a> {
                 record,
                 index,
                 indices,
-            } => self.emit_record_array_get_to_slot(builder, module, *dst, record, *index, indices),
+            } => self.emit_record_array_get(
+                builder,
+                module,
+                *dst,
+                record,
+                (*index, indices),
+                |builder, module| {
+                    self.emit_record_array_get_to_slot(
+                        builder, module, *dst, record, *index, indices,
+                    )
+                },
+            ),
             CalcInst::RecordArraySet {
                 record,
                 index,
                 indices,
                 value,
-            } => self.emit_record_array_set(builder, module, *record, *index, indices, value),
+            } => self.emit_record_array_set(
+                builder,
+                module,
+                *record,
+                (*index, indices),
+                value,
+                |builder, module| {
+                    self.emit_general_record_array_set(
+                        builder, module, *record, *index, indices, value,
+                    )
+                },
+            ),
             CalcInst::NewObject { dst, class } => {
                 self.emit_new_object_to_slot(builder, module, *dst, class.0)
             }
@@ -1450,6 +1516,16 @@ impl<'a> LowerFunc<'a> {
                 array,
                 indices,
             } => {
+                let general = |builder: &mut FunctionBuilder<'_>, module: &mut _| {
+                    self.emit_any_element_get(
+                        builder,
+                        module,
+                        (*dst, array, indices),
+                        |builder, module| {
+                            self.lower_array_get(builder, module, *dst, array, indices)
+                        },
+                    )
+                };
                 if let CalcOperand::Use(place) = array
                     && self.emit_element_get(
                         builder,
@@ -1457,14 +1533,12 @@ impl<'a> LowerFunc<'a> {
                         *dst,
                         ArrayAt::Variable(*place),
                         indices,
-                        |builder, module| {
-                            self.lower_array_get(builder, module, *dst, array, indices)
-                        },
+                        general,
                     )?
                 {
                     return Ok(());
                 }
-                self.lower_array_get(builder, module, *dst, array, indices)
+                general(builder, module)
             }
             CalcInst::ArraySet {
                 array,
@@ -2419,37 +2493,11 @@ impl<'a> LowerFunc<'a> {
             }
             CalcInst::AddrOf {
                 dst, base, path, ..
-            }
-            | CalcInst::MakeRef { dst, base, path } => {
-                // The helper reads the path's shape from this instruction (the compiled
-                // image borrows the OxProgram for its entire lifetime); the object and the
-                // subscripts are evaluated here, in path order, as operand descriptors.
-                let mut operands = Vec::new();
-                if let calcvba_ir::CalcAddrBase::ObjectField { object, .. } = base {
-                    operands.push(self.lower_variant_operand(builder, object)?);
-                }
-                for step in path {
-                    if let calcvba_ir::CalcAddrStep::Index(indices) = step {
-                        for index in indices {
-                            operands.push(self.lower_variant_operand(builder, index)?);
-                        }
-                    }
-                }
-                let args = self.emit_variant_operand_descriptors(builder, module, &operands)?;
-                let inst_ptr = builder.ins().iconst(
-                    module.target_config().pointer_type(),
-                    std::ptr::from_ref(inst) as i64,
-                );
-                let (area, index) = place_addr(*dst);
-                let area = builder.ins().iconst(types::I32, i64::from(area));
-                let index = builder.ins().iconst(types::I32, i64::from(index));
-                let callee = self.import(builder, module, self.imports.addr_of_slot);
-                let call = builder
-                    .ins()
-                    .call(callee, &[self.state, self.run, inst_ptr, args, area, index]);
-                let status = builder.inst_results(call)[0];
-                self.return_if_not_ok(builder, status);
-                Ok(())
+            } => self.emit_address(builder, module, inst, *dst, (base, path)),
+            CalcInst::MakeRef { dst, base, path } => {
+                self.emit_reference(builder, module, *dst, (base, path), |builder, module| {
+                    self.emit_address(builder, module, inst, *dst, (base, path))
+                })
             }
             other => Err(JitError::unsupported(format!(
                 "instruction not lowered in M4-4: {other:?}"
@@ -4399,7 +4447,7 @@ impl<'a> LowerFunc<'a> {
         Ok(())
     }
 
-    fn emit_record_array_set(
+    fn emit_general_record_array_set(
         &self,
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
@@ -6632,11 +6680,19 @@ impl<'a> LowerFunc<'a> {
                 )));
             }
         }
-        let plain: Option<Vec<_>> = args
+        let constants: Vec<_> = args
             .iter()
             .map(|arg| match arg {
-                CalcCallArg::Operand(operand) => Some(operand),
+                CalcCallArg::Const(value) => Some(CalcOperand::Const(CalcConst::I32(*value))),
                 _ => None,
+            })
+            .collect();
+        let plain: Option<Vec<_>> = args
+            .iter()
+            .zip(&constants)
+            .map(|(arg, constant)| match arg {
+                CalcCallArg::Operand(operand) => Some(operand),
+                _ => constant.as_ref(),
             })
             .collect();
         if let (Some(dst), Some(plain)) = (dst, plain) {

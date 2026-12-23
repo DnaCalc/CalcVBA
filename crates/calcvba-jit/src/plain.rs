@@ -1351,10 +1351,15 @@ pub(crate) unsafe extern "C" fn rt_jit_plain_for_each(
 ) -> i32 {
     use calcvba_automation::safe_array::layout;
     answered(|| {
-        // SAFETY: as the contract above. The loop's lock keeps the descriptor allocated.
+        // SAFETY: as the contract above. The loop's lock keeps the descriptor allocated, and is held.
         unsafe {
             let run = &mut *run;
             let at = current_frame_slot(run, AREA_TEMP, iterator)?;
+            // A `GoTo` can lead back into a loop that has ended and given up its lock.
+            let locks = &run.frames.last()?.loop_locks;
+            if !locks.iter().any(|(held, _)| *held == iterator as usize) {
+                return None;
+            }
             let state = run.for_each.get_mut(&at)?;
             let (vartype, descriptor) = state.locked;
             if descriptor.is_null() || state.position >= state.length || !is_plain(&*item) {

@@ -1790,7 +1790,9 @@ impl<'a> LowerFunc<'a> {
                     }
                     let lhs = self.lower_operand_currency_i64(builder, module, lhs)?;
                     let rhs = self.lower_operand_currency_i64(builder, module, rhs)?;
-                    self.emit_checked_slot_call(builder, module, *dst, helper, lhs, rhs)
+                    self.emit_currency(builder, module, *dst, *op, (lhs, rhs), |builder, module| {
+                        self.emit_checked_slot_call(builder, module, *dst, helper, lhs, rhs)
+                    })
                 }
                 CalcTy::Single => {
                     // A Single For counter steps in the widening regime; the runtime computes and
@@ -2065,13 +2067,16 @@ impl<'a> LowerFunc<'a> {
                     }
                     let zero = builder.ins().iconst(types::I64, 0);
                     let src = self.lower_operand_currency_i64(builder, module, src)?;
-                    self.emit_checked_slot_call(
+                    self.emit_currency(
                         builder,
                         module,
                         *dst,
-                        self.imports.sub_currency_slot,
-                        zero,
-                        src,
+                        ArithOp::Sub,
+                        (zero, src),
+                        |builder, module| {
+                            let helper = self.imports.sub_currency_slot;
+                            self.emit_checked_slot_call(builder, module, *dst, helper, zero, src)
+                        },
                     )
                 }
                 CalcTy::Single => {
@@ -2206,9 +2211,12 @@ impl<'a> LowerFunc<'a> {
                     let rhs_lane = self.compare_i64_lane(rhs)?;
                     // Currency against an integer operand (`c > 0`, `c = l`) compares as the
                     // Variant compare does, the integer converted to Currency.
-                    if lhs_lane != rhs_lane
-                        && (lhs_lane == Some(I64CompareLane::Currency)
-                            || rhs_lane == Some(I64CompareLane::Currency))
+                    let with_currency = lhs_lane == Some(I64CompareLane::Currency)
+                        || rhs_lane == Some(I64CompareLane::Currency);
+                    let currency = NumericCoerceTarget::Currency;
+                    if with_currency
+                        && (self.numeric_coerce_requires_variant_helper(lhs, currency)?
+                            || self.numeric_coerce_requires_variant_helper(rhs, currency)?)
                     {
                         return self.emit_variant_compare_slot_call(
                             builder,
@@ -2264,8 +2272,7 @@ impl<'a> LowerFunc<'a> {
                                 ));
                             }
                         }
-                    } else if lhs_lane == Some(I64CompareLane::Currency) {
-                        // Both Currency (mixed lanes took the Variant compare above).
+                    } else if with_currency {
                         let lhs = self.lower_operand_currency_i64(builder, module, lhs)?;
                         let rhs = self.lower_operand_currency_i64(builder, module, rhs)?;
                         builder.ins().icmp(int_compare_cc(*op), lhs, rhs)
@@ -2868,7 +2875,7 @@ impl<'a> LowerFunc<'a> {
                 | CalcOperand::Const(CalcConst::I32(_))
                 | CalcOperand::Const(CalcConst::I16(_)) => true,
                 CalcOperand::Use(place) => {
-                    matches!(self.place_ty(*place)?, CalcTy::Currency)
+                    self.is_whole_number(*place)? || *self.place_ty(*place)? == CalcTy::Currency
                 }
                 _ => false,
             },
@@ -8675,6 +8682,11 @@ impl<'a> LowerFunc<'a> {
             }
             CalcOperand::Const(CalcConst::I16(value)) => {
                 Ok(builder.ins().iconst(types::I64, i64::from(*value) * 10_000))
+            }
+            CalcOperand::Use(place) if self.is_whole_number(*place)? => {
+                let value = self.lower_operand_i32(builder, module, operand)?;
+                let value = builder.ins().sextend(types::I64, value);
+                Ok(builder.ins().imul_imm(value, 10_000))
             }
             CalcOperand::Use(place) => {
                 self.ensure_currency_place(*place)?;

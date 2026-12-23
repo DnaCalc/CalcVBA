@@ -18,6 +18,7 @@ use calcvba_rt_abi::{EXEC_STEPS_OFFSET, ST_ABORT, StepBudget};
 use cranelift_frontend::Variable;
 use std::cell::{Cell, RefCell};
 
+pub(crate) mod currency;
 pub(crate) mod places;
 pub(crate) mod variants;
 
@@ -580,7 +581,7 @@ impl<'a> LowerFunc<'a> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn emit_checked_or<M: Module>(
+    pub(crate) fn emit_checked_or<M: Module>(
         &self,
         builder: &mut FunctionBuilder<'_>,
         module: &mut M,
@@ -2330,6 +2331,16 @@ impl<'a> LowerFunc<'a> {
             self.emit_plain_variant_numeric_coerce_slot_call(builder, module, dst, target, src)
         };
         let lane = lane.or((target == NumericCoerceTarget::Double).then_some(Lane::Double));
+        if let Some(lane) = lane
+            && self.emit_from_currency(builder, module, dst, lane, src, general)?
+        {
+            return Ok(());
+        }
+        if target == NumericCoerceTarget::Currency
+            && self.emit_to_currency(builder, module, dst, src, general)?
+        {
+            return Ok(());
+        }
         if let Some(lane) = lane
             && self.emit_number_conversion(builder, module, dst, lane, src, general)?
         {

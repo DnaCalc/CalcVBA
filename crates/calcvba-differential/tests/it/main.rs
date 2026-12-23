@@ -63,6 +63,7 @@ mod jit_array_elements;
 mod jit_bundle_only_references;
 mod jit_characters;
 mod jit_conformance_sweep;
+mod jit_currency;
 mod jit_double_expressions;
 mod jit_first_call;
 mod jit_float_overflow_parity;

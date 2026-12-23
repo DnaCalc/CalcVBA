@@ -2258,8 +2258,9 @@ impl SafeArray {
                 };
                 // SAFETY: `other` has `len` BSTR elements, all null so far.
                 unsafe {
-                    let data = (*other.header.as_ptr()).pv_data.cast::<*mut u16>();
-                    data.add(index).write(empty.into_raw_bstr());
+                    let data = (*other.header.as_ptr()).pv_data.cast::<u8>();
+                    let element = data.add(index * crate::abi::POINTER_SLOT_SIZE);
+                    element.cast::<*mut u16>().write(empty.into_raw_bstr());
                 }
             }
         }
@@ -3294,9 +3295,10 @@ impl SafeArray {
                                 continue;
                             }
                             if kind == SafeArrayElementKind::BStr {
-                                let text = borrow_raw_bstr(*data.cast::<*mut u16>().add(index));
+                                let at = index * crate::abi::POINTER_SLOT_SIZE;
+                                let text = borrow_raw_bstr(*data.add(at).cast::<*mut u16>());
                                 let text = text.try_to_owned()?.into_raw_bstr();
-                                target.cast::<*mut u16>().add(index).write(text);
+                                target.add(at).cast::<*mut u16>().write(text);
                                 continue;
                             }
                             let value = decode_element_variant(kind, data, index)?;

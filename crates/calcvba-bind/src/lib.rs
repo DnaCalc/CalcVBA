@@ -1115,7 +1115,7 @@ fn bind_one_seeded(
     Ok(CoreProgram {
         record_types,
         record_display_names,
-        long_ptr_width: manifest.conditional_compilation_target.long_ptr_width(),
+        long_ptr_width: manifest.conditional_compilation_target.pointer_width,
         globals: ids.globals.clone(),
         procs,
         classes,

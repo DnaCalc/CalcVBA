@@ -18,7 +18,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use calcvba_bundle::StringCompareMode;
-use calcvba_bundle::coreir::{CoreConst, CoreLongPtrWidth};
+use calcvba_bundle::coreir::CoreConst;
 use calcvba_syntax::SyntaxNode;
 
 use crate::const_eval::{
@@ -37,13 +37,8 @@ pub enum ConditionalCompilationHost {
     Mac,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ConditionalCompilationPointerWidth {
-    Bits32,
-    Bits64,
-    /// Native wasm32 has 32-bit addresses for #If Win64, but Win64 VBA storage.
-    Wasm32,
-}
+/// Conditional compilation and LongPtr use the same VBA target width.
+pub use calcvba_bundle::coreir::CoreLongPtrWidth as ConditionalCompilationPointerWidth;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ConditionalCompilationTarget {
@@ -53,14 +48,6 @@ pub struct ConditionalCompilationTarget {
 }
 
 impl ConditionalCompilationTarget {
-    pub fn long_ptr_width(self) -> CoreLongPtrWidth {
-        match self.pointer_width {
-            ConditionalCompilationPointerWidth::Bits32 => CoreLongPtrWidth::Bits32,
-            ConditionalCompilationPointerWidth::Bits64
-            | ConditionalCompilationPointerWidth::Wasm32 => CoreLongPtrWidth::Bits64,
-        }
-    }
-
     pub const fn windows_64_vba7() -> Self {
         Self {
             host: ConditionalCompilationHost::Windows,

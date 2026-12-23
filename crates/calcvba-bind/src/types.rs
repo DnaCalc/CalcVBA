@@ -25,7 +25,7 @@ pub(crate) struct TypeContext {
 impl TypeContext {
     pub(crate) fn from_target(target: ConditionalCompilationTarget) -> Self {
         Self {
-            long_ptr_width: target.long_ptr_width(),
+            long_ptr_width: target.pointer_width,
         }
     }
 

@@ -2866,6 +2866,24 @@ mod tests {
     }
 
     #[test]
+    fn free_file_requires_file_system_io() {
+        use crate::model::CapabilityId;
+
+        for (profile, class) in [
+            (HalProfileId::Null, HalRuntimeClass::NullFloor),
+            (HalProfileId::Wasm, HalRuntimeClass::WasmBrowserSandbox),
+            (HalProfileId::Wasm, HalRuntimeClass::WasmWasiLocal),
+        ] {
+            let host =
+                StandardHostServices::new_with_runtime_class(profile, class, HostPolicy::default());
+            assert_eq!(
+                host.free_file_variant(rv(0)).unwrap_err(),
+                host.unsupported(CapabilityId::FileSystemIo, "free_file")
+            );
+        }
+    }
+
+    #[test]
     fn free_file_respects_low_and_high_ranges() {
         let host = StandardHostServices::new(HalProfileId::Windows, HostPolicy::default());
         assert_eq!(

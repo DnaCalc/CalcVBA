@@ -18,7 +18,7 @@ use calcvba_runtime::extended::Extended;
 use calcvba_syntax::{SyntaxKind, SyntaxNode};
 
 use crate::binding::DispatchRoute;
-use crate::cond_comp::ConditionalCompilationTarget;
+use crate::cond_comp::{ConditionalCompilationPointerWidth, ConditionalCompilationTarget};
 use crate::model::{
     ScopeId, ScopeKind, SymbolId, SymbolImpl, SymbolKind, SymbolModelError, SymbolNamespace,
     SymbolTable, Visibility,
@@ -1053,7 +1053,7 @@ pub(crate) fn coerce_const_to_declared_type(
         }
         VarTypeRef::Builtin(BuiltinType::LongLong) => const_to_i64(&value).map(CoreConst::I64),
         VarTypeRef::Builtin(BuiltinType::LongPtr)
-            if target.long_ptr_width() == calcvba_bundle::coreir::CoreLongPtrWidth::Bits32 =>
+            if target.pointer_width == ConditionalCompilationPointerWidth::Bits32 =>
         {
             let n = const_to_i64(&value)?;
             i32::try_from(n).ok().map(CoreConst::I32)

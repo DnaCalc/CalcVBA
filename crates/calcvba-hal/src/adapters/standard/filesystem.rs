@@ -2233,9 +2233,10 @@ impl FileSystemHal for StandardHostServices {
     }
 
     fn free_file_variant(&self, range_selector: Variant) -> HalResult<Variant> {
-        // FreeFile only queries this session's file numbers. Open checks whether
-        // the host permits file access, including on a WASI host without I/O.
         let capability = CapabilityId::FileSystemIo;
+        if !self.supports(capability) {
+            return Err(self.unsupported(capability, "free_file"));
+        }
         let range_selector =
             self.variant_to_i32(&range_selector, capability, "free_file", "range_selector")?;
         let (start, end) = if range_selector != 0 {

@@ -9,9 +9,7 @@ fn run_with_profile(profile: RuntimeProfileId, source: &str) -> i32 {
     snapshot[0].as_i32().expect("first public Long")
 }
 
-#[test]
-fn conditional_compilation_uses_runtime_target_constants() {
-    let source = "Public r As Long\n\
+const TARGET_SOURCE: &str = "Public r As Long\n\
          Sub Main()\n\
          #If Mac Then\n\
              r = 1\n\
@@ -22,7 +20,13 @@ fn conditional_compilation_uses_runtime_target_constants() {
          #End If\n\
          End Sub\n";
 
+#[test]
+fn conditional_compilation_uses_runtime_target_constants() {
+    let source = TARGET_SOURCE;
     assert_eq!(run_with_profile(RuntimeProfileId::MacOsHeadless, source), 1);
+    #[cfg(target_arch = "wasm32")]
+    assert_eq!(run_with_profile(RuntimeProfileId::WindowsStdio, source), 2);
+    #[cfg(not(target_arch = "wasm32"))]
     if cfg!(target_pointer_width = "64") {
         assert_eq!(run_with_profile(RuntimeProfileId::WindowsStdio, source), 2);
     } else {
@@ -31,37 +35,69 @@ fn conditional_compilation_uses_runtime_target_constants() {
 }
 
 #[test]
-fn explicit_project_constants_override_runtime_target_defaults() {
-    use calcvba_symbol::manifest as sym;
-    let mut constants = std::collections::BTreeMap::new();
-    constants.insert("Mac".to_string(), 0);
-    constants.insert("Win64".to_string(), 1);
+#[cfg(any(target_arch = "wasm32", target_pointer_width = "64"))]
+fn win64_matches_longptr_storage_on_vm3_and_jit() {
+    let source = r#"
+Public width As Long
+Public p As LongPtr
+Sub Main()
+#If Win64 Then
+    width = 8
+#Else
+    width = 4
+#End If
+    p = 2147483647
+    p = p + 1
+End Sub
+"#;
+    for config in [HostConfig::vm3(), HostConfig::jit()] {
+        let snapshot = Engine::new(config)
+            .with_runtime_profile(RuntimeProfileId::WindowsStdio)
+            .execute_source_with_variant_snapshot_clean(source)
+            .unwrap();
+        assert_eq!(snapshot[0].as_i32(), Some(8));
+        assert_eq!(snapshot[1].as_i64(), Some(2147483648));
+    }
+}
 
-    let manifest = sym::SymbolProjectManifest {
+fn target_manifest() -> calcvba_symbol::manifest::SymbolProjectManifest {
+    use calcvba_symbol::manifest as sym;
+    sym::SymbolProjectManifest {
         project_name: "Main".to_string(),
         project_kind: sym::ProjectKind::Source,
         modules: vec![sym::ModuleUnit {
             module_name: "Main".to_string(),
             module_kind: sym::ModuleKind::Procedural,
             attributes: sym::ModuleAttributes::named("Main"),
-            source: "Public r As Long\n\
-                 Sub Main()\n\
-                 #If Mac Then\n\
-                     r = 1\n\
-                 #ElseIf Win64 Then\n\
-                     r = 2\n\
-                 #Else\n\
-                     r = 3\n\
-                 #End If\n\
-                 End Sub\n"
-                .to_string(),
+            source: TARGET_SOURCE.to_string(),
         }],
         references: Vec::new(),
         reference_projects: Vec::new(),
-        conditional_constants: constants,
+        conditional_constants: Default::default(),
         conditional_compilation_target: Default::default(),
         codepage: None,
-    };
+    }
+}
+
+#[test]
+fn explicit_win32_target_uses_the_32_bit_branch() {
+    let mut manifest = target_manifest();
+    manifest.conditional_compilation_target =
+        calcvba_symbol::cond_comp::ConditionalCompilationTarget::windows_32_vba7();
+    let snapshot = Engine::new(HostConfig::vm3())
+        .with_runtime_profile(RuntimeProfileId::WindowsStdio)
+        .execute_manifest_with_variant_snapshot(&manifest)
+        .unwrap();
+    assert_eq!(snapshot[0].as_i32(), Some(3));
+}
+
+#[test]
+fn explicit_project_constants_override_runtime_target_defaults() {
+    let mut manifest = target_manifest();
+    manifest.conditional_constants.insert("Mac".to_string(), 0);
+    manifest
+        .conditional_constants
+        .insert("Win64".to_string(), 1);
 
     let mut engine = Engine::new(HostConfig::vm3());
     engine.set_runtime_profile(RuntimeProfileId::MacOsHeadless);

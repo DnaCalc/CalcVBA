@@ -1,23 +1,30 @@
 //! The frameless form of procedures that only compute with numbers.
 //!
-//! An ordinary call fills a frame of cells, saves the error state and undoes both. A Function
-//! whose variables are all numbers or Booleans, that writes nothing its caller can see and calls
-//! only others like it needs none of that: its second form takes its arguments and gives its
-//! result in registers. It reads the module-level variables and own fields it uses at the start
-//! and writes them at the end. So it has no effect until it returns, and whatever it cannot finish - an
+//! An ordinary call fills a frame of cells, saves the error state and undoes both. A procedure
+//! whose variables are all numbers or Booleans, that at most reads the arrays and records it is
+//! given and calls only others like it needs none of that: its second form takes its arguments and
+//! gives its result in registers ([`arguments`]). It reads the module-level variables, the own
+//! fields and the ByRef numbers it uses at the start and writes them at the end. So it has no effect until it returns, and whatever it cannot finish - an
 //! error, the end of the step budget or of the stack - it leaves undone. It then answers that it
 //! gave up, and the caller runs the ordinary form from the start, which raises the error or stops
-//! where it should. The calls that makes are ordinary too, so no work is done more than twice.
+//! where it should. A number it wrote into an array or a record it puts back ([`undo`]).
+//! The calls that makes are ordinary too, so no work is done more than twice.
 //!
 //! The body goes through the same lowering as the ordinary one. That has no frame to use here:
 //! the addresses it would start from are placeholders, and a body that still names one, or calls
 //! anything but another frameless procedure or the arithmetic of a floating expression
 //! ([`LowerFunc::allow_call`]), has no frameless form ([`LowerFunc::uses_frame`]).
 
+mod arguments;
+mod undo;
+
+pub(crate) use arguments::{Argument, Made};
+
 use super::*;
-use crate::inline::{Inline, trusted};
+use crate::inline::{Inline, PAYLOAD, trusted};
 use crate::plan::{Lane, Plan, used_globals};
 use crate::refine::Refined;
+use arguments::{Taken, taken};
 use calcvba_ir::analysis::written_places;
 use calcvba_rt_abi::stack_budget::{STACK_BUDGET, frame_cost};
 use std::cell::RefCell;
@@ -33,6 +40,8 @@ pub(crate) struct Frameless {
     stack_left: Value,
     /// The calls of other frameless procedures.
     calls: RefCell<HashSet<ir::Inst>>,
+    known: Known,
+    changes: undo::Changes,
 }
 
 /// Where compiled code finds the entries of a program's procedures.
@@ -53,10 +62,20 @@ pub(crate) struct Candidates<'p> {
 /// Whether a procedure may have a frameless form, and whether it reads and writes module-level
 /// variables, itself or through one it calls.
 #[derive(Clone, Copy, Default)]
-struct Known {
+pub(crate) struct Known {
     fits: bool,
     reads: bool,
     writes: bool,
+    /// It writes into the arrays or records it is given.
+    changes: bool,
+    /// The ByRef numbers it writes, one bit for each parameter.
+    written: u64,
+}
+
+impl Known {
+    fn writes_param(self, index: usize) -> bool {
+        index < 64 && self.written >> index & 1 != 0
+    }
 }
 
 impl<'p> Candidates<'p> {
@@ -67,13 +86,19 @@ impl<'p> Candidates<'p> {
         }
     }
 
-    pub(crate) fn contains(&self, proc: usize) -> bool {
+    /// What is known of a procedure that may have a frameless form.
+    pub(crate) fn get(&self, proc: usize) -> Option<Known> {
+        let known = self.decide(proc);
+        known.fits.then_some(known)
+    }
+
+    fn decide(&self, proc: usize) -> Known {
         let mut known = self
             .known
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(known) = known.get(&proc) {
-            return known.fits;
+            return *known;
         }
         // Decide it together with every procedure it can reach.
         let mut asked = vec![proc];
@@ -101,9 +126,29 @@ impl<'p> Candidates<'p> {
                 }
                 // Until a procedure returns, the variables it writes are only in its registers:
                 // it cannot call one that uses any. And what a callee wrote could not be undone.
-                for callee in callees(&self.program.funcs[index]) {
+                let func = &self.program.funcs[index];
+                for (callee, args) in calls(func) {
                     let callee = known.get(&callee).copied().unwrap_or_default();
-                    own.fits &= callee.fits && !callee.writes && !(own.writes && callee.reads);
+                    for (position, arg) in args.iter().enumerate() {
+                        match arg {
+                            CalcArg::ByRef(CalcPlace::Global(_))
+                                if callee.writes_param(position) =>
+                            {
+                                own.fits = false;
+                            }
+                            CalcArg::ByRef(CalcPlace::Local(id))
+                                if callee.writes_param(position) && is_by_ref(func, id.0) =>
+                            {
+                                changed |= !own.writes_param(id.0);
+                                own.written |= 1 << id.0;
+                            }
+                            _ => {}
+                        }
+                    }
+                    own.fits &= callee.fits
+                        && !callee.writes
+                        && !callee.changes
+                        && !(own.writes && callee.reads);
                     changed |= callee.reads && !own.reads;
                     own.reads |= callee.reads;
                 }
@@ -111,7 +156,7 @@ impl<'p> Candidates<'p> {
                 known.insert(index, own);
             }
             if !changed {
-                return known.get(&proc).is_some_and(|known| known.fits);
+                return known.get(&proc).copied().unwrap_or_default();
             }
         }
     }
@@ -119,33 +164,37 @@ impl<'p> Candidates<'p> {
 
 /// The procedures a frameless body calls.
 pub(crate) fn callees(func: &CalcFunc) -> impl Iterator<Item = usize> + '_ {
+    calls(func).map(|(proc, _)| proc)
+}
+
+fn calls(func: &CalcFunc) -> impl Iterator<Item = (usize, &[CalcArg])> + '_ {
     func.blocks
         .iter()
         .flat_map(|block| &block.instrs)
         .filter_map(|inst| match inst {
-            CalcInst::CallProc { proc, .. } => Some(proc.0),
+            CalcInst::CallProc { proc, args, .. } => Some((proc.0, args.as_slice())),
             _ => None,
         })
 }
 
+fn is_by_ref(func: &CalcFunc, index: usize) -> bool {
+    let param = func.locals[index].param.as_ref();
+    param.is_some_and(|info| info.by_ref)
+}
+
 /// What a procedure uses of the module-level variables, if it only computes with numbers.
 fn only_computes(program: &CalcProgram, func: &CalcFunc) -> Option<Known> {
-    let numbers = func
-        .locals
-        .iter()
-        .skip(hidden_me_receiver_param_count(func))
-        .all(|local| {
-            Lane::of(&local.ty).is_some() && !local.param.as_ref().is_some_and(|info| info.variadic)
-        });
+    let numbers = (hidden_me_receiver_param_count(func)..func.locals.len())
+        .all(|index| taken(func, index).is_some());
     let own = |place: &CalcPlace| match place {
-        // A ByRef parameter names the caller's variable.
-        CalcPlace::Local(id) => !func.locals[id.0]
-            .param
-            .as_ref()
-            .is_some_and(|info| info.by_ref),
+        // A number, or what a ByRef parameter names.
+        CalcPlace::Local(id) => {
+            Lane::of(&func.locals[id.0].ty).is_some() && (id.0 < 64 || !is_by_ref(func, id.0))
+        }
         CalcPlace::Temp(_) => true,
         CalcPlace::Global(id) => Lane::of(&program.globals[id.0].ty).is_some(),
     };
+    let undoable = undo::runs_forward(func);
     if !numbers {
         return None;
     }
@@ -173,6 +222,14 @@ fn only_computes(program: &CalcProgram, func: &CalcFunc) -> Option<Known> {
                     | CalcInst::Not { .. }
                     | CalcInst::CallNative { .. }
                     | CalcInst::StmtBoundary { .. } => true,
+                    // Of the arrays and records it is given.
+                    CalcInst::ArrayGet { array: from, .. }
+                    | CalcInst::RecordGet { record: from, .. }
+                    | CalcInst::RecordArrayGet { record: from, .. }
+                    | CalcInst::Bound { array: from, .. } => {
+                        matches!(from, CalcOperand::Use(CalcPlace::Local(_) | CalcPlace::Temp(_)))
+                    }
+                    inst if undo::changes(inst) => undoable,
                     CalcInst::CallExtern { import, .. } => {
                         resolve_vba_library_import(program, *import).is_ok_and(|(_, id, _)| {
                             id == NativeImplId::Sqr || crate::refine::conversion(id).is_some()
@@ -188,7 +245,7 @@ fn only_computes(program: &CalcProgram, func: &CalcFunc) -> Option<Known> {
                         .all(|arg| matches!(arg, CalcArg::ByVal(_) | CalcArg::ByRef(_))),
                     _ => false,
                 };
-                // A frameless callee only reads its ByRef parameters.
+                // What a callee writes through its ByRef parameters is added later.
                 let writes = match inst {
                     CalcInst::CallProc { dst, .. } => dst.iter().copied().collect(),
                     _ => written_places(inst),
@@ -200,7 +257,11 @@ fn only_computes(program: &CalcProgram, func: &CalcFunc) -> Option<Known> {
                 );
                 let gives_other = matches!(inst, CalcInst::CallProc { args, .. }
                     if args.iter().any(|arg| matches!(arg, CalcArg::ByRef(place) if other_global(place))));
-                computes && !reads_other && !gives_other && writes.iter().all(own)
+                let writes_own = undo::changes(inst) && undo::given(func, inst);
+                computes
+                    && !reads_other
+                    && !gives_other
+                    && (writes_own || writes.iter().all(own))
             })
     };
     let every_block = func.blocks.iter().all(computes);
@@ -217,15 +278,34 @@ fn only_computes(program: &CalcProgram, func: &CalcFunc) -> Option<Known> {
     if !every_block && !reached.all(computes) {
         return None;
     }
+    let mut written = 0;
+    let mut changes = false;
+    for inst in (func.blocks.iter())
+        .filter(|block| !refined.is_dead(block.id))
+        .flat_map(|block| &block.instrs)
+        .filter(|inst| !matches!(inst, CalcInst::CallProc { .. }))
+    {
+        changes |= undo::changes(inst);
+        for place in written_places(inst) {
+            if let CalcPlace::Local(id) = place
+                && is_by_ref(func, id.0)
+                && Lane::of(&func.locals[id.0].ty).is_some()
+            {
+                written |= 1 << id.0;
+            }
+        }
+    }
     let used = used_globals(func, &refined);
     let writes = used.values().any(|written| *written);
     // A ByRef parameter may name one of the module-level variables.
-    let by_ref =
-        (func.locals.iter()).any(|local| local.param.as_ref().is_some_and(|info| info.by_ref));
+    let by_ref = (0..func.param_count)
+        .any(|index| is_by_ref(func, index) && Lane::of(&func.locals[index].ty).is_some());
     (!(by_ref && writes)).then_some(Known {
         fits: true,
         reads: !used.is_empty(),
         writes,
+        changes,
+        written,
     })
 }
 
@@ -233,24 +313,30 @@ fn only_computes(program: &CalcProgram, func: &CalcFunc) -> Option<Known> {
 /// so even an unlimited budget, which counts down from the same bits, is then below it.
 pub(crate) const GAVE_UP: i64 = -1;
 
-/// `(run, steps, stack left, arguments...)` to `(steps, result)`, or to `(steps)` for a Sub. The first argument of a class member
-/// is the address of its object.
-fn signature(func: &CalcFunc) -> Result<ir::Signature, JitError> {
+/// `(run, steps, stack left, arguments...)` to `(steps, result)`, or to `(steps)` for a Sub, and
+/// then the ByRef numbers it writes. The first argument of a class member is the address of its
+/// object.
+fn signature(func: &CalcFunc, known: Known) -> Result<ir::Signature, JitError> {
     let me = hidden_me_receiver_param_count(func);
-    let lane = |index: usize| {
-        Lane::of(&func.locals[index].ty)
-            .map(Lane::register)
-            .ok_or_else(|| JitError::unsupported("a frameless procedure holds only numbers"))
+    let register = |index: usize| match taken(func, index) {
+        Some(Taken::Number(lane)) => Ok(lane.register()),
+        Some(Taken::Array(_) | Taken::Record) => Ok(types::I64),
+        None => Err(JitError::unsupported(
+            "a frameless procedure holds only numbers",
+        )),
     };
     let mut signature = ir::Signature::new(cranelift_codegen::isa::CallConv::Tail);
     signature.params = vec![AbiParam::new(types::I64); 3];
     signature.params.extend(vec![AbiParam::new(types::I64); me]);
     for index in me..func.param_count {
-        signature.params.push(AbiParam::new(lane(index)?));
+        signature.params.push(AbiParam::new(register(index)?));
     }
     signature.returns = vec![AbiParam::new(types::I64)];
     if let Some(result) = func.return_local {
-        signature.returns.push(AbiParam::new(lane(result.0)?));
+        signature.returns.push(AbiParam::new(register(result.0)?));
+    }
+    for index in (0..func.param_count).filter(|index| known.writes_param(*index)) {
+        signature.returns.push(AbiParam::new(register(index)?));
     }
     Ok(signature)
 }
@@ -261,8 +347,12 @@ fn result_lane(func: &CalcFunc) -> Option<Lane> {
 
 impl<'a> LowerFunc<'a> {
     /// The signature, for the function under construction.
-    pub(crate) fn frameless_signature(func: &CalcFunc) -> Result<ir::Signature, JitError> {
-        signature(func)
+    pub(crate) fn frameless_signature(
+        func: &CalcFunc,
+        candidates: &Candidates<'_>,
+        proc: usize,
+    ) -> Result<ir::Signature, JitError> {
+        signature(func, candidates.decide(proc))
     }
 
     /// Take the arguments and check the stack.
@@ -271,6 +361,7 @@ impl<'a> LowerFunc<'a> {
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
         entry: ir::Block,
+        proc: usize,
     ) -> Result<(), JitError> {
         let params = builder.block_params(entry).to_vec();
         let pointer = module.target_config().pointer_type();
@@ -281,6 +372,11 @@ impl<'a> LowerFunc<'a> {
         let cost = i64::try_from(cost)
             .map_err(|_| JitError::unsupported("procedure frame is too large"))?;
         let stack_left = builder.ins().iadd_imm(params[2], -cost);
+        let views = crate::views::find(self.program, self.func)
+            .iter()
+            .map(|viewed| crate::views::View::declare(builder, pointer, viewed))
+            .collect();
+        let changes = undo::Changes::declare(builder, self.func);
         self.inline = Some(Inline::frameless(
             builder,
             Plan::new(self.program, self.func, true),
@@ -291,16 +387,22 @@ impl<'a> LowerFunc<'a> {
                 placeholders[5],
             ],
             params[1],
+            views,
             Frameless {
                 placeholders,
                 run: params[0],
                 stack_left,
                 calls: RefCell::default(),
+                changes,
+                known: self.callee_facts(proc).unwrap_or_default(),
             },
         ));
         let me = hidden_me_receiver_param_count(self.func);
         for (index, value) in params[3..].iter().enumerate().skip(me) {
-            self.take_argument(builder, index, *value)?;
+            match taken(self.func, index) {
+                Some(Taken::Number(_)) => self.take_argument(builder, index, *value)?,
+                _ => self.take_reference(index, *value),
+            }
         }
         let no_stack = builder
             .ins()
@@ -366,9 +468,16 @@ impl<'a> LowerFunc<'a> {
         builder.ins().store(trusted(), at, self.run, offset);
     }
 
-    fn is_candidate(&self, proc: FuncId) -> bool {
-        self.candidates
-            .is_some_and(|candidates| candidates.contains(proc.0))
+    /// What is known of a procedure that may have a frameless form.
+    fn callee_facts(&self, proc: usize) -> Option<Known> {
+        self.candidates?.get(proc)
+    }
+
+    /// The ByRef numbers this procedure writes, by parameter.
+    pub(crate) fn written_params(&self) -> impl Iterator<Item = usize> + '_ {
+        let known = self.frameless().map(|frameless| frameless.known);
+        (0..self.func.param_count)
+            .filter(move |index| known.is_some_and(|known| known.writes_param(*index)))
     }
 
     pub(crate) fn frameless(&self) -> Option<&Frameless> {
@@ -377,6 +486,7 @@ impl<'a> LowerFunc<'a> {
 
     /// Call the frameless form of a procedure where it has one, else run `ordinary`. False when
     /// the call can never be frameless; nothing was emitted then.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn emit_frameless_call<M: Module>(
         &self,
         builder: &mut FunctionBuilder<'_>,
@@ -384,34 +494,44 @@ impl<'a> LowerFunc<'a> {
         dst: Option<CalcPlace>,
         proc: FuncId,
         args: &[CalcArg],
+        mut made: Made<'_>,
         ordinary: impl FnOnce(&mut FunctionBuilder<'_>, &mut M) -> Result<(), JitError>,
     ) -> Result<bool, JitError> {
         let callee = &self.program.funcs[proc.0];
         // A class member called this way has its object among the arguments, as a variable.
-        if !self.is_candidate(proc) || args.len() != callee.param_count {
+        let Some(known) = self
+            .callee_facts(proc.0)
+            .filter(|_| args.len() == callee.param_count)
+        else {
             return Ok(false);
-        }
+        };
         if let Some(dst) = dst
             && self.place_lane(dst)? != result_lane(callee)
         {
             return Ok(false);
         }
         let mut operands = Vec::with_capacity(args.len());
-        for (arg, param) in args.iter().zip(&callee.locals) {
-            let Some(lane) = Lane::of(&param.ty) else {
-                return Ok(false);
-            };
-            let operand = match arg {
-                CalcArg::ByVal(operand) => operand.clone(),
-                CalcArg::ByRef(place) if *self.place_ty(*place)? == param.ty => {
-                    CalcOperand::Use(*place)
+        for (index, arg) in args.iter().enumerate() {
+            let argument = match (arg, taken(callee, index)) {
+                (CalcArg::ByVal(operand), Some(Taken::Number(lane)))
+                    if self.operand_lane(operand)? == Some(lane) =>
+                {
+                    Argument::Number(lane, operand.clone())
+                }
+                (CalcArg::ByRef(place), Some(_)) => {
+                    let Some(argument) =
+                        self.by_ref_argument(*place, callee, index, known, &mut made)?
+                    else {
+                        return Ok(false);
+                    };
+                    argument
                 }
                 _ => return Ok(false),
             };
-            if self.operand_lane(&operand)? != Some(lane) {
-                return Ok(false);
-            }
-            operands.push((lane, operand));
+            operands.push(argument);
+        }
+        if !made.is_empty() || !self.stay_apart(&operands, known) {
+            return Ok(false);
         }
         self.emit_frameless(builder, module, dst, proc, None, &operands, ordinary)?;
         Ok(true)
@@ -425,7 +545,7 @@ impl<'a> LowerFunc<'a> {
         inputs: &ProjectMemberCallInputs<'_>,
         kind: ProjectMemberKind,
         dst: Option<CalcPlace>,
-    ) -> Result<Option<(FuncId, Vec<(Lane, CalcOperand)>)>, JitError> {
+    ) -> Result<Option<(FuncId, Vec<Argument<'static>>)>, JitError> {
         if self.frameless().is_some() || inputs.default_member {
             return Ok(None);
         }
@@ -446,8 +566,10 @@ impl<'a> LowerFunc<'a> {
         };
         let proc = method.proc;
         let callee = &self.program.funcs[proc.0];
-        if !self.is_candidate(proc)
-            || hidden_me_receiver_param_count(callee) != 1
+        let Some(known) = self.callee_facts(proc.0) else {
+            return Ok(None);
+        };
+        if hidden_me_receiver_param_count(callee) != 1
             || callee.param_count != inputs.args.len() + 1
         {
             return Ok(None);
@@ -462,11 +584,40 @@ impl<'a> LowerFunc<'a> {
             }
         }
         let mut operands = Vec::with_capacity(inputs.args.len());
-        for (arg, param) in inputs.args.iter().zip(&callee.locals[1..]) {
-            let Some(lane) = Lane::of(&param.ty) else {
-                return Ok(None);
+        let mut made = Made::new();
+        for (index, arg) in inputs.args.iter().enumerate() {
+            let index = index + 1;
+            let by_ref = is_by_ref(callee, index);
+            let lane = match taken(callee, index) {
+                Some(Taken::Number(lane)) => lane,
+                Some(Taken::Array(_) | Taken::Record) => {
+                    let CalcCallArg::ByRef(place) = arg else {
+                        return Ok(None);
+                    };
+                    let Some(argument) =
+                        self.by_ref_argument(*place, callee, index, known, &mut made)?
+                    else {
+                        return Ok(None);
+                    };
+                    operands.push(argument);
+                    continue;
+                }
+                None => return Ok(None),
             };
-            let by_ref = param.param.as_ref().is_some_and(|info| info.by_ref);
+            if known.writes_param(index) && matches!(arg, CalcCallArg::ByRef(_)) {
+                // One of the object's own fields may be behind a reference.
+                let argument = match arg {
+                    CalcCallArg::ByRef(place) if !self.is_reference(*place) => {
+                        self.by_ref_argument(*place, callee, index, known, &mut made)?
+                    }
+                    _ => None,
+                };
+                let Some(argument @ Argument::Written(..)) = argument else {
+                    return Ok(None);
+                };
+                operands.push(argument);
+                continue;
+            }
             let operand = match arg {
                 CalcCallArg::Operand(operand) => operand.clone(),
                 // A ByRef parameter of the caller may be one of the object's own fields.
@@ -484,9 +635,14 @@ impl<'a> LowerFunc<'a> {
             if !fits {
                 return Ok(None);
             }
-            operands.push((lane, operand));
+            operands.push(match operand {
+                CalcOperand::Use(place) if by_ref => Argument::Named(lane, place),
+                operand => Argument::Number(lane, operand),
+            });
         }
-        Ok(Some((proc, operands)))
+        Ok(self
+            .stay_apart(&operands, known)
+            .then_some((proc, operands)))
     }
 
     /// Call the frameless form of `proc` where it has one and nothing speaks against it, else
@@ -499,7 +655,7 @@ impl<'a> LowerFunc<'a> {
         dst: Option<CalcPlace>,
         proc: FuncId,
         receiver: Option<(Value, *const crate::plain::MemberSite)>,
-        operands: &[(Lane, CalcOperand)],
+        operands: &[Argument<'_>],
         ordinary: impl FnOnce(&mut FunctionBuilder<'_>, &mut M) -> Result<(), JitError>,
     ) -> Result<(), JitError> {
         let callee = &self.program.funcs[proc.0];
@@ -509,6 +665,7 @@ impl<'a> LowerFunc<'a> {
             None => false,
         };
         let pointer = module.target_config().pointer_type();
+        let known = self.callee_facts(proc.0).unwrap_or_default();
         self.steps_to_register(builder);
         let [ready, attempt, general, retry, next] =
             std::array::from_fn(|_| builder.create_block());
@@ -525,6 +682,7 @@ impl<'a> LowerFunc<'a> {
         let entry = builder.ins().load(pointer, trusted(), slot, 0);
         builder.ins().brif(entry, ready, &[], give_up, &[]);
         self.enter(builder, ready);
+        let mut addresses = vec![None; operands.len()];
         let (run, stack_left) = match self.frameless() {
             Some(frameless) => {
                 builder.ins().jump(attempt, &[]);
@@ -550,14 +708,27 @@ impl<'a> LowerFunc<'a> {
                 }
                 // A member may store what it is given; a function's result never carries an
                 // observation in compiled code.
-                for (_, operand) in operands.iter().filter(|_| receiver.is_some()) {
-                    if let Some(observed) = self.observation(builder, operand)? {
+                for operand in operands.iter() {
+                    let operand = match operand {
+                        Argument::Number(_, operand) if receiver.is_some() => operand.clone(),
+                        Argument::Named(_, place) if receiver.is_some() => CalcOperand::Use(*place),
+                        // One that is left as it was would lose it.
+                        Argument::Written(_, place) => CalcOperand::Use(*place),
+                        _ => continue,
+                    };
+                    if let Some(observed) = self.observation(builder, &operand)? {
                         let observed =
                             builder
                                 .ins()
                                 .icmp_imm(ir::condcodes::IntCC::NotEqual, observed, 0);
                         stay = builder.ins().bor(stay, observed);
                     }
+                }
+                for (address, argument) in addresses.iter_mut().zip(operands) {
+                    *address = self.argument_address(builder, module, argument, general)?;
+                }
+                if let Some(same) = self.name_one_variable(builder, operands, &addresses)? {
+                    stay = builder.ins().bor(stay, same);
                 }
                 builder.ins().brif(stay, general, &[], attempt, &[]);
                 (self.run, left)
@@ -568,16 +739,17 @@ impl<'a> LowerFunc<'a> {
         if let Some((cell, site)) = receiver {
             values.push(self.expected_receiver(builder, pointer, cell, site, general));
         }
-        for (lane, operand) in operands {
-            values.push(self.lower_lane_operand(builder, module, *lane, operand)?);
+        for (argument, address) in operands.iter().zip(&addresses) {
+            values.push(self.argument_value(builder, module, argument, *address)?);
         }
-        let signature = builder.import_signature(signature(callee)?);
+        let signature = builder.import_signature(signature(callee, known)?);
         let call = builder.ins().call_indirect(signature, entry, &values);
         if let Some(frameless) = self.frameless() {
             frameless.calls.borrow_mut().insert(call);
         }
         let steps = builder.inst_results(call)[0];
-        let value = builder.inst_results(call).get(1).copied();
+        let value = lane.map(|_| builder.inst_results(call)[1]);
+        let changed = builder.inst_results(call)[1 + usize::from(lane.is_some())..].to_vec();
         let done = builder.create_block();
         let gave_up = builder
             .ins()
@@ -591,6 +763,13 @@ impl<'a> LowerFunc<'a> {
             } else {
                 self.store_scalar(builder, module, dst, lane, value)?;
             }
+        }
+        // An object comes first and is no operand.
+        let me = callee.param_count - operands.len();
+        let written = (me..callee.param_count).filter(|index| known.writes_param(*index));
+        for (index, value) in written.zip(changed) {
+            let (argument, address) = (&operands[index - me], addresses[index - me]);
+            self.store_argument(builder, module, argument, address, value)?;
         }
         builder.ins().jump(next, &[]);
         if self.frameless().is_none() {

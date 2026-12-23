@@ -28,7 +28,7 @@ mod trig;
 /// The check of `CreateObject`'s ServerName, which the engine's own Dictionary also asks.
 pub use host::server_is_this_computer;
 /// Unboxed numeric kernels shared by Variant callers and native exports.
-pub use pure::{abs_f64, sqr_f64};
+pub use pure::{abs_f64, next_random, sqr_f64};
 /// Host-independent value operations shared with owning typed execution.
 pub use pure::{cstr as convert_to_string, var_type as variant_type_code};
 /// Borrowed UTF-16 slice and scalar fast paths shared with VM3.

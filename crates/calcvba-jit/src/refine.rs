@@ -549,6 +549,7 @@ fn library_result(id: NativeImplId, args: &[Operand]) -> State {
     }
     match id {
         Asc | AscW => return number(Lane::Integer),
+        Rnd => return number(Lane::Single),
         VarType => return number(Lane::Long),
         IsEmpty | IsNull | IsNumeric | IsArray | IsError if args.len() == 1 => {
             return number(Lane::Bool);

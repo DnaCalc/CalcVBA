@@ -691,7 +691,7 @@ fn lower_body(
     let frameless = body.form == Form::Frameless;
     validate_func_shape(func)?;
     let signature = if frameless {
-        LowerFunc::frameless_signature(func)?
+        LowerFunc::frameless_signature(func, &shared.candidates[program_index], body.index)?
     } else {
         entry_signature(module)
     };
@@ -744,7 +744,7 @@ fn lower_body(
             inline: None,
         };
         if frameless {
-            lower.begin_frameless(&mut builder, module, entry)?;
+            lower.begin_frameless(&mut builder, module, entry, body.index)?;
         } else {
             lower.begin_inline(&mut builder, module)?;
         }
@@ -986,6 +986,10 @@ impl<'a> LowerFunc<'a> {
                     })
                     .and_then(|used| match used {
                         0 => self.emit_bound_in_place(builder, module, at, rest),
+                        _ => Ok(used),
+                    })
+                    .and_then(|used| match used {
+                        0 => self.emit_call_with_elements(builder, module, at, rest),
                         _ => Ok(used),
                     })
                     .map_err(|error| Refused {
@@ -1573,7 +1577,14 @@ impl<'a> LowerFunc<'a> {
                 iter,
                 item,
                 has_value,
-            } => self.lower_for_each_next(builder, module, *iter, *item, *has_value),
+            } => self.emit_for_each_next(
+                builder,
+                module,
+                (*iter, *item, *has_value),
+                |builder, module| {
+                    self.lower_for_each_next(builder, module, *iter, *item, *has_value)
+                },
+            ),
             CalcInst::Unbox {
                 dst,
                 src,
@@ -6340,10 +6351,15 @@ impl<'a> LowerFunc<'a> {
         for (index, arg) in args.iter().enumerate() {
             validate_static_scalar_call_arg(callee, index, arg)?;
         }
-        let frameless =
-            self.emit_frameless_call(builder, module, dst, proc, args, |builder, module| {
-                self.lower_ordinary_call(builder, module, dst, proc, args)
-            })?;
+        let frameless = self.emit_frameless_call(
+            builder,
+            module,
+            dst,
+            proc,
+            args,
+            Vec::new(),
+            |builder, module| self.lower_ordinary_call(builder, module, dst, proc, args),
+        )?;
         if frameless {
             return Ok(());
         }
@@ -6355,7 +6371,7 @@ impl<'a> LowerFunc<'a> {
         self.lower_ordinary_call(builder, module, dst, proc, args)
     }
 
-    fn lower_ordinary_call(
+    pub(crate) fn lower_ordinary_call(
         &self,
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
@@ -6436,6 +6452,15 @@ impl<'a> LowerFunc<'a> {
             if let [operand] = plain[..]
                 && self.emit_type_question(builder, module, dst, native_impl, operand, general)?
             {
+                return Ok(());
+            }
+            if native_impl == NativeImplId::Rnd
+                && plain.is_empty()
+                && self.inline.is_some()
+                && self.place_lane(dst)? == Some(crate::plan::Lane::Single)
+                && !self.is_reference(dst)
+            {
+                self.emit_random(builder, module, dst)?;
                 return Ok(());
             }
             // A conversion of a number does what an assignment to its type does.

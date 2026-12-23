@@ -1,5 +1,27 @@
 # VBA performance against Excel
 
+## Linux, December 23: calls that pass variables, and `For Each` over arrays
+
+Cloud container, `CallTimes.bas`, ns for each call, against b9f6845d4 (two runs each in turn; the clock's step is 13 ns).
+Excel's figures are from the PC and only show the order of size.
+
+| | b9f6845d4 | now | Excel (PC) |
+| --- | ---: | ---: | ---: |
+| `One(a, 1)`: reads an element of a Double array ByRef | 65 | under 13 | |
+| `SumA(a)`: adds its four elements | 78 | 13 | |
+| `SetA l, 2`: writes an element | 52 to 65 | under 13 | |
+| `PtX(p)`: reads a field of a record | 52 to 65 | under 13 | |
+| `Bump p`: writes two fields | 52 to 65 | under 13 | |
+| `Sw u, w`: two numbers ByRef | 52 to 78 | under 13 | |
+| `Sw l(1), l(2)`: two array elements ByRef | 130 | under 13 | 39 |
+| `Bump r(1)`: an element of an array of records | 117 to 130 | 13 | 52 |
+| `For Each` over a Double array, each element | 65 to 78 | 26 | |
+| copying 10,000 Variants (µs) | 59 to 68 | 27 | |
+| `Rnd` | 78 to 91 | 13 | |
+
+These procedures now run without a frame ([JIT_SPEED.md](JIT_SPEED.md), step 3). Procedures with Strings, objects or Variants, and those
+that write to an array in a loop, still get one.
+
 ## Linux, December 23: records as arguments, and single calls
 
 After the Windows run below, the largest gaps were worked on. The cloud container, JIT, 4312513567c1 against the new code, taken in turns.

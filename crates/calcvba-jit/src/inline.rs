@@ -18,11 +18,11 @@ use calcvba_rt_abi::{EXEC_STEPS_OFFSET, ST_ABORT, StepBudget};
 use cranelift_frontend::Variable;
 use std::cell::{Cell, RefCell};
 
-mod places;
+pub(crate) mod places;
 pub(crate) mod variants;
 
 const SLOT_SIZE: usize = std::mem::size_of::<Variant>();
-const PAYLOAD: i32 = calcvba_automation::abi::PAYLOAD_OFFSET as i32;
+pub(crate) const PAYLOAD: i32 = calcvba_automation::abi::PAYLOAD_OFFSET as i32;
 
 /// Where a ByRef scalar parameter's value lives. `payload` is null when the argument is not a
 /// cell of the declared type; the helpers then convert it. `header` is the cell's first word,
@@ -187,6 +187,7 @@ impl Inline {
         plan: Plan,
         [locals, temps, globals, pending]: [Value; 4],
         steps_left: Value,
+        views: Vec<crate::views::View>,
         frameless: crate::frameless::Frameless,
     ) -> Self {
         let steps = builder.declare_var(types::I64);
@@ -216,7 +217,7 @@ impl Inline {
             addresses: Cell::new(None),
             frameless: Some(frameless),
             texts: Vec::new(),
-            views: Vec::new(),
+            views,
         }
     }
     pub(crate) fn steps_in_memory(&self) -> bool {
@@ -671,7 +672,44 @@ impl<'a> LowerFunc<'a> {
         self.inline_state().references.get(&id.0).copied()
     }
 
-    fn load_payload(
+    /// The payload and the header a ByRef parameter leads to.
+    pub(crate) fn reference_address(&self, place: CalcPlace) -> Option<(Value, Value)> {
+        let reference = self.reference(place)?;
+        Some((reference.payload, reference.header))
+    }
+
+    /// Let a frameless body find the array or record it was given at `address`.
+    pub(crate) fn take_reference(&mut self, index: usize, address: Value) {
+        if let Some(inline) = &mut self.inline {
+            let reference = Reference {
+                payload: address,
+                header: address,
+            };
+            inline.references.insert(index, reference);
+        }
+    }
+
+    /// The address of a variable's slot.
+    pub(crate) fn cell_address(
+        &self,
+        builder: &mut FunctionBuilder<'_>,
+        place: CalcPlace,
+    ) -> Result<Value, JitError> {
+        let (base, offset) = self.slot_address(place)?;
+        Ok(builder.ins().iadd_imm(base, i64::from(offset)))
+    }
+
+    /// Where an access goes that needs a helper, and where it continues. A frameless body gives
+    /// up instead.
+    fn ways_on(&self, builder: &mut FunctionBuilder<'_>) -> [ir::Block; 2] {
+        let [other, next] = self.branches(builder);
+        if self.frameless().is_some() {
+            return [self.given_up(builder), next];
+        }
+        [other, next]
+    }
+
+    pub(crate) fn load_payload(
         &self,
         builder: &mut FunctionBuilder<'_>,
         lane: Lane,
@@ -708,7 +746,7 @@ impl<'a> LowerFunc<'a> {
     }
 
     /// Write a value as bare storage of its type (an array element, a UDT field).
-    fn store_payload(
+    pub(crate) fn store_payload(
         &self,
         builder: &mut FunctionBuilder<'_>,
         lane: Lane,
@@ -1109,7 +1147,11 @@ impl<'a> LowerFunc<'a> {
         module: &mut impl Module,
         inst: &CalcInst,
     ) -> Result<(), JitError> {
-        let Some(inline) = &self.inline else {
+        let Some(inline) = self
+            .inline
+            .as_ref()
+            .filter(|inline| inline.frameless.is_none())
+        else {
             return Ok(());
         };
         for place in calcvba_ir::analysis::written_places(inst) {
@@ -1599,7 +1641,7 @@ impl<'a> LowerFunc<'a> {
         }
         let subscripts = self.lower_subscripts(builder, module, indices)?;
         let in_memory = self.inline_state().steps_in_memory.get();
-        let [other, next] = self.branches(builder);
+        let [other, next] = self.ways_on(builder);
         let size = element_size(lane);
         let address = self.emit_element_address(
             builder,
@@ -1612,6 +1654,10 @@ impl<'a> LowerFunc<'a> {
         let value = self.load_payload(builder, lane, address, 0);
         self.store_scalar(builder, module, dst, lane, value)?;
         builder.ins().jump(next, &[]);
+        if self.frameless().is_some() {
+            self.enter(builder, next);
+            return Ok(true);
+        }
         self.enter_cold(builder, other);
         through_helper(builder, module)?;
         if self.is_settled(dst, lane) {
@@ -1663,7 +1709,7 @@ impl<'a> LowerFunc<'a> {
             .load_scalar(builder, module, *source)?
             .expect("scalar source");
         let in_memory = self.inline_state().steps_in_memory.get();
-        let [other, next] = self.branches(builder);
+        let [other, next] = self.ways_on(builder);
         let size = element_size(lane);
         let address = self.emit_element_address(
             builder,
@@ -1673,8 +1719,13 @@ impl<'a> LowerFunc<'a> {
             &subscripts,
             other,
         )?;
+        self.keep_for_undo(builder, lane, address)?;
         self.store_payload(builder, lane, value, address);
         builder.ins().jump(next, &[]);
+        if self.frameless().is_some() {
+            self.enter(builder, next);
+            return Ok(true);
+        }
         self.enter_cold(builder, other);
         through_helper(builder, module)?;
         self.rejoin(builder, in_memory, next);
@@ -2479,6 +2530,20 @@ impl<'a> LowerFunc<'a> {
         Ok(())
     }
 
+    /// `Rnd()` for a Single.
+    pub(crate) fn emit_random(
+        &self,
+        builder: &mut FunctionBuilder<'_>,
+        module: &mut impl Module,
+        dst: CalcPlace,
+    ) -> Result<(), JitError> {
+        let address = helpers::rt_jit_random as *const u8;
+        let value = call_address(builder, module, address, &[self.state], Some(types::F32))
+            .ok_or_else(|| JitError::Compile("a random number is a value".into()))?;
+        self.store_scalar(builder, module, dst, Lane::Single, value)?;
+        Ok(())
+    }
+
     /// Call a pure library function on its arguments' own cells. False when an argument has
     /// none or the function is not one of those.
     #[allow(clippy::too_many_arguments)]
@@ -3115,7 +3180,7 @@ impl<'a> LowerFunc<'a> {
         if let Some((lane, value)) = direct {
             let index = self.lower_operand_i32(builder, module, index)?;
             let in_memory = self.inline_state().steps_in_memory.get();
-            let [other, next] = self.branches(builder);
+            let [other, next] = self.ways_on(builder);
             let size = u32::try_from(layout.size())
                 .map_err(|_| JitError::unsupported("record is too large"))?;
             let shape = (VarType::Record as u16, size);
@@ -3131,7 +3196,10 @@ impl<'a> LowerFunc<'a> {
                 .ins()
                 .iadd_imm(element, field_layout.offset() as i64);
             match (value, access.access) {
-                (Some(value), _) => self.store_payload(builder, lane, value, address),
+                (Some(value), _) => {
+                    self.keep_for_undo(builder, lane, address)?;
+                    self.store_payload(builder, lane, value, address);
+                }
                 (None, FieldAccess::Read(dst)) if self.place_lane(dst)? == Some(lane) => {
                     let value = self.load_payload(builder, lane, address, 0);
                     self.store_scalar(builder, module, dst, lane, value)?;
@@ -3153,6 +3221,10 @@ impl<'a> LowerFunc<'a> {
                 (None, FieldAccess::Write(_)) => unreachable!("a write has its value"),
             }
             builder.ins().jump(next, &[]);
+            if self.frameless().is_some() {
+                self.enter(builder, next);
+                return Ok(used);
+            }
             self.enter_cold(builder, other);
             as_written(builder, module)?;
             self.rejoin(builder, in_memory, next);
@@ -3212,7 +3284,7 @@ impl<'a> LowerFunc<'a> {
         let CalcTy::Record(id) = self.declared_ty(record)? else {
             return general(builder, module);
         };
-        if self.inline.is_none() || self.frameless().is_some() {
+        if self.inline.is_none() {
             return general(builder, module);
         }
         let layout = calcvba_rt_abi::vba_record_layout_for_program_record(self.program, *id)
@@ -3237,7 +3309,7 @@ impl<'a> LowerFunc<'a> {
             return general(builder, module);
         }
         let in_memory = self.inline_state().steps_in_memory.get();
-        let [other, next] = self.branches(builder);
+        let [other, next] = self.ways_on(builder);
         let data = self.emit_record_data(builder, record, other)?;
         let address = builder.ins().iadd_imm(data, offset as i64);
         match (access, value) {
@@ -3245,10 +3317,17 @@ impl<'a> LowerFunc<'a> {
                 let value = self.load_payload(builder, lane, address, 0);
                 self.store_scalar(builder, module, dst, lane, value)?;
             }
-            (Err(_), Some((value, _))) => self.store_payload(builder, lane, value, address),
+            (Err(_), Some((value, _))) => {
+                self.keep_for_undo(builder, lane, address)?;
+                self.store_payload(builder, lane, value, address);
+            }
             (Err(_), None) => unreachable!("a write has its value"),
         }
         builder.ins().jump(next, &[]);
+        if self.frameless().is_some() {
+            self.enter(builder, next);
+            return Ok(());
+        }
         self.enter_cold(builder, other);
         general(builder, module)?;
         self.rejoin(builder, in_memory, next);
@@ -4062,6 +4141,9 @@ impl<'a> LowerFunc<'a> {
             if let Some((result, _)) = self.frameless_result()? {
                 returned.push(builder.use_var(result));
             }
+            for (param, _) in self.written_registers()? {
+                returned.push(builder.use_var(param));
+            }
             builder.ins().return_(&returned);
             return Ok(());
         }
@@ -4081,6 +4163,18 @@ impl<'a> LowerFunc<'a> {
             JitError::unsupported("a frameless procedure's result is in a register")
         })?;
         Ok(Some(result))
+    }
+
+    /// The ByRef numbers a frameless procedure writes.
+    fn written_registers(&self) -> Result<Vec<(Variable, Lane)>, JitError> {
+        self.written_params()
+            .map(|index| {
+                self.register(CalcPlace::Local(calcvba_ir::LocalId(index)))
+                    .ok_or_else(|| {
+                        JitError::unsupported("a frameless procedure's parameters are in registers")
+                    })
+            })
+            .collect()
     }
 
     fn store_visible(&self, builder: &mut FunctionBuilder<'_>) -> Result<(), JitError> {
@@ -4175,8 +4269,12 @@ impl<'a> LowerFunc<'a> {
                 return Ok(());
             };
             builder.switch_to_block(block);
+            self.undo_changes(builder);
             let mut returned = vec![builder.ins().iconst(types::I64, crate::frameless::GAVE_UP)];
             if let Some((_, lane)) = self.frameless_result()? {
+                returned.push(zero_of(builder, lane));
+            }
+            for (_, lane) in self.written_registers()? {
                 returned.push(zero_of(builder, lane));
             }
             builder.ins().return_(&returned);

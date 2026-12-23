@@ -223,7 +223,7 @@ impl<'p> NativeCode<'p> {
         &self,
         (program, proc): (usize, usize),
     ) -> Result<Option<(ClifFuncId, Box<ir::Function>)>, JitError> {
-        if !self.later.candidates[program].contains(proc) {
+        if self.later.candidates[program].get(proc).is_none() {
             return Ok(None);
         }
         self.lower_frameless(program, proc)?;
@@ -368,7 +368,9 @@ impl<'p> NativeCode<'p> {
         if let Some(template) = slot.get() {
             return Ok(template);
         }
-        let template = FrameTemplate::new(program, &program.funcs[proc])?;
+        let template = calcvba_runtime::bstr::copying_arguments(|| {
+            FrameTemplate::new(program, &program.funcs[proc])
+        })?;
         Ok(slot.get_or_init(|| template))
     }
 
@@ -393,6 +395,8 @@ pub(crate) struct FrameTemplate {
     temp_types: std::rc::Rc<[CalcTy]>,
     locals: InitialSlots,
     temps: InitialSlots,
+    /// The procedure has machine code.
+    compiled: Cell<bool>,
 }
 
 /// Classify the immutable defaults once. An object variable starts as Nothing,
@@ -437,21 +441,33 @@ impl InitialSlots {
         unsafe {
             let first = slots.as_mut_ptr();
             std::ptr::copy_nonoverlapping(self.cells.as_ptr(), first, len);
-            for index in &self.owned {
-                let index = *index as usize;
-                first.add(index).write(self.cells[index].clone());
+            // Initial values are not strings VBA built (`Err.LastDllError` asks).
+            if !self.owned.is_empty() {
+                calcvba_runtime::bstr::copying_arguments(|| {
+                    for index in &self.owned {
+                        let index = *index as usize;
+                        first.add(index).write(self.cells[index].clone());
+                    }
+                });
             }
             slots.set_len(len);
         }
     }
 
-    /// Empty the slots an activation of this procedure leaves.
+    /// Release what an activation of this procedure leaves in its slots, and give them their
+    /// initial values for the next one.
     #[inline]
-    fn clear(&self, slots: &mut Vec<Variant>) {
-        if slots.len() != self.cells.len() {
-            slots.clear();
-            return;
+    fn reset(&self, slots: &mut Vec<Variant>) {
+        if slots.len() == self.cells.len() {
+            self.release(slots);
         }
+        slots.clear();
+        self.initialize(slots);
+    }
+
+    /// Empty the slots, one for each cell.
+    #[inline]
+    fn release(&self, slots: &mut Vec<Variant>) {
         // SAFETY: the slots are initialized and, with the length at 0, dropped here alone.
         unsafe {
             slots.set_len(0);
@@ -492,6 +508,7 @@ impl FrameTemplate {
             })
             .collect();
         Ok(Self {
+            compiled: Cell::new(false),
             params: func.param_count,
             cost: calcvba_rt_abi::stack_budget::frame_cost(func),
             local_types: func.locals.iter().map(|local| local.ty.clone()).collect(),
@@ -544,6 +561,25 @@ const MAX_SPARE: usize = 64;
 /// How many of them, the last first, are searched for one of the same procedure.
 const SEARCHED: usize = 4;
 
+impl JitFrame {
+    /// Make sure the frame's procedure has machine code: `compile` gives it once.
+    #[inline]
+    pub(crate) fn compiled(
+        &self,
+        compile: impl FnOnce() -> Result<JitEntryFn, JitError>,
+    ) -> Result<(), JitError> {
+        // SAFETY: the image that owns the template outlives its runs.
+        let known = unsafe { self.template.as_ref() }.map(|template| &template.compiled);
+        if !known.is_some_and(Cell::get) {
+            compile()?;
+            if let Some(known) = known {
+                known.set(true);
+            }
+        }
+        Ok(())
+    }
+}
+
 impl JitRun {
     /// A frame for `proc` with every variable at its initial value. `Err(None)`: the call
     /// would exceed VBA's stack.
@@ -571,12 +607,16 @@ impl JitRun {
             return Err(None);
         }
         let known = std::ptr::from_ref(template);
-        let recent = self.spare.len().saturating_sub(SEARCHED);
-        let same = self.spare[recent..]
-            .iter()
-            .rposition(|spare| spare.template == known);
+        let last = self.spare.pop_if(|spare| spare.template == known);
+        let same = last.or_else(|| {
+            let recent = self.spare.len().saturating_sub(SEARCHED);
+            let at = self.spare[recent..]
+                .iter()
+                .rposition(|spare| spare.template == known)?;
+            Some(self.spare.swap_remove(recent + at))
+        });
         let mut frame = match same {
-            Some(at) => self.spare.swap_remove(recent + at),
+            Some(frame) => frame,
             None => {
                 let mut frame = self.spare.pop().unwrap_or_default();
                 frame.template = known;
@@ -585,11 +625,13 @@ impl JitRun {
                 frame.temp_types = template.temp_types.clone();
                 frame.aliases.clear();
                 frame.aliases.resize(template.locals.cells.len(), None);
+                frame.locals.clear();
+                frame.temps.clear();
+                template.locals.initialize(&mut frame.locals);
+                template.temps.initialize(&mut frame.temps);
                 frame
             }
         };
-        template.locals.initialize(&mut frame.locals);
-        template.temps.initialize(&mut frame.temps);
         frame.stack_used = template.cost;
         frame.saved_err = RtSavedErrState::default();
         frame.current_line = 0;
@@ -597,21 +639,22 @@ impl JitRun {
         Ok(frame)
     }
 
-    /// Release a popped frame's values and keep it.
+    /// Release a popped frame's values and keep it, ready for the next activation.
     pub(crate) fn recycle(&mut self, mut frame: Box<JitFrame>) {
         // SAFETY: the image that owns the template outlives its runs.
         let Some(template) = (unsafe { frame.template.as_ref() }) else {
             return;
         };
-        template.locals.clear(&mut frame.locals);
-        template.temps.clear(&mut frame.temps);
+        template.locals.reset(&mut frame.locals);
+        template.temps.reset(&mut frame.temps);
         frame.pointer_strings.clear();
         frame.ref_locks.clear();
         frame.loop_locks.clear();
         frame.gosub_stack.clear();
         // Only parameters name other variables.
-        let params = template.params.min(frame.aliases.len());
-        frame.aliases[..params].fill(None);
+        for alias in frame.aliases.iter_mut().take(template.params) {
+            *alias = None;
+        }
         debug_assert!(frame.aliases.iter().all(Option::is_none));
         if self.spare.len() < MAX_SPARE {
             self.spare.push(frame);
@@ -651,11 +694,11 @@ mod tests {
         let mut slots = Vec::new();
         method.initialize(&mut slots);
         slots[1].set_i32(42);
-        method.clear(&mut slots);
+        method.release(&mut slots);
         strings.initialize(&mut slots);
         assert_ne!(slots[0].raw_bstr_ptr(), strings.cells[0].raw_bstr_ptr());
         assert_eq!(slots[0].as_bstr().unwrap().to_string(), "initial");
-        strings.clear(&mut slots);
+        strings.release(&mut slots);
         method.initialize(&mut slots);
         assert!(slots[0].as_object_ref().is_none());
         assert_eq!(slots[0].raw_vt(), VarType::Object as u16);

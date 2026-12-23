@@ -83,6 +83,28 @@ pub fn order_project_arguments<'a, A>(
     Ok(ordered)
 }
 
+/// A late-bound call hands a variable, an element or a field over as its own storage, so one
+/// whose declared type is not the ByRef parameter's is error 13 (Excel 16.0.20625, dc-titv0:
+/// every pair of number types, Date, Boolean, String, object and Variant, by position, by name
+/// and through `CallByName`). A Variant parameter takes them all, and one object type goes for
+/// another. Fixed-length strings, arrays and records are not measured and pass. An early-bound
+/// call with such a variable does not compile.
+pub fn require_byref_type(formal: &CalcLocal, declared: &CalcTy) -> Result<(), ArithError> {
+    let measured = |ty: &CalcTy| {
+        crate::declared_numeric_target(ty).is_some()
+            || matches!(ty, CalcTy::Str | CalcTy::Object(_) | CalcTy::Variant)
+    };
+    let same = match (&formal.ty, declared) {
+        (CalcTy::Variant, _) | (CalcTy::Object(_), CalcTy::Object(_)) => true,
+        (formal, declared) => formal == declared,
+    };
+    let by_ref = formal.param.as_ref().is_some_and(|param| param.by_ref);
+    if by_ref && !same && measured(&formal.ty) && measured(declared) {
+        return Err(ArithError::type_mismatch());
+    }
+    Ok(())
+}
+
 /// Initialize a private argument cell for a ByVal formal or a ByRef expression.
 pub fn coerce_project_argument(value: &Variant, formal: &CalcLocal) -> Result<Variant, ArithError> {
     validate_project_argument(value, formal)?;

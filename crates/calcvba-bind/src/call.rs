@@ -1292,6 +1292,10 @@ impl<'a> ProcLower<'a> {
             && expr.kind() != SyntaxKind::ParenExpr
             && !self.is_object_default_member_index_expr(expr)
             && let Ok((place, _)) = self.bind_place(expr)
+            // `obj.field` is a property's value, as for a project call (Excel 16.0.20625,
+            // dc-titv0: a late call leaves it alone).
+            && !(expr.kind() == SyntaxKind::MemberExpr
+                && matches!(place, CorePlace::Field { .. }))
         {
             return Ok(CoreArg::ByRef(place));
         }
@@ -2046,31 +2050,36 @@ impl<'a> ProcLower<'a> {
         };
         let mut args = Vec::with_capacity(items.len());
         for item in items {
-            match item {
-                ArgItem::Omitted => args.push(CoreArg::Omitted),
-                // A named argument passes ByRef like a positional one (Excel: `o.Bump n:=lk`
-                // updates `lk`); a parenthesized expression stays a value.
-                ArgItem::Named { name, value } => {
-                    self.reject_udt_expr(value)?;
-                    let (value, by_ref) =
-                        match self.bind_arg_byref(value, true, CallSitePassing::Default)? {
-                            CoreArg::ByRef(place) => (CoreValue::Load(place.clone()), Some(place)),
-                            CoreArg::ByVal(value) => (value, None),
-                            _ => unreachable!("bind_arg_byref yields ByRef or ByVal"),
-                        };
-                    args.push(CoreArg::Named {
-                        name: name.text.to_string(),
-                        value,
-                        by_ref,
-                    });
-                }
-                ArgItem::Positional(expr, passing) => {
-                    self.reject_udt_expr(expr)?;
-                    args.push(self.bind_arg_byref(expr, true, passing)?);
-                }
-            }
+            args.push(self.bind_late_dispatch_arg(item)?);
         }
         Ok(args)
+    }
+
+    /// One argument of [`Self::bind_late_dispatch_args`], or one that `CallByName` hands on.
+    fn bind_late_dispatch_arg(&mut self, item: ArgItem<'_>) -> Result<CoreArg, BindError> {
+        match item {
+            ArgItem::Omitted => Ok(CoreArg::Omitted),
+            // A named argument passes ByRef like a positional one (Excel: `o.Bump n:=lk`
+            // updates `lk`); a parenthesized expression stays a value.
+            ArgItem::Named { name, value } => {
+                self.reject_udt_expr(value)?;
+                let (value, by_ref) =
+                    match self.bind_arg_byref(value, true, CallSitePassing::Default)? {
+                        CoreArg::ByRef(place) => (CoreValue::Load(place.clone()), Some(place)),
+                        CoreArg::ByVal(value) => (value, None),
+                        _ => unreachable!("bind_arg_byref yields ByRef or ByVal"),
+                    };
+                Ok(CoreArg::Named {
+                    name: name.text.to_string(),
+                    value,
+                    by_ref,
+                })
+            }
+            ArgItem::Positional(expr, passing) => {
+                self.reject_udt_expr(expr)?;
+                self.bind_arg_byref(expr, true, passing)
+            }
+        }
     }
 
     /// A late-bound argument (no static signature) must not be a project UDT.
@@ -3147,13 +3156,8 @@ impl<'a> ProcLower<'a> {
         let mut args: Vec<CoreArg> = Vec::with_capacity(items.len());
         for (i, item) in items.into_iter().enumerate() {
             let arg = match item {
+                item if i >= 3 => self.bind_late_dispatch_arg(item)?,
                 ArgItem::Positional(expr, _) => CoreArg::ByVal(self.bind_expr(expr)?.value),
-                ArgItem::Named { name, value } if i >= 3 => CoreArg::Named {
-                    name: name.text.to_string(),
-                    value: self.bind_expr(value)?.value,
-                    by_ref: None,
-                },
-                ArgItem::Omitted if i >= 3 => CoreArg::Omitted,
                 _ => {
                     return Err(BindError::Malformed(
                         "CallByName Object/ProcName/CallType must be positional".into(),

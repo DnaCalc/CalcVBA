@@ -7,6 +7,7 @@ use calcvba_symbol::manifest::ModuleKind::{Class, Procedural};
 
 const K: &str = "Option Explicit\n\
 Public Sub Bump(n As Long)\n    n = n + 1\nEnd Sub\n\
+Public Sub Small(ByRef n As Integer)\n    n = n + 1\nEnd Sub\n\
 Public Property Get Number() As Variant\n    Number = 41\nEnd Property\n\
 Public Sub Bump2(a As Long, b As Variant)\n    a = a + 10\n    b = b & \"!\"\nEnd Sub\n";
 const COUNTS: &str = "Public Function Two(ByVal a As Variant, ByVal b As Variant) As String\n\
@@ -150,6 +151,165 @@ fn property_value_to_static_byref_long_parameter_is_a_private_copy() {
          Sub Main()\n    Dim o As Object\n    Set o = New K\n    \
          result = AddOne(o.Number) & \"|\" & o.Number\nEnd Sub\n",
         "42|41",
+    );
+}
+
+/// Excel 16.0.20625 (dc-titv0, DnaCalc's event-answers): a late call that passes a Long or a
+/// Variant variable to a `ByRef ... As Integer` parameter is error 13 and leaves the variable
+/// alone. An Integer variable is the parameter itself, and a value is a private copy.
+#[test]
+fn a_late_byref_argument_has_the_parameters_type() {
+    both(
+        "Private g As Long\n\
+         Private Function N(ByVal v As Variant) As String\n    \
+         N = Err.Number & \" \" & v & \"|\": Err.Clear\nEnd Function\n\
+         Sub Main()\n    Dim o As Object, i As Integer, k As Long, v As Variant, r As String\n    \
+         Set o = New K\n    On Error Resume Next\n    \
+         i = 1: o.Small i: r = r & N(i)\n    k = 1: o.Small k: r = r & N(k)\n    \
+         v = 1: o.Small v: r = r & N(v)\n    g = 1: o.Small g: r = r & N(g)\n    \
+         k = 1: o.Small n:=k: r = r & N(k)\n    k = 1: o.Small (k): r = r & N(k)\n    \
+         o.Small 7&: r = r & N(0)\n    result = r\nEnd Sub\n",
+        "0 2|13 1|13 1|13 1|13 1|0 1|0 0|",
+    );
+}
+
+/// Excel 16.0.20625 (dc-titv0): the error of a late call that passes a variable (its declared
+/// type, what it holds) to a ByRef parameter of each type of [`BYREF_TYPES`]. The callee writes 9
+/// to its parameter, so an object in a Variant parameter is 438.
+const BYREF_ANSWERS: &[(&str, &str, &str)] = &[
+    ("Integer", "v = 7", "0 13 13 13 13 13 13 13 13 13 13 13 0"),
+    ("Long", "v = 7", "13 0 13 13 13 13 13 13 13 13 13 13 0"),
+    (
+        "LongLong",
+        "v = 7",
+        "13 13 0 13 13 13 13 13 13 13 13 13 458",
+    ),
+    ("Byte", "v = 7", "13 13 13 0 13 13 13 13 13 13 13 13 0"),
+    ("Single", "v = 7", "13 13 13 13 0 13 13 13 13 13 13 13 0"),
+    ("Double", "v = 7", "13 13 13 13 13 0 13 13 13 13 13 13 0"),
+    ("Currency", "v = 7", "13 13 13 13 13 13 0 13 13 13 13 13 0"),
+    ("Date", "v = 7", "13 13 13 13 13 13 13 0 13 13 13 13 0"),
+    ("Boolean", "v = 7", "13 13 13 13 13 13 13 13 0 13 13 13 0"),
+    (
+        "String",
+        "v = \"7\"",
+        "13 13 13 13 13 13 13 13 13 0 13 13 0",
+    ),
+    (
+        "Object",
+        "Set v = o",
+        "13 13 13 13 13 13 13 13 13 13 0 0 438",
+    ),
+    (
+        "Taker",
+        "Set v = o",
+        "13 13 13 13 13 13 13 13 13 13 0 0 438",
+    ),
+    ("Variant", "v = 7", "13 13 13 13 13 13 13 13 13 13 13 13 0"),
+    ("Variant", "v = 7&", "13 13 13 13 13 13 13 13 13 13 13 13 0"),
+    ("Variant", "v = 7#", "13 13 13 13 13 13 13 13 13 13 13 13 0"),
+    (
+        "Variant",
+        "v = \"7\"",
+        "13 13 13 13 13 13 13 13 13 13 13 13 0",
+    ),
+    (
+        "Variant",
+        "Set v = o",
+        "13 13 13 13 13 13 13 13 13 13 13 13 0",
+    ),
+    (
+        "Variant",
+        "v = Empty",
+        "13 13 13 13 13 13 13 13 13 13 13 13 0",
+    ),
+];
+const BYREF_TYPES: [(&str, &str); 13] = [
+    ("Integer", "a = 9"),
+    ("Long", "a = 9"),
+    ("LongLong", "a = 9"),
+    ("Byte", "a = 9"),
+    ("Single", "a = 9"),
+    ("Double", "a = 9"),
+    ("Currency", "a = 9"),
+    ("Date", "a = 9"),
+    ("Boolean", "a = False"),
+    ("String", "a = \"9\""),
+    ("Object", "Set a = Nothing"),
+    ("Taker", "Set a = Nothing"),
+    ("Variant", "a = 9"),
+];
+
+/// The class `Taker`: a Sub `P<type>` with one ByRef parameter for each type.
+fn taker() -> String {
+    let mut class = String::from("Option Explicit\nPublic Number As Long\n");
+    for (ty, write) in BYREF_TYPES {
+        class += &format!("Public Sub P{ty}(ByRef a As {ty})\n    {write}\nEnd Sub\n");
+    }
+    class
+}
+
+fn both_with_taker(body: &str, expected: &str) {
+    let main = format!("Option Explicit\nPublic result As String\n{body}");
+    let taker = taker();
+    for executor in [Executor::Vm3, Executor::Jit] {
+        let outcome = run_modules(
+            executor,
+            &[
+                ("Main", Procedural, main.as_str()),
+                ("Taker", Class, taker.as_str()),
+            ],
+            "VBAProject",
+        );
+        assert!(outcome.unsupported.is_none(), "{:?}", outcome.unsupported);
+        let values = outcome.result.unwrap();
+        assert!(
+            values.contains(&Canon::Str(expected.to_owned())),
+            "{executor:?}\n{body}\nexpected {expected}\n{values:?}"
+        );
+    }
+}
+
+#[test]
+fn every_late_byref_argument_answers_as_excel() {
+    for (declared, set, answers) in BYREF_ANSWERS {
+        let mut calls = String::new();
+        for (ty, _) in BYREF_TYPES {
+            calls += &format!("    {set}: o.P{ty} v: r = r & \" \" & Err.Number: Err.Clear\n");
+        }
+        let body = format!(
+            "Sub Main()\n    Dim o As Object, v As {declared}, r As String\n    \
+             Set o = New Taker\n    On Error Resume Next\n{calls}    result = r\nEnd Sub\n"
+        );
+        // Not yet as Excel: a LongLong for a Variant parameter is 458 there, and the call runs here.
+        let answers = answers.replace("458", "0");
+        both_with_taker(&body, &format!(" {answers}"));
+    }
+}
+
+/// The same for what is not a plain variable: elements and fields have a declared type, the value
+/// of a property or an expression has none, and a named argument and `CallByName` follow the rule.
+#[test]
+fn late_byref_elements_fields_and_values_answer_as_excel() {
+    both_with_taker(
+        "Private Type Pair\n    L As Long\n    D As Double\nEnd Type\n\
+         Private r As String\n\
+         Private Sub Note(ByVal v As Variant)\n    \
+         r = r & Err.Number & \" \" & TypeName(v) & \" \" & v & \"|\": Err.Clear\nEnd Sub\n\
+         Sub Main()\n    Dim o As Object, k As New Taker, a(1 To 2) As Long, p As Pair\n    \
+         Dim v(1 To 2) As Variant, d As Double, n As Long\n    \
+         Set o = New Taker\n    On Error Resume Next\n    \
+         a(1) = 7: o.PLong a(1): Note a(1)\n    a(1) = 7: o.PInteger a(1): Note a(1)\n    \
+         v(1) = 7&: o.PLong v(1): Note v(1)\n    p.L = 7: o.PLong p.L: Note p.L\n    \
+         p.D = 7: o.PLong p.D: Note p.D\n    \
+         k.Number = 7: o.PInteger k.Number: Note k.Number\n    \
+         n = 7: o.PInteger (n): Note n\n    n = 7: o.PInteger n + 0: Note n\n    \
+         o.PInteger 7&: Note 0\n    o.PInteger 7.5: Note 0\n    o.PInteger \"7\": Note 0\n    \
+         n = 7: o.PInteger a:=n: Note n\n    \
+         n = 7: CallByName o, \"PInteger\", VbMethod, n: Note n\n    \
+         d = 7: CallByName o, \"PLong\", VbMethod, d: Note d\n    result = r\nEnd Sub\n",
+        "0 Long 9|13 Long 7|13 Long 7|0 Long 9|13 Double 7|0 Long 7|0 Long 7|0 Long 7|\
+         0 Integer 0|0 Integer 0|0 Integer 0|13 Long 7|13 Long 7|13 Double 7|",
     );
 }
 

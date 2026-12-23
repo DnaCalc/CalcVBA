@@ -1517,24 +1517,29 @@ pub(crate) fn byref_variant_reference(
     if *param_ty != CalcTy::Variant {
         return None;
     }
-    let owner = alias.frame?;
-    let index = alias.index as usize;
-    let declared: &CalcTy = match alias.area {
-        AREA_LOCAL => run.frames.get(owner)?.local_types.get(index)?,
-        AREA_TEMP => run.frames.get(owner)?.temp_types.get(index)?,
-        AREA_GLOBAL if owner < run.program_count && !run.programs.is_null() => {
-            // SAFETY: `programs` holds `program_count` images of programs the run borrows.
-            let program = unsafe { &*(*run.programs.add(owner)).program };
-            &program.globals.get(index)?.ty
-        }
-        _ => return None,
-    };
+    let declared = std::ptr::from_ref(alias_declared_type(run, alias)?);
     // SAFETY: the types belong to a frame's template or a program, which outlive this call and
     // which nothing writes.
-    let declared = unsafe { &*std::ptr::from_ref(declared) };
+    let declared = unsafe { &*declared };
     let cell = slot_alias_mut(run, alias)?;
     // SAFETY: the caller's slot outlives the callee and keeps its declared type.
     unsafe { calcvba_rt_abi::byref_variant_payload(param_ty, declared, cell) }
+}
+
+/// The declared type of the slot `alias` names, before any alias of its own is followed.
+fn alias_declared_type(run: &JitRun, alias: SlotAlias) -> Option<&CalcTy> {
+    let owner = alias.frame?;
+    let index = alias.index as usize;
+    match alias.area {
+        AREA_LOCAL => run.frames.get(owner)?.local_types.get(index),
+        AREA_TEMP => run.frames.get(owner)?.temp_types.get(index),
+        AREA_GLOBAL if owner < run.program_count && !run.programs.is_null() => {
+            // SAFETY: `programs` holds `program_count` images of programs the run borrows.
+            let program = unsafe { &*(*run.programs.add(owner)).program };
+            program.globals.get(index).map(|global| &global.ty)
+        }
+        _ => None,
+    }
 }
 
 pub(crate) fn slot_mut(run: &mut JitRun, area: u32, index: u32) -> Option<&mut Variant> {
@@ -2376,8 +2381,16 @@ pub(crate) unsafe fn seed_jit_member_frame_args(
                     area: arg.area as u32,
                     index: arg.index as u32,
                 };
-                if slot_alias_ref(run, alias).is_none() {
+                let Some(cell) = slot_alias_ref(run, alias) else {
                     return ST_FAULT;
+                };
+                // A temporary is a variable only as the reference to an element or a field.
+                if (alias.area != AREA_TEMP || cell.byref_target().is_some())
+                    && let Some(declared) = alias_declared_type(run, alias)
+                    && let Err(error) = calcvba_rt_abi::require_byref_type(param, declared)
+                {
+                    // SAFETY: the enclosing call owns the live same-thread error state.
+                    return unsafe { calcvba_rt_abi::seat_fault(state, Fault::from_arith(error)) };
                 }
                 // A typed variable bound to a ByRef Variant parameter is referred to by a
                 // `VT_BYREF` cell, as VBA binds it; a Variant is the caller's own cell.

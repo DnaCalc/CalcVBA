@@ -1192,7 +1192,8 @@ impl<'h> Vm3<'h> {
                 initializes(**class) == Some(frame.func) && is_parked(instance)
             })
             .map(|(class, _)| *class);
-        if let Some(instance) = class.and_then(|class| program.predeclared_singletons.remove(&class))
+        if let Some(instance) =
+            class.and_then(|class| program.predeclared_singletons.remove(&class))
             && let Some(object) = instance.as_object_ref()
         {
             object.mark_initialization_failed();
@@ -4805,7 +4806,10 @@ impl<'h> Vm3<'h> {
                 FastCallArg::ByRef(place) => {
                     let loc = self.resolve_packed(top, cur_prog, place);
                     let ox_place = place.to_ox(code.num_locals);
-                    match self.byref_reference(&ox_place, Some(&formal.ty)) {
+                    let reference = self
+                        .require_byref_type(&ox_place, formal)
+                        .and_then(|()| self.byref_reference(&ox_place, Some(&formal.ty)));
+                    match reference {
                         Ok(Some(reference)) => {
                             frame.slots[li] = reference;
                             Ok(())
@@ -7468,7 +7472,10 @@ impl<'h> Vm3<'h> {
         instance: Variant,
     ) -> Result<Variant, Vm3Error> {
         let result = self.initialize(class_idx, &instance);
-        if result.as_ref().is_err_and(|error| !matches!(error, Vm3Error::Waiting)) {
+        if result
+            .as_ref()
+            .is_err_and(|error| !matches!(error, Vm3Error::Waiting))
+        {
             self.exec.programs[self.cur]
                 .predeclared_singletons
                 .remove(&class_idx);
@@ -7924,6 +7931,30 @@ impl<'h> Vm3<'h> {
         None
     }
 
+    /// [`calcvba_rt_abi::require_byref_type`] for the variable `place` names. A temporary is a
+    /// variable only as the reference to an element or a field.
+    fn require_byref_type(
+        &self,
+        place: &CalcPlace,
+        formal: &calcvba_ir::CalcLocal,
+    ) -> Result<(), Vm3Error> {
+        let frame = self.frames.last().expect("executing frame");
+        let program = self.exec.programs[frame.prog].program;
+        let function = &program.funcs[frame.func.0];
+        let declared = match place {
+            CalcPlace::Local(id) => &function.locals[id.0].ty,
+            CalcPlace::Global(id) => &program.globals[id.0].ty,
+            CalcPlace::Temp(id) => {
+                let cell = self.read_loc_ref(self.resolve(place))?;
+                if cell.is_none_or(|cell| cell.byref_target().is_none()) {
+                    return Ok(());
+                }
+                &function.temps[id.0]
+            }
+        };
+        calcvba_rt_abi::require_byref_type(formal, declared).map_err(arith_fault)
+    }
+
     fn project_call_args(
         &self,
         target_prog: usize,
@@ -7961,15 +7992,21 @@ impl<'h> Vm3<'h> {
                 (lowered, name)
             })
             .collect::<Vec<_>>();
-        Ok(
+        let ordered: Vec<CalcArg> =
             calcvba_rt_abi::order_project_arguments(callee, com_class, actuals, |arg| {
                 matches!(arg, CalcArg::Omitted)
             })
             .map_err(Vm3Error::Fault)?
             .into_iter()
             .map(|arg| arg.unwrap_or(CalcArg::Omitted))
-            .collect(),
-        )
+            .collect();
+        let hidden = calcvba_rt_abi::hidden_me_receiver_param_count(callee);
+        for (arg, formal) in ordered.iter().zip(callee.locals.iter().skip(hidden)) {
+            if let CalcArg::ByRef(place) = arg {
+                self.require_byref_type(place, formal)?;
+            }
+        }
+        Ok(ordered)
     }
 
     fn dispatch_project_default_member(

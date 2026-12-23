@@ -476,9 +476,11 @@ impl FrameTemplate {
                 func.locals
                     .iter()
                     .map(|local| {
-                        // An array parameter is always the caller's array.
-                        if matches!(local.ty, CalcTy::Array(..))
-                            && local.param.as_ref().is_some_and(|info| info.by_ref)
+                        // An array parameter is always the caller's array. A record is made where
+                        // it is declared; VM3's slot is empty before that too.
+                        let by_ref = local.param.as_ref().is_some_and(|info| info.by_ref);
+                        if matches!(local.ty, CalcTy::Record(_))
+                            || matches!(local.ty, CalcTy::Array(..)) && by_ref
                         {
                             return Ok(Variant::empty());
                         }
@@ -499,6 +501,7 @@ impl FrameTemplate {
                     .map(|ty| match ty {
                         // No statement sees a temporary before it is written.
                         CalcTy::Str => Ok(Variant::null_string()),
+                        CalcTy::Record(_) => Ok(Variant::empty()),
                         ty => default_slot_value(program, ty),
                     })
                     .collect::<Result<_, _>>()?,

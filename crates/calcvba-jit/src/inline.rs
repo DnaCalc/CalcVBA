@@ -328,6 +328,9 @@ impl<'a> LowerFunc<'a> {
                 CalcTy::Str if local.param.as_ref().is_some_and(|info| info.by_ref) => {
                     Some(VarType::String as u16)
                 }
+                CalcTy::Record(_) if local.param.as_ref().is_some_and(|info| info.by_ref) => {
+                    Some(VarType::Record as u16)
+                }
                 _ => None,
             };
             let scalar = Lane::of(&local.ty);
@@ -3172,6 +3175,96 @@ impl<'a> LowerFunc<'a> {
             self.reload(builder, dst)?;
         }
         Ok(used)
+    }
+
+    /// Read (into `Ok`) or write (from `Err`) a number in a field of the record a variable or a
+    /// ByRef parameter holds, where it is. `general` does what this cannot.
+    pub(crate) fn emit_record_field<M: Module>(
+        &self,
+        builder: &mut FunctionBuilder<'_>,
+        module: &mut M,
+        record: CalcPlace,
+        index: usize,
+        access: Result<CalcPlace, &CalcOperand>,
+        general: impl FnOnce(&mut FunctionBuilder<'_>, &mut M) -> Result<(), JitError>,
+    ) -> Result<(), JitError> {
+        let CalcTy::Record(id) = self.declared_ty(record)? else {
+            return general(builder, module);
+        };
+        if self.inline.is_none() || self.frameless().is_some() {
+            return general(builder, module);
+        }
+        let layout = calcvba_rt_abi::vba_record_layout_for_program_record(self.program, *id)
+            .map_err(JitError::Compile)?;
+        let field = layout.fields().get(index);
+        let Some((lane, offset)) =
+            field.and_then(|field| Some((field_lane(field.kind())?, field.offset())))
+        else {
+            return general(builder, module);
+        };
+        let value = match access {
+            Ok(dst) if self.place_lane(dst)? == Some(lane) => None,
+            Err(CalcOperand::Use(value)) if self.place_lane(*value)? == Some(lane) => {
+                self.load_scalar(builder, module, *value)?
+            }
+            Err(CalcOperand::Const(value)) => {
+                constant_scalar(builder, value).filter(|(_, given)| *given == lane)
+            }
+            _ => return general(builder, module),
+        };
+        if access.is_err() && value.is_none() {
+            return general(builder, module);
+        }
+        let in_memory = self.inline_state().steps_in_memory.get();
+        let [other, next] = self.branches(builder);
+        // The cell that holds the record: a ByRef parameter's leads to the caller's.
+        let cell = match self.reference(record) {
+            Some(Reference { payload, header }) => {
+                let held = builder.create_block();
+                builder.ins().brif(payload, held, &[], other, &[]);
+                self.enter(builder, held);
+                header
+            }
+            None if self.is_reference(record) => {
+                return Err(JitError::Compile(
+                    "a record parameter has no reference".into(),
+                ));
+            }
+            None => {
+                let (base, offset) = self.slot_address(record)?;
+                builder.ins().iadd_imm(base, i64::from(offset))
+            }
+        };
+        let vartype = builder.ins().load(types::I16, trusted(), cell, 0);
+        let vartype = builder.ins().icmp_imm(
+            ir::condcodes::IntCC::Equal,
+            vartype,
+            i64::from(VarType::Record as u16),
+        );
+        let [record, owned] = self.branches(builder);
+        builder.ins().brif(vartype, record, &[], other, &[]);
+        self.enter(builder, record);
+        // A record of another program has its description in the second pointer.
+        let info = builder.ins().load(types::I64, trusted(), cell, PAYLOAD + 8);
+        builder.ins().brif(info, other, &[], owned, &[]);
+        self.enter(builder, owned);
+        let held = builder.ins().load(types::I64, trusted(), cell, PAYLOAD);
+        let start = calcvba_automation::vba_record::VbaRecord::START_OFFSET as i32;
+        let data = builder.ins().load(types::I64, trusted(), held, start);
+        let address = builder.ins().iadd_imm(data, offset as i64);
+        match (access, value) {
+            (Ok(dst), _) => {
+                let value = self.load_payload(builder, lane, address, 0);
+                self.store_scalar(builder, module, dst, lane, value)?;
+            }
+            (Err(_), Some((value, _))) => self.store_payload(builder, lane, value, address),
+            (Err(_), None) => unreachable!("a write has its value"),
+        }
+        builder.ins().jump(next, &[]);
+        self.enter_cold(builder, other);
+        general(builder, module)?;
+        self.rejoin(builder, in_memory, next);
+        Ok(())
     }
 
     // ── Direct calls ────────────────────────────────────────────────────────────────────

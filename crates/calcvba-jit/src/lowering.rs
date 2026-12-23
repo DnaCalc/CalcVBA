@@ -1207,13 +1207,26 @@ impl<'a> LowerFunc<'a> {
                 self.emit_new_record_to_slot(builder, module, *dst, fields)
             }
             CalcInst::RecordGet { dst, record, index } => {
-                self.emit_record_get_to_slot(builder, module, *dst, record, *index)
+                let general = |builder: &mut FunctionBuilder<'_>, module: &mut _| {
+                    self.emit_record_get_to_slot(builder, module, *dst, record, *index)
+                };
+                let CalcOperand::Use(place) = record else {
+                    return general(builder, module);
+                };
+                self.emit_record_field(builder, module, *place, *index, Ok(*dst), general)
             }
             CalcInst::RecordSet {
                 record,
                 index,
                 value,
-            } => self.emit_record_set(builder, module, *record, *index, value),
+            } => self.emit_record_field(
+                builder,
+                module,
+                *record,
+                *index,
+                Err(value),
+                |builder, module| self.emit_record_set(builder, module, *record, *index, value),
+            ),
             CalcInst::RecordLSet { record, value } => {
                 self.emit_record_lset(builder, module, *record, value)
             }

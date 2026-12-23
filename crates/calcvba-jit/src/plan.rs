@@ -5,6 +5,7 @@
 //! and what each statement boundary has to release.
 
 use super::*;
+use crate::live::Live;
 use crate::refine::{Refined, own_field};
 use calcvba_ir::analysis::{escape_facts, operands, written_places};
 use calcvba_ir::inst::terminator_operands;
@@ -169,17 +170,18 @@ pub(crate) struct Plan {
     pub(crate) texts: crate::texts::Texts,
 }
 
+/// One bit for each temporary.
 #[derive(Clone, PartialEq, Eq)]
-struct Bits(Vec<u64>);
+pub(crate) struct Bits(Vec<u64>);
 
 impl Bits {
-    fn new(len: usize, value: bool) -> Self {
+    pub(crate) fn new(len: usize, value: bool) -> Self {
         Self(vec![if value { u64::MAX } else { 0 }; len.div_ceil(64)])
     }
-    fn get(&self, index: usize) -> bool {
+    pub(crate) fn get(&self, index: usize) -> bool {
         self.0[index / 64] >> (index % 64) & 1 != 0
     }
-    fn set(&mut self, index: usize, value: bool) {
+    pub(crate) fn set(&mut self, index: usize, value: bool) {
         let bit = 1 << (index % 64);
         if value {
             self.0[index / 64] |= bit;
@@ -187,7 +189,7 @@ impl Bits {
             self.0[index / 64] &= !bit;
         }
     }
-    fn clear_from(&mut self, first: usize) {
+    pub(crate) fn clear_from(&mut self, first: usize) {
         let word = first / 64;
         if let Some(value) = self.0.get_mut(word) {
             *value &= (1 << (first % 64)) - 1;
@@ -197,7 +199,7 @@ impl Bits {
         }
     }
     /// Combine with `other` word by word; whether anything changed.
-    fn combine(&mut self, other: &Self, word: impl Fn(u64, u64) -> u64) -> bool {
+    pub(crate) fn combine(&mut self, other: &Self, word: impl Fn(u64, u64) -> u64) -> bool {
         let mut changed = false;
         for (value, other) in self.0.iter_mut().zip(&other.0) {
             let combined = word(*value, *other);
@@ -209,7 +211,7 @@ impl Bits {
     fn any_from(&self, first: usize) -> bool {
         self.iter_from(first).next().is_some()
     }
-    fn iter_from(&self, first: usize) -> impl Iterator<Item = usize> + '_ {
+    pub(crate) fn iter_from(&self, first: usize) -> impl Iterator<Item = usize> + '_ {
         (first..self.0.len() * 64).filter(|index| self.get(*index))
     }
 }
@@ -619,24 +621,19 @@ impl Plan {
             }) => Some((*clear_temps_from).min(temps)),
             _ => None,
         };
-        // The step of a loop has no boundary. It needs what the last statement of the loop's body
-        // keeps, and nothing of that statement itself, which may not have come so far.
-        let mut kept: HashMap<BlockId, usize> = HashMap::new();
-        for block in &func.blocks {
-            if let CalcTerminator::FaultDispatch {
-                resume,
-                resume_next,
-            } = &block.terminator
-                && let Some(first) = boundary(resume)
-            {
-                let kept = kept.entry(*resume_next).or_insert(first);
-                *kept = first.max(*kept);
-            }
-        }
+        // The step of a loop, for one, has no boundary: it keeps what it still reads.
+        let live = (self.handles_errors
+            && self.runtime_targets.iter().any(|id| boundary(id).is_none()))
+        .then(|| Live::new(func, true, &self.runtime_targets));
         let targets: Vec<(BlockId, Option<usize>)> = self
             .runtime_targets
             .iter()
-            .map(|id| (*id, boundary(id).or_else(|| kept.get(id).copied())))
+            .map(|id| {
+                (
+                    *id,
+                    boundary(id).or_else(|| Some(live.as_ref()?.end_at(*id))),
+                )
+            })
             .collect();
         let mut pending: Vec<usize> = (0..func.blocks.len()).rev().collect();
         let mut queued = vec![true; func.blocks.len()];
@@ -716,16 +713,10 @@ impl Plan {
         self.read_facts(func, at_start)
     }
 
-    /// Fill `last_reads`. A statement boundary clears the temporaries of the statement before it,
-    /// so what another path or a repeated statement writes again counts as not read here.
+    /// Fill `last_reads`.
     fn find_last_reads(&mut self, func: &CalcFunc, escaped: &[bool]) {
-        let temps = func.temps.len();
-        let taken = |inst| match inst {
-            &CalcInst::Assign {
-                ref value,
-                dst: CalcPlace::Local(_) | CalcPlace::Temp(_) | CalcPlace::Global(_),
-            }
-            | &CalcInst::Box { src: ref value, .. } => match value {
+        let taken = |inst: &CalcInst| match inst {
+            CalcInst::Assign { value, .. } | CalcInst::Box { src: value, .. } => match value {
                 CalcOperand::Use(CalcPlace::Temp(temp))
                     if matches!(
                         func.temps[temp.0],
@@ -733,109 +724,26 @@ impl Plan {
                     ) && !escaped[temp.0]
                         && !self.movable.contains(&temp.0) =>
                 {
-                    Some((value, temp.0))
+                    Some((std::ptr::from_ref(value) as usize, temp.0))
                 }
                 _ => None,
             },
             _ => None,
         };
-        if !func
-            .blocks
-            .iter()
-            .flat_map(|block| &block.instrs)
-            .any(|inst| taken(inst).is_some())
-        {
+        let mut insts = func.blocks.iter().flat_map(|block| &block.instrs);
+        if !insts.any(|inst| taken(inst).is_some()) {
             return;
         }
-        let position: HashMap<BlockId, usize> = func
-            .blocks
-            .iter()
-            .enumerate()
-            .map(|(index, block)| (block.id, index))
-            .collect();
-        let mut at_start = vec![Bits::new(temps, false); func.blocks.len()];
-        let join = |live: &mut Bits, at_start: &[Bits], id: &BlockId| {
-            if let Some(index) = position.get(id) {
-                live.combine(&at_start[*index], |a, b| a | b);
-            }
-        };
-        let after = |index: usize, at_start: &[Bits]| {
-            let block = &func.blocks[index];
-            let mut live = Bits::new(temps, false);
-            for id in calcvba_ir::terminator_successors(&block.terminator) {
-                join(&mut live, at_start, &id);
-            }
-            if matches!(
-                block.terminator,
-                CalcTerminator::FaultDispatch { .. }
-                    | CalcTerminator::Resume
-                    | CalcTerminator::ResumeNext
-                    | CalcTerminator::ResumeLabel(_)
-                    | CalcTerminator::GoSubReturn
-            ) {
-                for id in &self.runtime_targets {
-                    join(&mut live, at_start, id);
-                }
-            }
-            for operand in terminator_operands(&block.terminator) {
-                if let CalcOperand::Use(CalcPlace::Temp(temp)) = operand {
-                    live.set(temp.0, true);
-                }
-            }
-            live
-        };
-        // Before `inst`, given what is live after it.
-        let step = |live: &mut Bits, inst: &CalcInst| {
-            if let CalcInst::StmtBoundary {
-                clear_temps_from, ..
-            } = inst
-            {
-                live.clear_from((*clear_temps_from).min(temps));
-            }
-            for operand in operands(inst) {
-                if let CalcOperand::Use(CalcPlace::Temp(temp)) = operand {
-                    live.set(temp.0, true);
-                }
-            }
-            for place in written_places(inst) {
-                if let CalcPlace::Temp(temp) = place {
-                    live.set(temp.0, true);
-                }
-            }
-        };
-        let faulting = |index: usize, live: &mut Bits, at_start: &[Bits]| {
-            if self.handles_errors
-                && let Some(id) = &func.blocks[index].fault_target
-            {
-                join(live, at_start, id);
-            }
-        };
-        loop {
-            let mut changed = false;
-            for index in (0..func.blocks.len()).rev() {
-                let mut live = after(index, &at_start);
-                for inst in func.blocks[index].instrs.iter().rev() {
-                    step(&mut live, inst);
-                }
-                faulting(index, &mut live, &at_start);
-                changed |= at_start[index].combine(&live, |a, b| a | b);
-            }
-            if !changed {
-                break;
-            }
-        }
+        let live = Live::new(func, self.handles_errors, &self.runtime_targets);
         let mut found = HashSet::new();
         for index in 0..func.blocks.len() {
-            let mut live = after(index, &at_start);
-            faulting(index, &mut live, &at_start);
-            for inst in func.blocks[index].instrs.iter().rev() {
+            live.walk(index, |inst, after| {
                 if let Some((operand, temp)) = taken(inst)
-                    && !live.get(temp)
+                    && !after.get(temp)
                 {
-                    found.insert(std::ptr::from_ref(operand) as usize);
+                    found.insert(operand);
                 }
-                step(&mut live, inst);
-            }
+            });
         }
         self.last_reads = found;
     }

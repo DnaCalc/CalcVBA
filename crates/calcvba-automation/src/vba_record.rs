@@ -344,6 +344,8 @@ impl Eq for VbaRecordLayout {}
 pub struct VbaRecord {
     layout: Arc<VbaRecordLayout>,
     data: Vec<u64>,
+    /// Where `data` starts, for compiled code; the buffer never moves.
+    start: *mut u8,
 }
 
 /// An unforgeable field selection bound to one runtime layout instance.
@@ -934,7 +936,12 @@ impl VbaRecord {
             )
         })?;
         data.resize(words, 0);
-        let record = Self { layout, data };
+        let start = data.as_mut_ptr().cast();
+        let record = Self {
+            layout,
+            data,
+            start,
+        };
         crate::live_counters::record_buffer_allocated();
         #[cfg(test)]
         note_record_buffer_allocation();
@@ -945,6 +952,9 @@ impl VbaRecord {
         // fallible per-field phase that could leave a partial owner.
         Ok(record)
     }
+
+    /// Where in a record compiled code finds the address of its data.
+    pub const START_OFFSET: usize = core::mem::offset_of!(Self, start);
 
     pub fn layout(&self) -> &Arc<VbaRecordLayout> {
         &self.layout

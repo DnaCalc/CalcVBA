@@ -81,3 +81,62 @@ fn what_a_fault_leaves_is_released_on_the_way() {
     assert_eq!(jit, vm3);
     assert!(vm3.starts_with("-1;6;-2;7;-3;"), "{vm3}");
 }
+
+/// A loop whose own step fails goes on from where it was after `Resume Next`.
+#[test]
+fn a_loop_keeps_its_place_when_its_step_fails() {
+    let source = "Public r As String\nPrivate Sub Note(ByVal s As String)\n    r = r & s & \";\"\nEnd Sub\n\
+         Private Function Bad(ByVal n As Long) As Long\n    If n > 1 Then Err.Raise 5\n    Bad = n\nEnd Function\n\
+         Private Function Items(ParamArray p() As Variant) As Collection\n\
+         Dim v As Variant\n    Set Items = New Collection\n    For Each v In p: Items.Add v: Next\nEnd Function\n\
+         Private Sub Walk()\n\
+         Dim t As Thing, e As Variant, i As Integer, n As Long, x As New Thing, d As Double\n\
+         On Error Resume Next\n\
+         For Each t In Items(x, 1, x, \"a\", x)\n    n = n + 1\n    Note n & Err.Number & TypeName(t)\n    Err.Clear\nNext\n\
+         For Each t In Items(x, 1, x)\nNext\n    Note Err.Number: Err.Clear\n\
+         For Each e In Items(1, 2)\n    For Each t In Items(3, x)\n        Note e & Err.Number: Err.Clear\n    Next\nNext\n\
+         For i = 32765 To 32767\n    n = n + 1: If n > 20 Then Exit For\nNext\n    Note i & Err.Number & n: Err.Clear\n\
+         For i = Bad(0) To Bad(3) Step Bad(1)\n    n = n + 1: If n > 30 Then Exit For\nNext\n    Note i & Err.Number: Err.Clear\n\
+         n = 0\n    Do While Bad(n) < 5\n        n = n + 1: If n > 4 Then Exit Do\n    Loop\n    Note n & Err.Number: Err.Clear\n\
+         Select Case Bad(2)\n    Case 0: Note \"none\"\n    Case Bad(3): Note \"bad\"\n    Case Else: Note \"else\"\n    End Select\n\
+         Note Err.Number: Err.Clear\n\
+         With Items(1, 2)\n        For Each e In Items(4, 5)\n            Note .Item(e) & Err.Number & .Count & e: Err.Clear\n        Next\n    End With\n\
+         End Sub\n\
+         Private Sub Handled()\n\
+         Dim t As Thing, x As New Thing, n As Long\n    On Error GoTo Bad\n\
+         For Each t In Items(x, 1, x, 2, x)\n    n = n + 1\nNext\n    Note \"n\" & n\n    Exit Sub\n\
+         Bad:\n    Note \"E\" & Err.Number & n\n    Resume Next\nEnd Sub\n\
+         Public Sub Main()\n    Walk: Handled\nEnd Sub\n";
+    let [vm3, jit] = answers(
+        source,
+        &[("Thing", ModuleKind::Class, "Public n As Long\n")],
+    );
+    assert_eq!(jit, vm3);
+    assert!(vm3.contains("E13"), "{vm3}");
+}
+
+/// The fields of a record a variable, a ByRef parameter or a module variable holds.
+#[test]
+fn numbers_in_fields_of_records() {
+    let source = "Public r As String\n\
+         Private Type Inner\n    x As Double\n    n As Integer\nEnd Type\n\
+         Private Type Rec\n    a As Long\n    b As Boolean\n    c As Currency\n    d As Date\n    e As Double\n    f As Single\n    g As Byte\n    h As Integer\n    i As LongLong\n    s As String\n    v As Variant\n    z As Inner\nEnd Type\n\
+         Private m As Rec\n\
+         Private Sub Bump(p As Rec, q As Rec)\n\
+         p.a = p.a + 1: p.b = Not p.b: p.c = p.c + 0.5: p.d = p.d + 1: p.e = p.e / 3 + p.a\n\
+         p.f = p.f + 0.1: p.g = p.g + 3: p.h = p.h - 2: p.i = p.i + 5: p.s = p.s & p.a: p.v = p.a: p.z.x = p.z.x + 1.5: p.z.n = p.a\n\
+         q = p: q.a = 100\nEnd Sub\n\
+         Private Function Show(p As Rec) As String\n\
+         Show = p.a & p.b & p.c & CDbl(p.d) & Round(p.e, 6) & \"/\" & p.f & p.g & p.h & p.i & p.s & p.v & p.z.x & p.z.n & \";\"\nEnd Function\n\
+         Private Function Made(ByVal n As Long) As Rec\n    Made.a = n: Made.e = Made.a * 2\nEnd Function\n\
+         Public Sub Main()\n\
+         Dim x As Rec, y As Rec, w(2) As Rec, i As Long, t As Rec\n\
+         For i = 1 To 3\n    Bump x, y: Bump m, x: Bump w(i - 1), y: Bump x, x\nNext\n\
+         r = Show(x) & Show(y) & Show(m) & Show(w(1))\n\
+         t = Made(4): r = r & t.a & t.e & Made(5).e & Show(t)\n\
+         On Error Resume Next\n    x.h = 32767: x.h = x.h + 1: r = r & Err.Number & x.h: Err.Clear\n\
+         x.g = -1: r = r & Err.Number & x.g\n\
+         End Sub\n";
+    let [vm3, jit] = answers(source, &[]);
+    assert_eq!(jit, vm3);
+}

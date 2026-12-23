@@ -204,9 +204,8 @@ impl LowerFunc<'_> {
         builder.ins().brif(vartype, record, &[], other, &[]);
         self.enter(builder, record);
         // A record of another program has its description in the second pointer.
-        let info = builder
-            .ins()
-            .load(POINTER, trusted(), cell, PAYLOAD + POINTER.bytes() as i32);
+        let info = calcvba_automation::abi::RECINFO_OFFSET as i32;
+        let info = builder.ins().load(POINTER, trusted(), cell, info);
         builder.ins().brif(info, other, &[], owned, &[]);
         self.enter(builder, owned);
         let held = builder.ins().load(POINTER, trusted(), cell, PAYLOAD);

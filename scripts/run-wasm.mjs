@@ -102,27 +102,35 @@ async function test(path, args) {
     const failed = [];
     let passed = 0;
     let ignored = 0;
-    const options = args.filter(arg => arg.startsWith("--") && arg !== "--exact");
+    // Which tests run is known from the list; only what else they need goes on.
+    const options = args.filter(arg => /^--(include-)?ignored$/.test(arg));
     const work = async () => {
         let mine = [];
         while (mine.length > 0 || names.length > 0) {
             if (mine.length === 0) mine = names.splice(0, 40);
             const waiting = new Set(mine);
             let current;
+            // What libtest seems to say of the current test. The test may have printed that line
+            // itself, so it counts once the next test starts or the program ends well.
+            let result;
+            const settle = () => {
+                if (!result) return;
+                if (result === "ok") passed++;
+                else ignored++;
+                waiting.delete(current);
+                current = result = undefined;
+            };
             const end = await child(path, [...mine, "--exact", "--test-threads=1", "--nocapture", ...options], line => {
                 const start = line.match(/^test (\S+)(?: - should panic)? \.\.\. ?(.*)$/);
-                if (start) current = start[1];
-                const result = start ? start[2] : line;
-                if (current && /^(ok|ignored)\b/.test(result)) {
-                    if (result.startsWith("ok")) passed++;
-                    else ignored++;
-                    waiting.delete(current);
-                    current = undefined;
+                if (start && waiting.has(start[1]) && (!current || result)) {
+                    settle();
+                    current = start[1];
                 }
+                const said = (start ? start[2] : line).match(/^(ok|ignored)\b/);
+                if (current && said) result = said[1];
             });
-            if (end.code !== 0 && current === undefined && waiting.size === mine.length) {
-                current = mine[0];
-            }
+            if (end.code === 0) settle();
+            else current ??= mine.find(name => waiting.has(name));
             if (current) {
                 waiting.delete(current);
                 failed.push(current);

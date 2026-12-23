@@ -6550,13 +6550,13 @@ pub(crate) unsafe extern "C" fn rt_jit_array_literal_to_slot(
         };
         // SAFETY: null was rejected and operand values are cloned before destination write.
         let run_ref = unsafe { &*run };
-        let mut values = Vec::with_capacity(argc);
-        for operand in operands {
-            let Some(value) = variant_operand_value_from_compiled_desc!(run_ref, *operand) else {
-                return ST_FAULT;
-            };
-            values.push(value);
-        }
+        let mut waiting = operands.iter();
+        let array = SafeArray::array_literal_of(lower_bound, argc, || {
+            variant_operand_value_from_compiled_desc!(run_ref, *waiting.next()?)
+        });
+        let Ok(Some(array)) = array else {
+            return ST_FAULT;
+        };
         let alias_targets = if aliases.is_null() {
             None
         } else {
@@ -6581,9 +6581,6 @@ pub(crate) unsafe extern "C" fn rt_jit_array_literal_to_slot(
             }
             Some(targets)
         };
-        let Ok(array) = SafeArray::array_literal(lower_bound, values) else {
-            return ST_FAULT;
-        };
         // SAFETY: null was rejected and operand clones no longer borrow from `run`.
         let run = unsafe { &mut *run };
         let Some(dst_alias) = current_frame_slot(run, dst_area, dst_index)
@@ -6599,9 +6596,10 @@ pub(crate) unsafe extern "C" fn rt_jit_array_literal_to_slot(
             Some(targets) if targets.iter().any(Option::is_some) => {
                 run.param_array_aliases.insert(dst_alias, targets);
             }
-            _ => {
+            _ if !run.param_array_aliases.is_empty() => {
                 run.param_array_aliases.remove(&dst_alias);
             }
+            _ => {}
         }
         ST_OK
     })
@@ -6812,6 +6810,37 @@ pub(crate) unsafe fn jit_flat_index_1d(
     Ok(flat)
 }
 
+/// `ReDim` of a one-dimensional number array to other bounds; false, with nothing changed, for
+/// what [`rt_jit_array_redim_to_slot`] has to look at more closely.
+fn redim_number_vector(
+    slot: &mut Variant,
+    element: &ArrayElementType,
+    (lower, upper): (i32, i32),
+) -> bool {
+    if !jit_redim_element_supports_zeroed(element) {
+        return false;
+    }
+    let vt = calcvba_bundle::array_runtime::safearray_vartype_for_element(element);
+    let Ok(count) = u32::try_from(i64::from(upper) - i64::from(lower) + 1) else {
+        return false;
+    };
+    if count == 0
+        || slot.raw_vt() != 0x2000 | vt
+        || slot.holds_locked_array()
+        || slot.is_fixed_size_array()
+    {
+        return false;
+    }
+    let Ok(array) = SafeArray::zeroed_vector(SafeArrayBound { count, lower }, vt) else {
+        return false;
+    };
+    // An allocated array of one dimension keeps its descriptor.
+    if let Err(array) = slot.redim_in_place(array) {
+        *slot = Variant::from_safearray(array);
+    }
+    true
+}
+
 pub(crate) unsafe extern "C" fn rt_jit_array_redim_to_slot(
     state: *mut RawExecState,
     run: *mut JitRun,
@@ -6838,6 +6867,17 @@ pub(crate) unsafe extern "C" fn rt_jit_array_redim_to_slot(
         let lower_bounds = unsafe { std::slice::from_raw_parts(lower_bounds, dimensions) };
         // SAFETY: the same checked pointer/length contract covers the upper-bound array.
         let upper_bounds = unsafe { std::slice::from_raw_parts(upper_bounds, dimensions) };
+        if let ([lower], [upper]) = (lower_bounds, upper_bounds)
+            && fixed == 0
+            && preserve == 0
+            && inherit_current & 2 == 0
+            // SAFETY: null was rejected, and this borrow of the run ends with the test.
+            && let Some(slot) = slot_mut(unsafe { &mut *run }, dst_area, dst_index)
+            // SAFETY: null was rejected; the image keeps the element type.
+            && redim_number_vector(slot, unsafe { &*element }, (*lower, *upper))
+        {
+            return ST_OK;
+        }
         // SAFETY: the current compiled-run boundary owns the live unique state handle;
         // typed references and owned values remain live and nonaliasing for this call.
         let bounds = match unsafe { jit_build_array_bounds(state, lower_bounds, upper_bounds) } {
@@ -8965,7 +9005,16 @@ pub(crate) struct JitEnterArg {
     pub(crate) param: u32,
     pub(crate) area: u32,
     pub(crate) index: u32,
+    /// How a parameter gets a place: [`BIND`], [`BIND_AS_VARIANT`] or [`TAKE_PACK`].
+    pub(crate) how: u32,
 }
+
+/// The parameter names the caller's variable.
+pub(crate) const BIND: u32 = 0;
+/// A ByRef Variant is given a variable of another type.
+pub(crate) const BIND_AS_VARIANT: u32 = 1;
+/// A ParamArray takes the array the caller packed in a temporary.
+pub(crate) const TAKE_PACK: u32 = 2;
 
 /// Start a direct call whose ByVal arguments compiled code stores itself: push the callee's
 /// frame with its ByRef parameters bound, and make sure its machine code exists.
@@ -8995,6 +9044,7 @@ pub(crate) unsafe extern "C" fn rt_jit_enter(
             // SAFETY: compiled code supplies its live execution state.
             return unsafe { frame_error_status(state, Some(error)) };
         }
+        let mut pack_aliases = None;
         if count != 0 {
             // SAFETY: the linked image retains its metadata for the live run.
             let func = unsafe { &(&(*image.program).funcs)[proc as usize] };
@@ -9017,6 +9067,28 @@ pub(crate) unsafe extern "C" fn rt_jit_enter(
                 let Some(alias) = current_frame_slot(run, arg.area, arg.index) else {
                     return ST_FAULT;
                 };
+                if arg.how == TAKE_PACK {
+                    let alias = resolve_slot_alias(run, alias).unwrap_or(alias);
+                    if !run.param_array_aliases.is_empty()
+                        && let Some(aliases) = run.param_array_aliases.get(&alias)
+                    {
+                        pack_aliases = Some((arg.param, aliases.clone()));
+                    }
+                    let Some(pack) = slot_alias_mut(run, alias).filter(|pack| pack.holds_array())
+                    else {
+                        return ST_FAULT;
+                    };
+                    frame.locals[param] = std::mem::replace(pack, Variant::empty());
+                    continue;
+                }
+                // A typed variable bound to a ByRef Variant parameter is referred to by a
+                // `VT_BYREF` cell, as VBA binds it.
+                if arg.how == BIND_AS_VARIANT
+                    && let Some(reference) = byref_variant_reference(run, alias, &CalcTy::Variant)
+                {
+                    frame.locals[param] = reference;
+                    continue;
+                }
                 frame.aliases[param] = Some(root_alias(run, alias));
             }
         }
@@ -9026,6 +9098,14 @@ pub(crate) unsafe extern "C" fn rt_jit_enter(
             return status;
         }
         run.push_frame(frame);
+        if let Some((index, aliases)) = pack_aliases {
+            let callee = SlotAlias {
+                frame: Some(run.frames.len() - 1),
+                area: AREA_LOCAL,
+                index,
+            };
+            run.param_array_aliases.insert(callee, aliases);
+        }
         ST_OK
     })
 }

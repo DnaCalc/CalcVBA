@@ -81,11 +81,9 @@ shared123sharedshared;6 at 200 shared;9 at 30 sharedshared;",
 /// there is room for that or the call raises error 28; the thread's stack never overflows.
 #[test]
 fn a_first_call_at_the_end_of_a_small_stack_works_or_raises_error_28() {
-    std::thread::Builder::new()
-        .stack_size(2 << 20)
-        .spawn(|| {
-            check(
-                "\
+    let dive = || {
+        check(
+            "\
 Public r As String
 Public deepest As Long
 Public done As Boolean
@@ -124,10 +122,17 @@ Sub Cold(ByVal n As Long)
     If Len(text) > 0 And total > 0 Then done = True
 End Sub
 ",
-                "True True 0",
-            );
-        })
-        .expect("spawn")
+            "True True 0",
+        );
+    };
+    if cfg!(target_family = "wasm") {
+        // There the engine's stack is small, and there are no threads.
+        return dive();
+    }
+    std::thread::Builder::new()
+        .stack_size(2 << 20)
+        .spawn(dive)
+        .unwrap()
         .join()
-        .expect("the run finished");
+        .unwrap();
 }

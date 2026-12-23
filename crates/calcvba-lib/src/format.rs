@@ -356,6 +356,73 @@ pub fn plain_number(value: &Variant, mask: &[u16]) -> Option<Vec<u16>> {
     Some(out)
 }
 
+/// `Format` of a date under a mask of numeric fields and separators, such as `yyyy-mm-dd` or
+/// `dd/mm/yyyy hh:nn:ss`: the same text as [`format_date`] gives, without taking the mask apart.
+/// `None` for any other value or mask, and for a date out of range.
+pub fn plain_date(value: &Variant, mask: &[u16], calendar: Calendar) -> Option<Vec<u16>> {
+    const LONGEST: usize = 32;
+    if value.vtype() != VarType::Date || calendar != Calendar::Gregorian || mask.len() > LONGEST {
+        return None;
+    }
+    let serial = value.as_date_f64()?;
+    if !(serial > -657_435.0 && serial < 2_958_466.0) {
+        return None;
+    }
+    // Spaces around a mask, or nothing but separators, have rules of their own.
+    let letter = |unit: Option<&u16>| {
+        let byte = u8::try_from(*unit?).ok()?.to_ascii_lowercase();
+        matches!(byte, b'y' | b'm' | b'd' | b'h' | b'n' | b's').then_some(byte)
+    };
+    letter(mask.first())?;
+    letter(mask.last())?;
+    let (year, month, day) = serial_to_ymd(serial);
+    let (hour, minute, second) = calcvba_runtime::vba_date::serial_to_hms(serial);
+    let mut out = Vec::with_capacity(LONGEST);
+    let digits = |out: &mut Vec<u16>, value: i64, width: usize| {
+        let mut value = u32::try_from(value).ok()?;
+        let mut text = [0u16; 4];
+        let mut at = text.len();
+        while at > text.len() - width || value > 0 {
+            at = at.checked_sub(1)?;
+            text[at] = u16::from(b'0') + (value % 10) as u16;
+            value /= 10;
+        }
+        out.extend_from_slice(&text[at..]);
+        Some(())
+    };
+    // `m` and `mm` are minutes after an hour, across separators.
+    let mut after_hour = false;
+    let mut rest = mask;
+    while let Some(unit) = rest.first() {
+        let Some(field) = letter(Some(unit)) else {
+            if !matches!(u8::try_from(*unit).ok()?, b'-' | b'/' | b':' | b' ') {
+                return None;
+            }
+            out.push(*unit);
+            rest = &rest[1..];
+            continue;
+        };
+        let end = rest
+            .iter()
+            .position(|unit| letter(Some(unit)) != Some(field));
+        let (run, after) = rest.split_at(end.unwrap_or(rest.len()));
+        let (value, width) = match (field, run.len()) {
+            (b'y', 4) => (year, 4),
+            (b'y', 2) => (year % 100, 2),
+            (b'm', width @ 1..=2) => (if after_hour { minute } else { month }, width),
+            (b'd', width @ 1..=2) => (day, width),
+            (b'h', width @ 1..=2) => (hour, width),
+            (b'n', width @ 1..=2) => (minute, width),
+            (b's', width @ 1..=2) => (second, width),
+            _ => return None,
+        };
+        digits(&mut out, value, width)?;
+        after_hour = field == b'h';
+        rest = after;
+    }
+    Some(out)
+}
+
 /// True when the mask has an unquoted, unescaped string-format character.
 fn has_string_mask_chars(mask: &str) -> bool {
     let mut quoted = false;
@@ -1536,6 +1603,72 @@ mod tests {
             }
         }
         assert!(taken > cases * 4);
+    }
+
+    #[test]
+    fn plain_date_masks_agree_with_the_general_way() {
+        let masks = [
+            ("yyyy-mm-dd", true),
+            ("dd/mm/yyyy", true),
+            ("D/M/YY", true),
+            ("yyyy-mm-dd hh:nn:ss", true),
+            ("yyyymmddhhnnss", true),
+            ("hh:mm", true),
+            ("h:m:s", true),
+            ("hh mm mm", true),
+            ("m/d h-m", true),
+            ("ss", true),
+            ("mmm yyyy", false),
+            ("yyy", false),
+            ("yyyyy", false),
+            ("ddddd", false),
+            ("hh:nn AM/PM", false),
+            (" yyyy", false),
+            ("yyyy ", false),
+            ("yyyy;mm", false),
+            ("dd.mm.yyyy", false),
+            ("ww", false),
+            ("", false),
+        ];
+        let mut state = 0x9E37_79B9_7F4A_7C15u64;
+        let edges = [
+            0.0,
+            -0.75,
+            -1.25,
+            0.999_999,
+            1.0,
+            60.5,
+            2_958_465.999_999,
+            -657_434.0,
+            -657_434.999_99,
+            45_000.999_994_3,
+            45_000.5,
+            -657_435.0,
+            2_958_466.0,
+            f64::NAN,
+        ];
+        for case in 0..20_000 {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            let serial = edges.get(case).copied().unwrap_or_else(|| {
+                (state % 3_615_899) as f64 - 657_434.0 + (state >> 40) as f64 / 16_777_216.0
+            });
+            let value = Variant::from_date_f64(serial);
+            for (mask, plain) in masks {
+                let units: Vec<u16> = mask.encode_utf16().collect();
+                let text = plain_date(&value, &units, Calendar::Gregorian);
+                let in_range = serial > -657_435.0 && serial < 2_958_466.0;
+                // The last second rounds up to the year 10000, which has a digit too many.
+                if serial < 2_958_465.999_99 || !in_range {
+                    assert_eq!(text.is_some(), plain && in_range, "{serial} {mask}");
+                }
+                if let Some(text) = text {
+                    let text = String::from_utf16_lossy(&text);
+                    assert_eq!(text, apply(&value, mask), "{serial} {mask}");
+                }
+            }
+        }
     }
 
     #[test]

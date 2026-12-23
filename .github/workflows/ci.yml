@@ -38,6 +38,6 @@ jobs:
           node-version: 22
       - name: the JIT as WebAssembly
         env:
-          CARGO_TARGET_WASM32_WASIP1_RUNNER: node --stack-size=3900 ${{ github.workspace }}/scripts/run-wasm.mjs
+          CARGO_TARGET_WASM32_WASIP1_RUNNER: node ${{ github.workspace }}/scripts/run-wasm.mjs
           CARGO_TARGET_WASM32_WASIP1_RUSTFLAGS: -Clink-arg=--export-table -Clink-arg=--growable-table
         run: cargo test -p calcvba-jit -p calcvba-host --tests --target wasm32-wasip1

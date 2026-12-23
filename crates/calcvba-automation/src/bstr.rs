@@ -163,6 +163,43 @@ impl BStr {
         })
     }
 
+    /// `count` texts with `between` between them; `text` gives the one at an index, always the
+    /// same for the same index.
+    pub(crate) fn joined<'a>(
+        count: usize,
+        between: &[u16],
+        text: impl Fn(usize) -> &'a [u16],
+    ) -> Result<Self, String> {
+        let gaps = between.len().checked_mul(count.saturating_sub(1));
+        let total = (0..count)
+            .try_fold(gaps.unwrap_or(usize::MAX), |total, index| {
+                total.checked_add(text(index).len())
+            })
+            .ok_or_else(|| "BSTR payload size overflow".to_string())?;
+        // SAFETY: the texts and what is between them are the units counted above, and the
+        // check in the loop keeps them inside the room whatever `text` answers.
+        let raw = unsafe {
+            alloc_raw_bstr_filled(total, |to| {
+                let mut at = 0;
+                let mut push = |units: &[u16]| {
+                    assert!(units.len() <= total - at, "a text changed its length");
+                    core::ptr::copy_nonoverlapping(units.as_ptr(), to.add(at), units.len());
+                    at += units.len();
+                };
+                for index in 0..count {
+                    if index != 0 {
+                        push(between);
+                    }
+                    push(text(index));
+                }
+                assert!(at == total, "a text changed its length");
+            })
+        }?;
+        Ok(Self {
+            raw: NonNull::new(raw),
+        })
+    }
+
     pub fn from_utf16_concat(a: &[u16], b: &[u16]) -> Result<Self, String> {
         Ok(Self {
             raw: NonNull::new(alloc_raw_bstr_from_units_pair(a, b)?),
@@ -636,11 +673,14 @@ fn alloc_raw_bstr_from_bytes(bytes: &[u8]) -> Result<*mut u16, String> {
     }
 }
 
-fn alloc_raw_bstr_from_units_pair(a: &[u16], b: &[u16]) -> Result<*mut u16, String> {
-    let total_units = a
-        .len()
-        .checked_add(b.len())
-        .ok_or_else(|| "BSTR payload size overflow".to_string())?;
+/// Allocate a BSTR of `total_units` and let `fill` write them all.
+///
+/// # Safety
+/// `fill` gets the address of room for `total_units` units and initializes each of them.
+unsafe fn alloc_raw_bstr_filled(
+    total_units: usize,
+    fill: impl FnOnce(*mut u16),
+) -> Result<*mut u16, String> {
     #[cfg(all(target_os = "windows", not(miri)))]
     {
         let len = u32::try_from(total_units)
@@ -652,11 +692,7 @@ fn alloc_raw_bstr_from_units_pair(a: &[u16], b: &[u16]) -> Result<*mut u16, Stri
             return Err("failed to allocate BSTR payload".to_string());
         }
         crate::live_counters::bstr_allocated();
-        // SAFETY: `raw` is non-null with capacity for `a.len() + b.len()` u16 units.
-        unsafe {
-            core::ptr::copy_nonoverlapping(a.as_ptr(), raw, a.len());
-            core::ptr::copy_nonoverlapping(b.as_ptr(), raw.add(a.len()), b.len());
-        }
+        fill(raw);
         Ok(raw)
     }
     #[cfg(any(not(target_os = "windows"), miri))]
@@ -678,14 +714,25 @@ fn alloc_raw_bstr_from_units_pair(a: &[u16], b: &[u16]) -> Result<*mut u16, Stri
         unsafe {
             raw.cast::<u32>().write(len_bytes);
             let payload = raw.add(BSTR_PREFIX_BYTES);
-            let a_bytes = a.len() * BSTR_UNIT_BYTES;
-            let b_bytes = b.len() * BSTR_UNIT_BYTES;
-            core::ptr::copy_nonoverlapping(a.as_ptr().cast::<u8>(), payload, a_bytes);
-            core::ptr::copy_nonoverlapping(b.as_ptr().cast::<u8>(), payload.add(a_bytes), b_bytes);
+            fill(payload.cast::<u16>());
             payload.add(total_bytes).write(0);
             payload.add(total_bytes + 1).write(0);
             Ok(payload.cast::<u16>())
         }
+    }
+}
+
+fn alloc_raw_bstr_from_units_pair(a: &[u16], b: &[u16]) -> Result<*mut u16, String> {
+    let total_units = a
+        .len()
+        .checked_add(b.len())
+        .ok_or_else(|| "BSTR payload size overflow".to_string())?;
+    // SAFETY: the two copies fill the room for the units of both.
+    unsafe {
+        alloc_raw_bstr_filled(total_units, |to| {
+            core::ptr::copy_nonoverlapping(a.as_ptr(), to, a.len());
+            core::ptr::copy_nonoverlapping(b.as_ptr(), to.add(a.len()), b.len());
+        })
     }
 }
 

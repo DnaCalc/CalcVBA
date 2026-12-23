@@ -23,6 +23,7 @@ use calcvba_runtime::{
     variant::VarType,
     variant_to_vba_string,
 };
+use std::borrow::Cow;
 use std::cmp::Ordering;
 // The VBA serial ↔ civil calendar math is canonical in `calcvba_runtime::vba_date`; re-export it
 // at `crate::pure::*` so this module's date functions (and `format.rs`) keep their call sites.
@@ -873,8 +874,11 @@ pub fn join(args: &[Variant]) -> LibResult<Variant> {
         ));
     }
     let delimiter = match opt(args, 1).filter(|value| !missing_sentinel(value)) {
-        Some(value) => string_units(value)?,
-        None => vec![u16::from(b' ')],
+        Some(value) => match value.borrowed_string_units() {
+            Some(units) => Cow::Borrowed(units),
+            None => Cow::Owned(string_units(value)?),
+        },
+        None => Cow::Borrowed(&[b' ' as u16][..]),
     };
     let Some(array) = source.borrow_array() else {
         return Ok(vstr(""));
@@ -883,6 +887,11 @@ pub fn join(args: &[Variant]) -> LibResult<Variant> {
         return Err(LibError::invalid_call(
             "Join requires a one-dimensional array",
         ));
+    }
+    if let Some(text) = array.joined_text(&delimiter) {
+        return text
+            .map(Variant::from_string)
+            .map_err(LibError::type_mismatch);
     }
     let mut result = Vec::new();
     for index in 0..array.len() {
@@ -1538,6 +1547,7 @@ pub fn format(args: &[Variant], calendar: Calendar) -> LibResult<Variant> {
     if let [_, mask] = args
         && let Some(units) = mask.borrowed_string_units()
         && let Some(text) = crate::format::plain_number(value, units)
+            .or_else(|| crate::format::plain_date(value, units, calendar))
     {
         return Ok(vunits(&text));
     }

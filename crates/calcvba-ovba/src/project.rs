@@ -156,6 +156,8 @@ impl<'a> Project<'a> {
             }
             let len = self.source_bytes(module).ok().map(|bytes| bytes.len());
             let cost = len.unwrap_or(self.limits.max_module_bytes);
+            // `try_update` is the newer name, but this crate's oldest Rust, 1.88, lacks it.
+            #[allow(deprecated)]
             let _ = self
                 .budget
                 .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |b| {

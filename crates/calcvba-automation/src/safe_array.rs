@@ -3551,6 +3551,8 @@ pub unsafe fn unlock_raw(raw: *mut core::ffi::c_void) {
     // SAFETY: forwarded from the caller.
     let remaining = unsafe {
         let cell = c_locks_cell(header);
+        // `try_update` is the newer name, but Rust 1.94, with which DNA Calc builds, lacks it.
+        #[allow(deprecated)]
         let previous = cell
             .fetch_update(
                 core::sync::atomic::Ordering::AcqRel,

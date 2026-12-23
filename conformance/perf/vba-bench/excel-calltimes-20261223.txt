@@ -1,0 +1,53 @@
+# Excel 16.0.20625, CallCosts three times in one session, 23 December 2026, region en-ZA. One step of Timer is 13 ns here.
+kind	median_ns	runs_ns
+empty	0.0	0.0 0.0 0.0
+Year	156.3	143.2 234.4 156.3
+Month+Day	273.4	273.4 429.7 273.4
+Weekday	143.2	143.2 169.3 143.2
+Hour	143.2	182.3 143.2 143.2
+DateSerial	104.2	156.3 104.2 78.1
+TimeSerial	91.1	143.2 78.1 91.1
+DateAdd	820.3	872.4 820.3 794.3
+DateDiff	898.4	963.5 898.4 898.4
+DatePart	1575.5	1614.6 1497.4 1575.5
+One(a)	65.1	65.1 52.1 65.1
+SumA(a)	91.1	91.1 91.1 104.2
+SetA	65.1	65.1 52.1 65.1
+OneV(v)	78.1	91.1 78.1 78.1
+OneV(a)	91.1	91.1 91.1 91.1
+PtX	39.1	39.1 39.1 39.1
+Swap	52.1	39.1 65.1 52.1
+Swap elements	39.1	65.1 39.1 39.1
+RetArr	325.5	325.5 325.5 299.5
+ParamArray	299.5	312.5 260.4 299.5
+Optional	39.1	52.1 39.1 39.1
+IIf	130.2	143.2 130.2 130.2
+Rnd	39.1	39.1 39.1 39.1
+Round	52.1	65.1 52.1 52.1
+Val	104.2	117.2 104.2 104.2
+CDbl(str)	65.1	78.1 65.1 65.1
+CStr	78.1	78.1 65.1 78.1
+Format	638.0	690.1 638.0 599.0
+FormatDate	768.2	755.2 768.2 781.3
+StrCompText	117.2	130.2 104.2 117.2
+Like	39.1	52.1 39.1 39.1
+Array()	468.8	507.8 468.8 442.7
+Split	599.0	625.0 559.9 599.0
+Join	208.3	221.4 195.3 208.3
+ForEach col	52.1	52.1 52.1 52.1
+ForEach arr	26.0	26.0 26.0 13.0
+Pow	78.1	78.1 78.1 91.1
+Sqr+Sin	52.1	52.1 52.1 52.1
+Int	26.0	26.0 13.0 26.0
+CLng	13.0	13.0 13.0 13.0
+\ Mod	13.0	13.0 26.0 13.0
+Currency	26.0	26.0 13.0 26.0
+OnError	39.1	39.1 39.1 39.1
+Two fields of a record	13.0	13.0 13.0 13.0
+Record to a procedure	52.1	52.1 52.1 65.1
+Element to a procedure	52.1	52.1 65.1 39.1
+Copy 10,000 Double	1953.1	1953.1 1953.1 3906.3
+Copy 1,000 String	74218.8	74218.8 74218.8 80078.1
+Copy 10,000 Variant	265625.0	242187.5 265625.0 275390.6
+Year with On Error	156.3	156.3 182.3 156.3
+Error resumed	0.0	0.0 0.0 0.0

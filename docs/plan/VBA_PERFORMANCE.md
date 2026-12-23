@@ -1,5 +1,47 @@
 # VBA performance against Excel
 
+## Windows, December 23: 4312513567c1, and what single calls cost
+
+Median of three rounds, Excel 16.0.20625 before and after them, on GOVERT-OMEN with 17 to 22% other load. The test program was built on
+Linux for the MSVC target. All checksums agree. **The JIT is faster than Excel in 22 of 25 workloads**, by 1.4 to 26 times, and 123 times in
+LateClassCalls. Against e6597205e, timed in the same quarter of an hour, no workload changed clearly; Recursion varied between 0.12 and
+0.24 ms from round to round.
+
+**Setup is nearly halved**: 21.5 ms instead of 39, over all workloads, now that the sources are read before the clock starts.
+
+Slower than Excel, ms:
+
+| | Excel | VM3 | JIT |
+| --- | ---: | ---: | ---: |
+| RecordBuffer, 5,000 elements (new) | 0.62 | 16.9 | 10.4 |
+| FileLines, 1,000 lines | 3.98 | 13.3 | 13.8 |
+| Dict | 7.67 | 9.98 | 10.6 |
+
+**Single calls** (CallTimes.bas: Excel three times in one session, CalcVBA in five processes, medians in ns; one step of `Timer` is 13 ns
+in these figures). Of 49 kinds with a measurable Excel time, the JIT is ahead or level (within 10%) in 19. The largest gaps:
+
+| | Excel | JIT |
+| --- | ---: | ---: |
+| an element of an array of records, passed to a procedure | 52 | 2,450 |
+| `Sw l(1), l(2)`: two array elements ByRef | 39 | 1,160 |
+| `"abc" Like "a*c"` | 39 | 850 |
+| `Format(d, "yyyy-mm-dd")` | 768 | 7,850 |
+| `Format(x, "0.00")` | 638 | 3,910 |
+| `CDbl("12.5")` | 65 | 495 |
+| `For Each` over a Double array, each element | 26 | 169 |
+| `OneV(a, 1)`: a Double array as Variant | 91 | 573 |
+| a ParamArray call with three numbers | 300 | 1,740 |
+| `CStr(i)` | 78 | 338 |
+| `q = RetArr(i)`: a function that returns an array | 326 | 1,370 |
+| `Val("12.5")` | 104 | 430 |
+
+Ahead of Excel: `DateAdd`, `Hour`, `DateDiff` and `DatePart` (2.4 to 3.7 times), `Weekday`, copying 10,000 Variants (88 µs against 266), Optional
+arguments. Excel's time for `s = i \ 0` under On Error Resume Next read as 0 in all three runs, which cannot be the cost of an error;
+that row is not compared (JIT: 1,040).
+
+[CalcVBA TSV](../../conformance/perf/vba-bench/windows-20261223-431251356.tsv), [Excel TSV](../../conformance/perf/vba-bench/excel-20261223b.tsv),
+call times of [Excel](../../conformance/perf/vba-bench/excel-calltimes-20261223.txt) and [CalcVBA](../../conformance/perf/vba-bench/windows-calltimes-20261223.txt).
+
 ## December 23: large procedures, and arrays inside records
 
 **Large procedures.** Over the macros of 406 real projects the wait for the JIT's compiler has a median of 2.6 ms for each run of a

@@ -133,6 +133,8 @@ the benchmark checksums. Each records its figures in [VBA_PERFORMANCE.md](VBA_PE
    reads no further than its line. Text, mathematical and financial functions are called
    directly (`calcvba_lib::pure_body`), and `refine.rs` knows the type each gives. They still take
    and return Variants; the date functions that need the calendar go through the general entry.
+   Also on 23 December: `Like`, `IIf`, `Format` and `DatePart` take the direct call, and plain texts
+   (`"12.5"`) and masks (`0.00`, `#,##0`) have a short way of their own.
    Dates near ours and the extended precision of the financial functions no longer divide 128-bit
    numbers.
 6. **No wait for the first call** (dc-467vw, dc-17aqo.7). Translate only what runs. Then start in
@@ -161,8 +163,11 @@ the benchmark checksums. Each records its figures in [VBA_PERFORMANCE.md](VBA_PE
    such references has no typed entries there, because typed frames cannot hold a reference.
    Also on 23 December: numbers in fields of a record are read and written in place, in a variable
    or a ByRef parameter; arrays move out of temporaries instead of being copied, and a copy of an
-   array of numbers is one block copy in both engines. Still to do: an element of an array of
-   records passed ByRef is copied in and out.
+   array of numbers is one block copy in both engines. A record that is an element or a field reaches
+   a ByRef parameter as a view of its storage (`VbaRecord::view`), in both engines. The JIT makes
+   references, reads bounds and reads elements of arrays in records inline (`inline/places.rs`), and
+   reads an element of any array a Variant holds with one light helper. The array of a ParamArray
+   call and the result of a function move instead of being copied.
 8. **Specialize procedures on their arguments.** A procedure called with the same constants, or a
    worksheet function called from thousands of cells, gets a version for that use. This meets the
    engine's own plan for partial evaluation: a formula and the VBA function it calls could become

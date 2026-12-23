@@ -1,5 +1,31 @@
 # VBA performance against Excel
 
+## Linux, December 23: records as arguments, and single calls
+
+After the Windows run below, the largest gaps were worked on. The cloud container, JIT, 4312513567c1 against the new code, taken in turns.
+Not yet timed on Windows, where memory allocations cost about twice as much and the gains should be larger.
+
+- **RecordBuffer**: 5.6 to 0.70 ms. The other 24 workloads are level (within 20%, the noise of that machine), with the same checksums.
+- **Single calls**, ns (CallTimes.bas, median of three processes; one step of `Timer` is 13 ns):
+
+| | Before | Now |
+| --- | ---: | ---: |
+| an element of an array of records, passed to a procedure | 1,107 | 130 |
+| `Sw l(1), l(2)`: two array elements ByRef | 495 | 130 |
+| `Format(x, "0.00")` | 1,458 | 130 |
+| `Format(d, "yyyy-mm-dd")` | 2,695 | 885 |
+| `"abc" Like "a*c"` | 430 | 39 |
+| `CDbl("12.5")` | 234 | 26 |
+| `Val("12.5")` | 208 | 26 |
+| `OneV(a, 1)`: a Double array as Variant | 287 | 143 |
+| a ParamArray call with three numbers | 729 | 365 |
+| `q = RetArr(i)`: a function that returns an array | 664 | 534 |
+| `IIf` | 104 | 52 |
+| `DatePart` | 221 | 117 |
+
+The JIT's own share of FileLines is under 1 ms on Linux; the rest on Windows is the first open of the new file (see below). Dict on
+Windows uses Microsoft's Dictionary, so both engines spend their time in the COM call, which this work leaves alone.
+
 ## Windows, December 23: 4312513567c1, and what single calls cost
 
 Median of three rounds, Excel 16.0.20625 before and after them, on GOVERT-OMEN with 17 to 22% other load. The test program was built on

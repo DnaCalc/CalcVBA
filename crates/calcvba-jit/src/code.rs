@@ -486,8 +486,11 @@ impl InitialSlots {
             }
             for index in &self.owners {
                 let cell = first.add(*index as usize);
-                // A type below String owns nothing.
-                if (*cell).raw_vt() >= VarType::String as u16 {
+                // A type below String owns nothing, nor does a String without a text.
+                let vartype = (*cell).raw_vt();
+                if vartype > VarType::String as u16
+                    || vartype == VarType::String as u16 && !(*cell).raw_bstr_ptr().is_null()
+                {
                     std::ptr::drop_in_place(cell);
                 }
             }

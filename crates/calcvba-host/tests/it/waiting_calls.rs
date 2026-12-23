@@ -908,3 +908,113 @@ fn a_nested_procedure_that_waited_fails_or_ends_as_one_that_did_not() {
     );
     assert_eq!(run.log(), ["refused ask"]);
 }
+
+/// The project's own events, and methods called through `As Object`, wait with the run that makes
+/// them. Each handler of a raise runs once, and later ones after the answer.
+#[test]
+fn the_projects_own_events_and_late_calls_wait_with_the_run() {
+    let class = |name: &str, source: &str| sym::ModuleUnit {
+        module_name: name.into(),
+        module_kind: sym::ModuleKind::Class,
+        attributes: sym::ModuleAttributes::named(name),
+        source: source.into(),
+    };
+    let main = sym::ModuleUnit {
+        module_name: "Main".into(),
+        module_kind: sym::ModuleKind::Procedural,
+        attributes: sym::ModuleAttributes::named("Main"),
+        source: r#"
+Private first As Ear, second As Ear
+Private bell As Bell
+Public Function Ring() As Long
+    Dim late As Object
+    Set bell = New Bell
+    Set first = New Ear: first.Name = "one": Set first.Source = bell
+    Set second = New Ear: second.Name = "two": Set second.Source = bell
+    Set late = bell
+    Ring = late.Press(3)
+    Debug.Print "rang"
+End Function
+Public Function Failing() As Long
+    On Error GoTo Failed
+    first.Fails = True
+    bell.Press 1
+    Exit Function
+Failed:
+    Failing = Err.Number
+End Function
+"#
+        .into(),
+    };
+    let bell = r#"
+Public Event Rung(ByRef Total As Long)
+Public Function Press(ByVal Start As Long) As Long
+    Dim total As Long
+    total = Start
+    Debug.Print "press"
+    RaiseEvent Rung(total)
+    Press = total
+End Function
+"#;
+    let ear = r#"
+Public WithEvents Source As Bell
+Public Name As String
+Public Fails As Boolean
+Private Sub Source_Rung(ByRef Total As Long)
+    Dim me_too As Object
+    Set me_too = Me
+    Total = Total * 10 + me_too.Hear(Name)
+    Debug.Print Name & " heard"
+    If Fails Then Err.Raise 1234
+End Sub
+Public Function Hear(ByVal What As String) As Long
+    Hear = MsgBox(What) + MsgBox(What & " again")
+End Function
+"#;
+    let manifest = sym::SymbolProjectManifest {
+        project_name: "Bells".into(),
+        project_kind: sym::ProjectKind::Library,
+        modules: vec![main, class("Bell", bell), class("Ear", ear)],
+        references: vec![],
+        reference_projects: vec![],
+        conditional_constants: Default::default(),
+        conditional_compilation_target: Default::default(),
+        codepage: None,
+    };
+    let module =
+        Module::load_project_graph(&[manifest], &calcvba_symbol::CatalogTypeLibResolver).unwrap();
+    let run = Run::load(module, Backend::Interpreter);
+    waits(run.start("Ring"));
+    waits(run.answer(1));
+    waits(run.answer(2));
+    waits(run.answer(3));
+    assert_eq!(returned(run.answer(4)), 337);
+    assert_eq!(
+        run.log(),
+        [
+            "press",
+            "asked one",
+            "asked one again",
+            "one heard",
+            "asked two",
+            "asked two again",
+            "two heard",
+            "rang"
+        ]
+    );
+    // A handler that fails after its answer fails the raise; the other handler does not run.
+    waits(run.start("Failing"));
+    waits(run.answer(1));
+    assert_eq!(returned(run.answer(1)), 1234);
+    assert_eq!(
+        run.log(),
+        ["press", "asked one", "asked one again", "one heard"]
+    );
+    // Given up at any depth, the project is usable again.
+    waits(run.start("Failing"));
+    run.session.cancel_waiting();
+    run.log();
+    waits(run.start("Failing"));
+    waits(run.answer(1));
+    assert_eq!(returned(run.answer(1)), 1234);
+}

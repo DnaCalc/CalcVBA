@@ -4405,7 +4405,7 @@ fn constant_scalar(builder: &mut FunctionBuilder<'_>, value: &CalcConst) -> Opti
 }
 
 /// The `VARTYPE` of an array cell whose elements inline code can address.
-fn element_vartype(element: &CalcTy) -> Option<u16> {
+pub(crate) fn element_vartype(element: &CalcTy) -> Option<u16> {
     let element = match element {
         CalcTy::Record(_) => VarType::Record as u16,
         element => Lane::of(element)?.vartype(),

@@ -10,6 +10,9 @@
 //! where it should. A number it wrote into an array or a record it puts back ([`undo`]).
 //! The calls that makes are ordinary too, so no work is done more than twice.
 //!
+//! A branch that needs more, such as the one that resizes a full buffer, gives up as well
+//! ([`cut`]). A procedure that keeps coming there loses its frameless form ([`PATIENCE`]).
+//!
 //! The body goes through the same lowering as the ordinary one. That has no frame to use here:
 //! the addresses it would start from are placeholders, and a body that still names one, or calls
 //! anything but another frameless procedure or the arithmetic of a floating expression
@@ -29,7 +32,7 @@ use calcvba_ir::analysis::written_places;
 use calcvba_rt_abi::stack_budget::{STACK_BUDGET, frame_cost};
 use std::cell::RefCell;
 use std::collections::HashSet;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 /// What the lowering of a frameless body adds to [`Inline`].
 pub(crate) struct Frameless {
@@ -57,6 +60,8 @@ pub(crate) struct Tables {
 pub(crate) struct Candidates<'p> {
     program: &'p CalcProgram,
     known: Mutex<HashMap<usize, Known>>,
+    /// The bodies of those that give up in some branches ([`cut`]).
+    cut: Mutex<HashMap<usize, Arc<CalcFunc>>>,
 }
 
 /// Whether a procedure may have a frameless form, and whether it reads and writes module-level
@@ -68,6 +73,8 @@ pub(crate) struct Known {
     writes: bool,
     /// It writes into the arrays or records it is given.
     changes: bool,
+    /// It gives up in a branch that needs a frame.
+    cut: bool,
     /// The ByRef numbers it writes, one bit for each parameter.
     written: u64,
 }
@@ -83,7 +90,42 @@ impl<'p> Candidates<'p> {
         Self {
             program,
             known: Mutex::default(),
+            cut: Mutex::default(),
         }
+    }
+
+    /// The body to lower for the frameless form of a procedure, where that is not its own.
+    pub(crate) fn body(&self, proc: usize) -> Option<Arc<CalcFunc>> {
+        let cut = self.cut.lock();
+        let cut = cut.unwrap_or_else(std::sync::PoisonError::into_inner);
+        cut.get(&proc).cloned()
+    }
+
+    /// The procedures that the frameless form of a procedure calls.
+    pub(crate) fn callees(&self, proc: usize) -> Vec<usize> {
+        match self.body(proc) {
+            Some(body) => callees(&body).collect(),
+            None => callees(&self.program.funcs[proc]).collect(),
+        }
+    }
+
+    /// What is known of a procedure by itself.
+    fn look_at(&self, proc: usize, func: &CalcFunc) -> Known {
+        if let Some(own) = only_computes(self.program, func) {
+            return own;
+        }
+        let Some(body) = cut(self.program, func) else {
+            return Known::default();
+        };
+        let Some(own) = only_computes(self.program, &body) else {
+            return Known::default();
+        };
+        let mut cut = self
+            .cut
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        cut.insert(proc, Arc::new(body));
+        Known { cut: true, ..own }
     }
 
     /// What is known of a procedure that may have a frameless form.
@@ -110,10 +152,10 @@ impl<'p> Candidates<'p> {
             if known.contains_key(&index) {
                 continue;
             }
-            let own = only_computes(self.program, func).unwrap_or_default();
+            let own = self.look_at(index, func);
             known.insert(index, own);
             if own.fits {
-                asked.extend(callees(func));
+                asked.extend(self.callees(index));
                 open.push(index);
             }
         }
@@ -126,7 +168,8 @@ impl<'p> Candidates<'p> {
                 }
                 // Until a procedure returns, the variables it writes are only in its registers:
                 // it cannot call one that uses any. And what a callee wrote could not be undone.
-                let func = &self.program.funcs[index];
+                let body = self.body(index);
+                let func = body.as_deref().unwrap_or(&self.program.funcs[index]);
                 for (callee, args) in calls(func) {
                     let callee = known.get(&callee).copied().unwrap_or_default();
                     for (position, arg) in args.iter().enumerate() {
@@ -139,13 +182,19 @@ impl<'p> Candidates<'p> {
                             CalcArg::ByRef(CalcPlace::Local(id))
                                 if callee.writes_param(position) && is_by_ref(func, id.0) =>
                             {
-                                changed |= !own.writes_param(id.0);
-                                own.written |= 1 << id.0;
+                                if id.0 < 64 {
+                                    changed |= !own.writes_param(id.0);
+                                    own.written |= 1 << id.0;
+                                } else {
+                                    own.fits = false;
+                                }
                             }
                             _ => {}
                         }
                     }
+                    // One that gives up often would take all the work of its caller with it.
                     own.fits &= callee.fits
+                        && !callee.cut
                         && !callee.writes
                         && !callee.changes
                         && !(own.writes && callee.reads);
@@ -163,7 +212,7 @@ impl<'p> Candidates<'p> {
 }
 
 /// The procedures a frameless body calls.
-pub(crate) fn callees(func: &CalcFunc) -> impl Iterator<Item = usize> + '_ {
+fn callees(func: &CalcFunc) -> impl Iterator<Item = usize> + '_ {
     calls(func).map(|(proc, _)| proc)
 }
 
@@ -182,10 +231,20 @@ fn is_by_ref(func: &CalcFunc, index: usize) -> bool {
     param.is_some_and(|info| info.by_ref)
 }
 
-/// What a procedure uses of the module-level variables, if it only computes with numbers.
-fn only_computes(program: &CalcProgram, func: &CalcFunc) -> Option<Known> {
-    let numbers = (hidden_me_receiver_param_count(func)..func.locals.len())
-        .all(|index| taken(func, index).is_some());
+/// Whether every variable of a procedure has a place in a frameless form.
+fn holds_numbers(func: &CalcFunc) -> bool {
+    (hidden_me_receiver_param_count(func)..func.locals.len())
+        .all(|index| taken(func, index).is_some())
+}
+
+/// Whether a frameless form can run a block; `undoable` says whether it may write into the arrays
+/// and records it is given.
+fn computes(
+    program: &CalcProgram,
+    func: &CalcFunc,
+    undoable: bool,
+    block: &calcvba_ir::CalcBlock,
+) -> bool {
     let own = |place: &CalcPlace| match place {
         // A number, or what a ByRef parameter names.
         CalcPlace::Local(id) => {
@@ -194,76 +253,133 @@ fn only_computes(program: &CalcProgram, func: &CalcFunc) -> Option<Known> {
         CalcPlace::Temp(_) => true,
         CalcPlace::Global(id) => Lane::of(&program.globals[id.0].ty).is_some(),
     };
-    let undoable = undo::runs_forward(func);
-    if !numbers {
+    let ends = match block.terminator {
+        CalcTerminator::Jump(_)
+        | CalcTerminator::Branch { .. }
+        | CalcTerminator::Return
+        | CalcTerminator::FaultDispatch { .. }
+        | CalcTerminator::Unreachable => true,
+        // It gives up there.
+        CalcTerminator::Halt => block.instrs.is_empty(),
+        _ => false,
+    };
+    ends && (block.instrs.iter().enumerate()).all(|(at, inst)| {
+        let computes = match inst {
+            CalcInst::Assign { .. }
+            | CalcInst::Box { .. }
+            | CalcInst::Coerce { .. }
+            | CalcInst::Truthy { .. }
+            | CalcInst::Arith { .. }
+            | CalcInst::Div { .. }
+            | CalcInst::Real { .. }
+            | CalcInst::RaiseNumber { .. }
+            | CalcInst::Neg { .. }
+            | CalcInst::Compare { .. }
+            | CalcInst::Logical { .. }
+            | CalcInst::Not { .. }
+            | CalcInst::CallNative { .. }
+            | CalcInst::StmtBoundary { .. } => true,
+            // Of the arrays and records it is given.
+            CalcInst::ArrayGet { array: from, .. }
+            | CalcInst::RecordGet { record: from, .. }
+            | CalcInst::RecordArrayGet { record: from, .. }
+            | CalcInst::Bound { array: from, .. } => {
+                matches!(
+                    from,
+                    CalcOperand::Use(CalcPlace::Local(_) | CalcPlace::Temp(_))
+                )
+            }
+            // One that only a bound or nothing at all needs is never made.
+            CalcInst::MakeRef { .. } => {
+                crate::inline::places::reference_in_passing(&block.instrs[at..])
+            }
+            CalcInst::ReleaseRef { .. } => {
+                let from = at.saturating_sub(2)..at;
+                from.into_iter().any(|from| {
+                    crate::inline::places::reference_in_passing(&block.instrs[from..=at])
+                })
+            }
+            inst if undo::changes(inst) => undoable,
+            CalcInst::CallExtern { import, .. } => resolve_vba_library_import(program, *import)
+                .is_ok_and(|(_, id, _)| {
+                    id == NativeImplId::Sqr || crate::refine::conversion(id).is_some()
+                }),
+            CalcInst::FieldGet { object, field, .. } | CalcInst::FieldSet { object, field, .. } => {
+                crate::refine::own_field(program, func, object, *field)
+                    .is_some_and(|field| Lane::of(&field.ty).is_some())
+            }
+            CalcInst::CallProc { args, .. } => args
+                .iter()
+                .all(|arg| matches!(arg, CalcArg::ByVal(_) | CalcArg::ByRef(_))),
+            _ => false,
+        };
+        // What a callee writes through its ByRef parameters is added later.
+        let writes = match inst {
+            CalcInst::CallProc { dst, .. } => dst.iter().copied().collect(),
+            // One in passing only reads what it names.
+            CalcInst::MakeRef { .. } => Vec::new(),
+            _ => written_places(inst),
+        };
+        let other_global = |place: &CalcPlace| {
+            matches!(place, CalcPlace::Global(id)
+                if Lane::of(&program.globals[id.0].ty).is_none())
+        };
+        let reads_other = calcvba_ir::analysis::operands(inst)
+            .into_iter()
+            .any(|operand| matches!(operand, CalcOperand::Use(place) if other_global(place)));
+        let gives_other = matches!(inst, CalcInst::CallProc { args, .. }
+            if args.iter().any(|arg| matches!(arg, CalcArg::ByRef(place) if other_global(place))));
+        let writes_own = undo::changes(inst) && undo::given(func, inst);
+        computes && !reads_other && !gives_other && (writes_own || writes.iter().all(own))
+    })
+}
+
+/// The procedure with every block that needs a frame replaced by one that gives up, if it can
+/// return without coming to any of them.
+fn cut(program: &CalcProgram, func: &CalcFunc) -> Option<CalcFunc> {
+    if !holds_numbers(func) {
         return None;
     }
-    let computes = |block: &calcvba_ir::CalcBlock| {
-        matches!(
-                block.terminator,
-                CalcTerminator::Jump(_)
-                    | CalcTerminator::Branch { .. }
-                    | CalcTerminator::Return
-                    | CalcTerminator::FaultDispatch { .. }
-                    | CalcTerminator::Unreachable
-            ) && block.instrs.iter().all(|inst| {
-                let computes = match inst {
-                    CalcInst::Assign { .. }
-                    | CalcInst::Box { .. }
-                    | CalcInst::Coerce { .. }
-                    | CalcInst::Truthy { .. }
-                    | CalcInst::Arith { .. }
-                    | CalcInst::Div { .. }
-                    | CalcInst::Real { .. }
-                    | CalcInst::RaiseNumber { .. }
-                    | CalcInst::Neg { .. }
-                    | CalcInst::Compare { .. }
-                    | CalcInst::Logical { .. }
-                    | CalcInst::Not { .. }
-                    | CalcInst::CallNative { .. }
-                    | CalcInst::StmtBoundary { .. } => true,
-                    // Of the arrays and records it is given.
-                    CalcInst::ArrayGet { array: from, .. }
-                    | CalcInst::RecordGet { record: from, .. }
-                    | CalcInst::RecordArrayGet { record: from, .. }
-                    | CalcInst::Bound { array: from, .. } => {
-                        matches!(from, CalcOperand::Use(CalcPlace::Local(_) | CalcPlace::Temp(_)))
-                    }
-                    inst if undo::changes(inst) => undoable,
-                    CalcInst::CallExtern { import, .. } => {
-                        resolve_vba_library_import(program, *import).is_ok_and(|(_, id, _)| {
-                            id == NativeImplId::Sqr || crate::refine::conversion(id).is_some()
-                        })
-                    }
-                    CalcInst::FieldGet { object, field, .. }
-                    | CalcInst::FieldSet { object, field, .. } => {
-                        crate::refine::own_field(program, func, object, *field)
-                            .is_some_and(|field| Lane::of(&field.ty).is_some())
-                    }
-                    CalcInst::CallProc { args, .. } => args
-                        .iter()
-                        .all(|arg| matches!(arg, CalcArg::ByVal(_) | CalcArg::ByRef(_))),
-                    _ => false,
-                };
-                // What a callee writes through its ByRef parameters is added later.
-                let writes = match inst {
-                    CalcInst::CallProc { dst, .. } => dst.iter().copied().collect(),
-                    _ => written_places(inst),
-                };
-                let other_global = |place: &CalcPlace| matches!(place, CalcPlace::Global(id)
-                    if Lane::of(&program.globals[id.0].ty).is_none());
-                let reads_other = calcvba_ir::analysis::operands(inst).into_iter().any(
-                    |operand| matches!(operand, CalcOperand::Use(place) if other_global(place)),
-                );
-                let gives_other = matches!(inst, CalcInst::CallProc { args, .. }
-                    if args.iter().any(|arg| matches!(arg, CalcArg::ByRef(place) if other_global(place))));
-                let writes_own = undo::changes(inst) && undo::given(func, inst);
-                computes
-                    && !reads_other
-                    && !gives_other
-                    && (writes_own || writes.iter().all(own))
-            })
-    };
+    let needs_frame: HashSet<BlockId> = (func.blocks.iter())
+        .filter(|block| !computes(program, func, true, block))
+        .map(|block| block.id)
+        .collect();
+    let mut open = vec![func.entry];
+    let mut seen = HashSet::new();
+    let mut returns = false;
+    while let Some(id) = open.pop() {
+        if needs_frame.contains(&id) || !seen.insert(id) {
+            continue;
+        }
+        let block = func.blocks.iter().find(|block| block.id == id)?;
+        match &block.terminator {
+            CalcTerminator::Return => returns = true,
+            CalcTerminator::Jump(next) => open.push(*next),
+            CalcTerminator::Branch {
+                then_blk, else_blk, ..
+            } => open.extend([*then_blk, *else_blk]),
+            _ => {}
+        }
+    }
+    returns.then(|| {
+        let mut body = func.clone();
+        for block in &mut body.blocks {
+            if needs_frame.contains(&block.id) {
+                block.instrs.clear();
+                block.terminator = CalcTerminator::Halt;
+            }
+        }
+        body
+    })
+}
+
+/// What a procedure uses of the module-level variables, if it only computes with numbers.
+fn only_computes(program: &CalcProgram, func: &CalcFunc) -> Option<Known> {
+    if !holds_numbers(func) {
+        return None;
+    }
+    let undoable = undo::ranks(func).is_some();
+    let computes = |block: &calcvba_ir::CalcBlock| computes(program, func, undoable, block);
     let every_block = func.blocks.iter().all(computes);
     if !every_block && !func.blocks.get(func.entry.0).is_some_and(computes) {
         return None;
@@ -305,9 +421,13 @@ fn only_computes(program: &CalcProgram, func: &CalcFunc) -> Option<Known> {
         reads: !used.is_empty(),
         writes,
         changes,
+        cut: false,
         written,
     })
 }
+
+/// How often a procedure may give up in a branch that needs a frame.
+const PATIENCE: i64 = 4096;
 
 /// The step count of a procedure that gave up. One that finishes was charged at least one step,
 /// so even an unlimited budget, which counts down from the same bits, is then below it.
@@ -757,13 +877,6 @@ impl<'a> LowerFunc<'a> {
         builder.ins().brif(gave_up, retry, &[], done, &[]);
         self.enter(builder, done);
         self.set_steps_left(builder, steps);
-        if let (Some(dst), Some(lane), Some(value)) = (dst, lane, value) {
-            if variant {
-                self.store_in_variant(builder, dst, lane, value)?;
-            } else {
-                self.store_scalar(builder, module, dst, lane, value)?;
-            }
-        }
         // An object comes first and is no operand.
         let me = callee.param_count - operands.len();
         let written = (me..callee.param_count).filter(|index| known.writes_param(*index));
@@ -771,9 +884,20 @@ impl<'a> LowerFunc<'a> {
             let (argument, address) = (&operands[index - me], addresses[index - me]);
             self.store_argument(builder, module, argument, address, value)?;
         }
+        // The result comes last: `n = Bump(n)`.
+        if let (Some(dst), Some(lane), Some(value)) = (dst, lane, value) {
+            if variant {
+                self.store_in_variant(builder, dst, lane, value)?;
+            } else {
+                self.store_scalar(builder, module, dst, lane, value)?;
+            }
+        }
         builder.ins().jump(next, &[]);
         if self.frameless().is_none() {
             self.enter_cold(builder, retry);
+            if known.cut {
+                self.lose_patience(builder, pointer, slot);
+            }
             let used = self.stack_used(builder);
             self.set_gave_up_at(builder, used);
             builder.ins().jump(general, &[]);
@@ -799,5 +923,24 @@ impl<'a> LowerFunc<'a> {
             self.mark_stored(dst);
         }
         Ok(())
+    }
+
+    /// Count that a procedure gave up, and take its frameless form away when it does so all the
+    /// time. Its entry is in `slot`, and the count as many slots further on as there are
+    /// procedures.
+    fn lose_patience(&self, builder: &mut FunctionBuilder<'_>, pointer: ir::Type, slot: Value) {
+        let count = self.program.funcs.len() * size_of::<usize>();
+        let count = builder.ins().iadd_imm(slot, count as i64);
+        let times = builder.ins().load(pointer, trusted(), count, 0);
+        let times = builder.ins().iadd_imm(times, 1);
+        builder.ins().store(trusted(), times, count, 0);
+        let entry = builder.ins().load(pointer, trusted(), slot, 0);
+        let none = builder.ins().iconst(pointer, 0);
+        let enough =
+            builder
+                .ins()
+                .icmp_imm(ir::condcodes::IntCC::UnsignedGreaterThan, times, PATIENCE);
+        let entry = builder.ins().select(enough, none, entry);
+        builder.ins().store(trusted(), entry, slot, 0);
     }
 }

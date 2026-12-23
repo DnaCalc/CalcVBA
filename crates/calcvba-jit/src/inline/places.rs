@@ -57,6 +57,37 @@ fn vartype(kind: &Kind) -> Option<u16> {
     })
 }
 
+/// Whether these instructions start with a reference to a field that is released right away, or
+/// that only `LBound` or `UBound` sees.
+pub(crate) fn reference_in_passing(insts: &[CalcInst]) -> bool {
+    let [
+        CalcInst::MakeRef {
+            dst: made, path, ..
+        },
+        rest @ ..,
+    ] = insts
+    else {
+        return false;
+    };
+    match rest {
+        [CalcInst::ReleaseRef { src }, ..] => {
+            src == made
+                && path
+                    .iter()
+                    .all(|step| matches!(step, CalcAddrStep::Field(_)))
+        }
+        [
+            CalcInst::Bound {
+                array: CalcOperand::Use(array),
+                ..
+            },
+            CalcInst::ReleaseRef { src },
+            ..,
+        ] => array == made && src == made,
+        _ => false,
+    }
+}
+
 impl LowerFunc<'_> {
     fn kind_of(&self, ty: &CalcTy) -> Option<Kind> {
         Some(match ty {
@@ -648,6 +679,28 @@ impl LowerFunc<'_> {
         at: (usize, usize),
         insts: &[CalcInst],
     ) -> Result<usize, JitError> {
+        // `With record.Field` may end up making a reference that nothing uses.
+        if let [
+            CalcInst::MakeRef {
+                base: CalcAddrBase::Place(place),
+                path,
+                ..
+            },
+            CalcInst::ReleaseRef { .. },
+            ..,
+        ] = insts
+            && reference_in_passing(insts)
+        {
+            let path = path.iter().map(|step| match step {
+                CalcAddrStep::Field(index) => Ok(*index),
+                CalcAddrStep::Index(indices) => Err(indices.as_slice()),
+            });
+            return Ok(if self.way(*place, path)?.is_some() {
+                2
+            } else {
+                0
+            });
+        }
         let (way, bound, used) = match insts {
             [
                 CalcInst::MakeRef {

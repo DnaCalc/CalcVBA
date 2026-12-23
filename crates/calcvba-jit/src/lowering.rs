@@ -116,7 +116,11 @@ impl<'p> Compiler<'p> {
             entries: crate::code::NativeCode::entry_tables(programs),
             frameless_entries: programs
                 .iter()
-                .map(|program| program.funcs.iter().map(|_| Default::default()).collect())
+                .map(|program| {
+                    // The entries, and how often each gave up.
+                    let slots = 0..2 * program.funcs.len();
+                    slots.map(|_| Default::default()).collect()
+                })
                 .collect(),
             candidates: programs
                 .iter()
@@ -687,8 +691,12 @@ fn lower_body(
     let programs = shared.programs;
     let program_index = body.program_index;
     let program = programs[program_index];
-    let func = &program.funcs[body.index];
     let frameless = body.form == Form::Frameless;
+    let cut = match frameless {
+        true => shared.candidates[program_index].body(body.index),
+        false => None,
+    };
+    let func = cut.as_deref().unwrap_or(&program.funcs[body.index]);
     validate_func_shape(func)?;
     let signature = if frameless {
         LowerFunc::frameless_signature(func, &shared.candidates[program_index], body.index)?
@@ -948,6 +956,7 @@ impl<'a> LowerFunc<'a> {
             let clif_block = self.clif_block(block.id)?;
             builder.switch_to_block(clif_block);
             self.begin_block(builder);
+            self.begin_changes(position);
             if let Some(func) = self.site
                 && block
                     .instrs
@@ -8292,6 +8301,11 @@ impl<'a> LowerFunc<'a> {
                 Ok(())
             }
             CalcTerminator::Return => self.leave(builder, module, ST_OK),
+            CalcTerminator::Halt if self.frameless().is_some() => {
+                let given_up = self.given_up(builder);
+                builder.ins().jump(given_up, &[]);
+                Ok(())
+            }
             CalcTerminator::Halt => self.leave(builder, module, ST_HALT),
             CalcTerminator::Branch {
                 cond,

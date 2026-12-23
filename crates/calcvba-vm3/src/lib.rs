@@ -5685,25 +5685,30 @@ impl<'h> Vm3<'h> {
                 self.store(dst, Variant::from_i32(value))?;
             }
             CalcInst::ForEachInit { iter, source } => {
-                let src = self.operand(source)?;
-                let array_source = if src.safearray_bounds_len().is_some() {
-                    match source {
-                        CalcOperand::Use(place @ (CalcPlace::Local(_) | CalcPlace::Global(_))) => {
-                            Some(self.resolve(place))
-                        }
-                        // A reference to a dynamic-array field (`For Each x In t.d`).
-                        CalcOperand::Use(place @ CalcPlace::Temp(_))
-                            if self
-                                .read_loc_ref(self.resolve(place))?
-                                .is_some_and(|cell| cell.byref_target().is_some()) =>
-                        {
-                            Some(self.resolve(place))
-                        }
-                        _ => None,
+                // An array in a variable, or a reference to a dynamic-array field (`For Each x
+                // In t.d`), is walked where it is.
+                let named = match source {
+                    CalcOperand::Use(place) => {
+                        let at = self.resolve(place);
+                        let cell = self.read_loc_ref(at)?;
+                        let bounds = cell.and_then(Variant::safearray_bounds_len);
+                        let named = !matches!(place, CalcPlace::Temp(_))
+                            || cell.is_some_and(|cell| cell.byref_target().is_some());
+                        named.then_some((at, bounds))
                     }
-                } else {
-                    None
+                    CalcOperand::Const(_) => None,
                 };
+                // Reading it as a value would copy every element.
+                let (src, bounds) = match &named {
+                    Some((_, Some(bounds))) => (Variant::empty(), Some(bounds.clone())),
+                    _ => {
+                        let src = self.operand(source)?;
+                        let bounds = named.as_ref().and_then(|_| src.safearray_bounds_len());
+                        (src, bounds)
+                    }
+                };
+                let array_source = named.filter(|_| bounds.is_some()).map(|(at, _)| at);
+                let in_place = bounds;
                 // VBA locks the array for the loop (`cLocks` + 1).
                 if let (Some(source), CalcPlace::Temp(iter_temp)) = (array_source, iter)
                     && let Some(lock) = self.read_loc_ref(source)?.and_then(Variant::lock_array)
@@ -5711,7 +5716,6 @@ impl<'h> Vm3<'h> {
                     let frame = self.frames.last_mut().expect("executing frame");
                     frame.loop_locks.push((iter_temp.0, lock));
                 }
-                let in_place = array_source.and(src.safearray_bounds_len());
                 let items = match in_place {
                     Some(_) => ForEachItems::Snapshot(Vec::new()),
                     None => self.foreach_elements(src, 0)?,

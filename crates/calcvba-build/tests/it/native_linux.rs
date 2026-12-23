@@ -1158,3 +1158,44 @@ End Sub
     assert!(new_image.status.success(), "{new_image:?}");
     assert_eq!(String::from_utf8_lossy(&new_image.stderr).trim(), "new");
 }
+
+/// The project of `native_projects.rs`: two references that share one leaf project, whose text
+/// results reach a Variant.
+#[test]
+fn a_project_diamond_shares_its_leaf_and_error_sources() {
+    use calcvba_com::windows_ffi_bridge::{OwnedLibrary, get_proc_address};
+
+    let directory = Directory::new("diamond");
+    let output = build_native_library(&NativeLibraryBuildOptions {
+        project_path: PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/support/native_projects/Root.basproj"),
+        out_dir: directory.0.join("out"),
+        template_path: None,
+    })
+    .unwrap();
+    let library = OwnedLibrary::load(output.dll_path.to_str().unwrap()).unwrap();
+    let entry = |name| get_proc_address(library.handle(), name).unwrap();
+    // SAFETY: the live library supplies C ABI functions with these signatures; `Probe` returns
+    // a BSTR this test frees.
+    unsafe {
+        let probe = std::mem::transmute::<usize, extern "C" fn() -> *mut u16>(entry("Probe"));
+        let error = std::mem::transmute::<usize, extern "C" fn(*mut *mut u16, *mut *mut u16) -> i32>(
+            entry("CalcVbaGetLastError"),
+        );
+        let free = std::mem::transmute::<usize, extern "C" fn(*mut u16)>(entry("CalcVbaFreeBstr"));
+        let shutdown =
+            std::mem::transmute::<usize, extern "C" fn() -> i32>(entry("CalcVbaShutdown"));
+        for _ in 0..2 {
+            let text = probe();
+            assert_eq!(error(std::ptr::null_mut(), std::ptr::null_mut()), 0);
+            assert!(!text.is_null());
+            let units = text.cast::<u32>().sub(1).read() as usize / 2;
+            assert_eq!(
+                String::from_utf16_lossy(std::slice::from_raw_parts(text, units)),
+                "1:2:0:9|3:2:11:Token:False:True:1:6:Leaf#7:4:11:Token:False:True:2:6:Leaf"
+            );
+            free(text);
+        }
+        assert_eq!(shutdown(), 0);
+    }
+}

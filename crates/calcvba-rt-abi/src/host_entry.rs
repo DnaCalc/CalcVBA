@@ -2208,6 +2208,7 @@ impl ScalarLayout {
                         | ScalarType::Single
                         | ScalarType::Currency
                         | ScalarType::Date
+                        | ScalarType::String
                 ))
         {
             Ok(())

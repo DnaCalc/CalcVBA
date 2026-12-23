@@ -1883,6 +1883,7 @@ impl Variant {
     }
 
     /// The BSTR a String cell holds (null for `vbNullString` or a non-String).
+    #[inline]
     pub fn raw_bstr_ptr(&self) -> *mut u16 {
         if self.vtype() != VarType::String {
             return core::ptr::null_mut();

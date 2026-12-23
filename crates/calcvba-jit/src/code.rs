@@ -244,7 +244,7 @@ impl<'p> NativeCode<'p> {
 
     /// Lower the frameless forms of a procedure and of those it reaches.
     fn lower_frameless(&self, program: usize, proc: usize) -> Result<(), JitError> {
-        let funcs = &self.later.programs[program].funcs;
+        let candidates = &self.later.candidates[program];
         let mut frameless = self.frameless.borrow_mut();
         let literals = Literals::default();
         let mut asked = vec![proc];
@@ -260,7 +260,7 @@ impl<'p> NativeCode<'p> {
             })?;
             let form = match lowered {
                 Some(function) => {
-                    asked.extend(crate::frameless::callees(&funcs[index]));
+                    asked.extend(candidates.callees(index));
                     new.push(index);
                     Frameless::Lowered(Box::new(function))
                 }
@@ -271,7 +271,7 @@ impl<'p> NativeCode<'p> {
         // A procedure that always ends up calling one without a frameless form has none either.
         loop {
             let missing = |index: usize| matches!(frameless[&(program, index)], Frameless::None);
-            let fits = |index: &usize| !crate::frameless::callees(&funcs[*index]).any(missing);
+            let fits = |index: &usize| !candidates.callees(*index).into_iter().any(missing);
             let Some(at) = new.iter().position(|index| !fits(index)) else {
                 break;
             };
@@ -486,8 +486,11 @@ impl InitialSlots {
             }
             for index in &self.owners {
                 let cell = first.add(*index as usize);
-                // A type below String owns nothing.
-                if (*cell).raw_vt() >= VarType::String as u16 {
+                // A type below String owns nothing, nor does a String without a text.
+                let vartype = (*cell).raw_vt();
+                if vartype > VarType::String as u16
+                    || vartype == VarType::String as u16 && !(*cell).raw_bstr_ptr().is_null()
+                {
                     std::ptr::drop_in_place(cell);
                 }
             }
@@ -532,6 +535,11 @@ impl FrameTemplate {
                         };
                         if filled {
                             return Ok(Variant::empty());
+                        }
+                        // The procedure starts with giving its variables their values, and a call
+                        // fills its parameters.
+                        if local.ty == CalcTy::Str {
+                            return Ok(Variant::null_string());
                         }
                         default_slot_value_with_array_element(
                             program,
@@ -649,11 +657,12 @@ impl JitRun {
         let Some(template) = (unsafe { frame.template.as_ref() }) else {
             return;
         };
+        // An array is let go before it is freed.
+        frame.ref_locks.clear();
+        frame.loop_locks.clear();
         template.locals.reset(&mut frame.locals);
         template.temps.reset(&mut frame.temps);
         frame.pointer_strings.clear();
-        frame.ref_locks.clear();
-        frame.loop_locks.clear();
         frame.gosub_stack.clear();
         // Only parameters name other variables.
         for alias in frame.aliases.iter_mut().take(template.params) {

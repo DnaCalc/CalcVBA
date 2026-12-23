@@ -2599,6 +2599,13 @@ pub(crate) fn take_return_variant(ty: &CalcTy, cell: &mut Variant) -> Option<Var
         CalcTy::Array(..) => cell.vtype() == VarType::ArrayVariant,
         _ => false,
     };
+    if *ty == CalcTy::Str && cell.raw_vt() == VarType::String as u16 {
+        // It stands for the copy that VBA makes.
+        if !cell.raw_bstr_ptr().is_null() {
+            calcvba_runtime::bstr::record_string_build();
+        }
+        return Some(std::mem::replace(cell, Variant::null_string()));
+    }
     if moves && cell.byref_target().is_none() {
         return Some(std::mem::replace(cell, Variant::empty()));
     }

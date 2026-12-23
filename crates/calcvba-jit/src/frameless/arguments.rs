@@ -8,13 +8,13 @@
 
 use super::*;
 use crate::inline::places::Way;
-use calcvba_automation::abi::{VT_ARRAY, VT_BYREF};
+use calcvba_automation::abi::VT_BYREF;
 use calcvba_ir::TempId;
 
 /// What a frameless procedure can hold in a variable.
 pub(super) enum Taken {
     Number(Lane),
-    /// A ByRef array, by the `VARTYPE` of its elements.
+    /// A ByRef array, by its `VARTYPE`.
     Array(u16),
     /// A ByRef record.
     Record,
@@ -29,16 +29,11 @@ pub(super) fn taken(func: &CalcFunc, index: usize) -> Option<Taken> {
         info => info.as_ref().is_some_and(|info| info.by_ref),
     };
     match &local.ty {
-        CalcTy::Array(element, _) if by_ref => element_vartype(element).map(Taken::Array),
+        CalcTy::Array(element, _) if by_ref => {
+            crate::inline::element_vartype(element).map(Taken::Array)
+        }
         CalcTy::Record(_) if by_ref => Some(Taken::Record),
         ty => Lane::of(ty).map(Taken::Number),
-    }
-}
-
-fn element_vartype(element: &CalcTy) -> Option<u16> {
-    match element {
-        CalcTy::Record(_) => Some(VarType::Record as u16),
-        element => Lane::of(element).map(Lane::vartype),
     }
 }
 
@@ -180,7 +175,7 @@ impl LowerFunc<'_> {
         let (from, vartype) = match argument {
             Argument::Number(..) | Argument::Named(..) | Argument::Written(..) => return Ok(None),
             Argument::Element { lane, from, .. } => (from, Some(lane.vartype())),
-            Argument::Array(from, vartype) => (from, Some(VT_ARRAY | vartype)),
+            Argument::Array(from, vartype) => (from, Some(*vartype)),
             Argument::Record(from) => (from, None),
         };
         let place = match from {

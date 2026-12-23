@@ -1437,7 +1437,7 @@ impl<'a> LowerFunc<'a> {
         other: ir::Block,
     ) -> Result<Value, JitError> {
         let view = match array {
-            ArrayAt::Variable(place) => self.view(place, subscripts.len()),
+            ArrayAt::Variable(place) => self.view(place, None, subscripts.len()),
             ArrayAt::OwnField(..) => None,
         };
         let Some(view) = view else {
@@ -1445,18 +1445,40 @@ impl<'a> LowerFunc<'a> {
                 self.emit_described_element(builder, module, array, shape, subscripts, other)?;
             return Ok(element.address);
         };
+        self.emit_viewed_element(
+            builder,
+            module,
+            view,
+            shape.1,
+            subscripts,
+            |builder, module| {
+                self.emit_described_element(builder, module, array, shape, subscripts, other)
+            },
+        )
+    }
+
+    /// The address of an element of an array that `view` keeps in registers, or that `describe`
+    /// finds when they hold nothing.
+    fn emit_viewed_element<M: Module>(
+        &self,
+        builder: &mut FunctionBuilder<'_>,
+        module: &mut M,
+        view: &crate::views::View,
+        size: u32,
+        subscripts: &[Value],
+        describe: impl FnOnce(&mut FunctionBuilder<'_>, &mut M) -> Result<Element, JitError>,
+    ) -> Result<Value, JitError> {
         let pointer = module.target_config().pointer_type();
         let [unknown, found] = self.branches(builder);
         let address = builder.append_block_param(found, pointer);
         let bounds = view.bounds(builder);
         let position = self.emit_position(builder, pointer, &bounds, subscripts, unknown)?;
         let data = view.data(builder);
-        let distance = builder.ins().imul_imm(position, i64::from(shape.1));
+        let distance = builder.ins().imul_imm(position, i64::from(size));
         let known = builder.ins().iadd(data, distance);
         builder.ins().jump(found, &[known.into()]);
         self.enter_cold(builder, unknown);
-        let element =
-            self.emit_described_element(builder, module, array, shape, subscripts, other)?;
+        let element = describe(builder, module)?;
         view.keep(builder, element.data, &element.bounds);
         builder.ins().jump(found, &[element.address.into()]);
         self.enter(builder, found);
@@ -1800,7 +1822,7 @@ impl<'a> LowerFunc<'a> {
         {
             return Ok(false);
         }
-        let Some(source) = self.operand_cell(builder, module, value, 0)? else {
+        let Some(source) = self.read_cell(builder, module, value, 0)? else {
             return Ok(false);
         };
         let subscripts = self.lower_subscripts(builder, module, indices)?;
@@ -1909,6 +1931,51 @@ impl<'a> LowerFunc<'a> {
         // The second pointer of a record's payload; clear in every other cell.
         let zero = builder.ins().iconst(types::I64, 0);
         builder.ins().store(trusted(), zero, cell, PAYLOAD + 8);
+        Ok(Some(cell))
+    }
+
+    /// As [`Self::operand_cell`], for a helper that only reads the cell, before it writes its
+    /// result: a ByRef String has one too, with the text of the variable it names.
+    pub(crate) fn read_cell(
+        &self,
+        builder: &mut FunctionBuilder<'_>,
+        module: &mut impl Module,
+        operand: &CalcOperand,
+        position: usize,
+    ) -> Result<Option<Value>, JitError> {
+        let CalcOperand::Use(place @ CalcPlace::Local(id)) = operand else {
+            return self.operand_cell(builder, module, operand, position);
+        };
+        let Some(Reference { payload, .. }) = self
+            .reference(*place)
+            .filter(|_| self.func.locals[id.0].ty == CalcTy::Str)
+        else {
+            return self.operand_cell(builder, module, operand, position);
+        };
+        let pointer = module.target_config().pointer_type();
+        let scratch = self.scratch_cell(builder, position);
+        let [named, unknown, next] = self.branches(builder);
+        let cell = builder.append_block_param(next, pointer);
+        builder.ins().brif(payload, named, &[], unknown, &[]);
+        self.enter(builder, named);
+        let text = builder.ins().load(pointer, trusted(), payload, 0);
+        let borrowed = builder.ins().stack_addr(pointer, scratch, 0);
+        let header = builder
+            .ins()
+            .iconst(types::I64, i64::from(VarType::String as u16));
+        builder.ins().store(trusted(), header, borrowed, 0);
+        builder.ins().store(trusted(), text, borrowed, PAYLOAD);
+        let zero = builder.ins().iconst(types::I64, 0);
+        builder.ins().store(trusted(), zero, borrowed, PAYLOAD + 8);
+        builder.ins().jump(next, &[borrowed.into()]);
+        // What it names is no String variable: the helper sees what is there.
+        self.enter_cold(builder, unknown);
+        let index = builder.ins().iconst(types::I32, id.0 as i64);
+        let address = helpers::rt_jit_parameter_cell as *const u8;
+        let found = call_address(builder, module, address, &[self.run, index], Some(pointer))
+            .ok_or_else(|| JitError::Compile("a parameter has a cell".into()))?;
+        builder.ins().jump(next, &[found.into()]);
+        self.enter(builder, next);
         Ok(Some(cell))
     }
 
@@ -2075,7 +2142,7 @@ impl<'a> LowerFunc<'a> {
     fn operator_cells<const N: usize>(
         &self,
         builder: &mut FunctionBuilder<'_>,
-        module: &impl Module,
+        module: &mut impl Module,
         dst: CalcPlace,
         operands: [&CalcOperand; N],
     ) -> Result<Option<([Value; N], Value)>, JitError> {
@@ -2084,7 +2151,7 @@ impl<'a> LowerFunc<'a> {
         };
         let mut cells = [out; N];
         for (position, operand) in operands.into_iter().enumerate() {
-            let Some(cell) = self.operand_cell(builder, module, operand, position)? else {
+            let Some(cell) = self.read_cell(builder, module, operand, position)? else {
                 return Ok(None);
             };
             cells[position] = cell;
@@ -2269,8 +2336,8 @@ impl<'a> LowerFunc<'a> {
         operands: BinaryVariantOperands<'_>,
     ) -> Result<(), JitError> {
         let BinaryVariantOperands { lhs, rhs } = operands;
-        let left = self.operand_cell(builder, module, lhs, 0)?;
-        let right = self.operand_cell(builder, module, rhs, 1)?;
+        let left = self.read_cell(builder, module, lhs, 0)?;
+        let right = self.read_cell(builder, module, rhs, 1)?;
         if let (Some(left), Some(right), Some(out)) = (left, right, self.slot_cell(builder, dst)?) {
             let op_value = builder.ins().iconst(types::I32, i64::from(op));
             let mode_value = builder.ins().iconst(types::I32, i64::from(mode));
@@ -2293,8 +2360,8 @@ impl<'a> LowerFunc<'a> {
         lhs: &CalcOperand,
         rhs: &CalcOperand,
     ) -> Result<(), JitError> {
-        let left = self.operand_cell(builder, module, lhs, 0)?;
-        let right = self.operand_cell(builder, module, rhs, 1)?;
+        let left = self.read_cell(builder, module, lhs, 0)?;
+        let right = self.read_cell(builder, module, rhs, 1)?;
         if let (Some(left), Some(right), Some(out)) = (left, right, self.slot_cell(builder, dst)?) {
             return self.emit_plain(
                 builder,
@@ -2357,7 +2424,7 @@ impl<'a> LowerFunc<'a> {
         target: NumericCoerceTarget,
         src: &CalcOperand,
     ) -> Result<(), JitError> {
-        let source = self.operand_cell(builder, module, src, 0)?;
+        let source = self.read_cell(builder, module, src, 0)?;
         if let (Some(source), Some(out)) = (source, self.slot_cell(builder, dst)?) {
             let mode = raw_numeric_target(target)?;
             let mode = builder.ins().iconst(types::I32, i64::from(mode));
@@ -2399,7 +2466,7 @@ impl<'a> LowerFunc<'a> {
         dst: CalcPlace,
         src: &CalcOperand,
     ) -> Result<(), JitError> {
-        let source = self.operand_cell(builder, module, src, 0)?;
+        let source = self.read_cell(builder, module, src, 0)?;
         if let (Some(source), Some(out)) = (source, self.slot_cell(builder, dst)?) {
             let take = builder.ins().iconst(types::I32, i64::from(self.takes(src)));
             return self.emit_plain(
@@ -2454,7 +2521,7 @@ impl<'a> LowerFunc<'a> {
             CalcOperand::Use(place) if returned || self.takes(value) == plain::TAKE => {
                 self.owning_cell(builder, *place)?
             }
-            _ => self.operand_cell(builder, module, value, 0)?,
+            _ => self.read_cell(builder, module, value, 0)?,
         };
         let Some(source) = source else {
             return general(builder, module);
@@ -2462,6 +2529,25 @@ impl<'a> LowerFunc<'a> {
         let Some(out) = self.owning_cell(builder, dst)? else {
             return general(builder, module);
         };
+        // Every String variable gets this at the start, when it is there already. A temporary
+        // may be Empty.
+        if *dst_ty == CalcTy::Str
+            && !matches!(dst, CalcPlace::Temp(_))
+            && matches!(value, CalcOperand::Const(CalcConst::NullStr))
+        {
+            let in_memory = self.inline_state().steps_in_memory.get();
+            let text = builder.ins().load(types::I64, trusted(), out, PAYLOAD);
+            let [other, next] = self.branches(builder);
+            builder.ins().brif(text, other, &[], next, &[]);
+            self.enter(builder, other);
+            let take = builder.ins().iconst(types::I32, i64::from(plain::COPY));
+            let address = plain::rt_jit_plain_copy as *const u8;
+            self.emit_plain(builder, module, address, &[source, out, take], general)?;
+            builder.ins().jump(next, &[]);
+            self.enter(builder, next);
+            self.inline_state().steps_in_memory.set(in_memory);
+            return Ok(());
+        }
         let addresses = matches!(dst, CalcPlace::Temp(_))
             && matches!(value, CalcOperand::Const(CalcConst::Str(_)));
         let how = match self.takes(value) {
@@ -2590,7 +2676,7 @@ impl<'a> LowerFunc<'a> {
                 CalcOperand::Use(place) if id == NativeImplId::Join && position == 0 => {
                     self.owning_cell(builder, *place)?
                 }
-                _ => self.operand_cell(builder, module, arg, position)?,
+                _ => self.read_cell(builder, module, arg, position)?,
             };
             let Some(cell) = cell else {
                 return Ok(false);
@@ -2918,7 +3004,7 @@ impl<'a> LowerFunc<'a> {
             return Ok(());
         }
         let object_cell = self.any_cell(builder, object)?;
-        let value_cell = self.operand_cell(builder, module, value, 0)?;
+        let value_cell = self.read_cell(builder, module, value, 0)?;
         if let (Some(cell), Some(value_cell)) = (object_cell, value_cell) {
             let token = builder.ins().iconst(types::I32, i64::from(field));
             return self.emit_plain(
@@ -3260,7 +3346,7 @@ impl<'a> LowerFunc<'a> {
         };
         let other_cell = match access.access {
             FieldAccess::Read(dst) => self.slot_cell(builder, dst)?,
-            FieldAccess::Write(value) => self.operand_cell(builder, module, value, 0)?,
+            FieldAccess::Write(value) => self.read_cell(builder, module, value, 0)?,
         };
         let (Some(array_cell), Some(other_cell)) = (array_cell, other_cell) else {
             as_written(builder, module)?;
@@ -3426,7 +3512,7 @@ impl<'a> LowerFunc<'a> {
                     let cell = if object {
                         self.any_cell(builder, operand)?
                     } else if others.len() < plain::MAX_LIBRARY_ARGUMENTS {
-                        self.operand_cell(builder, module, operand, others.len())?
+                        self.read_cell(builder, module, operand, others.len())?
                     } else {
                         None
                     };
@@ -4404,7 +4490,7 @@ fn constant_scalar(builder: &mut FunctionBuilder<'_>, value: &CalcConst) -> Opti
 }
 
 /// The `VARTYPE` of an array cell whose elements inline code can address.
-fn element_vartype(element: &CalcTy) -> Option<u16> {
+pub(crate) fn element_vartype(element: &CalcTy) -> Option<u16> {
     let element = match element {
         CalcTy::Record(_) => VarType::Record as u16,
         element => Lane::of(element)?.vartype(),

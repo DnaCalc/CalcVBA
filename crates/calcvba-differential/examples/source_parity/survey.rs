@@ -369,6 +369,23 @@ fn digests(jobs: &[Job]) -> Result<Vec<Option<String>>, String> {
     Ok(found)
 }
 
+/// A refusal naming a procedure is followed by another compile without its body.
+fn ends_project(row: &Value) -> bool {
+    match row["status"].as_str() {
+        Some("input" | "compile") => true,
+        Some("jit-refused") => row.get("procedure").is_none(),
+        _ => false,
+    }
+}
+
+#[test]
+fn only_a_project_wide_refusal_ends_the_worker() {
+    assert!(!ends_project(
+        &json!({"status": "jit-refused", "procedure": "Skipped"})
+    ));
+    assert!(ends_project(&json!({"status": "jit-refused"})));
+}
+
 /// Run one project, starting again after the run that ended the process.
 fn run(job: &Job, wasm: Option<&WasmWorker>) -> Result<Vec<Value>, String> {
     let mut rows = Vec::new();
@@ -431,6 +448,8 @@ fn run(job: &Job, wasm: Option<&WasmWorker>) -> Result<Vec<Value>, String> {
                             // A failure between this result and the next begin
                             // must not be attributed to the completed run.
                             begun = Value::Null;
+                        } else if ends_project(&row) {
+                            ended = true;
                         }
                         // After a restart the project's own rows come again.
                         if rows.is_empty()
@@ -451,14 +470,7 @@ fn run(job: &Job, wasm: Option<&WasmWorker>) -> Result<Vec<Value>, String> {
         let status = child.wait().map_err(|err| err.to_string())?;
         let _ = reader.join();
         let errors = errors.join().unwrap_or_default();
-        let project_ended = rows.last().is_some_and(|row| {
-            row.get("run").is_none()
-                && matches!(
-                    row["status"].as_str(),
-                    Some("input" | "compile" | "jit-refused")
-                )
-        });
-        if ended || project_ended {
+        if ended {
             if status.success() {
                 return Ok(rows);
             }

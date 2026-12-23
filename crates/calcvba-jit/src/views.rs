@@ -279,8 +279,9 @@ impl LowerFunc<'_> {
         Ok(())
     }
 
-    /// Whether the first instruction replaces no array, though it writes into one, into a record
-    /// or into an object.
+    /// Whether the first instruction itself replaces no array, though it writes into one, into a
+    /// record or into an object. Where it calls a helper that may run VBA code, such as the default
+    /// property of an object in a Variant, [`Self::steps_to_memory`] forgets the shared arrays.
     fn keeps_arrays(&self, insts: &[CalcInst]) -> Result<bool, JitError> {
         let number = |value: &CalcOperand| Ok::<_, JitError>(self.operand_lane(value)?.is_some());
         let keeps = |ty: &CalcTy| self.kind_of(ty).is_some_and(|kind| !brings_arrays(&kind));

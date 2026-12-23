@@ -377,3 +377,74 @@ fn an_object_parameter_needs_an_object_in_a_direct_call() {
     );
     assert_eq!(text(&accepted), "Nothing Nothing Collection ");
 }
+
+/// `v(2) = 13` on a Variant holding an object runs its default Property Let, here `changes`.
+fn both_with_default_property(main: &str, changes: &str) -> RunOutcome {
+    let widget = format!(
+        "Public Property Let Item(ByVal i As Long, ByVal value As Long)\n    {changes}\n\
+         End Property\nAttribute Item.VB_UserMemId = 0\n"
+    );
+    both_with_class(main, "Widget", &widget)
+}
+
+#[test]
+fn a_variant_element_write_can_replace_a_byref_records_array() {
+    // The record itself cannot be written through a Variant: VBA does not convert a project's
+    // own Type, so only the object's code can replace it. The old array has the second element
+    // too: a subscript outside the bounds kept in registers reads the descriptor again.
+    let outcome = both_with_default_property(
+        r#"Public r As String
+Private Type Part
+    V() As Long
+End Type
+Private a(1 To 1) As Part
+Sub Main()
+    ReDim a(1).V(1 To 2)
+    a(1).V(1) = 7: a(1).V(2) = 100
+    Test a(1), New Widget
+End Sub
+Private Sub Test(x As Part, ByVal v As Variant)
+    Dim i As Long, total As Long
+    For i = 1 To 2
+        total = total + x.V(i)
+        If i = 1 Then v(2) = 13
+    Next
+    r = CStr(total)
+End Sub
+Public Sub Replace(ByVal i As Long, ByVal value As Long)
+    Dim other As Part
+    ReDim other.V(1 To 5)
+    other.V(i) = value
+    a(1) = other
+End Sub
+"#,
+        "Main.Replace i, value",
+    );
+    assert_eq!(text(&outcome), "20");
+}
+
+#[test]
+fn a_variant_element_write_can_resize_a_module_array() {
+    let outcome = both_with_default_property(
+        r#"Public r As String
+Private g() As Long
+Sub Main()
+    Dim v As Variant, i As Long, total As Long
+    Set v = New Widget
+    ReDim g(1 To 2)
+    g(1) = 7: g(2) = 100
+    For i = 1 To 2
+        total = total + g(i)
+        If i = 1 Then v(2) = 13
+    Next
+    r = CStr(total)
+End Sub
+Public Sub Resize(ByVal i As Long, ByVal value As Long)
+    ReDim g(1 To 5)
+    g(i) = value
+End Sub
+"#,
+        "Main.Resize i, value",
+    );
+    assert_eq!(text(&outcome), "20");
+}

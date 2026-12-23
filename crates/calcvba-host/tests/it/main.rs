@@ -14,6 +14,7 @@ mod allocation;
 mod array_result;
 mod automatic_events;
 mod com_matrix;
+mod compiled_references;
 mod debugging;
 mod excel_probes;
 mod hosting;

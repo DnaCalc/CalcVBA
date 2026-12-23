@@ -763,6 +763,63 @@ End Sub
     assert!(run.log().is_empty());
 }
 
+/// A handler goes on after its answer though it cleared or set its own variable before it asked.
+#[test]
+fn a_handler_goes_on_though_its_variable_changed() {
+    let main = r#"
+Private held As Watcher
+Public Function Watch(ByVal again As Boolean) As Long
+    Set held = New Watcher
+    held.Again = again
+    Set held.Source = Doc1
+End Function
+Public Function Forget() As Long
+    Set held = Nothing
+End Function
+"#;
+    let class = r#"
+Public WithEvents Source As AlphaLib.SheetDoc
+Public Again As Boolean
+Private Sub Source_Changed(ByVal Target As AlphaLib.Item)
+    Set Source = Nothing
+    If Again Then Set Source = Doc1
+    Debug.Print "heard " & MsgBox("handler")
+End Sub
+Private Sub Class_Terminate()
+    Debug.Print "gone"
+End Sub
+"#;
+    let raise = |delivery| {
+        let _delivery = wait::deliver(delivery);
+        let result = deliver();
+        (wait::take_paused(), result)
+    };
+    for again in [false, true] {
+        let (run, world) = with_modules(main, "", class, Backend::Interpreter);
+        let watch = run
+            .session
+            .bind("Main", "Watch", ProcedureKind::Function)
+            .unwrap();
+        (run.session)
+            .call_bound(&watch, &[Variant::from_bool(again)], 100_000)
+            .unwrap();
+        HANDLER.set(world.callbacks.borrow().last().cloned());
+        assert!(raise(wait::Delivery::Start).0);
+        run.host.answers.lock().unwrap().push_back(6);
+        assert_eq!(raise(wait::Delivery::Resume), (false, Ok(())), "{again}");
+        assert_eq!(run.log(), ["asked handler", "heard 6"], "{again}");
+        // Given up, the handler holds its instance no longer.
+        if again {
+            HANDLER.set(world.callbacks.borrow().last().cloned());
+            assert!(raise(wait::Delivery::Start).0);
+            run.session.cancel_waiting();
+            assert_eq!(run.log(), ["asked handler"]);
+        }
+        run.call("Forget").unwrap();
+        assert_eq!(run.log(), ["gone"], "{again}");
+    }
+}
+
 #[test]
 #[cfg(feature = "jit")]
 fn a_handler_in_a_jit_run_does_not_wait() {

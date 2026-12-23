@@ -1642,6 +1642,9 @@ impl<'a> Session<'a> {
             self.waiting_handler.set(false);
             self.suspended.set(0);
         }
+        if !self.waiting.get() {
+            self.automatic.forget_parked();
+        }
     }
     fn run_waiting(
         &self,

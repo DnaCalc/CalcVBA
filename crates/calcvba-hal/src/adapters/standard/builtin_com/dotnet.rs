@@ -1054,7 +1054,7 @@ fn equals(left: &Variant, right: &Variant) -> bool {
                 == right.as_bstr().map(|text| text.payload_units().to_vec())
         }
         VarType::Object => match (left.as_object_ref(), right.as_object_ref()) {
-            (Some(left), Some(right)) => left.raw_iunknown() == right.raw_iunknown(),
+            (Some(left), Some(right)) => crate::host_objects::same_object(&left, &right),
             _ => false,
         },
         ty => sorts(ty) && order(left, right) == Ordering::Equal,

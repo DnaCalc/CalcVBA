@@ -12,7 +12,7 @@ use calcvba_host_api::{
     HostEnumerator, TypedContext, TypedFault, publish_unhandled_event_failure, take_typed_fault,
     take_unhandled_event_failure, with_native_callback_context,
 };
-use calcvba_runtime::{ObjectRef, ObjectRefExt, Variant};
+use calcvba_runtime::{ObjectRef, ObjectRefExt, VarType, Variant};
 
 /// The host object behind `object`: itself, or that of a document module's instance
 /// (`ThisWorkbook` stands for its workbook).
@@ -20,6 +20,37 @@ pub fn host_object(object: &ObjectRef) -> Option<HostObject> {
     HostObject::from_object_ref(object).or_else(|| {
         let document = object.project_field_get(calcvba_bundle::HOST_DOCUMENT_FIELD)?;
         HostObject::from_object_ref(&document.as_object_ref()?)
+    })
+}
+
+/// Whether two references are one object, as `Is` compares them: an object library's own answer for
+/// its objects, otherwise the identity of the instance or of the COM object.
+pub fn same_object(left: &ObjectRef, right: &ObjectRef) -> bool {
+    if left.raw_iunknown() == right.raw_iunknown() {
+        return true;
+    }
+    match (host_object(left), host_object(right)) {
+        (Some(left), Some(right)) => left.same_identity(&right),
+        (None, None) => left.is_identity() == right.is_identity(),
+        _ => false,
+    }
+}
+
+/// [`same_object`] of two values. `None`: one of them is no object, which is error 424. Only a
+/// reference held as such counts: a scalar is not read as Nothing.
+pub fn same_object_value(left: &Variant, right: &Variant) -> Option<bool> {
+    if left.vtype() != VarType::Object || right.vtype() != VarType::Object {
+        return None;
+    }
+    let object = |value: &Variant| {
+        value
+            .as_object_ref()
+            .filter(|o| !o.is_nothing_placeholder())
+    };
+    Some(match (object(left), object(right)) {
+        (Some(left), Some(right)) => same_object(&left, &right),
+        (None, None) => true,
+        _ => false,
     })
 }
 

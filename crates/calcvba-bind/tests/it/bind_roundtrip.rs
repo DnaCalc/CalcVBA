@@ -5914,11 +5914,21 @@ fn late_bound_member_call_on_object() {
 
 #[test]
 fn parameterless_com_property_can_index_result_with_unavailable_default_metadata() {
-    let mut project = manifest(
+    pane_by("position");
+}
+
+/// The index can be given by name (Excel 16.0.20625: `Worksheets(Index:=1)`, dc-2b973).
+#[test]
+fn parameterless_com_property_passes_a_named_index_on() {
+    pane_by("Index:=position");
+}
+
+fn pane_by(index: &str) {
+    let mut project = manifest(&format!(
         "Public Function SelectedPane(ByVal view As Excel.Window, ByVal position As Long) As Object
-    Set SelectedPane = view.Panes(position)
-End Function",
-    );
+    Set SelectedPane = view.Panes({index})
+End Function"
+    ));
     project.references.push(ProjectReference::TypeLibrary {
         name: "Excel".into(),
         guid: Some("00020813-0000-0000-C000-000000000046".into()),

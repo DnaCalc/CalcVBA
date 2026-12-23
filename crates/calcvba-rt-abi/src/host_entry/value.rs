@@ -456,29 +456,9 @@ pub unsafe extern "C" fn evaluate(
                 CalcInst::CompareObjectIs { dst, lhs, rhs } => {
                     // Is never resolves an object's default member. Check both
                     // tags before reading identity; non-object Variants raise 424.
-                    let left = read(lhs)?;
-                    let right = read(rhs)?;
-                    if left.vtype() != VarType::Object || right.vtype() != VarType::Object {
-                        return Err(424);
-                    }
-                    let same = match (left.as_object_ref(), right.as_object_ref()) {
-                        (None, None) => true,
-                        (Some(left), Some(right)) => {
-                            match (
-                                super::member::host_view(&left),
-                                super::member::host_view(&right),
-                            ) {
-                                (Some(left), Some(right)) => left.same_identity(&right),
-                                // Runtime-owned and foreign runtime IUnknown
-                                // carriers compare their retained pointer. Native
-                                // COM interfaces enter through prepared tables,
-                                // which retain canonical QI identity above.
-                                (None, None) => left.raw_iunknown() == right.raw_iunknown(),
-                                _ => false,
-                            }
-                        }
-                        _ => false,
-                    };
+                    let same =
+                        calcvba_hal::host_objects::same_object_value(&read(lhs)?, &read(rhs)?)
+                            .ok_or(424)?;
                     (*dst, Variant::from_bool(same))
                 }
                 CalcInst::TypeOfIs {

@@ -2578,24 +2578,6 @@ pub(crate) fn jit_is_nothing(value: &Variant) -> bool {
     }
 }
 
-// SAFETY CONTRACT: `state` must be null or the exact live, uniquely borrowed,
-// same-thread handle produced by `exec_state_as_raw`; any additional raw pointer
-// and length arguments must identify the initialized, nonaliasing storage described
-// by their typed parameters for the complete synchronous call.
-pub(crate) unsafe fn object_identity_for_is(
-    state: *mut RawExecState,
-    value: &Variant,
-) -> Result<usize, i32> {
-    if !matches!(value.vtype(), VarType::Object) {
-        // SAFETY: the enclosing JIT boundary validated `state` as the live, uniquely owned execution state.
-        return Err(unsafe { rt_raise_runtime_error_number(state, 424) });
-    }
-    Ok(value
-        .as_object_ref()
-        .map(|object| object.is_identity())
-        .unwrap_or(0))
-}
-
 /// [`call_return_variant`] of a cell whose frame ends: a value that is returned as it is moves.
 pub(crate) fn take_return_variant(ty: &CalcTy, cell: &mut Variant) -> Option<Variant> {
     let moves = match ty {

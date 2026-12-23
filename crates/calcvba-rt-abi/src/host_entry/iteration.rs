@@ -95,7 +95,8 @@ pub(super) unsafe fn evaluate(
                     object.enumerator(context)?
                 }
             } else if value.vtype() == calcvba_runtime::VarType::Object {
-                return Err(91);
+                // Excel 16.0.20625: 424 over `Nothing`, however it is declared.
+                return Err(424);
             } else {
                 return Err(13);
             };

@@ -145,11 +145,16 @@ impl AutomaticEventState {
         // for its normal finalizer drain, while WithEvents remains readable.
         drop(owners);
     }
-    /// UserForms and the subscription each hold one private reference. A
+    /// UserForms and each subscription hold one private reference. A
     /// default also has a singleton root. A modeless window outlives its last
     /// VBA reference while visible. Return one owner at a time so Terminate
     /// can still acquire another form before it is considered for release.
-    pub fn unreferenced_form(&self) -> Option<(ObjectRef, std::rc::Rc<FormRegistration>)> {
+    /// The form's own WithEvents variables do not keep it: `held` counts those on objects of the
+    /// project, the others are its event holds, the window's own subscription among them.
+    pub fn unreferenced_form(
+        &self,
+        held: impl Fn(&ObjectRef) -> u32,
+    ) -> Option<(ObjectRef, std::rc::Rc<FormRegistration>)> {
         if self.forms.is_empty() {
             return None;
         }
@@ -157,7 +162,9 @@ impl AutomaticEventState {
             .iter()
             .find_map(|(&(unit, _, binding), entry)| {
                 let owner = entry.owner.as_ref()?;
-                if binding != i32::MIN + owner.route_key() || owner.strong_count() != 2 {
+                if binding != i32::MIN + owner.route_key()
+                    || owner.strong_count() != owner.event_holds() + held(owner) + 1
+                {
                     return None;
                 }
                 let form = self.forms.get(&(unit, owner.route_key() as usize))?;

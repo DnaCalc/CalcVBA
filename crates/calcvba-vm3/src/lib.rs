@@ -5923,9 +5923,10 @@ impl<'h> Vm3<'h> {
                 instance.project_field_set(*field, v);
             }
             CalcInst::CompareObjectIs { dst, lhs, rhs } => {
-                let a = object_identity_for_is(&self.operand(lhs)?)?;
-                let b = object_identity_for_is(&self.operand(rhs)?)?;
-                self.store(dst, Variant::from_bool(a == b))?;
+                let (left, right) = (self.operand(lhs)?, self.operand(rhs)?);
+                let same = calcvba_hal::host_objects::same_object_value(&left, &right)
+                    .ok_or_else(|| Vm3Error::Fault(Fault::new(424, "Object required")))?;
+                self.store(dst, Variant::from_bool(same))?;
             }
             CalcInst::TypeOfIs {
                 dst,
@@ -9660,7 +9661,8 @@ impl<'h> Vm3<'h> {
                 .values()
                 .filter(|sink| object_identity(&sink.owner) == owner_raw as u32 as usize)
                 .count() as u32;
-            let retained_event_refs = event_binding_refs + com_sink_refs;
+            // A variable on an object of the host's own library holds the owner too.
+            let retained_event_refs = event_binding_refs + com_sink_refs + owner.event_holds();
             // `owner` is one temporary AddRef taken while inspecting the values. If every
             // remaining non-temporary reference is either in `values` or in the event fabric,
             // break the event-owner cycle before dropping `values` so the object can terminate.
@@ -10466,17 +10468,6 @@ fn is_nothing(value: &Variant) -> bool {
 /// The raw identity (an `i32`) of an object value, or 0 for a non-object/`Nothing`.
 fn object_identity(value: &Variant) -> usize {
     value.as_object_ref().map(|o| o.is_identity()).unwrap_or(0)
-}
-
-/// VBA's `Is` operator accepts only object references at run time. A Variant
-/// that currently holds a scalar compiles, but evaluating the comparison raises
-/// error 424 instead of treating the scalar as the null object identity.
-fn object_identity_for_is(value: &Variant) -> Result<usize, Vm3Error> {
-    if value.vtype() == VarType::Object {
-        Ok(object_identity(value))
-    } else {
-        Err(Vm3Error::Fault(Fault::new(424, "Object required")))
-    }
 }
 
 /// The `withevents` map key: the sink owner's identity in the high 32 bits, the binding token

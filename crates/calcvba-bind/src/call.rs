@@ -4307,10 +4307,12 @@ impl<'a> ProcLower<'a> {
                         match self.bind_com_args_inner(arglist, com_member, None, excel_range_sort)
                         {
                             Ok(args) => args,
-                            Err(BindError::WrongNumberOfArgumentsOrInvalidPropertyAssignment)
-                                if arglist.is_some()
-                                    && member_kind == ProjectMemberKind::PropertyGet
-                                    && visible_com_param_indices(com_member).is_empty() =>
+                            Err(
+                                BindError::WrongNumberOfArgumentsOrInvalidPropertyAssignment
+                                | BindError::NamedArgumentNotFound { .. },
+                            ) if arglist.is_some()
+                                && member_kind == ProjectMemberKind::PropertyGet
+                                && visible_com_param_indices(com_member).is_empty() =>
                             {
                                 return self.bind_com_property_get_default_member_call(
                                     member,

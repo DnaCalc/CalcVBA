@@ -262,13 +262,24 @@ End Sub
 
 Private Function FindKey(ByVal Key As Variant) As Long
     Dim i As Long
-    ' Mixed keys keep the original scan, whose VarType may call an object's default member.
-    If pCount >= 16 And pMode = 0 And Not pHasOtherKeys And Not pIndexPaused Then
-        If Not VBA.IsObject(Key) Then
-            If VBA.VarType(Key) = VBA.vbString Then
-                FindKey = FindBinaryString(Key)
-                Exit Function
+    ' An object is found as that object, whatever its default member gives.
+    If VBA.IsObject(Key) Then
+        FindKey = -1
+        If Not pHasOtherKeys Then Exit Function
+        For i = 0 To pCount - 1
+            If VBA.IsObject(pKeys(i)) Then
+                If pKeys(i) Is Key Then
+                    FindKey = i
+                    Exit Function
+                End If
             End If
+        Next i
+        Exit Function
+    End If
+    If pCount >= 16 And pMode = 0 And Not pHasOtherKeys And Not pIndexPaused Then
+        If VBA.VarType(Key) = VBA.vbString Then
+            FindKey = FindBinaryString(Key)
+            Exit Function
         End If
     End If
     For i = 0 To pCount - 1
@@ -331,6 +342,8 @@ End Function
 
 Private Function SameKey(ByVal A As Variant, ByVal B As Variant) As Boolean
     Dim ta As Long, tb As Long
+    ' B is no object. VarType would read the default member of A.
+    If VBA.IsObject(A) Then Exit Function
     ta = VBA.VarType(A)
     tb = VBA.VarType(B)
     If ta = VBA.vbString Or tb = VBA.vbString Then
@@ -341,8 +354,6 @@ Private Function SameKey(ByVal A As Variant, ByVal B As Variant) As Boolean
                 SameKey = (VBA.StrComp(A, B, VBA.vbTextCompare) = 0)
             End If
         End If
-    ElseIf IsObject(A) Or IsObject(B) Then
-        If IsObject(A) And IsObject(B) Then SameKey = (A Is B)
     ElseIf IsNumeric(A) And IsNumeric(B) Then
         SameKey = (CDbl(A) = CDbl(B))
     Else

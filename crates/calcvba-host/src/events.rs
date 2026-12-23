@@ -21,6 +21,9 @@ pub(crate) struct AutomaticEvents {
     handling: RefCell<Vec<i32>>,
     /// Unloaded forms that a handler of theirs still uses.
     leaving: RefCell<Vec<(usize, calcvba_runtime::ObjectRef, bool)>>,
+    /// The handlers that wait for an answer, the outermost last. One goes on though its variable
+    /// was set or cleared since it began.
+    parked: RefCell<Vec<(BindingKey, u64, calcvba_runtime::ObjectRef)>>,
 }
 impl AutomaticEvents {
     pub fn new(state: Rc<RefCell<AutomaticEventState>>) -> Rc<Self> {
@@ -32,12 +35,14 @@ impl AutomaticEvents {
             documents: RefCell::default(),
             handling: RefCell::default(),
             leaving: RefCell::default(),
+            parked: RefCell::default(),
         });
         events.adopt(state);
         events
     }
     pub fn clear(&self) {
         self.unhandled.borrow_mut().take();
+        self.forget_parked();
         let state = self.state.borrow().clone();
         let old = std::mem::take(&mut state.borrow_mut().bindings);
         drop(old);
@@ -51,6 +56,11 @@ impl AutomaticEvents {
             events.set(unit, owner, binding, source, program, None)
         }));
         *self.state.borrow_mut() = state;
+    }
+    /// The handlers that waited were given up.
+    pub fn forget_parked(&self) {
+        let parked = self.parked.take();
+        drop(parked);
     }
     pub fn collect(&self) {
         let state = self.state.borrow().clone();
@@ -261,7 +271,16 @@ impl AutomaticEvents {
         arguments: &mut [Value],
     ) -> Result<(), i32> {
         let state = self.state.borrow().clone();
-        let owner = {
+        let delivery = calcvba_hal::wait::delivery();
+        let parked = (delivery == Some(calcvba_hal::wait::Delivery::Resume))
+            .then(|| {
+                let mut parked = self.parked.borrow_mut();
+                parked.pop_if(|(waits, began, _)| (*waits, *began) == (key, generation))
+            })
+            .flatten();
+        let owner = if let Some((_, _, owner)) = parked {
+            owner
+        } else {
             let state = state.borrow();
             let Some(binding) = state
                 .bindings
@@ -317,6 +336,10 @@ impl AutomaticEvents {
                 )
             }),
         };
+        if delivery.is_some() && calcvba_hal::wait::paused() {
+            let mut parked = self.parked.borrow_mut();
+            parked.push((key, generation, owner.clone()));
+        }
         self.handled();
         if let Some(form) = form {
             (form.retire)(&owner);

@@ -1,6 +1,7 @@
 //! Helper registration, Cranelift imports, and compiled-entry shims.
 
 use super::*;
+use calcvba_hal::host_objects::same_object_value;
 use calcvba_rt_abi::automatic_events::AutomaticEventState;
 use calcvba_rt_abi::{outside, seat_fault};
 use calcvba_runtime::ObjectRefExt;
@@ -2393,6 +2394,13 @@ pub(crate) unsafe extern "C" fn rt_jit_add_ref(
     })
 }
 
+/// The reference itself, not the object as `Is` sees it: a release gives back the one it is asked for.
+fn object_reference(value: &Variant) -> usize {
+    value
+        .as_object_ref()
+        .map_or(0, |object| object.is_identity())
+}
+
 pub(crate) unsafe extern "C" fn rt_jit_release(
     run: *mut JitRun,
     state: *mut RawExecState,
@@ -2410,20 +2418,16 @@ pub(crate) unsafe extern "C" fn rt_jit_release(
             Ok(value) => value,
             Err(status) => return status,
         };
-        // SAFETY: the current compiled-run boundary owns the live unique state handle;
-        // typed references and owned values remain live and nonaliasing for this call.
-        let identity = match unsafe { object_identity_for_is(state, &value) } {
-            Ok(identity) => identity,
-            Err(status) => return status,
-        };
+        if value.vtype() != VarType::Object {
+            // SAFETY: the current compiled-run boundary owns the live unique state handle.
+            return unsafe { rt_raise_runtime_error_number(state, 424) };
+        }
         // SAFETY: all callback-capable work returned and no typed run borrow is live.
         let run = unsafe { &mut *run };
         if let Some(index) = run
             .explicit_refs
             .iter()
-            // SAFETY: the current compiled-run boundary owns the live unique state handle;
-            // typed references and owned values remain live and nonaliasing for this call.
-            .rposition(|held| unsafe { object_identity_for_is(state, held) }.ok() == Some(identity))
+            .rposition(|held| object_reference(held) == object_reference(&value))
         {
             run.explicit_refs.remove(index);
         }
@@ -8506,28 +8510,13 @@ pub(crate) unsafe extern "C" fn rt_jit_compare_object_is_to_bool_slot(
             Ok(value) => value,
             Err(status) => return status,
         };
-        // SAFETY: the current compiled-run boundary owns the live unique state handle;
-        // typed references and owned values remain live and nonaliasing for this call.
-        let lhs_id = match unsafe { object_identity_for_is(state, &lhs) } {
-            Ok(id) => id,
-            Err(status) => return status,
-        };
-        // SAFETY: the current compiled-run boundary owns the live unique state handle;
-        // typed references and owned values remain live and nonaliasing for this call.
-        let rhs_id = match unsafe { object_identity_for_is(state, &rhs) } {
-            Ok(id) => id,
-            Err(status) => return status,
+        let Some(same) = same_object_value(&lhs, &rhs) else {
+            // SAFETY: the current compiled-run boundary owns the live unique state handle.
+            return unsafe { rt_raise_runtime_error_number(state, 424) };
         };
         // SAFETY: null run was rejected and the compiled destination identifies a
         // live Boolean carrier slot owned by this synchronous helper call.
-        unsafe {
-            rt_jit_store_bool(
-                run,
-                dst_area,
-                dst_index,
-                if lhs_id == rhs_id { 1 } else { 0 },
-            )
-        }
+        unsafe { rt_jit_store_bool(run, dst_area, dst_index, i32::from(same)) }
     })
 }
 

@@ -493,6 +493,15 @@ impl HostObjectServices for Node {
         !self.world.outside.get()
     }
 
+    /// A sheet is one object however often it is handed out; an item is made anew each time.
+    fn is_same_object(&self, other: &HostObject) -> bool {
+        let other = other
+            .payload()
+            .and_then(|payload| payload.downcast_ref::<Node>());
+        matches!((&self.kind, other.map(|other| &other.kind)),
+            (NodeKind::Sheet(mine), Some(NodeKind::Sheet(its))) if mine == its)
+    }
+
     fn default_value(&self, _: &mut api::TypedContext) -> Option<Result<Variant, api::TypedFault>> {
         let NodeKind::Item(key) = &self.kind else {
             return None;
@@ -3186,6 +3195,104 @@ End Sub
             );
         }
     }
+}
+
+/// `Is` asks the library whether two of its wrappers are one object, and two interfaces of one
+/// object are that object, on the typed and the general route of both backends.
+#[test]
+fn is_compares_the_objects_behind_the_wrappers() {
+    let project = api::Project::module(
+        "Api",
+        r#"
+Public Function Same(ByVal left As Object, ByVal right As Object) As String
+    Dim one As Variant, two As Object, none As Object
+    Set one = left
+    Set two = right
+    Same = (left Is right) & " " & (two Is one) & " " & (one Is left) & " " & (left Is none)
+End Function
+Public Function OverNothing(ByVal thing As Object, ByVal other As Object) As String
+    Dim o As Object, c As Collection, z As Variant, item As Variant
+    Set z = Nothing
+    On Error Resume Next
+    For Each item In o: Next
+    OverNothing = Err.Number: Err.Clear
+    For Each item In c: Next
+    OverNothing = OverNothing & " " & Err.Number: Err.Clear
+    For Each item In z: Next
+    OverNothing = OverNothing & " " & Err.Number: Err.Clear
+    z = Empty
+    For Each item In z: Next
+    OverNothing = OverNothing & " " & Err.Number
+End Function
+"#,
+    );
+    let world = Rc::new(World::default());
+    let sheet = |name: &str| make_object(world.clone(), NodeKind::Sheet(name.into()));
+    let item = || make_object(world.clone(), NodeKind::Item("A1".into()));
+    let node = Rc::new(Node {
+        world: world.clone(),
+        kind: NodeKind::Item("A1".into()),
+    });
+    // SAFETY: `node` is retained by both payload and services for each view's lifetime.
+    let view = |iid| unsafe {
+        let identity = Rc::as_ptr(&node).cast();
+        HostObject::new_with_services(iid, vec![], node.clone(), identity, node.clone())
+    };
+    let one = item();
+    let pairs = [
+        ("one sheet twice", sheet("Main"), sheet("Main"), true),
+        ("two sheets", sheet("Main"), sheet("Other"), false),
+        ("one item twice", item(), item(), false),
+        ("a sheet and an item", sheet("A1"), item(), false),
+        ("a copied reference", one.clone(), one, true),
+        ("two interfaces", view(IID_ITEM), view(IID_PANEL), true),
+    ];
+    let mut wrong = Vec::new();
+    for backend in [Backend::Interpreter, Backend::Jit]
+        .into_iter()
+        .filter(|backend| *backend != Backend::Jit || cfg!(feature = "jit"))
+    {
+        let module = Provider::default().compile(&project).unwrap();
+        for typed in [true, false] {
+            let session = module.clone().into_session(backend).unwrap();
+            let call = |name: &str, left: &HostObject, right: &HostObject| {
+                let bound = session.bind("Api", name, ProcedureKind::Function).unwrap();
+                if !typed {
+                    let arguments = [left, right].map(|o| Variant::from_object_ref(o.object_ref()));
+                    let value = session.call_bound(&bound, &arguments, 10_000).unwrap();
+                    return value.as_bstr().unwrap().to_string();
+                }
+                let mut budget = api::TypedContext {
+                    remaining_blocks: 10_000,
+                };
+                let arguments = [left, right].map(|o| api::ValueSlot::Object(o.argument()));
+                match session
+                    .call_values(&bound, &arguments, &mut budget)
+                    .unwrap()
+                {
+                    api::Value::String(text) => text.to_string(),
+                    other => panic!("{other:?}"),
+                }
+            };
+            let mut check = |what: &str, answer: String, expected: &str| {
+                if answer != expected {
+                    wrong.push(format!("{backend:?}, typed {typed}, {what}: {answer}"));
+                }
+            };
+            for (what, left, right, same) in &pairs {
+                let same = if *same { "True True" } else { "False False" };
+                check(
+                    what,
+                    call("Same", left, right),
+                    &format!("{same} True False"),
+                );
+            }
+            // Excel 16.0.20625 (conformance/excel-measurements/object-assignment).
+            let over = call("OverNothing", &pairs[0].1, &pairs[0].2);
+            check("For Each over Nothing", over, "424 424 424 13");
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 /// `ThisWorkbook` passed ByRef As Workbook is the variable that holds the workbook: once the

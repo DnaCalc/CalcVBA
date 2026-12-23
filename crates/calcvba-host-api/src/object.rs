@@ -327,9 +327,11 @@ impl HostObject {
         }
         Ok(view)
     }
-    /// Compare retained identities without calling a member or QueryInterface.
+    /// Whether both are one object, as `Is` compares them. No member runs. A library that makes a
+    /// new wrapper at each call says itself which of them stand for one object.
     pub fn same_identity(&self, other: &Self) -> bool {
         self.identity() == other.identity()
+            || (self.storage.services.as_ref()).is_some_and(|own| own.is_same_object(other))
     }
     fn identity(&self) -> *const () {
         if self.storage.identity.is_null() {

@@ -74,6 +74,11 @@ pub trait HostObjectServices {
     fn changes_arguments(&self) -> bool {
         true
     }
+    /// Whether `other`, another wrapper, is this same object to `Is`. Two wrappers of one interface
+    /// table are one object without asking.
+    fn is_same_object(&self, _other: &HostObject) -> bool {
+        false
+    }
     /// The class name `TypeName` gives. `None` leaves the question to the host.
     fn type_name(&self) -> Option<String> {
         None

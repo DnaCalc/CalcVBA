@@ -27,6 +27,18 @@ pub fn object_member_route(object: &ObjectRef) -> ObjectMemberRoute {
     }
 }
 
+/// The host's object that a document module's instance stands for, asked for the member `name` that
+/// the module itself does not have: `o.Name` where `o As Object` holds `ThisWorkbook` or a form.
+pub fn document_member_object(document: &ObjectRef, name: &str) -> Option<ObjectRef> {
+    if name.is_empty() {
+        return None;
+    }
+    document
+        .project_field_get(calcvba_bundle::HOST_DOCUMENT_FIELD)?
+        .as_object_ref()
+        .filter(|object| !object.is_nothing_placeholder())
+}
+
 pub fn object_receiver(value: &Variant) -> Result<ObjectRef, Fault> {
     value.as_object_ref().ok_or_else(|| {
         Fault::standard(if value.vtype() == VarType::Object {

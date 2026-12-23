@@ -4336,6 +4336,29 @@ pub(crate) unsafe fn invoke_project_member_to_slot_for_jit(
     let member = match member {
         Ok(member) => member,
         Err(fault) => {
+            if early_member.is_none()
+                && let Some(host) = calcvba_rt_abi::document_member_object(&object, name)
+            {
+                // SAFETY: this helper inherits the live unique state handle; all other inputs
+                // are owned values or live typed references for this call.
+                return unsafe {
+                    invoke_foreign_member_to_slot_for_jit(
+                        state,
+                        run,
+                        host,
+                        ProjectMemberInvocation {
+                            public_only,
+                            from_call_by_name,
+                            name,
+                            early_member,
+                            kind,
+                            args,
+                            names,
+                            dst,
+                        },
+                    )
+                };
+            }
             // The object the getter returns takes the value, as on VM3.
             if let Err(fault) = calcvba_rt_abi::late_write_reads_getter(
                 object.class_descriptor(),

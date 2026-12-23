@@ -4539,15 +4539,25 @@ impl<'h> Vm3<'h> {
                     let m = match resolved {
                         Ok(member) => member,
                         Err(fault) => {
-                            calcvba_rt_abi::late_write_reads_getter(
-                                descriptor,
-                                if call.default_member { "" } else { &call.name },
-                                runtime_kind,
-                                pargs.len(),
-                                call.public_only || obj_bundle != cur_prog,
-                                fault,
-                            )
-                            .map_err(Vm3Error::Fault)?;
+                            let name = if call.default_member { "" } else { &call.name };
+                            // The general path asks a document's host object for the member.
+                            let host = self
+                                .eval_packed_op(top, cur_prog, code, call.recv)?
+                                .as_object_ref()
+                                .and_then(|object| {
+                                    calcvba_rt_abi::document_member_object(&object, name)
+                                });
+                            if host.is_none() {
+                                calcvba_rt_abi::late_write_reads_getter(
+                                    descriptor,
+                                    name,
+                                    runtime_kind,
+                                    pargs.len(),
+                                    call.public_only || obj_bundle != cur_prog,
+                                    fault,
+                                )
+                                .map_err(Vm3Error::Fault)?;
+                            }
                             let inst = &self.exec.programs[cur_prog].program.funcs[cur_func.0]
                                 .blocks[call.inst.block as usize]
                                 .instrs[call.inst.inst as usize];
@@ -8161,6 +8171,12 @@ impl<'h> Vm3<'h> {
         ) {
             Ok(member) => member,
             Err(fault) => {
+                if early_member.is_none()
+                    && let Some(host) = calcvba_rt_abi::document_member_object(&object, name)
+                {
+                    let member = calcvba_com::call::ComMember::Name(name);
+                    return self.dispatch_com_method(host, member, invoke_kind, args);
+                }
                 return self.let_through_getter(me, name, runtime_kind, args, public_only, fault);
             }
         };

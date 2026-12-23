@@ -1,5 +1,24 @@
 # VBA performance against Excel
 
+## Windows, December 23: FileLines after files stay open
+
+CalcVBA 34be4bbac keeps a file open until Close. On GOVERT-OMEN that did not make FileLines quicker: the JIT's three rounds have
+medians of 15.5, 14.9 and 15.5 ms, against 12.1, 14.1 and 21.1 at ae84e7435 earlier that night; Excel's two rounds have 5.3 and 6.1. The
+checksums are equal. The PC was 41 to 47% busy with other programs, so small differences mean nothing.
+
+The same program with other numbers of lines, in milliseconds (Excel one round, CalcVBA two):
+
+| Lines | Excel | VM3 | JIT |
+| ---: | ---: | ---: | ---: |
+| 10 | 2.6 | 4.2, 4.2 | 3.8, 4.1 |
+| 1,000 | 3.4 | 17.7, 16.3 | 18.1, 16.0 |
+| 10,000 | 15.8 | 44.1, 35.3 | 39.2, 34.6 |
+
+From 10 to 1,000 lines CalcVBA takes 12 to 14 ms more and Excel 1; from 1,000 to 10,000 lines 19 to 26 ms more and Excel 12. So most of
+the gap comes with the first thousand lines, about 12,000 bytes, and neither the opening nor a fixed price per line explains it. What
+happens there is not known; a profile on Windows would show it. Every round is in the
+[TSV](../../conformance/perf/vba-bench/windows-20261223-34be4bbac-filelines.tsv).
+
 ## Windows, December 23: the JIT is faster than Excel in 22 of 24 workloads
 
 64-bit Excel 16.0.20625 and release CalcVBA ae84e7435 ran on GOVERT-OMEN (AMD Ryzen 7 4800H) between 03:13 and 03:16: Excel,

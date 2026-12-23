@@ -60,7 +60,8 @@ pub fn answering(object: &ObjectRef) -> Option<HostObject> {
 }
 
 /// Runs `call` with the budget the running program lent to this host call. The object may use the
-/// budget it is given or borrow the program's again, so the program's is not held meanwhile.
+/// budget it is given or borrow the program's again, so the program's is not held meanwhile. An
+/// object that waited for a person may leave more than it was lent, and the program goes on with it.
 pub fn with_context<T>(call: impl FnOnce(&mut TypedContext) -> T) -> T {
     let lent = with_native_callback_context(|context| context.remaining_blocks);
     let mut context = TypedContext {
@@ -72,8 +73,12 @@ pub fn with_context<T>(call: impl FnOnce(&mut TypedContext) -> T) -> T {
     let unhandled = take_unhandled_event_failure(&context);
     if let Ok(lent) = lent {
         let spent = lent.saturating_sub(context.remaining_blocks);
+        let given = context.remaining_blocks.saturating_sub(lent);
         let _ = with_native_callback_context(|program| {
-            program.remaining_blocks = program.remaining_blocks.saturating_sub(spent);
+            program.remaining_blocks = program
+                .remaining_blocks
+                .saturating_sub(spent)
+                .saturating_add(given);
             if let Some(unhandled) = unhandled {
                 publish_unhandled_event_failure(program, unhandled);
             }

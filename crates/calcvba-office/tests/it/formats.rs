@@ -87,6 +87,9 @@ fn generated_form_pair_preserves_the_vbe_designer_storage_and_source() {
     let path = office.project.export_folder(&dir).unwrap();
     let original = std::fs::read(root.join("ExampleForm.frx")).unwrap();
     let generated = std::fs::read(dir.join("ExampleForm.frx")).unwrap();
+    let (frm, frx) = office.project.form_files("exampleform").unwrap();
+    assert!(frm.contains("ExampleForm.frx") && frx == generated);
+    assert!(office.project.form_files("NoSuchForm").is_err());
     let native = cfb::CompoundFile::open(Cursor::new(original[24..].to_vec())).unwrap();
     let mut written = cfb::CompoundFile::open(Cursor::new(generated[24..].to_vec())).unwrap();
     assert_eq!(native.root_entry().clsid(), written.root_entry().clsid());

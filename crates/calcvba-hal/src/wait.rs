@@ -15,6 +15,7 @@ use std::cell::Cell;
 
 thread_local! {
     static ALLOWED: Cell<bool> = const { Cell::new(false) };
+    static PARK: Cell<Option<fn() -> bool>> = const { Cell::new(None) };
     static REQUESTED: Cell<bool> = const { Cell::new(false) };
     static REPEATED: Cell<bool> = const { Cell::new(false) };
     static DELIVERY: Cell<Option<Delivery>> = const { Cell::new(None) };
@@ -74,11 +75,12 @@ pub fn take_paused() -> bool {
 
 /// Restores what the enclosing entry allowed.
 #[must_use]
-pub struct WaitScope(bool);
+pub struct WaitScope(bool, Option<fn() -> bool>);
 
 impl Drop for WaitScope {
     fn drop(&mut self) {
         ALLOWED.set(self.0);
+        PARK.set(self.1);
         REPEATED.set(false);
     }
 }
@@ -86,7 +88,53 @@ impl Drop for WaitScope {
 /// Engines: whether host calls until the scope drops may wait.
 pub fn scope(allowed: bool) -> WaitScope {
     REQUESTED.set(false);
-    WaitScope(ALLOWED.replace(allowed))
+    WaitScope(ALLOWED.replace(allowed), PARK.take())
+}
+
+/// [`scope`] of an engine that parks a run by leaving its stack: host calls until the scope drops
+/// may wait, and [`until_answered`] parks them with `park`, which returns when the run goes on, or
+/// `false` when it was given up.
+pub fn parking_scope(park: fn() -> bool) -> WaitScope {
+    let scope = scope(true);
+    PARK.set(Some(park));
+    scope
+}
+
+/// What the host calls of a run that parks were allowed.
+pub struct Parked(bool, Option<fn() -> bool>);
+
+/// Engines: the run is about to leave its stack, on which its scopes stay entered.
+pub fn parked() -> Parked {
+    Parked(ALLOWED.get(), PARK.get())
+}
+
+impl Parked {
+    /// The run is back on its stack.
+    pub fn attach(self) {
+        REQUESTED.set(false);
+        ALLOWED.set(self.0);
+        PARK.set(self.1);
+    }
+}
+
+/// The run was given up while it waited: none of its code runs any more.
+pub struct GivenUp;
+
+/// Engines with a [`parking_scope`]: make a host call, and make it again after each wait it asks
+/// for.
+pub fn until_answered<T, E>(
+    mut call: impl FnMut() -> Result<T, E>,
+) -> Result<Result<T, E>, GivenUp> {
+    loop {
+        let result = call();
+        let Some(park) = PARK.get().filter(|_| result.is_err() && take_request()) else {
+            return Ok(result);
+        };
+        if !park() {
+            return Err(GivenUp);
+        }
+        repeat();
+    }
 }
 
 /// Hosts: whether the call being made can wait for its answer.

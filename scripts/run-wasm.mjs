@@ -116,20 +116,24 @@ async function test(path, args) {
             const settle = () => {
                 if (!result) return;
                 if (result === "ok") passed++;
-                else ignored++;
+                else if (result === "ignored") ignored++;
+                else failed.push(current);
                 waiting.delete(current);
                 current = result = undefined;
             };
+            let finished = false;
             const end = await child(path, [...mine, "--exact", "--test-threads=1", "--nocapture", ...options], line => {
                 const start = line.match(/^test (\S+)(?: - should panic)? \.\.\. ?(.*)$/);
-                if (start && waiting.has(start[1]) && (!current || result)) {
+                const begins = start && waiting.has(start[1]) && (!current || result);
+                if (begins) {
                     settle();
                     current = start[1];
                 }
-                const said = (start ? start[2] : line).match(/^(ok|ignored)\b/);
+                const said = (begins ? start[2] : line).match(/^(ok|ignored|FAILED)\b/);
                 if (current && said) result = said[1];
+                finished ||= line.startsWith("test result: ");
             });
-            if (end.code === 0) settle();
+            if (end.code === 0 || finished) settle();
             else current ??= mine.find(name => waiting.has(name));
             if (current) {
                 waiting.delete(current);

@@ -738,6 +738,46 @@ fn cyclic_project_default_arithmetic_reports_standard_error() {
     }
 }
 
+/// What a recursion through late-bound calls took of the native stack is free again after it.
+#[test]
+fn the_stack_is_free_again_after_a_late_bound_recursion_used_it_up() {
+    let modules = [
+        (
+            "Main",
+            Procedural,
+            "Public result As String\n\
+             Function Direct(ByVal n As Long) As Long\n\
+             If n > 0 Then Direct = Direct(n - 1) + 1\n\
+             End Function\n\
+             Sub Main()\n\
+             Dim o As Object, i As Long\n\
+             Set o = New Widget\n\
+             On Error Resume Next\n\
+             For i = 1 To 3\n\
+             o.Down o\n\
+             result = result & Err.Number & \"|\"\n\
+             Err.Clear\n\
+             result = result & Direct(1500) & \"|\" & Err.Number & \"|\"\n\
+             Next\n\
+             End Sub\n",
+        ),
+        (
+            "Widget",
+            Class,
+            "Public Sub Down(ByVal o As Object)\no.Down o\nEnd Sub\n",
+        ),
+    ];
+    for executor in [Executor::Jit, Executor::Vm3] {
+        let outcome = run_modules(executor, &modules, "VBAProject");
+        assert!(outcome.unsupported.is_none(), "{executor:?}: {outcome:?}");
+        assert_eq!(
+            outcome.result.unwrap().first(),
+            Some(&Canon::Str("28|1500|0|".repeat(3))),
+            "{executor:?}",
+        );
+    }
+}
+
 #[test]
 fn jit_project_variant_default_member_get_let_matches_vm3_without_fallback() {
     let modules = [

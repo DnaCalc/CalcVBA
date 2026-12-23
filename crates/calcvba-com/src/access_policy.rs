@@ -45,6 +45,25 @@ impl Drop for ComPolicyScope {
         }
     }
 }
+/// The policies in force on this thread, or those of a run that is parked ([`detach`]).
+pub struct Detached(Vec<Rc<Authorize>>);
+/// `false` while the thread ends, when its policies may be gone already.
+pub fn thread_lives() -> bool {
+    SCOPES.try_with(|_| ()).is_ok()
+}
+/// How many policies are in force on this thread.
+pub fn entered() -> usize {
+    SCOPES.with_borrow(Vec::len)
+}
+/// Takes away the policies entered since there were `depth`: their run is about to park.
+pub fn detach(depth: usize) -> Detached {
+    Detached(SCOPES.with_borrow_mut(|scopes| scopes.split_off(depth)))
+}
+impl Detached {
+    pub fn attach(self) {
+        SCOPES.with_borrow_mut(|scopes| scopes.extend(self.0));
+    }
+}
 /// Native calls use this before any registry, file, QI, member or enumerator access.
 pub fn authorize_native_com(op: &'static str, detail: &str) -> Result<(), String> {
     let scopes = SCOPES.with(|scopes| scopes.borrow().clone());

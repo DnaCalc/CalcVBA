@@ -348,6 +348,9 @@ pub enum RunAbort {
     /// `End` in the handler: the rest of the handler, the code after the call that fired the
     /// event and the callers all stop at once.
     End,
+    /// The host gave the run up while it waited: as `End`, and no `Class_Terminate` runs. The
+    /// project keeps its variables.
+    GivenUp,
 }
 
 impl RunAbort {
@@ -355,7 +358,7 @@ impl RunAbort {
     pub fn status(&self) -> i32 {
         match self {
             Self::Fault(_) | Self::Compile(_) => ST_ABORT,
-            Self::End => ST_HALT,
+            Self::End | Self::GivenUp => ST_HALT,
         }
     }
 }
@@ -1093,6 +1096,18 @@ pub unsafe extern "C" fn rt_execution_step(state: *mut RawExecState) -> i32 {
             ST_ABORT
         }
     })
+}
+
+/// Ends a run that the host gave up while it waited, and returns the status that unwinds it.
+///
+/// # Safety
+/// As for [`seat_fault`].
+pub unsafe fn give_up(state: *mut RawExecState) -> i32 {
+    // SAFETY: the caller's contract.
+    if let Some(exec) = unsafe { state_from_raw(state) } {
+        exec.events.pending_abort = Some(RunAbort::GivenUp);
+    }
+    ST_HALT
 }
 
 /// Records `fault` in an ABI execution state and returns `ST_FAULT`.
@@ -2311,25 +2326,34 @@ pub unsafe extern "C" fn rt_lib_invoke_with_policy(
         let mut context = host_entry::TypedContext {
             remaining_blocks: u64::MAX,
         };
-        let lifecycle = if matches!(id, NativeImplId::Load | NativeImplId::Unload) {
+        let forms = if matches!(id, NativeImplId::Load | NativeImplId::Unload) {
             // SAFETY: clone the event state before dispatch so no borrow spans the host call.
-            let Some(events) =
-                (unsafe { state_from_raw(state) }).map(|exec| exec.events.automatic.clone())
-            else {
+            let events =
+                (unsafe { state_from_raw(state) }).map(|exec| exec.events.automatic.clone());
+            if events.is_none() {
                 return ST_FAULT;
-            };
-            host_entry::form_statement(&events, id, argv, &mut context)
+            }
+            events
         } else {
             None
         };
-        let result = match lifecycle {
-            Some(result) => result.map_err(|fault| {
-                calcvba_lib::ContextFreeInvokeError::Library(calcvba_lib::LibError::new(
-                    fault.number,
-                    fault.description,
-                ))
-            }),
-            None => calcvba_lib::invoke_context_free(id, argv, host),
+        let answered = calcvba_hal::wait::until_answered(|| {
+            let lifecycle = forms
+                .as_ref()
+                .and_then(|events| host_entry::form_statement(events, id, argv, &mut context));
+            match lifecycle {
+                Some(result) => result.map_err(|fault| {
+                    calcvba_lib::ContextFreeInvokeError::Library(calcvba_lib::LibError::new(
+                        fault.number,
+                        fault.description,
+                    ))
+                }),
+                None => calcvba_lib::invoke_context_free(id, argv, host),
+            }
+        });
+        let Ok(result) = answered else {
+            // SAFETY: the run goes on only to unwind; the state is not borrowed.
+            return unsafe { give_up(state) };
         };
         // A WithEvents handler that left an error unhandled during the call (DoEvents, MsgBox)
         // ends the run past every `On Error` (design doc, step 8c).

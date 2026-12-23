@@ -193,7 +193,11 @@ pub(super) unsafe fn maybe_drain_with_bridge(state: *mut RawExecState) -> Result
         &mut state,
         BridgeState::exec,
         |state, bundle, proc, object| {
-            let ending = state.exec().events.pending_abort.is_some();
+            let abort = &state.exec().events.pending_abort;
+            if matches!(abort, Some(crate::RunAbort::GivenUp)) {
+                return false;
+            }
+            let ending = abort.is_some();
             // SAFETY: the bridge and owned receiver remain live for this call, and
             // the drain holds no typed state borrow while the engine can re-enter.
             let status = unsafe { invoke(ctx, bundle, proc.0, &object, 1) };

@@ -30,6 +30,8 @@ impl EventExecutor for JitEventExecutor {
         args: &[Variant],
     ) -> Result<bool, EventFault> {
         let (state, run) = (self.state, self.run);
+        // The host's own frames are between the handler and the run, and cannot be parked.
+        let _wait = calcvba_hal::wait::scope(false);
         let call = {
             // SAFETY: the executor is registered only while its run executes on this thread, and a
             // host call (the only place an event arrives) holds no borrow of the state.
@@ -84,6 +86,7 @@ impl EventExecutor for JitEventExecutor {
             saved_err: RtSavedErrState::default(),
             current_line: 0,
             site: 0,
+            native_low: 0,
         };
         // SAFETY: as above; this push borrow ends before the handler is entered.
         unsafe { &mut *run }.push_frame(frame);
@@ -150,64 +153,15 @@ impl EventExecutor for JitEventExecutor {
         proc: usize,
         args: Vec<Variant>,
     ) -> Result<Variant, MemberFault> {
-        let (state, run) = (self.state, self.run);
-        // The caller's Err state survives the nested call, as for an incoming member callback.
-        let saved_err = {
-            // SAFETY: the active run is suspended inside a host call with no live `ExecState` borrow.
-            let Some(exec) = (unsafe { jit_exec_state_mut(state) }) else {
-                return Err(MemberFault::from_number(51));
-            };
-            (exec.err_engine.clone(), exec.events.pending_abort.is_some())
+        let nested = Self { ..*self };
+        let refused = Err(MemberFault::from_number(5));
+        // SAFETY: the active run is suspended inside a host call, and no borrow of it is held.
+        let outcome = unsafe {
+            crate::waiting::deliver(self.run, refused, move || {
+                nested.run_procedure(unit, proc, &args)
+            })
         };
-        let (saved_err, aborting) = saved_err;
-        // SAFETY: `state` and `run` are the active run's roots, unborrowed inside the host call.
-        let result = unsafe { invoke_project_procedure_values(run, state, unit, proc, &args) };
-        // SAFETY: the call returned; `ExecState` is unborrowed.
-        let Some(exec) = (unsafe { jit_exec_state_mut(state) }) else {
-            return Err(MemberFault::from_number(51));
-        };
-        match result {
-            Ok(value) => {
-                *exec.err_engine = *saved_err;
-                Ok(value)
-            }
-            Err(ST_HALT) => {
-                *exec.err_engine = *saved_err;
-                exec.events
-                    .pending_abort
-                    .get_or_insert(calcvba_rt_abi::RunAbort::End);
-                Ok(Variant::empty())
-            }
-            Err(_) => {
-                // A procedure that failed to compile left its diagnostic as the run's abort.
-                if !aborting
-                    && let Some(calcvba_rt_abi::RunAbort::Compile(message)) =
-                        &exec.events.pending_abort
-                {
-                    let mut fault = MemberFault::from_number(51);
-                    fault.description = message.as_str().into();
-                    fault.compile = true;
-                    *exec.err_engine = *saved_err;
-                    return Err(fault);
-                }
-                let err = &exec.err_engine.err;
-                let number = if err.number != 0 { err.number } else { 51 };
-                let fault = MemberFault {
-                    number,
-                    description: if err.description.is_empty() {
-                        default_error_message(number).into()
-                    } else {
-                        err.description.clone()
-                    },
-                    source: err.source.clone(),
-                    help_file: err.help_file.clone(),
-                    help_context: err.help_context,
-                    compile: false,
-                };
-                *exec.err_engine = *saved_err;
-                Err(fault)
-            }
-        }
+        outcome.unwrap_or_else(|| Err(MemberFault::from_number(5)))
     }
 
     fn call_project_handler(
@@ -217,107 +171,26 @@ impl EventExecutor for JitEventExecutor {
         me: Variant,
         args: &mut [Variant],
     ) -> Result<(), EventFault> {
-        let (state, run) = (self.state, self.run);
+        let nested = Self { ..*self };
+        let mut values = args.to_vec();
         let unavailable = || EventFault {
-            number: 51,
-            description: default_error_message(51).into(),
+            number: 5,
+            description: default_error_message(5).into(),
             source: calcvba_runtime::Utf16String::new(),
         };
-        // The caller's Err state survives the handler, as for a nested procedure call.
-        let saved_err = {
-            // SAFETY: the active run is suspended inside a host call with no live `ExecState` borrow.
-            let Some(exec) = (unsafe { jit_exec_state_mut(state) }) else {
-                return Err(unavailable());
-            };
-            exec.err_engine.clone()
-        };
-        // Each argument is an alias of its own temporary cell, so a ByRef parameter's final value
-        // (an event's `Cancel`) comes back in `args`.
-        let descriptors: Vec<JitCallArgDesc> = (0..args.len())
-            .map(|index| JitCallArgDesc {
-                kind: JIT_CALL_ARG_BYREF_ALIAS,
-                aux: JIT_VARIANT_OPERAND_PLACE,
-                value: 0,
-                area: AREA_TEMP as i32,
-                index: index as i32,
+        let refused = (Err(unavailable()), values.clone());
+        // SAFETY: as in `call_project_procedure`.
+        let outcome = unsafe {
+            crate::waiting::deliver(self.run, refused, move || {
+                let result = nested.run_handler(unit, proc, me, &mut values);
+                (result, values)
             })
-            .collect();
-        let names = vec![
-            JitCallArgNameDesc {
-                ptr: 0,
-                len: -1,
-                _pad: 0,
-            };
-            descriptors.len()
-        ];
-        let temps = args.to_vec();
-        let frame = JitFrame {
-            template: std::ptr::null(),
-            stack_used: 0,
-            program_index: unit,
-            local_types: std::rc::Rc::new([]),
-            temp_types: vec![CalcTy::Variant; temps.len()].into(),
-            locals: Vec::new(),
-            temps,
-            pointer_strings: Vec::new(),
-            ref_locks: Vec::new(),
-            loop_locks: Vec::new(),
-            aliases: Vec::new(),
-            gosub_stack: Vec::new(),
-            saved_err: RtSavedErrState::default(),
-            current_line: 0,
-            site: 0,
         };
-        // SAFETY: as in `deliver_event`; this push borrow ends before the handler is entered.
-        unsafe { &mut *run }.push_frame(frame);
-        // SAFETY: the temporary frame owns the arguments for this synchronous call; no run borrow
-        // spans the handler.
-        let result = unsafe {
-            invoke_project_member_with_me(run, state, unit, proc, me, &descriptors, &names)
-        };
-        // SAFETY: the handler returned and the temporary frame is topmost again.
-        let run_ref = unsafe { &mut *run };
-        if let Some(frame) = run_ref.pop_frame() {
-            for (slot, value) in args.iter_mut().zip(&frame.temps) {
-                *slot = value.clone();
-            }
-            // SAFETY: nothing still borrows the completed frame.
-            let _ = unsafe { after_jit_frame_pop(run_ref, state, &frame) };
+        let (result, values) = outcome.unwrap_or_else(|| (Err(unavailable()), args.to_vec()));
+        for (arg, value) in args.iter_mut().zip(values) {
+            *arg = value;
         }
-        // SAFETY: the handler returned; the state may be borrowed again.
-        let Some(exec) = (unsafe { jit_exec_state_mut(state) }) else {
-            return Err(unavailable());
-        };
-        match result {
-            Ok(_) => {
-                *exec.err_engine = *saved_err;
-                Ok(())
-            }
-            // `End` in the handler ends the whole run once the host call returns, as for a
-            // WithEvents handler (`deliver_event`).
-            Err(ST_HALT) => {
-                *exec.err_engine = *saved_err;
-                exec.events
-                    .pending_abort
-                    .get_or_insert(calcvba_rt_abi::RunAbort::End);
-                Ok(())
-            }
-            // An error the handler left unhandled ends the run with it, as in `deliver_event`.
-            Err(_) => {
-                let err = &exec.err_engine.err;
-                let mut fault = Fault::described(err.number, err.description.clone());
-                fault.source = Some(err.source.clone());
-                let reported = EventFault {
-                    number: err.number,
-                    description: err.description.clone(),
-                    source: err.source.clone(),
-                };
-                exec.events
-                    .pending_abort
-                    .get_or_insert(calcvba_rt_abi::RunAbort::Fault(fault));
-                Err(reported)
-            }
-        }
+        result
     }
 
     fn invoke_member(
@@ -329,6 +202,8 @@ impl EventExecutor for JitEventExecutor {
         aliases: &[usize],
     ) -> Result<Variant, MemberFault> {
         let (state, run) = (self.state, self.run);
+        // As for `deliver_event`.
+        let _wait = calcvba_hal::wait::scope(false);
         if aliases.len() != args.len()
             || aliases
                 .iter()
@@ -436,6 +311,7 @@ impl EventExecutor for JitEventExecutor {
                     saved_err: RtSavedErrState::default(),
                     current_line: 0,
                     site: 0,
+                    native_low: 0,
                 };
                 // SAFETY: bounded push borrow ends before compiled entry.
                 unsafe { &mut *run }.push_frame(frame);
@@ -558,6 +434,185 @@ impl EventExecutor for JitEventExecutor {
                 outcome
             }
             RuntimeMemberBacking::None => Err(MemberFault::from_number(438)),
+        }
+    }
+}
+
+impl JitEventExecutor {
+    fn run_procedure(
+        &self,
+        unit: usize,
+        proc: usize,
+        args: &[Variant],
+    ) -> Result<Variant, MemberFault> {
+        let (state, run) = (self.state, self.run);
+        // The caller's Err state survives the nested call, as for an incoming member callback.
+        let saved_err = {
+            // SAFETY: the active run is suspended inside a host call with no live `ExecState` borrow.
+            let Some(exec) = (unsafe { jit_exec_state_mut(state) }) else {
+                return Err(MemberFault::from_number(51));
+            };
+            (exec.err_engine.clone(), exec.events.pending_abort.is_some())
+        };
+        let (saved_err, aborting) = saved_err;
+        // SAFETY: `state` and `run` are the active run's roots, unborrowed inside the host call.
+        let result = unsafe { invoke_project_procedure_values(run, state, unit, proc, args) };
+        // SAFETY: the call returned; `ExecState` is unborrowed.
+        let Some(exec) = (unsafe { jit_exec_state_mut(state) }) else {
+            return Err(MemberFault::from_number(51));
+        };
+        match result {
+            Ok(value) => {
+                *exec.err_engine = *saved_err;
+                Ok(value)
+            }
+            Err(ST_HALT) => {
+                *exec.err_engine = *saved_err;
+                exec.events
+                    .pending_abort
+                    .get_or_insert(calcvba_rt_abi::RunAbort::End);
+                Ok(Variant::empty())
+            }
+            Err(_) => {
+                // A procedure that failed to compile left its diagnostic as the run's abort.
+                if !aborting
+                    && let Some(calcvba_rt_abi::RunAbort::Compile(message)) =
+                        &exec.events.pending_abort
+                {
+                    let mut fault = MemberFault::from_number(51);
+                    fault.description = message.as_str().into();
+                    fault.compile = true;
+                    *exec.err_engine = *saved_err;
+                    return Err(fault);
+                }
+                let err = &exec.err_engine.err;
+                let number = if err.number != 0 { err.number } else { 51 };
+                let fault = MemberFault {
+                    number,
+                    description: if err.description.is_empty() {
+                        default_error_message(number).into()
+                    } else {
+                        err.description.clone()
+                    },
+                    source: err.source.clone(),
+                    help_file: err.help_file.clone(),
+                    help_context: err.help_context,
+                    compile: false,
+                };
+                *exec.err_engine = *saved_err;
+                Err(fault)
+            }
+        }
+    }
+
+    fn run_handler(
+        &self,
+        unit: usize,
+        proc: usize,
+        me: Variant,
+        args: &mut [Variant],
+    ) -> Result<(), EventFault> {
+        let (state, run) = (self.state, self.run);
+        let unavailable = || EventFault {
+            number: 51,
+            description: default_error_message(51).into(),
+            source: calcvba_runtime::Utf16String::new(),
+        };
+        // The caller's Err state survives the handler, as for a nested procedure call.
+        let saved_err = {
+            // SAFETY: the active run is suspended inside a host call with no live `ExecState` borrow.
+            let Some(exec) = (unsafe { jit_exec_state_mut(state) }) else {
+                return Err(unavailable());
+            };
+            exec.err_engine.clone()
+        };
+        // Each argument is an alias of its own temporary cell, so a ByRef parameter's final value
+        // (an event's `Cancel`) comes back in `args`.
+        let descriptors: Vec<JitCallArgDesc> = (0..args.len())
+            .map(|index| JitCallArgDesc {
+                kind: JIT_CALL_ARG_BYREF_ALIAS,
+                aux: JIT_VARIANT_OPERAND_PLACE,
+                value: 0,
+                area: AREA_TEMP as i32,
+                index: index as i32,
+            })
+            .collect();
+        let names = vec![
+            JitCallArgNameDesc {
+                ptr: 0,
+                len: -1,
+                _pad: 0,
+            };
+            descriptors.len()
+        ];
+        let temps = args.to_vec();
+        let frame = JitFrame {
+            template: std::ptr::null(),
+            stack_used: 0,
+            program_index: unit,
+            local_types: std::rc::Rc::new([]),
+            temp_types: vec![CalcTy::Variant; temps.len()].into(),
+            locals: Vec::new(),
+            temps,
+            pointer_strings: Vec::new(),
+            ref_locks: Vec::new(),
+            loop_locks: Vec::new(),
+            aliases: Vec::new(),
+            gosub_stack: Vec::new(),
+            saved_err: RtSavedErrState::default(),
+            current_line: 0,
+            site: 0,
+            native_low: 0,
+        };
+        // SAFETY: as in `deliver_event`; this push borrow ends before the handler is entered.
+        unsafe { &mut *run }.push_frame(frame);
+        // SAFETY: the temporary frame owns the arguments for this synchronous call; no run borrow
+        // spans the handler.
+        let result = unsafe {
+            invoke_project_member_with_me(run, state, unit, proc, me, &descriptors, &names)
+        };
+        // SAFETY: the handler returned and the temporary frame is topmost again.
+        let run_ref = unsafe { &mut *run };
+        if let Some(frame) = run_ref.pop_frame() {
+            for (slot, value) in args.iter_mut().zip(&frame.temps) {
+                *slot = value.clone();
+            }
+            // SAFETY: nothing still borrows the completed frame.
+            let _ = unsafe { after_jit_frame_pop(run_ref, state, &frame) };
+        }
+        // SAFETY: the handler returned; the state may be borrowed again.
+        let Some(exec) = (unsafe { jit_exec_state_mut(state) }) else {
+            return Err(unavailable());
+        };
+        match result {
+            Ok(_) => {
+                *exec.err_engine = *saved_err;
+                Ok(())
+            }
+            // `End` in the handler ends the whole run once the host call returns, as for a
+            // WithEvents handler (`deliver_event`).
+            Err(ST_HALT) => {
+                *exec.err_engine = *saved_err;
+                exec.events
+                    .pending_abort
+                    .get_or_insert(calcvba_rt_abi::RunAbort::End);
+                Ok(())
+            }
+            // An error the handler left unhandled ends the run with it, as in `deliver_event`.
+            Err(_) => {
+                let err = &exec.err_engine.err;
+                let mut fault = Fault::described(err.number, err.description.clone());
+                fault.source = Some(err.source.clone());
+                let reported = EventFault {
+                    number: err.number,
+                    description: err.description.clone(),
+                    source: err.source.clone(),
+                };
+                exec.events
+                    .pending_abort
+                    .get_or_insert(calcvba_rt_abi::RunAbort::Fault(fault));
+                Err(reported)
+            }
         }
     }
 }

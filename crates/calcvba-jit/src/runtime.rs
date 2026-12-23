@@ -1,6 +1,7 @@
 //! JIT engine, compiled image, frames, and run-state helpers.
 
 use super::*;
+use crate::waiting::Progress;
 use calcvba_runtime::ObjectRefExt;
 
 #[derive(Debug, Default)]
@@ -283,6 +284,66 @@ impl<'p> CompiledImage<'p> {
         self.execute_session_mode(session, None, None, false, Some(&mut body))
     }
 
+    /// [`Self::invoke_in_session`] where a host call may park the run
+    /// ([`crate::waiting::available`]). `None` when there is no stack for it.
+    ///
+    /// # Safety
+    /// As the image and the session do, what they borrow outlives the [`Parked`], or that is
+    /// leaked.
+    pub unsafe fn invoke_waiting<'h>(
+        self: &std::rc::Rc<Self>,
+        session: &std::rc::Rc<std::cell::RefCell<JitSession<'h>>>,
+        func: FuncId,
+        args: Vec<Variant>,
+        steps: u64,
+    ) -> Option<Progress<Result<JitOutcome, JitError>>>
+    where
+        'p: 'h,
+    {
+        let (image, session) = (self.clone(), session.clone());
+        // SAFETY: the run owns the rest, and the caller's contract covers what that borrows.
+        unsafe {
+            crate::waiting::start(move || {
+                image.invoke_in_session(&mut session.borrow_mut(), func, &args, steps)
+            })
+        }
+    }
+
+    /// [`Self::invoke_member_in_session`] where a host call may park the run. The arguments come
+    /// back with the outcome.
+    ///
+    /// # Safety
+    /// As [`Self::invoke_waiting`].
+    #[allow(clippy::type_complexity)]
+    pub unsafe fn invoke_member_waiting<'h>(
+        self: &std::rc::Rc<Self>,
+        session: &std::rc::Rc<std::cell::RefCell<JitSession<'h>>>,
+        program_index: usize,
+        func: FuncId,
+        me: Variant,
+        mut args: Vec<Variant>,
+    ) -> Option<Progress<(Result<JitOutcome, JitError>, Vec<Variant>)>>
+    where
+        'p: 'h,
+    {
+        let (image, session) = (self.clone(), session.clone());
+        // SAFETY: as in `invoke_waiting`.
+        unsafe {
+            crate::waiting::start(move || {
+                let aliases = (0..args.len()).collect::<Vec<_>>();
+                let result = image.invoke_member_in_session(
+                    &mut session.borrow_mut(),
+                    program_index,
+                    func,
+                    me,
+                    &mut args,
+                    &aliases,
+                );
+                (result, args)
+            })
+        }
+    }
+
     /// Run queued `Class_Terminate` work for objects a host released between calls.
     pub fn drain_in_session<'h>(&self, session: &mut JitSession<'h>) -> Result<JitOutcome, JitError>
     where
@@ -367,6 +428,7 @@ impl<'p> CompiledImage<'p> {
                 saved_err: RtSavedErrState::default(),
                 current_line: 0,
                 site: 0,
+                native_low: 0,
             };
             // SAFETY: the run is live; this push borrow ends before the member is entered.
             unsafe { &mut *run }.push_frame(frame);
@@ -474,8 +536,10 @@ impl<'p> CompiledImage<'p> {
                 ..CurrentSlots::default()
             },
             spare: Vec::new(),
+            parked: Vec::new(),
         };
         let run_root = &raw mut run;
+        crate::waiting::note_run(run_root);
         let state = exec_state_as_raw(exec);
         let mut bridge_ctx = JitProcInvokeCtx {
             run: run_root,
@@ -526,10 +590,14 @@ impl<'p> CompiledImage<'p> {
                 }
                 if status == ST_HALT {
                     // `End`, here or in a WithEvents handler during a host call.
-                    exec.events.pending_abort = None;
-                    ended = true;
+                    ended = halted(exec);
                     return Ok(JitOutcome {
-                        values: snapshot_values(exec, &run),
+                        // The values of a run that was given up must not outlive it.
+                        values: if ended {
+                            snapshot_values(exec, &run)
+                        } else {
+                            Vec::new()
+                        },
                         err: err_from_exec(exec),
                         raised: false,
                     });
@@ -549,8 +617,7 @@ impl<'p> CompiledImage<'p> {
                         });
                     }
                     Err(ST_HALT) => {
-                        exec.events.pending_abort = None;
-                        ended = true;
+                        ended = halted(exec);
                         Variant::empty()
                     }
                     Err(_) => {
@@ -591,10 +658,14 @@ impl<'p> CompiledImage<'p> {
                 }
                 if status == ST_HALT {
                     // `End`, here or in a WithEvents handler during a host call.
-                    exec.events.pending_abort = None;
-                    ended = true;
+                    ended = halted(exec);
                     return Ok(JitOutcome {
-                        values: snapshot_values(exec, &run),
+                        // The values of a run that was given up must not outlive it.
+                        values: if ended {
+                            snapshot_values(exec, &run)
+                        } else {
+                            Vec::new()
+                        },
                         err: err_from_exec(exec),
                         raised: false,
                     });
@@ -648,6 +719,7 @@ impl<'p> CompiledImage<'p> {
                 });
             }
         }
+        exec.events.pending_abort = None;
         prune_as_new_slots_from_depth(&mut run, 0);
         session.as_new_slots = std::mem::take(&mut run.as_new_slots);
         session.next_collection_instance_id = run.next_collection_instance_id;
@@ -819,6 +891,9 @@ pub(crate) struct JitRun {
     pub(crate) current: CurrentSlots,
     #[allow(clippy::vec_box)]
     pub(crate) spare: Vec<Box<JitFrame>>,
+    /// Handlers and nested procedures the host delivered to this run that wait for an answer,
+    /// innermost first.
+    pub(crate) parked: Vec<crate::waiting::Parked>,
 }
 
 /// Addresses compiled procedures read as they start.
@@ -870,11 +945,7 @@ impl JitRun {
     }
 
     /// Whether a frame of this logical cost would exceed VBA's stack, or the native one.
-    pub(crate) fn stack_limit_reached(&mut self, cost: u64) -> bool {
-        if cfg!(target_family = "wasm") {
-            // What Rust takes of the engine's stack is not in the stack that compiled code reads.
-            self.current.native_low = crate::stack_guard::native_stack_limit();
-        }
+    pub(crate) fn stack_limit_reached(&self, cost: u64) -> bool {
         crate::stack_guard::native_stack_nearly_exhausted()
             || self.stack_used().saturating_add(cost) > calcvba_rt_abi::stack_budget::STACK_BUDGET
     }
@@ -892,12 +963,20 @@ impl JitRun {
             std::ptr::null_mut()
         };
         frame.site = std::mem::replace(&mut self.current.site, 0);
+        if cfg!(target_family = "wasm") {
+            // What Rust takes of the engine's stack is not in the stack that compiled code reads.
+            let low = crate::stack_guard::native_stack_limit();
+            frame.native_low = std::mem::replace(&mut self.current.native_low, low);
+        }
         self.frames.push(frame);
     }
 
     pub(crate) fn pop_frame(&mut self) -> Option<Box<JitFrame>> {
         let frame = self.frames.pop()?;
         self.current.site = frame.site;
+        if cfg!(target_family = "wasm") {
+            self.current.native_low = frame.native_low;
+        }
         self.current.stack_used = self.stack_used();
         Some(frame)
     }
@@ -1106,6 +1185,8 @@ pub(crate) struct JitFrame {
     pub(crate) current_line: i32,
     /// The caller's [`CurrentSlots::site`] while this frame is on top.
     pub(crate) site: u64,
+    /// The caller's [`CurrentSlots::native_low`], in WebAssembly.
+    pub(crate) native_low: usize,
 }
 
 impl Default for JitFrame {
@@ -1126,6 +1207,7 @@ impl Default for JitFrame {
             saved_err: RtSavedErrState::default(),
             current_line: 0,
             site: 0,
+            native_low: 0,
         }
     }
 }
@@ -1211,6 +1293,7 @@ pub(crate) fn new_jit_frame(
         saved_err: RtSavedErrState::default(),
         current_line: 0,
         site: 0,
+        native_low: 0,
     })
 }
 
@@ -1238,6 +1321,15 @@ pub(crate) fn build_loaded<'p>(program: &'p CalcProgram) -> Result<LoadedProgram
         predeclared_singletons: HashMap::new(),
         event_routes,
     })
+}
+
+/// After [`ST_HALT`]: whether `End` ended the run, here or in what it called. The abort of a run
+/// that the host gave up stays until its objects are gone.
+fn halted(exec: &mut ExecState<'_>) -> bool {
+    exec.events
+        .pending_abort
+        .take_if(|abort| !matches!(abort, calcvba_rt_abi::RunAbort::GivenUp));
+    exec.events.pending_abort.is_none()
 }
 
 /// An uncaught event fault or a deferred workbook compile error ends the run.

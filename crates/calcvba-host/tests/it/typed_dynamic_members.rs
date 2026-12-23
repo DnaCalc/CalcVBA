@@ -107,6 +107,74 @@ End Function
     }
 }
 
+/// Waited for a person, whose next step may use a budget of its own.
+struct Form;
+impl api::HostObjectServices for Form {
+    fn invoke_dynamic(
+        &self,
+        call: &DynamicMemberCall,
+        _: &mut [api::Variant],
+        context: &mut api::TypedContext,
+    ) -> Result<api::Variant, api::TypedFault> {
+        if call.name.as_deref() == Some("NextInput") {
+            context.remaining_blocks = context.remaining_blocks.max(STEP);
+        }
+        Ok(api::Variant::empty())
+    }
+}
+
+const STEP: u64 = 1_000;
+
+#[test]
+fn a_host_object_can_give_the_run_a_new_budget() {
+    let source = "Public Function Run(ByVal Form As Object, ByVal Wait As Long) As Long\n\
+        Dim I As Long, J As Long\n\
+        For I = 1 To 10\n If Wait Then Form.NextInput Else Form.Other\n\
+        For J = 1 To 50\n Run = Run + 1\n Next\n Next\nEnd Function";
+    for backend in [Backend::Interpreter, Backend::Jit]
+        .into_iter()
+        .filter(|b| *b != Backend::Jit || cfg!(feature = "jit"))
+    {
+        let form = Rc::new(Form);
+        // SAFETY: the form is retained as the identity owner for the service.
+        let object = unsafe {
+            api::HostObject::new_with_services(
+                api::object::IDISPATCH,
+                vec![],
+                form.clone(),
+                Rc::as_ptr(&form).cast(),
+                form,
+            )
+        };
+        let session = Module::load("Api", source)
+            .unwrap()
+            .into_session(backend)
+            .unwrap();
+        let run = session.bind("Api", "Run", ProcedureKind::Function).unwrap();
+        let steps = |wait| {
+            session.call_values(
+                &run,
+                &[
+                    api::ValueSlot::Object(object.argument()),
+                    api::ValueSlot::Long(wait),
+                ],
+                &mut api::TypedContext {
+                    remaining_blocks: STEP,
+                },
+            )
+        };
+        assert!(
+            matches!(steps(0), Err(Error::BudgetExceeded)),
+            "{backend:?}"
+        );
+        assert!(
+            matches!(steps(1), Ok(api::Value::Long(500))),
+            "{backend:?}: {:?}",
+            steps(1).err()
+        );
+    }
+}
+
 struct Control(Cell<i32>);
 impl api::HostObjectServices for Control {
     fn invoke_dynamic(

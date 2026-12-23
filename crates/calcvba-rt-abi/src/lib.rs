@@ -742,11 +742,12 @@ pub struct StepBudget {
     limited: bool,
 }
 
-/// What the callbacks of a host call left: the steps they used, and an error that an event
-/// handler left unhandled.
+/// What the callbacks of a host call left: the steps they used, the steps the host gave the run
+/// beyond those it had, and an error that an event handler left unhandled.
 #[must_use]
 pub struct CallbacksEnd {
     spent: u64,
+    given: u64,
     unhandled: Option<calcvba_host_api::UnhandledEventFailure>,
 }
 
@@ -789,9 +790,14 @@ impl StepBudget {
         let result = calcvba_host_api::with_native_call(&mut context, call);
         let end = CallbacksEnd {
             spent: start.saturating_sub(context.remaining_blocks),
+            given: context.remaining_blocks.saturating_sub(start),
             unhandled: calcvba_host_api::take_unhandled_event_failure(&context),
         };
         (result, end)
+    }
+
+    fn give(&mut self, steps: u64) {
+        self.remaining = self.remaining.saturating_add(steps);
     }
 
     /// Whether `steps` more entries may run.
@@ -924,6 +930,7 @@ impl<'h> ExecState<'h> {
             self.steps.consume(end.spent);
             return false;
         }
+        self.steps.give(end.given);
         if let Some(failure) = end.unhandled {
             self.events
                 .pending_abort

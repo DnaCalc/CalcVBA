@@ -31,6 +31,7 @@ Private Function RunWorkload(ByVal name As String, ByVal n As Long, ByVal path A
         Case "SelectCases": RunWorkload = B_Work.SelectCases(n)
         Case "ErrorResume": RunWorkload = B_Work.ErrorResume(n)
         Case "CharScan": RunWorkload = B_Work.CharScan(n)
+        Case "RecordBuffer": RunWorkload = B_Work.RecordBuffer(n)
         Case "RangeBlock": RunWorkload = B_Sheet.RangeBlock(n)
         Case "RangeCells": RunWorkload = B_Sheet.RangeCells(n)
         Case "UdfRecalculate": RunWorkload = B_Sheet.UdfRecalculate(n)

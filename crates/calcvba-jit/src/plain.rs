@@ -912,7 +912,7 @@ pub(crate) unsafe extern "C" fn rt_jit_plain_record_get(
     })
 }
 
-/// Read a field of an element of a one-dimensional UDT array.
+/// Read a field of an element of a one-dimensional UDT array (null when it is not at hand).
 pub(crate) unsafe extern "C" fn rt_jit_plain_element_get(
     array: *const Variant,
     index: i32,
@@ -920,8 +920,9 @@ pub(crate) unsafe extern "C" fn rt_jit_plain_element_get(
     out: *mut Variant,
 ) -> i32 {
     answered(|| {
-        // SAFETY: as the contract above; an array cell is never the plain `out`.
-        let (array, out) = unsafe { (&*array, &mut *out) };
+        // SAFETY: as the contract above, but for a null `array`; an array cell is never the
+        // plain `out`.
+        let (array, out) = unsafe { (array.as_ref()?, &mut *out) };
         if !is_plain(out) {
             return None;
         }
@@ -938,8 +939,9 @@ pub(crate) unsafe extern "C" fn rt_jit_plain_element_set(
     value: *const Variant,
 ) -> i32 {
     answered(|| {
-        // SAFETY: as the contract above; a plain `value` is never the array cell.
-        let (array, value) = unsafe { (&mut *array, &*value) };
+        // SAFETY: as the contract above, but for a null `array`; a plain `value` is never the
+        // array cell.
+        let (array, value) = unsafe { (array.as_mut()?, &*value) };
         if !is_plain(value) {
             return None;
         }

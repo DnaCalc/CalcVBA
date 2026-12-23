@@ -3117,7 +3117,22 @@ impl<'a> Lowerer<'a> {
                 array,
                 dimension,
             } => {
-                let arr = self.lower_value(array)?.0;
+                // The bounds of a UDT field's or a class's own array are read where it is.
+                let reference = match array.as_ref() {
+                    CoreValue::Load(place)
+                        if !real::place_has_call(place)
+                            && !dimension
+                                .as_ref()
+                                .is_some_and(|value| real::has_call(value)) =>
+                    {
+                        self.array_reference(place, true)?
+                    }
+                    _ => None,
+                };
+                let arr = match reference {
+                    Some(reference) => CalcOperand::Use(reference),
+                    None => self.lower_value(array)?.0,
+                };
                 let dim = match dimension {
                     Some(d) => Some(self.lower_value(d)?.0),
                     None => None,
@@ -3129,6 +3144,9 @@ impl<'a> Lowerer<'a> {
                     array: arr,
                     dimension: dim,
                 });
+                if let Some(reference) = reference {
+                    self.emit(CalcInst::ReleaseRef { src: reference });
+                }
                 Ok((CalcOperand::temp(t), CalcTy::Long))
             }
             CoreValue::Index { array, indices } => {
@@ -3724,6 +3742,13 @@ impl<'a> Lowerer<'a> {
     ) -> Result<(CalcPlace, Option<ArgWriteback>)> {
         if Self::is_simple_place(place) {
             Ok((self.simple_place(place)?, None))
+        } else if matches!(place, coreir::CorePlace::Field { .. })
+            && !real::place_has_call(place)
+            && let Some(own) = self.array_reference(place, true)?
+        {
+            // A class's own array: only its own procedures can name it (an array is never a
+            // Public member), so it is passed as any array variable is.
+            Ok((own, Some(ArgWriteback::Release(own))))
         } else if self.resolver.byref_references
             && let Some(ty) = self.byref_reference_ty(place)
         {
@@ -4028,6 +4053,20 @@ impl<'a> Lowerer<'a> {
     /// UDT-field reads recurse on their base (so nested reads like `m(j)(i)` and
     /// `p.q.x` work), then index/project it.
     fn lower_place_load(&mut self, place: &coreir::CorePlace) -> Result<(CalcOperand, CalcTy)> {
+        if let Some((reference, ty)) = self.nested_reference(place, false)? {
+            let t = self.new_temp(ty.clone());
+            let (dst, src) = (CalcPlace::Temp(t), CalcOperand::Use(reference));
+            self.emit(match numeric_target(&ty) {
+                Some(target) => CalcInst::Coerce {
+                    dst,
+                    src,
+                    target: CalcCoerceTarget::Numeric(target),
+                },
+                None => CalcInst::Assign { dst, value: src },
+            });
+            self.emit(CalcInst::ReleaseRef { src: reference });
+            return Ok((CalcOperand::temp(t), ty));
+        }
         match place {
             coreir::CorePlace::Local(l) => {
                 let ty = self
@@ -4196,6 +4235,14 @@ impl<'a> Lowerer<'a> {
     /// back into the base**. The recursion threads the write-back up through any depth of
     /// `Field`/`Index`/`RecordField` nesting.
     fn store_to_place(&mut self, place: &coreir::CorePlace, value: CalcOperand) -> Result<()> {
+        if let Some((reference, _)) = self.nested_reference(place, true)? {
+            self.emit(CalcInst::Assign {
+                dst: reference,
+                value,
+            });
+            self.emit(CalcInst::ReleaseRef { src: reference });
+            return Ok(());
+        }
         match place {
             coreir::CorePlace::Local(_) | coreir::CorePlace::Global(_) => {
                 let dst = self.simple_place(place)?;
@@ -4520,6 +4567,124 @@ impl<'a> Lowerer<'a> {
         Ok(Some(t))
     }
 
+    /// A reference to a number, String or Variant that lies deeper in records and arrays than
+    /// the record and array instructions reach, and its type. Without one each access copies the
+    /// record around it, with every array in it. The reference is held as a Variant, and an
+    /// assignment to one replaces its target only for a declared type, so a Variant to `write`
+    /// gives none.
+    fn nested_reference(
+        &mut self,
+        place: &coreir::CorePlace,
+        write: bool,
+    ) -> Result<Option<(CalcPlace, CalcTy)>> {
+        use coreir::CorePlace as Place;
+        let copies = match place {
+            Place::Index { array, .. } => match array.as_ref() {
+                Place::RecordField { base, .. } => !Self::is_simple_place(base),
+                _ => false,
+            },
+            Place::RecordField { base, .. } => match base.as_ref() {
+                Place::Index { array, .. } => !Self::is_simple_place(array),
+                base => !Self::is_simple_place(base),
+            },
+            _ => false,
+        };
+        if !copies || !self.resolver.byref_references || !self.reads_in_order(place) {
+            return Ok(None);
+        }
+        let ty = match self.place_shape(place, true) {
+            Some(PlaceShape::Ty(ty)) => ty,
+            Some(PlaceShape::Field(
+                ArrayElementType::Record(_)
+                | ArrayElementType::FixedArray { .. }
+                | ArrayElementType::DynamicArray(_)
+                | ArrayElementType::FixedString(_),
+            ))
+            | None => return Ok(None),
+            Some(PlaceShape::Field(element)) => self.ox_ty_for_array_element(&element),
+        };
+        let reads = matches!(ty, CalcTy::Variant) && !write;
+        if numeric_target(&ty).is_none() && !matches!(ty, CalcTy::Str) && !reads {
+            return Ok(None);
+        }
+        let (base, path) = self.lower_addr_place(place)?;
+        let t = CalcPlace::Temp(self.new_temp(CalcTy::Variant));
+        self.emit(CalcInst::MakeRef { dst: t, base, path });
+        Ok(Some((t, ty)))
+    }
+
+    /// Whether the subscripts of `place` can all be evaluated before the first element is found:
+    /// only those of its first step may fail or do anything.
+    fn reads_in_order(&self, place: &coreir::CorePlace) -> bool {
+        use coreir::CorePlace as Place;
+        fn first(place: &coreir::CorePlace) -> bool {
+            match place {
+                Place::Index { .. } => false,
+                Place::RecordField { base, .. } => first(base),
+                _ => true,
+            }
+        }
+        match place {
+            Place::Local(_) | Place::Global(_) => true,
+            Place::Field { object, .. } => matches!(
+                object.as_ref(),
+                CoreValue::Load(Place::Local(l))
+                    if self.locals.get(l.0).is_some_and(|local| local.name.eq_ignore_ascii_case("me"))
+            ),
+            Place::RecordField { base, .. } => self.reads_in_order(base),
+            Place::Index { array, indices } => {
+                self.reads_in_order(array)
+                    && (first(array) || indices.iter().all(|index| self.is_quiet(index)))
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether reading `value` does nothing else and cannot fail, but for an overflow: a
+    /// constant, or a number in a variable or in a field of a record variable, and sums,
+    /// products and bit operations of these.
+    fn is_quiet(&self, value: &CoreValue) -> bool {
+        fn is_variable(place: &coreir::CorePlace) -> bool {
+            match place {
+                coreir::CorePlace::Local(_) | coreir::CorePlace::Global(_) => true,
+                coreir::CorePlace::RecordField { base, .. } => is_variable(base),
+                _ => false,
+            }
+        }
+        match value {
+            CoreValue::Const(CoreConst::I16(_) | CoreConst::I32(_)) => true,
+            CoreValue::Load(place) => {
+                is_variable(place)
+                    && match self.place_shape(place, false) {
+                        Some(PlaceShape::Ty(ty)) => is_index_ty(&ty),
+                        Some(PlaceShape::Field(element)) => {
+                            is_index_ty(&self.ox_ty_for_array_element(&element))
+                        }
+                        None => false,
+                    }
+            }
+            CoreValue::LetValue(inner)
+            | CoreValue::Coerce {
+                value: inner,
+                to: coreir::CoerceTarget::Numeric(NumericCoerceTarget::Long),
+            } => self.is_quiet(inner),
+            CoreValue::Binary {
+                op: CoreBinOp::Add | CoreBinOp::Sub | CoreBinOp::Mul,
+                lhs,
+                rhs,
+                num: NumericMode::Checked(_),
+                ..
+            }
+            | CoreValue::Binary {
+                op: CoreBinOp::And | CoreBinOp::Or | CoreBinOp::Xor,
+                lhs,
+                rhs,
+                ..
+            } => self.is_quiet(lhs) && self.is_quiet(rhs),
+            _ => false,
+        }
+    }
+
     /// A simple (directly addressable) place: a local or a global.
     fn simple_place(&self, place: &coreir::CorePlace) -> Result<CalcPlace> {
         match place {
@@ -4704,6 +4869,26 @@ fn is_fixed_integer_ty(ty: &CalcTy) -> bool {
         ty,
         CalcTy::Byte | CalcTy::Integer | CalcTy::Long | CalcTy::LongLong
     )
+}
+
+/// A number a Long always holds.
+fn is_index_ty(ty: &CalcTy) -> bool {
+    matches!(ty, CalcTy::Byte | CalcTy::Integer | CalcTy::Long)
+}
+
+fn numeric_target(ty: &CalcTy) -> Option<NumericCoerceTarget> {
+    Some(match ty {
+        CalcTy::Bool => NumericCoerceTarget::Boolean,
+        CalcTy::Byte => NumericCoerceTarget::Byte,
+        CalcTy::Integer => NumericCoerceTarget::Integer,
+        CalcTy::Long => NumericCoerceTarget::Long,
+        CalcTy::LongLong => NumericCoerceTarget::LongLong,
+        CalcTy::Single => NumericCoerceTarget::Single,
+        CalcTy::Double => NumericCoerceTarget::Double,
+        CalcTy::Currency => NumericCoerceTarget::Currency,
+        CalcTy::Date => NumericCoerceTarget::Date,
+        _ => return None,
+    })
 }
 
 /// Widening order of the numeric types a `Variant` For counter can take.

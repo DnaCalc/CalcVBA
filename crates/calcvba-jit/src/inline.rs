@@ -3106,7 +3106,14 @@ impl<'a> LowerFunc<'a> {
         }
 
         // Any other field goes through the runtime, still without copying the element.
-        let array_cell = self.any_cell(builder, &CalcOperand::Use(array))?;
+        let array_cell = match self.reference(array) {
+            // A reference to an array of records leads to a cell, or has no payload.
+            Some(Reference { payload, header }) => {
+                let none = builder.ins().iconst(types::I64, 0);
+                Some(builder.ins().select(payload, header, none))
+            }
+            None => self.any_cell(builder, &CalcOperand::Use(array))?,
+        };
         let other_cell = match access.access {
             FieldAccess::Read(dst) => self.slot_cell(builder, dst)?,
             FieldAccess::Write(value) => self.operand_cell(builder, module, value, 0)?,

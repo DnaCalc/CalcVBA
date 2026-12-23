@@ -10,6 +10,11 @@ Private Type Rec
     Name As String
 End Type
 
+Private Type ValueBuffer
+    Values() As Long
+    Length As Long
+End Type
+
 Private mCount As Long
 Private mTotal As Double
 
@@ -360,4 +365,35 @@ Public Function CharScan(ByVal n As Long) As Double
         Next p
     Next i
     CharScan = acc
+End Function
+
+' A growing buffer in a Type that is passed ByRef, as text and pattern libraries keep one.
+Private Sub PushValue(ByRef target As ValueBuffer, ByVal value As Long)
+    With target
+        If .Length > UBound(.Values) Then ReDim Preserve .Values(0 To 2 * .Length - 1)
+        .Values(.Length) = value
+        .Length = .Length + 1
+    End With
+End Sub
+
+Private Function BufferSum(ByRef source As ValueBuffer) As Double
+    Dim i As Long, acc As Double
+    With source
+        i = 1
+        Do While i < .Length
+            .Values(i) = .Values(i) + .Values(i - 1) Mod 7
+            acc = acc + .Values(i)
+            i = i + 1
+        Loop
+    End With
+    BufferSum = acc
+End Function
+
+Public Function RecordBuffer(ByVal n As Long) As Double
+    Dim values As ValueBuffer, i As Long
+    ReDim values.Values(0 To 15)
+    For i = 1 To n
+        PushValue values, i Mod 1000
+    Next i
+    RecordBuffer = BufferSum(values) + values.Length
 End Function

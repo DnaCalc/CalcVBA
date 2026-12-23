@@ -1797,6 +1797,27 @@ pub(crate) unsafe fn variant_operand_value(
     }
 }
 
+/// The record an operand names, where it is: a copy of one takes its arrays along. Any other
+/// operand's value goes to `held`.
+///
+/// # Safety
+/// As for [`variant_operand_value`].
+pub(crate) unsafe fn record_operand<'r>(
+    run: &'r JitRun,
+    operand: JitVariantOperandDesc,
+    held: &'r mut Variant,
+) -> Option<&'r Variant> {
+    if operand.kind == JIT_VARIANT_OPERAND_PLACE && operand.area >= 0 && operand.index >= 0 {
+        let slot = slot_ref(run, operand.area as u32, operand.index as u32)?;
+        if slot.raw_vt() == VarType::Record as u16 {
+            return Some(slot);
+        }
+    }
+    // SAFETY: as this function's contract.
+    *held = unsafe { variant_operand_value(run, operand) }?;
+    Some(held)
+}
+
 macro_rules! variant_operand_value_from_compiled_desc {
     ($run:expr, $operand:expr) => {{
         // SAFETY: this macro is confined to generated-entry helpers whose raw

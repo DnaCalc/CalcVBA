@@ -939,10 +939,11 @@ impl Variant {
     }
 
     fn record_array_layout_ptr(&self) -> *const VbaRecordLayout {
-        if self.core.raw_vt() != VT_ARRAY_OF_RECORDS {
+        let core = &self.referenced_cell().core;
+        if core.raw_vt() != VT_ARRAY_OF_RECORDS {
             return core::ptr::null();
         }
-        self.core.record_pointers().1.cast_const().cast()
+        core.record_pointers().1.cast_const().cast()
     }
 
     pub fn unallocated_array(element_vartype: u16) -> Self {
@@ -1862,14 +1863,17 @@ impl Variant {
         self.array_descriptor().unwrap_or(core::ptr::null_mut())
     }
 
-    /// The `SAFEARRAY*` this cell holds, or refers to through `VT_BYREF | VT_ARRAY` (null when
-    /// unallocated); `None` for a non-array. In-place element access uses it, so a ByRef Variant
-    /// parameter bound to a typed array reads and writes the caller's array.
+    /// The `SAFEARRAY*` this cell holds, or refers to through `VT_BYREF | VT_ARRAY` or
+    /// `VT_BYREF | VT_VARIANT` (null when unallocated); `None` for a non-array. In-place element
+    /// access uses it, so a ByRef parameter bound to an array reads and writes the caller's.
     fn array_descriptor(&self) -> Option<*mut core::ffi::c_void> {
         match self.vtype() {
             VarType::ArrayVariant => Some(self.core.pointer()),
             VarType::ByRef => {
                 let (vt, target) = self.byref_target()?;
+                if vt == VT_VARIANT_VALUE {
+                    return self.referenced_cell().array_descriptor();
+                }
                 // SAFETY: a `VT_BYREF | VT_ARRAY` reference targets a live `SAFEARRAY*` slot.
                 (vt & 0x2000 != 0)
                     .then(|| unsafe { target.cast::<*mut core::ffi::c_void>().read() })
@@ -2058,7 +2062,7 @@ impl Variant {
 
     pub fn array_element_vartype(&self) -> Option<u16> {
         self.array_descriptor()?;
-        Some(self.core.raw_vt() & 0x0FFF)
+        Some(self.referenced_cell().core.raw_vt() & 0x0FFF)
     }
 
     /// The 16-byte interface IID (`psa - 16` / `SafeArrayGetIID`) of an allocated
@@ -2157,7 +2161,7 @@ impl Variant {
     pub fn safearray_1d_read(&self, subscript: i32) -> Option<Result<Variant, (i32, String)>> {
         let raw = self.array_descriptor()?;
         let layout = self.record_array_layout_ptr();
-        if (self.core.raw_vt() & 0x0FFF) == 0x0024 && layout.is_null() {
+        if layout.is_null() && self.array_element_vartype() == Some(0x0024) {
             return None;
         }
         // SAFETY: `self` owns the live descriptor (and record layout if `VT_ARRAY | VT_RECORD`).
@@ -2174,7 +2178,7 @@ impl Variant {
     ) -> Option<Result<(), (i32, String)>> {
         let raw = self.array_descriptor()?;
         let layout = self.record_array_layout_ptr();
-        if (self.core.raw_vt() & 0x0FFF) == 0x0024 && layout.is_null() {
+        if layout.is_null() && self.array_element_vartype() == Some(0x0024) {
             return None;
         }
         // SAFETY: `&mut self` grants exclusive access to the owned descriptor and layout.
@@ -2189,10 +2193,11 @@ impl Variant {
         subscript: i32,
         field_index: usize,
     ) -> Option<Result<Variant, (i32, String)>> {
-        if self.core.raw_vt() != VT_ARRAY_OF_RECORDS {
+        let core = &self.referenced_cell().core;
+        if core.raw_vt() != VT_ARRAY_OF_RECORDS {
             return None;
         }
-        let (raw, layout_raw) = self.core.record_pointers();
+        let (raw, layout_raw) = core.record_pointers();
         if raw.is_null() || layout_raw.is_null() {
             return None;
         }
@@ -2213,10 +2218,11 @@ impl Variant {
         field_index: usize,
         value: &Variant,
     ) -> Option<Result<(), (i32, String)>> {
-        if self.core.raw_vt() != VT_ARRAY_OF_RECORDS {
+        let core = &self.referenced_cell().core;
+        if core.raw_vt() != VT_ARRAY_OF_RECORDS {
             return None;
         }
-        let (raw, layout_raw) = self.core.record_pointers();
+        let (raw, layout_raw) = core.record_pointers();
         if raw.is_null() || layout_raw.is_null() {
             return None;
         }
@@ -2255,7 +2261,7 @@ impl Variant {
         }
         let raw = self.array_descriptor()?;
         let layout = self.record_array_layout_ptr();
-        if (vt & 0x0FFF) == 0x0024 && layout.is_null() {
+        if layout.is_null() && self.array_element_vartype() == Some(0x0024) {
             return None;
         }
         // SAFETY: `self` owns its descriptor and layout for the borrow.
@@ -2275,10 +2281,10 @@ impl Variant {
             // SAFETY: `&mut self` grants exclusive access to the `VT_I4` descriptor (or null).
             return unsafe { SafeArray::raw_safearray_1d_write_i32_typed(raw, subscript, value) };
         }
-        if (vt & 0x0FFF) == 0x0024 {
+        let raw = self.array_descriptor()?;
+        if self.array_element_vartype() == Some(0x0024) {
             return None;
         }
-        let raw = self.array_descriptor()?;
         // SAFETY: `&mut self` grants exclusive access to the non-record descriptor.
         unsafe { SafeArray::raw_safearray_1d_write_i32(raw, subscript, value) }
     }
@@ -2296,10 +2302,10 @@ impl Variant {
             // SAFETY: `&mut self` grants exclusive access to the `VT_R8` descriptor (or null).
             return unsafe { SafeArray::raw_safearray_1d_write_f64_typed(raw, subscript, value) };
         }
-        if (vt & 0x0FFF) == 0x0024 {
+        let raw = self.array_descriptor()?;
+        if self.array_element_vartype() == Some(0x0024) {
             return None;
         }
-        let raw = self.array_descriptor()?;
         // SAFETY: `&mut self` grants exclusive access to the non-record descriptor.
         unsafe { SafeArray::raw_safearray_1d_write_f64(raw, subscript, value) }
     }
@@ -2312,10 +2318,11 @@ impl Variant {
         field_index: usize,
         dst: &mut Variant,
     ) -> Option<Result<(), (i32, String)>> {
-        if self.core.raw_vt() != VT_ARRAY_OF_RECORDS {
+        let core = &self.referenced_cell().core;
+        if core.raw_vt() != VT_ARRAY_OF_RECORDS {
             return None;
         }
-        let (raw, layout_raw) = self.core.record_pointers();
+        let (raw, layout_raw) = core.record_pointers();
         if raw.is_null() || layout_raw.is_null() {
             return None;
         }
@@ -2341,10 +2348,11 @@ impl Variant {
         field_index: usize,
         value: f64,
     ) -> Option<Result<(), (i32, String)>> {
-        if self.core.raw_vt() != VT_ARRAY_OF_RECORDS {
+        let core = &self.referenced_cell().core;
+        if core.raw_vt() != VT_ARRAY_OF_RECORDS {
             return None;
         }
-        let (raw, layout_raw) = self.core.record_pointers();
+        let (raw, layout_raw) = core.record_pointers();
         if raw.is_null() || layout_raw.is_null() {
             return None;
         }
@@ -2370,10 +2378,11 @@ impl Variant {
         field_index: usize,
         value: i32,
     ) -> Option<Result<(), (i32, String)>> {
-        if self.core.raw_vt() != VT_ARRAY_OF_RECORDS {
+        let core = &self.referenced_cell().core;
+        if core.raw_vt() != VT_ARRAY_OF_RECORDS {
             return None;
         }
-        let (raw, layout_raw) = self.core.record_pointers();
+        let (raw, layout_raw) = core.record_pointers();
         if raw.is_null() || layout_raw.is_null() {
             return None;
         }

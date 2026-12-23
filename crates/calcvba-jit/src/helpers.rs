@@ -1757,6 +1757,15 @@ fn read_slot(slot: &Variant) -> std::borrow::Cow<'_, Variant> {
     }
 }
 
+/// The array a slot holds or refers to, where it is; anything else as [`read_slot`] does.
+fn read_array(slot: &Variant) -> std::borrow::Cow<'_, Variant> {
+    if slot.holds_array() {
+        std::borrow::Cow::Borrowed(slot)
+    } else {
+        read_slot(slot)
+    }
+}
+
 /// A typed store: into a `VT_BYREF` reference it writes the target (the binder gives a typed
 /// parameter only a reference of its own type), else it replaces the slot.
 fn store_typed_slot(slot: &mut Variant, value: Variant) -> i32 {
@@ -1823,6 +1832,13 @@ pub(crate) unsafe extern "C" fn rt_jit_reference(
     let run = unsafe { &mut *run };
     let Some(slot) = slot_mut(run, AREA_LOCAL, index) else {
         return std::ptr::null_mut();
+    };
+    // A class's own array is passed as a reference to its cell, which only ever holds that array.
+    let is_array = vartype & i32::from(calcvba_automation::abi::VT_ARRAY) != 0;
+    let slot = if is_array {
+        slot.referenced_cell_mut()
+    } else {
+        slot
     };
     if let Some((target, address)) = slot.byref_target() {
         return if i32::from(target) == vartype {
@@ -5631,9 +5647,11 @@ pub(crate) unsafe extern "C" fn rt_jit_record_get_to_slot(
         }
         // SAFETY: compiled caller provides one live descriptor.
         let record = unsafe { *record };
-        // SAFETY: null was rejected and source is cloned before destination write.
+        // SAFETY: null was rejected and the source is read before the destination is written.
         let run_ref = unsafe { &*run };
-        let Some(record) = variant_operand_value_from_compiled_desc!(run_ref, record) else {
+        let mut held = Variant::empty();
+        // SAFETY: compiled code keeps what the descriptor names alive for this call.
+        let Some(record) = (unsafe { record_operand(run_ref, record, &mut held) }) else {
             return ST_FAULT;
         };
         let value = match record.read_record_field_variant(field_index as usize) {
@@ -5888,15 +5906,17 @@ pub(crate) unsafe extern "C" fn rt_jit_record_array_get_to_slot(
         let indices = unsafe { std::slice::from_raw_parts(indices, dimensions) };
         // SAFETY: compiled caller provides one live descriptor.
         let record = unsafe { *record };
-        // SAFETY: null was rejected and source is cloned before destination write.
+        // SAFETY: null was rejected and the source is read before the destination is written.
         let run_ref = unsafe { &*run };
-        let Some(record) = variant_operand_value_from_compiled_desc!(run_ref, record) else {
+        let mut held = Variant::empty();
+        // SAFETY: compiled code keeps what the descriptor names alive for this call.
+        let Some(record) = (unsafe { record_operand(run_ref, record, &mut held) }) else {
             return ST_FAULT;
         };
         // SAFETY: the current compiled-run boundary owns the live unique state handle;
         // typed references and owned values remain live and nonaliasing for this call.
         let flat = match unsafe {
-            jit_record_array_flat_index(state, &record, field_index as usize, indices)
+            jit_record_array_flat_index(state, record, field_index as usize, indices)
         } {
             Ok(flat) => flat,
             Err(status) => return status,
@@ -6033,7 +6053,7 @@ unsafe fn read_object_subscripts(
 unsafe fn slot_holds_array(run: *mut JitRun, area: u32, index: u32) -> bool {
     // SAFETY: the shared borrow ends with this call.
     let run_ref = unsafe { &*run };
-    slot_ref(run_ref, area, index).is_some_and(|slot| read_slot(slot).holds_array())
+    slot_ref(run_ref, area, index).is_some_and(|slot| read_array(slot).holds_array())
 }
 
 /// Array subscripts converted to Long, as VM3 converts them.
@@ -7121,7 +7141,7 @@ pub(crate) unsafe extern "C" fn rt_jit_array_get_i32_1d_to_slot(
         // SAFETY: null was rejected and the selected element is copied before the
         // destination write.
         let run_ref = unsafe { &*run };
-        let Some(array) = slot_ref(run_ref, array_area, array_index).map(read_slot) else {
+        let Some(array) = slot_ref(run_ref, array_area, array_index).map(read_array) else {
             return ST_FAULT;
         };
         if !array.holds_array() {
@@ -7237,7 +7257,7 @@ pub(crate) unsafe extern "C" fn rt_jit_array_get_variant_to_slot(
         let array = {
             // SAFETY: this source borrow is bounded before possible default-member entry.
             let run_ref = unsafe { &*run };
-            let Some(array) = slot_ref(run_ref, array_area, array_index).map(read_slot) else {
+            let Some(array) = slot_ref(run_ref, array_area, array_index).map(read_array) else {
                 return ST_FAULT;
             };
             array
@@ -7343,7 +7363,7 @@ pub(crate) unsafe extern "C" fn rt_jit_array_set_i32_1d_slot(
         }
         // SAFETY: null was rejected and immutable reads finish before mutation.
         let run_ref = unsafe { &*run };
-        let Some(array) = slot_ref(run_ref, array_area, array_index).map(read_slot) else {
+        let Some(array) = slot_ref(run_ref, array_area, array_index).map(read_array) else {
             return ST_FAULT;
         };
         if !array.holds_array() {
@@ -7469,7 +7489,7 @@ pub(crate) unsafe extern "C" fn rt_jit_array_set_variant_slot(
             let Some(value) = variant_operand_value_from_compiled_desc!(run_ref, value) else {
                 return ST_FAULT;
             };
-            let Some(array) = slot_ref(run_ref, array_area, array_index).map(read_slot) else {
+            let Some(array) = slot_ref(run_ref, array_area, array_index).map(read_array) else {
                 return ST_FAULT;
             };
             (value, array)

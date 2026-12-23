@@ -197,7 +197,7 @@ fn calls_in_place(place: &coreir::CorePlace) -> Vec<&CoreValue> {
 }
 
 /// Whether evaluating `value` calls something other than the runtime itself.
-fn has_call(value: &CoreValue) -> bool {
+pub(super) fn has_call(value: &CoreValue) -> bool {
     if let CoreValue::Call { callee, .. } = value
         && !matches!(callee, coreir::CoreCallee::Native(_))
     {
@@ -209,7 +209,7 @@ fn has_call(value: &CoreValue) -> bool {
 }
 
 /// Whether an index or object in `place` calls something ([`has_call`]).
-fn place_has_call(place: &coreir::CorePlace) -> bool {
+pub(super) fn place_has_call(place: &coreir::CorePlace) -> bool {
     let mut found = false;
     each_part_of_place(place, &mut |part| found = found || has_call(part));
     found

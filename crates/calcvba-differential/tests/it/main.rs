@@ -31,6 +31,7 @@ mod debug_print_jit;
 mod default_error_messages_vm3;
 mod default_member_index_vm3;
 mod dim_as_new_vm3;
+mod elements_in_place;
 mod end_statement_vm3;
 mod err_object_value;
 mod err_property_writes_vm3;

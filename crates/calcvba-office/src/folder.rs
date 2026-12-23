@@ -145,6 +145,19 @@ fn inside(root: &Path, include: &str) -> Result<PathBuf> {
 }
 
 impl Project {
+    /// The `.frm` text and `.frx` bytes the VBE exports for the form `name`.
+    pub fn form_files(&self, name: &str) -> Result<(String, Vec<u8>)> {
+        let form = self
+            .modules
+            .iter()
+            .find(|module| {
+                module.kind == ModuleKind::Form && module.name.eq_ignore_ascii_case(name)
+            })
+            .ok_or_else(|| invalid("no such form"))?;
+        crate::storage::check_protection(&self.project_stream)?;
+        crate::storage::export_form(self, form)
+    }
+
     /// Export to a new directory. Source Attributes are never duplicated in XML.
     pub fn export_folder(&self, destination: impl AsRef<Path>) -> Result<PathBuf> {
         self.validate()?;

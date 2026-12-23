@@ -1718,9 +1718,12 @@ impl SafeArray {
         unsafe {
             match self.element_vartype() {
                 VT_BSTR_VALUE => {
-                    let texts = core::slice::from_raw_parts(data.cast::<*mut u16>(), count);
+                    let text = |index: usize| {
+                        let slot = data.add(index * crate::abi::POINTER_SLOT_SIZE);
+                        *slot.cast::<*mut u16>()
+                    };
                     Some(BStr::joined(count, between, |index| {
-                        crate::bstr::raw_bstr_payload_units(texts[index])
+                        crate::bstr::raw_bstr_payload_units(text(index))
                     }))
                 }
                 VT_VARIANT_VALUE => {

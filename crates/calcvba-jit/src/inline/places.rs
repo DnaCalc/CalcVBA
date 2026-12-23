@@ -497,7 +497,7 @@ impl LowerFunc<'_> {
             _ => None,
         };
         let source = match way.kind {
-            Kind::String | Kind::Variant => self.operand_cell(builder, module, value, 0)?,
+            Kind::String | Kind::Variant => self.read_cell(builder, module, value, 0)?,
             _ => None,
         };
         if scalar.is_none() && source.is_none() {

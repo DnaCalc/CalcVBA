@@ -533,6 +533,11 @@ impl FrameTemplate {
                         if filled {
                             return Ok(Variant::empty());
                         }
+                        // The procedure starts with giving its variables their values, and a call
+                        // fills its parameters.
+                        if local.ty == CalcTy::Str {
+                            return Ok(Variant::null_string());
+                        }
                         default_slot_value_with_array_element(
                             program,
                             &local.ty,

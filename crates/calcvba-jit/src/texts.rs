@@ -408,7 +408,7 @@ impl LowerFunc<'_> {
             .icmp_imm(IntCC::SignedGreaterThanOrEqual, start, 0);
         builder.ins().brif(open, append, &[], ordinary, &[]);
         self.enter(builder, append);
-        let joined = match self.operand_cell(builder, module, rhs, 1)? {
+        let joined = match self.read_cell(builder, module, rhs, 1)? {
             Some(cell) => {
                 let address = plain::rt_jit_text_append as *const u8;
                 let args = [text.buffer, start, cell];

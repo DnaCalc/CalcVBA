@@ -80,6 +80,7 @@ mod jit_project_objects;
 mod jit_rare_branches;
 mod jit_record_loops;
 mod jit_short_ways;
+mod jit_text_parameters;
 mod jit_udt_class_aggregates;
 mod jit_unary_variant;
 mod jit_variant_numbers;

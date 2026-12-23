@@ -1362,6 +1362,84 @@ def fin_edges():
     return [(f"fin-edges.{i + 1}", fn, args) for i, (fn, args) in enumerate(calls)]
 
 
+# The inputs the CalcDb project put to the Access database engine (ACE 16.0.20625, 64-bit; its evidence
+# records r-q93, r-def-expr-sql and r-expr-1), whose expression service has the same functions.
+ACE_CALLS = [
+    ("FV", (0.05, 10, -100, 0, 0)), ("FV", (0.05, 10, -100, -1000, 0)), ("FV", (0.05, 10, -100, -1000, 1)),
+    ("FV", (0.05, 10, 100, 1000, 0)), ("FV", (0, 10, -100, -1000, 0)), ("FV", (0, 10, -100, -1000, 1)),
+    ("FV", (0.05, 10, -100, 0, 2)), ("FV", (0.01, 12, -100, 0, 0)),
+    ("PV", (0.05, 10, -100, 0, 0)), ("PV", (0.05, 10, -100, -1000, 0)), ("PV", (0.05, 10, -100, -1000, 1)),
+    ("PV", (0.05, 10, 100, 1000, 0)), ("PV", (0, 10, -100, -1000, 0)), ("PV", (0, 10, -100, -1000, 1)),
+    ("PV", (0.01, 12, -100, 0, 0)),
+    ("Pmt", (0.05, 10, 1000, 0, 0)), ("Pmt", (0.05, 10, 1000, -500, 0)), ("Pmt", (0.05, 10, 1000, -500, 1)),
+    ("Pmt", (0.05, 10, -1000, 0, 0)), ("Pmt", (0, 10, 1000, 0, 0)), ("Pmt", (0.05 / 12, 12, 10000, 0, 0)),
+    ("Pmt", (0, 12, 1000, 0, 0)), ("Pmt", (0.01, 12, 1000, 0, 0)),
+    ("IPmt", (0.05, 1, 10, 1000, 0, 0)), ("IPmt", (0.05, 5, 10, 1000, -200, 0)),
+    ("IPmt", (0.05, 1, 10, 1000, 0, 1)), ("IPmt", (0.05, 5, 10, 1000, -200, 1)),
+    ("IPmt", (0, 3, 10, 1000, 0, 0)), ("IPmt", (0.05 / 12, 1, 12, 10000, 0, 0)),
+    ("IPmt", (0.01, 1, 12, 1000, 0, 0)),
+    ("PPmt", (0.05, 1, 10, 1000, 0, 0)), ("PPmt", (0.05, 5, 10, 1000, -200, 0)),
+    ("PPmt", (0.05, 1, 10, 1000, 0, 1)), ("PPmt", (0.05, 5, 10, 1000, -200, 1)),
+    ("PPmt", (0, 3, 10, 1000, 0, 0)), ("PPmt", (0.05 / 12, 1, 12, 10000, 0, 0)),
+    ("PPmt", (0.05 / 12, 12, 12, 10000, 0, 0)), ("PPmt", (0, 1, 12, 10000, 0, 0)),
+    ("PPmt", (-0.01, 1, 12, 10000, 0, 0)), ("PPmt", (-1, 1, 12, 10000, 0, 0)),
+    ("PPmt", (0.05 / 12, 1, 12, 10000, 500, 0)), ("PPmt", (0.05 / 12, 1, 12, 10000, 0, 1)),
+    ("PPmt", (0.05 / 12, 1, 12, 10000, 0, 2)), ("PPmt", (0.05 / 12, 1, 12, 0, 0, 0)),
+    ("PPmt", (0.05 / 12, 1.5, 12, 10000, 0, 0)), ("PPmt", (0.05 / 12, 1, 12.5, 10000, 0, 0)),
+    ("PPmt", (1e-300, 1, 12, 10000, 0, 0)), ("PPmt", (0.05 / 12, 1, 1, 10000, 0, 0)),
+    ("NPer", (0.05, -100, 1000, 0, 0)), ("NPer", (0.05, -100, 1000, 200, 0)),
+    ("NPer", (0.05, -100, 1000, 200, 1)), ("NPer", (0, -100, 1000, 0, 0)), ("NPer", (0.01, -100, 1000, 0, 0)),
+    ("Rate", (10, -150, 1000, 0, 0, 0.1)), ("Rate", (10, -150, 1000, 0, 1, 0.1)),
+    ("Rate", (10, -150, 1000, -200, 0, 0.1)), ("Rate", (12, -100, 1000, 0, 0, 0.1)),
+    ("Rate", (10, -100, 1000, 0, 0, 0.05)),
+    ("DDB", (1000, 100, 5, 1, 2)), ("DDB", (1000, 100, 5, 5, 2)), ("DDB", (1000, 100, 5, 2, 1.5)),
+    ("DDB", (-1000, 100, 5, 1, 2)), ("SLN", (1000, 100, 5)), ("SLN", (1000, 1000, 5)),
+    ("SYD", (1000, 100, 5, 1)), ("SYD", (1000, 100, 5, 3)), ("SYD", (1000, 100, 5, 5)),
+]
+
+
+def fin_ace():
+    """CalcDb's ACE questions put to VBA, then what the captured answers leave open: how Due and Factor
+    are read, the ends of IPmt's and PPmt's periods, and which overflows and divisions by zero raise."""
+    calls = [(fn, " ".join(r8(float(x)) for x in args)) for fn, args in ACE_CALLS]
+    dues = [r8(x) for x in (0.5000000001, 1.5, -0.5, -0.6, 32767.0, 32768.0, 65536.0, 2147483647.0, 2147483648.0,
+                            -2147483649.0, 1e18, 1e19)]
+    dues += ["bool:ffff", "empty", bstr("1"), bstr("0.4"), bstr("x"), "null"]
+    for due in dues:
+        calls += [("Pmt", " ".join([r8(0.1), r8(12), r8(1000), r8(0), due])),
+                  ("NPer", " ".join([r8(0.1), r8(-200), r8(1000), r8(0), due])),
+                  ("IPmt", " ".join([r8(0.1), r8(3), r8(12), r8(1000), r8(0), due])),
+                  ("Rate", " ".join([r8(12), r8(-100), r8(1000), r8(0), due, r8(0.1)]))]
+    for per, nper in ((1e-9, 12), (-1e-9, 12), (12.999999, 12), (1, 0.5), (1.4, 0.5), (1.5, 0.5), (0.5, 0), (0.5, -0.4),
+                      (0.5, -0.5), (1, 0), (-2, -3), (1, 1e-300)):
+        for due in (0, 1):
+            calls += [(fn, " ".join(r8(x) for x in (0.1, per, nper, 1000, 100, due))) for fn in ("IPmt", "PPmt")]
+    for r in (1e-300, 1e-17):
+        for per in (1, 5):
+            for due in (0, 1):
+                calls += [(fn, " ".join(r8(x) for x in (r, per, 12, 1000, 100, due))) for fn in ("IPmt", "PPmt")]
+    # (1 + rate) ^ nper past the Double range; a result past it from a power within; tiny results.
+    for r, n in ((5, 500), (-3, 501), (5, -500), (0.5, 1745), (-1.5, 3), (-2, 2), (-2, 3)):
+        for due in (0, 1):
+            calls += [("Pmt", " ".join(r8(x) for x in (r, n, 1000, 500, due))),
+                      ("Pmt", " ".join(r8(x) for x in (r, n, 0, 500, due))),
+                      ("PV", " ".join(r8(x) for x in (r, n, -100, 500, due))),
+                      ("PV", " ".join(r8(x) for x in (r, n, 0, 500, due))),
+                      ("FV", " ".join(r8(x) for x in (r, n, -100, 1000, due))),
+                      ("FV", " ".join(r8(x) for x in (r, n, -100, 0, due))),
+                      ("FV", " ".join(r8(x) for x in (r, n, 0, 1000, due)))]
+    calls += [(fn, " ".join(r8(x) for x in args)) for fn, args in (
+        ("FV", (0, 1e200, 1e200, 0, 0)), ("PV", (0, 1e200, 1e200, 0, 0)), ("Pmt", (0, 1e-200, 1e200, 0, 0)),
+        ("FV", (1, 1000, -1e200, 0, 0)), ("PV", (1e-10, 1e10, 1e308, 0, 0)), ("Pmt", (1, 1000, 1e308, 1e308, 0)),
+        ("Pmt", (1e200, 2, 1e200, 0, 0)), ("IPmt", (1e200, 1, 1, 1e200, 0, 0)), ("NPer", (0, 1e-200, 1e200, 0, 0)),
+        ("NPer", (-1, -100, 1000, 0, 0)), ("NPer", (-1.5, -100, 1000, 0, 0)), ("NPer", (1e-200, -1e200, 1, 0, 0)),
+        ("NPer", (0.1, -100, 1000, 0, 0)), ("NPer", (0.1, -90, 1000, 0, 0)), ("NPer", (-0.1, 100, 1000, 0, 0)),
+        ("SLN", (0, 0, 0)), ("SLN", (1e308, -1e308, 1)), ("SYD", (1e308, 0, 5, 1)), ("SYD", (1e308, 0, 1e200, 1)),
+        ("DDB", (1e308, 0, 5, 2, 5)), ("DDB", (1e308, 0, 5, 1, 5)), ("DDB", (1000, 0, 5, 1.5, 6)),
+        ("DDB", (1000, 0, 5, 2, 6)), ("DDB", (1000, 0, 5, 2, 5)))]
+    return [(f"fin-ace.{i + 1}", fn, args) for i, (fn, args) in enumerate(calls)]
+
+
 def fin_shape():
     """Financial bulk rows (dc-759hh.7): the annuity functions over a dense grid of rates and periods
     (x87 intermediates and the cancellation at tiny rates), IPmt/PPmt over every period of a loan,
@@ -1474,6 +1552,8 @@ def cmd_rows():
     write_rows("fin-edges", fin_edges(),
                "financial canaries: edge rates, periods and Due values; IPmt/PPmt periods; NPer and Rate without"
                " solutions; NPV IRR MIRR sign patterns and guesses; SLN SYD DDB edges; other subtypes as arguments")
+    write_rows("fin-ace", fin_ace(),
+               "financial questions CalcDb put to the Access database engine; how Due is read, period ends, overflows")
     write_rows("fin-shape", fin_shape(), "annuity functions over a dense rate grid, every loan period, growing flow lists")
     write_rows("typelib-edges", typelib_edges(),
                "integer parameters at the edges of the type VBE7's type library declares (I2, I4, INT, UI1)")

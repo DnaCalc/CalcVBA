@@ -23,10 +23,10 @@ elements, in µs for each access:
 The survey runs every macro of VBA-Regex in 5.8 s on VM3 (8.5 before) and 8.2 on the JIT (40.6 before, when some patterns were five to
 seven times slower than on VM3). An element of an array that has no bounds yet now raises error 9 there, as elsewhere; it was 13.
 
-**The host does not have this yet.** `calcvba-host`, which DNA Calc and this benchmark use, compiles without references
-(`ElaborateOptions::byref_references`), because its typed entries for worksheet functions and events cannot run them. The new workload
-RecordBuffer, a growing buffer in a record, shows it: 5,000 elements take 0.6 s there and 20,000 take 9, against 0.05 for 20,000 in the
-command line program, which has references.
+**Hosts.** `calcvba-host`, which DNA Calc and this benchmark use, has this too. The workload RecordBuffer, a growing buffer in a
+record, takes 34 ms there for 20,000 elements on VM3 and 31 on the JIT; it took about 9 s when the host still copied. The host's typed
+entries for worksheet functions and events cannot run references, so a project that uses them runs everything through the Variant entry
+(`REFERENCE_TYPED`), as a project with `End` does.
 
 ## Windows, December 23: from a fresh project through its first call
 

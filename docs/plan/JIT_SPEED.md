@@ -155,8 +155,8 @@ the benchmark checksums. Each records its figures in [VBA_PERFORMANCE.md](VBA_PE
    loop the array's address and bounds stay in registers (`views.rs`); each access still
    compares its index with them.
    Since 23 December arrays inside records and classes, and the records of `With`, are reached
-   through references instead of being copied, but not yet in the host that DNA Calc uses: its typed
-   entries cannot run references. That comes next.
+   through references instead of being copied, also in the host that DNA Calc uses. A project with
+   such references has no typed entries there, because typed frames cannot hold a reference.
 8. **Specialize procedures on their arguments.** A procedure called with the same constants, or a
    worksheet function called from thousands of cells, gets a version for that use. This meets the
    engine's own plan for partial evaluation: a formula and the VBA function it calls could become

@@ -11,7 +11,13 @@ Public Property Get Number() As Variant\n    Number = 41\nEnd Property\n\
 Public Sub Bump2(a As Long, b As Variant)\n    a = a + 10\n    b = b & \"!\"\nEnd Sub\n";
 const COUNTS: &str = "Public Function Two(ByVal a As Variant, ByVal b As Variant) As String\n\
     Two = TypeName(a) & TypeName(b)\nEnd Function\n\
-Public Function None() As Variant\n    None = Array(\"a\", \"b\")\nEnd Function\n";
+Public Function None() As Variant\n    None = Array(\"a\", \"b\")\nEnd Function\n\
+Public Runs As Long\nPublic Held As Variant\n\
+Public Function Things() As Collection\n    Runs = Runs + 1\n    Set Things = New Collection\n    \
+    Things.Add \"first\"\n    Things.Add 7\nEnd Function\n\
+Public Property Get Items() As Object\n    Set Items = Things()\nEnd Property\n\
+Public Function Number() As Long\n    Number = 5\nEnd Function\n\
+Public Function Itself() As Object\n    Set Itself = Me\nEnd Function\n";
 const COPY: &str = "Public Sub Change(ByVal n As Long)\n    n = n + 1\nEnd Sub\n";
 
 fn result(executor: Executor, body: &str) -> String {
@@ -160,5 +166,23 @@ fn a_late_call_with_a_wrong_count_of_arguments_fails_as_in_excel() {
          r = r & o.Two(1, 2, 3)\n    r = r & N()\n    r = r & o.None(1)\n    r = r & N()\n    \
          r = r & o.None()(1)\n    r = r & N()\n    result = r\nEnd Sub\n",
         "ErrorInteger|0 |449 |450 |451 b|0 ",
+    );
+}
+
+/// Excel 16.0.20625 (dc-jp0gj): the index on a member that takes no argument goes to the default
+/// member of the object it returns, and is error 451 where it returns none, a field's too.
+#[test]
+fn a_late_index_on_a_member_without_parameters_indexes_what_it_returns() {
+    both(
+        "Private Function N() As String\n    N = \"|\" & Err.Number & \" \": Err.Clear\nEnd Function\n\
+         Sub Main()\n    Dim o As Object, r As String\n    Set o = New Counts\n    \
+         On Error Resume Next\n    \
+         r = r & o.Things(1) & o.Items(2) & o.Runs\n    r = r & N()\n    \
+         r = r & CallByName(o, \"Things\", VbMethod, 2)\n    r = r & N()\n    \
+         r = r & o.Number(1)\n    r = r & N()\n    \
+         o.Held = 3\n    r = r & o.Held(1)\n    r = r & N()\n    \
+         Set o.Held = o.Things\n    r = r & o.Held(1)\n    r = r & N()\n    \
+         r = r & o.Itself(1)\n    r = r & N()\n    result = r\nEnd Sub\n",
+        "first72|0 7|0 |451 |451 first|0 |438 ",
     );
 }

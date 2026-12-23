@@ -7,9 +7,9 @@ use calcvba_runtime::{VarType, Variant};
 /// Empty slots become omitted arguments at the engine's call boundary. `omitted` tells an
 /// actual that the call itself left empty: a required Variant parameter then receives Missing.
 /// Excel's error numbers for a wrong count (16.0.20625, dc-jp0gj): 450 for more arguments than
-/// parameters, 451 for an index on a function or property that takes none, and 449 for a
-/// required parameter without its argument, which a COM server answers with 450
-/// (`com_class`: the engine's own implementation of one).
+/// parameters ([`crate::indexes_result`] is the exception), and 449 for a required parameter
+/// without its argument, which a COM server answers with 450 (`com_class`: the engine's own
+/// implementation of one).
 pub fn order_project_arguments<'a, A>(
     callee: &CalcFunc,
     com_class: bool,
@@ -50,8 +50,7 @@ pub fn order_project_arguments<'a, A>(
             .map_or((false, false), |param| (param.optional, param.variadic))
     };
     if ordered.len() > parameters.len() && !parameters.iter().any(|local| info(local).1) {
-        let indexed_result = parameters.is_empty() && callee.return_local.is_some();
-        return Err(Fault::standard(if indexed_result { 451 } else { 450 }));
+        return Err(Fault::standard(450));
     }
     for (index, parameter) in parameters.iter().enumerate() {
         let (optional, variadic) = info(parameter);

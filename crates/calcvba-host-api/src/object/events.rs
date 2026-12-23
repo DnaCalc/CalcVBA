@@ -21,6 +21,9 @@ pub struct EventDescriptor {
     pub interface: InterfaceId,
     pub dispatch_id: i32,
     pub parameters: Vec<EventParameter>,
+    /// The listener is the source's own module (`Sheet1`), not a `WithEvents` variable. Excel calls
+    /// it after the variable's handler (16.0.20625, dc-dls0z).
+    pub own_module: bool,
 }
 pub type EventCallback = Rc<dyn Fn(&mut [Value]) -> Result<(), i32>>;
 /// Dropping the library's retained owner unsubscribes before releasing its source.

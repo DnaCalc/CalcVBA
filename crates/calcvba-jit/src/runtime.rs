@@ -870,7 +870,11 @@ impl JitRun {
     }
 
     /// Whether a frame of this logical cost would exceed VBA's stack, or the native one.
-    pub(crate) fn stack_limit_reached(&self, cost: u64) -> bool {
+    pub(crate) fn stack_limit_reached(&mut self, cost: u64) -> bool {
+        if cfg!(target_family = "wasm") {
+            // What Rust takes of the engine's stack is not in the stack that compiled code reads.
+            self.current.native_low = crate::stack_guard::native_stack_limit();
+        }
         crate::stack_guard::native_stack_nearly_exhausted()
             || self.stack_used().saturating_add(cost) > calcvba_rt_abi::stack_budget::STACK_BUDGET
     }

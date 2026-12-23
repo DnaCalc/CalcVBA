@@ -6,19 +6,21 @@
 //! aborts the process. VBA raises error 28, "Out of stack space", instead, so a call also stops
 //! when the thread's stack is nearly used up.
 
+#[cfg(not(target_family = "wasm"))]
 use std::cell::Cell;
 
 /// Native stack kept free for the runtime helpers a call may still enter (and a handler's own
 /// frames) after the last permitted JIT frame.
+#[cfg(not(target_family = "wasm"))]
 const RESERVE_BYTES: usize = 256 * 1024;
 
+#[cfg(not(target_family = "wasm"))]
 thread_local! {
     /// The lowest address of the thread's stack, found on first use; 0 when unknown.
     static STACK_LOW: Cell<Option<usize>> = const { Cell::new(None) };
 }
 
-/// Compiled WebAssembly keeps its own stack ([`calcvba_wasm_code::stack_bounds`]): the address
-/// of a Rust variable says nothing about it.
+/// Compiled WebAssembly keeps its own stack ([`calcvba_wasm_code::stack_bounds`]).
 #[cfg(target_family = "wasm")]
 fn here() -> usize {
     calcvba_wasm_code::stack_bounds().1
@@ -41,7 +43,15 @@ pub(crate) fn native_stack_has(bytes: usize) -> bool {
     here().saturating_sub(bytes) >= native_stack_limit()
 }
 
+/// The address below which the stack of compiled code is nearly used up. It depends on how much
+/// Rust takes of the engine's stack at this moment.
+#[cfg(target_family = "wasm")]
+pub(crate) fn native_stack_limit() -> usize {
+    calcvba_wasm_code::stack_bounds().0
+}
+
 /// The address below which the current thread's native stack is nearly used up; 0 when unknown.
+#[cfg(not(target_family = "wasm"))]
 pub(crate) fn native_stack_limit() -> usize {
     let low = STACK_LOW.with(|cell| match cell.get() {
         Some(low) => low,
@@ -112,11 +122,6 @@ fn thread_stack_low() -> Option<usize> {
         let size = pthread_get_stacksize_np(thread);
         high.checked_sub(size)
     }
-}
-
-#[cfg(target_family = "wasm")]
-fn thread_stack_low() -> Option<usize> {
-    Some(calcvba_wasm_code::stack_bounds().0)
 }
 
 #[cfg(not(any(

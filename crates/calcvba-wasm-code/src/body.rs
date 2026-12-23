@@ -12,7 +12,8 @@ use cranelift_codegen::ir::{
     InstructionData, Opcode, StackSlot, Type, Value, ValueDef, types,
 };
 use cranelift_module::FuncId;
-use std::collections::HashMap;
+use std::cmp::Reverse;
+use std::collections::{BinaryHeap, HashMap};
 use wasm_encoder::{
     BlockType, Encode, Ieee32, Ieee64, InstructionSink, MemArg, MemArgTarget, ValType,
 };
@@ -115,8 +116,10 @@ struct Writer<'f> {
     free: HashMap<ValType, Vec<u32>>,
     scopes: Vec<Scope>,
     slots: SecondaryMap<StackSlot, u32>,
-    /// The local with the address of the stack slots, and their size.
-    frame: Option<(u32, u32)>,
+    /// The local with the address of the stack slots.
+    frame: Option<u32>,
+    /// Where the code holds the size of the frame, five bytes each.
+    frame_sizes: Vec<usize>,
     state: u32,
     blocks: Vec<Block>,
 }
@@ -159,6 +162,7 @@ pub(crate) fn translate(func: &Function) -> Result<Body, String> {
         scopes: Vec::new(),
         slots: SecondaryMap::new(),
         frame: None,
+        frame_sizes: Vec::new(),
         state: 0,
         blocks,
     };
@@ -253,6 +257,88 @@ impl Writer<'_> {
             }
         }
         // What only an unused calculation uses is still calculated; that is rare and harmless.
+        self.share_locals(&reachable, &home, number);
+    }
+
+    /// Give the values that cross blocks their locals. A local serves one value after another,
+    /// because the engine gives every local a place in the frame of each call. A value holds its
+    /// local from the first to the last block, in the order they are written, that it lives in.
+    /// A jump reads all it passes before it writes a parameter, so a parameter may take the local
+    /// of a value that ends with the jump.
+    fn share_locals(
+        &mut self,
+        reachable: &[Block],
+        home: &SecondaryMap<Value, usize>,
+        number: &SecondaryMap<Block, usize>,
+    ) {
+        let func = self.func;
+        let mut predecessors = vec![Vec::new(); self.blocks.len()];
+        let mut used = Vec::new();
+        let first = self.blocks[0];
+        for block in reachable {
+            let here = number[*block];
+            for inst in func.layout.block_insts(*block) {
+                for arg in func.dfg.inst_values(inst) {
+                    let arg = func.dfg.resolve_aliases(arg);
+                    let given = home[arg] == 0 && func.dfg.block_params(first).contains(&arg);
+                    if !self.short[arg] && self.places[arg].is_none() && !given {
+                        used.push((arg, here));
+                    }
+                }
+            }
+            let last = func.layout.last_inst(*block).into_iter();
+            let calls = last.flat_map(|last| {
+                func.dfg.insts[last]
+                    .branch_destination(&func.dfg.jump_tables, &func.dfg.exception_tables)
+            });
+            for call in calls {
+                predecessors[number[call.block(&func.dfg.value_lists)]].push(here);
+            }
+        }
+        used.sort_unstable();
+        used.dedup();
+        let mut spans = Vec::new();
+        let mut seen = vec![usize::MAX; self.blocks.len()];
+        for uses in used.chunk_by(|a, b| a.0 == b.0) {
+            let value = uses[0].0;
+            let mut span = (usize::MAX, 0);
+            let mut left = vec![home[value]];
+            left.extend(uses.iter().map(|(_, block)| *block));
+            while let Some(block) = left.pop() {
+                if seen[block] == spans.len() {
+                    continue;
+                }
+                seen[block] = spans.len();
+                let at = self.flow.position[block];
+                span = (span.0.min(at), span.1.max(at));
+                if block != home[value] {
+                    left.extend(&predecessors[block]);
+                }
+            }
+            spans.push((span.0, span.1, value));
+        }
+        spans.sort_unstable();
+        let mut held = BinaryHeap::new();
+        let mut free: HashMap<ValType, Vec<u32>> = HashMap::new();
+        for (from, to, value) in spans {
+            while let Some(Reverse((end, local))) = held.peek().copied()
+                && end < from
+            {
+                held.pop();
+                free.entry(self.local_type(local)).or_default().push(local);
+            }
+            let Ok(ty) = val_type(self.ty(value)) else {
+                continue;
+            };
+            let local = free.get_mut(&ty).and_then(Vec::pop);
+            let local = local.unwrap_or_else(|| self.new_local(ty));
+            held.push(Reverse((to, local)));
+            self.places[value] = Some(Place::Local(local));
+        }
+    }
+
+    fn local_type(&self, local: u32) -> ValType {
+        self.body.locals[local as usize - self.body.signature.0.len()]
     }
 
     fn new_local(&mut self, ty: ValType) -> u32 {
@@ -409,18 +495,28 @@ impl Writer<'_> {
         };
         let mut insts = self.blocks.iter().flat_map(|b| func.layout.block_insts(*b));
         if size > 0 || insts.any(calls) {
-            let size = (size + crate::stack::CALL_BYTES).next_multiple_of(16);
             let frame = self.new_local(ValType::I32);
             let cell = crate::stack::pointer_cell() as i32;
-            self.frame = Some((frame, size));
+            self.frame = Some(frame);
+            if size > crate::stack::UNCHECKED_BYTES {
+                self.sink()
+                    .i32_const(cell)
+                    .i32_load(memory(0))
+                    .i32_const(crate::stack::low() as i32);
+                self.frame_size();
+                self.sink()
+                    .i32_add()
+                    .i32_lt_u()
+                    .if_(BlockType::Empty)
+                    .unreachable()
+                    .end();
+            }
             self.sink()
                 .i32_const(cell)
                 .i32_const(cell)
-                .i32_load(memory(0))
-                .i32_const(size as i32)
-                .i32_sub()
-                .local_tee(frame)
-                .i32_store(memory(0));
+                .i32_load(memory(0));
+            self.frame_size();
+            self.sink().i32_sub().local_tee(frame).i32_store(memory(0));
         }
         if self.flow.dispatcher.is_some() {
             self.state = self.new_local(ValType::I32);
@@ -454,7 +550,21 @@ impl Writer<'_> {
             }
         }
         self.sink().unreachable().end();
+        // The last locals are only known now.
+        let charge = crate::stack::charge(&self.body.signature.0, &self.body.locals);
+        let size = padded((size + charge).next_multiple_of(16));
+        for at in std::mem::take(&mut self.frame_sizes) {
+            self.body.code[at..at + size.len()].copy_from_slice(&size);
+        }
         Ok(())
+    }
+
+    /// Push the size of the frame, which is filled in at the end.
+    fn frame_size(&mut self) {
+        let code = &mut self.body.code;
+        code.push(0x41);
+        self.frame_sizes.push(code.len());
+        code.extend(padded(0));
     }
 
     fn node(
@@ -667,14 +777,11 @@ impl Writer<'_> {
                 for (value, param) in func.dfg.inst_args(inst).iter().zip(returns) {
                     self.push_abi(*value, param.extension)?;
                 }
-                if let Some((frame, size)) = self.frame {
+                if let Some(frame) = self.frame {
                     let cell = crate::stack::pointer_cell() as i32;
-                    self.sink()
-                        .i32_const(cell)
-                        .local_get(frame)
-                        .i32_const(size as i32)
-                        .i32_add()
-                        .i32_store(memory(0));
+                    self.sink().i32_const(cell).local_get(frame);
+                    self.frame_size();
+                    self.sink().i32_add().i32_store(memory(0));
                 }
                 self.sink().return_();
                 Ok(())
@@ -978,7 +1085,9 @@ impl Writer<'_> {
                 return Ok(());
             }
             InstructionData::StackLoad {
-                stack_slot, offset, ..
+                opcode: Opcode::StackAddr,
+                stack_slot,
+                offset,
             } => return self.stack_address(stack_slot, offset.into(), wide),
             InstructionData::Load { offset, .. } => {
                 let place = self.push_place(args[0], offset.into())?;
@@ -1021,7 +1130,7 @@ impl Writer<'_> {
         }
         match op {
             Opcode::GetStackPointer => {
-                let (frame, _) = self.frame.ok_or("no stack frame")?;
+                let frame = self.frame.ok_or("no stack frame")?;
                 self.sink().local_get(frame);
                 if wide {
                     self.sink().i64_extend_i32_u();
@@ -1257,21 +1366,10 @@ impl Writer<'_> {
             }
             Opcode::Bmask => {
                 // All ones for anything but zero.
+                self.push_condition(args[0])?;
+                self.sink().i32_eqz().i32_const(1).i32_sub();
                 if wide {
-                    self.sink().i64_const(0);
-                } else {
-                    self.sink().i32_const(0);
-                }
-                self.push_unsigned(args[0])?;
-                if self.ty(args[0]) == types::I64 {
-                    self.sink().i64_const(0).i64_ne();
-                } else {
-                    self.sink().i32_const(0).i32_ne();
-                }
-                if wide {
-                    self.sink().i64_extend_i32_u().i64_sub();
-                } else {
-                    self.sink().i32_sub();
+                    self.sink().i64_extend_i32_s();
                 }
             }
             Opcode::Uextend => {
@@ -1435,7 +1533,7 @@ impl Writer<'_> {
     }
 
     fn stack_address(&mut self, slot: StackSlot, offset: i32, wide: bool) -> Result<(), String> {
-        let (frame, _) = self.frame.ok_or("no stack frame")?;
+        let frame = self.frame.ok_or("no stack frame")?;
         let offset = self.slots[slot] as i32 + offset;
         self.sink().local_get(frame);
         if offset != 0 {

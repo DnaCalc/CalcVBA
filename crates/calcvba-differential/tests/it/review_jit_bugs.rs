@@ -34,6 +34,27 @@ fn runaway_recursion_raises_out_of_stack_space_on_the_jit() {
     check(Executor::Jit, source, "28");
 }
 
+/// WebAssembly does not say how much of the engine's stack is left, and its end stops the program.
+#[test]
+fn deep_recursion_with_many_variables_raises_out_of_stack_space() {
+    let lines = |line: &dyn Fn(usize) -> String| (0..100).map(line).collect::<String>();
+    let source = format!(
+        "Public r As Variant\nFunction Down(ByVal n As Long) As Double\n{}Dim t As Double\n{}If n >= 0 Then t = Down(n + 1)\n{}Down = t\nEnd Function\nSub Main()\nOn Error Resume Next\nDim x As Double\nx = Down(1)\nr = CStr(Err.Number)\nEnd Sub\n",
+        lines(&|i| format!("Dim v{i} As Long\n")),
+        lines(&|i| format!("v{i} = n + {i}\n")),
+        lines(&|i| format!("t = t + v{i}\n")),
+    );
+    check(Executor::Jit, &source, "28");
+}
+
+#[test]
+fn deep_recursion_through_a_late_bound_object_raises_out_of_stack_space() {
+    let main = "Public r As Variant\nSub Main()\nOn Error Resume Next\nDim c As New Node\nDim o As Object\nDim x As Variant\nSet o = c\nx = o.Down(1, o)\nr = CStr(Err.Number)\nEnd Sub\n";
+    let node = "Public Function Down(ByVal n As Variant, ByVal o As Object) As Variant\nDown = o.Down(n + 1, o)\nEnd Function\n";
+    use calcvba_symbol::manifest::ModuleKind::{Class, Procedural};
+    check_modules_both(&[("Main", Procedural, main), ("Node", Class, node)], "28");
+}
+
 #[test]
 fn omitted_optional_variant_passes_through_a_call() {
     let source = "Public r As Variant\nSub Inner(Optional v As Variant)\n    r = CStr(IsMissing(v))\nEnd Sub\nSub Outer(Optional v As Variant)\n    Inner v\nEnd Sub\nSub Main()\n    Outer\nEnd Sub\n";

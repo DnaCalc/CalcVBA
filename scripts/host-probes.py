@@ -556,7 +556,7 @@ def main():
     parser.add_argument("--out", required=True)
     args = parser.parse_args()
     if args.backend == "jit" and args.host in ("wasmtime", "node"):
-        parser.error("the JIT runs on native hosts only")
+        parser.error("the JIT runs on native hosts and in a browser's worker only")
     if args.host_settings and args.host != "native":
         parser.error("--host-settings is for native hosts")
     locale = [] if args.host_settings else ["--locale", "en-ZA"]

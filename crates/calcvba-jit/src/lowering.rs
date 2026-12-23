@@ -5880,12 +5880,12 @@ impl<'a> LowerFunc<'a> {
                     JitError::unsupported("JIT project call argument name is too long")
                 })?;
                 (
-                    builder.ins().iconst(ptr_ty, name.as_ptr() as i64),
+                    builder.ins().iconst(types::I64, name.as_ptr() as i64),
                     builder.ins().iconst(types::I32, i64::from(len)),
                 )
             } else {
                 (
-                    builder.ins().iconst(ptr_ty, 0),
+                    builder.ins().iconst(types::I64, 0),
                     builder.ins().iconst(types::I32, -1),
                 )
             };

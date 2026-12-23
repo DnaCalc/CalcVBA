@@ -29,7 +29,7 @@ use cranelift_module::{
     ModuleResult,
 };
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use wasm_encoder::{
     CodeSection, ConstExpr, ElementSection, Elements, EntityType, FunctionSection, HeapType,
@@ -147,6 +147,21 @@ fn take_places(host: &dyn Host, count: u32) -> Result<u32, ModuleError> {
         .ok_or_else(|| failed("the function table cannot grow"))
 }
 
+/// Give places of the function table back, joined with the free ones next to them.
+fn give_places(mut first: u32, mut count: u32) {
+    FREE.with_borrow_mut(|free| {
+        free.retain(|(other, room)| {
+            let next = other + room == first || first + count == *other;
+            if next {
+                first = first.min(*other);
+                count += room;
+            }
+            !next
+        });
+        free.push((first, count));
+    });
+}
+
 /// Collects what a [`WasmModule`] needs, as `cranelift_jit::JITBuilder` does.
 pub struct WasmBuilder {
     isa: Arc<dyn TargetIsa>,
@@ -236,6 +251,8 @@ impl WasmModule {
                     let callees = body.constant_callees.iter();
                     callees.map(|(address, kind)| (*address, body.types[*kind].clone()))
                 })
+                .collect::<HashSet<_>>()
+                .into_iter()
                 .collect();
             let right = have_signatures(&calls)?;
             if let Some(at) = right.iter().position(|right| !right) {
@@ -248,7 +265,7 @@ impl WasmModule {
         let count = bodies.len() as u32;
         let first = take_places(host, count)?;
         let give_back = |error| {
-            FREE.with_borrow_mut(|free| free.push((first, count)));
+            give_places(first, count);
             error
         };
         let bytes = self.assemble(&bodies, first).map_err(give_back)?;
@@ -279,7 +296,7 @@ impl WasmModule {
         };
         for (first, count) in self.places {
             host.clear_table(first, count);
-            FREE.with_borrow_mut(|free| free.push((first, count)));
+            give_places(first, count);
         }
     }
 
@@ -374,6 +391,9 @@ impl WasmModule {
 
 /// Whether the function at each address has the signature.
 fn have_signatures(calls: &[(u32, Signature)]) -> ModuleResult<Vec<bool>> {
+    if calls.is_empty() {
+        return Ok(Vec::new());
+    }
     let mut types = TypeSection::new();
     types.ty().function([ValType::I32], []);
     let mut code = wasm_encoder::Function::new([]);
@@ -395,8 +415,11 @@ fn have_signatures(calls: &[(u32, Signature)]) -> ModuleResult<Vec<bool>> {
     functions.function(0);
     let mut section = CodeSection::new();
     section.function(&code);
-    host.instantiate(&module(&types, &functions, &section, place))
-        .map_err(failed)?;
+    let made = host.instantiate(&module(&types, &functions, &section, place));
+    made.map_err(|why| {
+        give_places(place, 1);
+        failed(why)
+    })?;
     let mut right = vec![false; calls.len()];
     // SAFETY: the function was just put there. It writes 0 or 1 for each call.
     unsafe {
@@ -404,7 +427,7 @@ fn have_signatures(calls: &[(u32, Signature)]) -> ModuleResult<Vec<bool>> {
         check(right.as_mut_ptr());
     }
     host.clear_table(place, 1);
-    FREE.with_borrow_mut(|free| free.push((place, 1)));
+    give_places(place, 1);
     Ok(right)
 }
 

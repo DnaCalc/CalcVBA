@@ -31,7 +31,7 @@ def main():
     command = [executable]
     if executable.suffix == ".wasm":
         runner = Path(__file__).resolve().parents[3] / "scripts" / "run-wasm.mjs"
-        command = ["node", "--no-warnings", "--stack-size=3900", runner, executable]
+        command = ["node", "--no-warnings", runner, executable]
     args.directory.mkdir(parents=True)
     failed = False
     deadline = time.monotonic() + 900

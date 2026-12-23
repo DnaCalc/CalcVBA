@@ -167,14 +167,14 @@ Calendar	datetime	vm3	-	0	0	0	0	-	-	-	-
 Calendar	datetime	jit	-	0	0	0	0	-	-	-	-
 Now Date Time Timer	datetime	vm3	-	0	0	0	0	-	-	-	-
 Now Date Time Timer	datetime	jit	-	0	0	0	0	-	-	-	-
-FV PV Pmt IPmt PPmt	financial	vm3	16.0.20625	3685	3510	175	0	749173338735689	structural	fbbb6691	2026-12-09
-FV PV Pmt IPmt PPmt	financial	jit	16.0.20625	3685	3510	175	0	749173338735689	structural	fbbb6691	2026-12-09
-NPer Rate	financial	vm3	16.0.20625	1378	1290	88	0	250001300761002	structural	fbbb6691	2026-12-09
-NPer Rate	financial	jit	16.0.20625	1378	1290	88	0	250001300761002	structural	fbbb6691	2026-12-09
-NPV IRR MIRR	financial	vm3	16.0.20625	336	329	7	0	4372995238176751616	structural	fbbb6691	2026-12-09
-NPV IRR MIRR	financial	jit	16.0.20625	336	329	7	0	4372995238176751616	structural	fbbb6691	2026-12-09
-SLN SYD DDB	financial	vm3	16.0.20625	483	476	7	0	1	last_bit	fbbb6691	2026-12-09
-SLN SYD DDB	financial	jit	16.0.20625	483	476	7	0	1	last_bit	fbbb6691	2026-12-09
+FV PV Pmt IPmt PPmt	financial	vm3	16.0.20625	3939	3939	0	0	0	exact	6b3f22e2	2026-12-23
+FV PV Pmt IPmt PPmt	financial	jit	16.0.20625	3939	3939	0	0	0	exact	6b3f22e2	2026-12-23
+NPer Rate	financial	vm3	16.0.20625	1431	1425	6	0	20386	numeric	6b3f22e2	2026-12-23
+NPer Rate	financial	jit	16.0.20625	1431	1425	6	0	20386	numeric	6b3f22e2	2026-12-23
+NPV IRR MIRR	financial	vm3	16.0.20625	336	336	0	0	0	exact	6b3f22e2	2026-12-23
+NPV IRR MIRR	financial	jit	16.0.20625	336	336	0	0	0	exact	6b3f22e2	2026-12-23
+SLN SYD DDB	financial	vm3	16.0.20625	501	501	0	0	0	exact	6b3f22e2	2026-12-23
+SLN SYD DDB	financial	jit	16.0.20625	501	501	0	0	0	exact	6b3f22e2	2026-12-23
 <Text	?	vm3	16.0.20625	25	25	0	0	0	exact	fbbb6691	2026-12-09
 <Text	?	jit	16.0.20625	25	25	0	0	0	exact	fbbb6691	2026-12-09
 =Text	?	vm3	16.0.20625	25	25	0	0	0	exact	fbbb6691	2026-12-09

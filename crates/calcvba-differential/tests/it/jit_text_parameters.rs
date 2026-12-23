@@ -52,8 +52,13 @@ Private Sub Pointers(ByVal n As Long)
     s = "Hello": s = vbNullString: Note StrPtr(s)
     t = vbNullString: Note StrPtr(t)
     u = t: Note StrPtr(u): u = "": t = u: Note StrPtr(t) <> 0
+    Note Pointer(u) <> 0: Note Pointer(vbNullString): Note Pointer("") <> 0
+    Note StrPtr(Twice("")) <> 0: Note StrPtr(Nothing1())
     If n > 0 Then Pointers n - 1
 End Sub
+Private Function Pointer(ByVal s As String) As LongPtr
+    Pointer = StrPtr(s)
+End Function
 Private Function Depth(s As String, ByVal n As Long) As String
     Dim t As String
     t = s & n
@@ -84,7 +89,7 @@ fn the_callers_text_is_read_where_it_is() {
         outcome.result.expect("no error")
     });
     assert_eq!(jit, vm3);
-    let start = "0|0|0|True|0|0|0|True|abab2aABabTrueTrue|cqcq2cCQcqTrueTrue|gg1|gg1gg1|gg1|gg1|gg1|li2|li2li2|li|li2|li2|ps3|ps3ps3|ps|ps|ps3|ab|abab|ab|ab|ab|cab!|cab|";
+    let start = "0|0|0|True|True|0|True|True|0|0|0|0|True|True|0|True|True|0|abab2aABabTrueTrue|cqcq2cCQcqTrueTrue|gg1|gg1gg1|gg1|gg1|gg1|li2|li2li2|li|li2|li2|ps3|ps3ps3|ps|ps|ps3|ab|abab|ab|ab|ab|cab!|cab|";
     let calcvba_differential::Canon::Str(seen) = &vm3[0] else {
         panic!("{:?}", vm3[0]);
     };

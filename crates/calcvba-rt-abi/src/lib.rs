@@ -95,6 +95,13 @@ pub fn coerce_declared_value(value: &Variant, ty: &CalcTy) -> Result<Variant, Ar
 /// [`coerce_declared_value`] of a value the caller gives away: one that needs no conversion is
 /// moved, not copied.
 pub fn coerce_declared_owned(value: Variant, ty: &CalcTy) -> Result<Variant, ArithError> {
+    if *ty == CalcTy::Str && value.vtype() == VarType::String && value.byref_target().is_none() {
+        // It stands for the copy that VBA makes.
+        if !value.raw_bstr_ptr().is_null() {
+            calcvba_runtime::bstr::record_string_build();
+        }
+        return Ok(value);
+    }
     if declared_numeric_target(ty).is_some() || matches!(ty, CalcTy::Str | CalcTy::FixedStr(_)) {
         return coerce_declared_value(&value, ty);
     }

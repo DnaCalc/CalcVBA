@@ -186,3 +186,70 @@ fn a_late_index_on_a_member_without_parameters_indexes_what_it_returns() {
         "first72|0 7|0 |451 |451 first|0 |438 ",
     );
 }
+
+/// Automation names the value of a property put apart from its arguments, so it goes to the last
+/// parameter, also where the call leaves out optional parameters before it.
+#[test]
+fn a_late_let_leaves_out_optional_arguments_before_its_value() {
+    let list = "Public Log As String\n\
+        Public Property Let List(Optional ByVal Row As Variant, Optional ByVal Column As Variant, ByVal Value As Variant)\n    \
+        Log = Log & TypeName(Row) & \",\" & TypeName(Column) & \",\" & TypeName(Value) & \" \"\nEnd Property\n\
+        Public Property Set List(Optional ByVal Row As Variant, Optional ByVal Column As Variant, ByVal Value As Variant)\n    \
+        Log = Log & TypeName(Row) & \",\" & TypeName(Column) & \",\" & TypeName(Value) & \" \"\nEnd Property\n\
+        Public Property Let Cell(ByVal Row As Long, ByVal Value As Long)\n    Log = Log & Row & Value\nEnd Property\n";
+    let main = "Public result As String\nSub Main()\n    Dim o As Object\n    Set o = New ListOf\n    \
+        o.List = Array(1, 2)\n    o.List(1) = \"x\"\n    o.List(1, 2) = 3.5\n    o.List(Column:=2) = 1\n    \
+        Set o.List = o\n    On Error Resume Next\n    o.Cell = 5\n    result = o.Log & Err.Number\nEnd Sub\n";
+    for executor in [Executor::Vm3, Executor::Jit] {
+        let outcome = run_modules(
+            executor,
+            &[("Main", Procedural, main), ("ListOf", Class, list)],
+            "VBAProject",
+        );
+        let values = outcome
+            .result
+            .unwrap_or_else(|e| panic!("{executor:?} failed: {e}"));
+        assert!(
+            values.contains(&Canon::Str(
+                "Error,Error,Variant() Integer,Error,String Integer,Integer,Double \
+                 Error,Integer,Integer Error,Error,ListOf 449"
+                    .into()
+            )),
+            "{executor:?}: {values:?}"
+        );
+    }
+}
+
+/// `Box = "x"`, `Me.Box = "x"` and `form.Box = "x"` all write the default member of the object that
+/// the public variable `Box` holds, `WithEvents` or not. UserForm code does this with its controls.
+#[test]
+fn a_let_on_a_public_object_variable_writes_its_default_member() {
+    let text = "Public Event Change()\nPrivate mValue As Variant\n\
+        Public Property Get Value() As Variant\nAttribute Value.VB_UserMemId = 0\n    Value = mValue\nEnd Property\n\
+        Public Property Let Value(ByVal NewValue As Variant)\n    mValue = NewValue\n    RaiseEvent Change\nEnd Property\n";
+    let form = "Public WithEvents Box As TextOf\nPublic Plain As TextOf\nPublic Log As String\n\
+        Private Sub Class_Initialize()\n    Set Box = New TextOf\n    Set Plain = New TextOf\nEnd Sub\n\
+        Private Sub Box_Change()\n    Log = Log & Box & \" \"\nEnd Sub\n\
+        Public Sub Own()\n    Box = \"a\"\n    Me.Box = \"b\"\n    Plain = \"c\"\n    Me.Plain = \"d\"\nEnd Sub\n";
+    let main = "Public result As String\nSub Main()\n    Dim f As FormOf\n    Set f = New FormOf\n    f.Own\n    \
+        result = f.Plain & \" \"\n    f.Box = \"e\"\n    f.Plain = \"f\"\n    With f\n        .Box = \"g\"\n    End With\n    \
+        result = result & f.Plain & \" \" & f.Log\nEnd Sub\n";
+    for executor in [Executor::Vm3, Executor::Jit] {
+        let outcome = run_modules(
+            executor,
+            &[
+                ("Main", Procedural, main),
+                ("TextOf", Class, text),
+                ("FormOf", Class, form),
+            ],
+            "VBAProject",
+        );
+        let values = outcome
+            .result
+            .unwrap_or_else(|e| panic!("{executor:?} failed: {e}"));
+        assert!(
+            values.contains(&Canon::Str("d f a b e g ".into())),
+            "{executor:?}: {values:?}"
+        );
+    }
+}

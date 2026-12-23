@@ -1,4 +1,5 @@
 use crate::{Fault, coerce_declared_value, hidden_me_receiver_param_count};
+use calcvba_bundle::ProcedureKind;
 use calcvba_eval::arith::{self, ArithError};
 use calcvba_ir::{CalcFunc, CalcLocal, CalcTy};
 use calcvba_runtime::{VarType, Variant};
@@ -10,6 +11,8 @@ use calcvba_runtime::{VarType, Variant};
 /// parameters ([`crate::indexes_result`] is the exception), and 449 for a required parameter
 /// without its argument, which a COM server answers with 450 (`com_class`: the engine's own
 /// implementation of one).
+/// The value of a Property Let or Set comes last in the call and goes to the last parameter, also
+/// where the call leaves out optional parameters before it.
 pub fn order_project_arguments<'a, A>(
     callee: &CalcFunc,
     com_class: bool,
@@ -18,6 +21,14 @@ pub fn order_project_arguments<'a, A>(
 ) -> Result<Vec<Option<A>>, Fault> {
     let mut ordered = Vec::new();
     let mut next_positional = 0;
+    let mut actuals = actuals.into_iter().collect::<Vec<_>>();
+    let value = matches!(
+        callee.kind,
+        ProcedureKind::PropertyLet | ProcedureKind::PropertySet
+    )
+    .then(|| actuals.pop_if(|(_, name)| name.is_none()))
+    .flatten()
+    .map(|(value, _)| value);
     for (arg, name) in actuals {
         let index = match name {
             Some(name) => callee
@@ -43,6 +54,13 @@ pub fn order_project_arguments<'a, A>(
         ordered[index] = Some(arg);
     }
     let parameters = &callee.locals[hidden_me_receiver_param_count(callee)..callee.param_count];
+    if let Some(value) = value {
+        ordered.resize_with(
+            ordered.len().max(parameters.len().saturating_sub(1)),
+            || None,
+        );
+        ordered.push(Some(value));
+    }
     let info = |local: &CalcLocal| {
         local
             .param

@@ -928,6 +928,20 @@ impl<'a> ProcLower<'a> {
                         Ok(Some(vec![CoreStmt::Eval(call)]))
                     }
                     Some(binding) if is_property_route(&binding.route) => setter(self, recv.value),
+                    // A Let on a field that holds an object goes to that object's default member,
+                    // as it does by the variable's bare name.
+                    Some(Binding {
+                        route: DispatchRoute::Value,
+                        symbol: Some(field),
+                        ..
+                    }) if kind == ProjectMemberKind::PropertyLet
+                        && matches!(self.symbol_type(field), VarTypeRef::Object(_))
+                        && self
+                            .resolve_default_member_kind(&self.symbol_type(field), Some(kind))
+                            .is_some() =>
+                    {
+                        self.bind_call_result_default_let(target, kind, &rhs)
+                    }
                     // A field/method member → an l-value place store (handled upstream).
                     Some(_) => Ok(None),
                     None => {

@@ -426,7 +426,7 @@ fn walk_static_dims<'a>(
     if node.kind() == SyntaxKind::DimStmt {
         out.extend(pl.bind_static_dim(node)?);
     }
-    for child in node.child_nodes() {
+    for child in node.child_nodes_with(&[SyntaxKind::DimStmt]) {
         walk_static_dims(pl, child, out)?;
     }
     Ok(())

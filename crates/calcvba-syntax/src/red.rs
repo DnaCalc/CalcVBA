@@ -1,5 +1,5 @@
 use crate::SyntaxKind;
-use crate::green::{GreenChild, GreenNode};
+use crate::green::{GreenChild, GreenNode, NodeKinds};
 
 /// A position-aware view over a green node.
 ///
@@ -71,34 +71,49 @@ impl<'a> SyntaxNode<'a> {
             .collect()
     }
 
+    fn nodes(&self) -> impl Iterator<Item = SyntaxNode<'a>> + use<'a> {
+        let mut offset = self.offset;
+        self.green.children().iter().filter_map(move |child| {
+            let at = offset;
+            offset += child.width();
+            match child {
+                GreenChild::Node(node) => Some(SyntaxNode::new(node, at)),
+                GreenChild::Token { .. } => None,
+            }
+        })
+    }
+
+    fn tokens(&self) -> impl Iterator<Item = SyntaxToken<'a>> + use<'a> {
+        let mut offset = self.offset;
+        self.green.children().iter().filter_map(move |child| {
+            let at = offset;
+            offset += child.width();
+            match child {
+                GreenChild::Token { kind, text } => Some(SyntaxToken {
+                    kind: *kind,
+                    text,
+                    offset: at,
+                }),
+                GreenChild::Node(_) => None,
+            }
+        })
+    }
+
     /// Iterate over child nodes only (skip tokens).
     pub fn child_nodes(&self) -> Vec<SyntaxNode<'a>> {
-        let mut offset = self.offset;
-        let mut nodes = Vec::new();
-        for child in self.green.children() {
-            if let GreenChild::Node(n) = child {
-                nodes.push(SyntaxNode::new(n, offset));
-            }
-            offset += child.width();
-        }
-        nodes
+        self.nodes().collect()
+    }
+
+    /// The child nodes of one of `kinds`, or with such a node somewhere below them: all that a
+    /// walk of the tree in search of those has to visit.
+    pub fn child_nodes_with(&self, kinds: &[SyntaxKind]) -> impl Iterator<Item = SyntaxNode<'a>> {
+        let kinds = NodeKinds::of(kinds);
+        self.nodes().filter(move |node| node.green.may_hold(kinds))
     }
 
     /// Iterate over child tokens only (skip nodes).
     pub fn child_tokens(&self) -> Vec<SyntaxToken<'a>> {
-        let mut offset = self.offset;
-        let mut tokens = Vec::new();
-        for child in self.green.children() {
-            if let GreenChild::Token { kind, text } = child {
-                tokens.push(SyntaxToken {
-                    kind: *kind,
-                    text,
-                    offset,
-                });
-            }
-            offset += child.width();
-        }
-        tokens
+        self.tokens().collect()
     }
 
     /// Reconstruct the full source text of this node.
@@ -193,9 +208,7 @@ impl<'a> SyntaxNode<'a> {
 
     /// Get the name token (Ident) of a SubDecl, FunctionDecl, or PropertyDecl.
     pub fn name_token(&self) -> Option<SyntaxToken<'a>> {
-        self.child_tokens()
-            .into_iter()
-            .find(|t| t.kind == SyntaxKind::Ident)
+        self.tokens().find(|t| t.kind == SyntaxKind::Ident)
     }
 
     /// The declared name token of a `SubDecl`/`FunctionDecl`/`PropertyDecl`: the
@@ -236,54 +249,43 @@ impl<'a> SyntaxNode<'a> {
 
     /// Get the ParamList child node, if present.
     pub fn param_list(&self) -> Option<SyntaxNode<'a>> {
-        self.child_nodes()
-            .into_iter()
-            .find(|n| n.kind() == SyntaxKind::ParamList)
+        self.nodes().find(|n| n.kind() == SyntaxKind::ParamList)
     }
 
     /// Get the individual Param nodes from a ParamList node.
     pub fn params(&self) -> Vec<SyntaxNode<'a>> {
-        self.child_nodes()
-            .into_iter()
+        self.nodes()
             .filter(|n| n.kind() == SyntaxKind::Param)
             .collect()
     }
 
     /// Get the TypeRef child node (return type), if present.
     pub fn return_type(&self) -> Option<SyntaxNode<'a>> {
-        self.child_nodes()
-            .into_iter()
-            .find(|n| n.kind() == SyntaxKind::TypeRef)
+        self.nodes().find(|n| n.kind() == SyntaxKind::TypeRef)
     }
 
     /// Get all statement-level child nodes from a Block node.
     pub fn statements(&self) -> Vec<SyntaxNode<'a>> {
-        self.child_nodes()
-            .into_iter()
+        self.nodes()
             .filter(|n| !n.kind().is_trivia() && n.kind() != SyntaxKind::Block)
             .collect()
     }
 
     /// Get the body Block child node of a SubDecl, FunctionDecl, or PropertyDecl.
     pub fn body_block(&self) -> Option<SyntaxNode<'a>> {
-        self.child_nodes()
-            .into_iter()
-            .find(|n| n.kind() == SyntaxKind::Block)
+        self.nodes().find(|n| n.kind() == SyntaxKind::Block)
     }
 
     // ── Structured-statement accessors ──────────────────────
 
     /// First child node of the given kind.
     pub fn child_node(&self, kind: SyntaxKind) -> Option<SyntaxNode<'a>> {
-        self.child_nodes().into_iter().find(|n| n.kind() == kind)
+        self.nodes().find(|n| n.kind() == kind)
     }
 
     /// All child nodes of the given kind.
     pub fn children_of(&self, kind: SyntaxKind) -> Vec<SyntaxNode<'a>> {
-        self.child_nodes()
-            .into_iter()
-            .filter(|n| n.kind() == kind)
-            .collect()
+        self.nodes().filter(|n| n.kind() == kind).collect()
     }
 
     /// `VarDeclarator` children of a `DimStmt`/`ConstStmt`.
@@ -305,7 +307,7 @@ impl<'a> SyntaxNode<'a> {
     /// (Ident, BracketedIdent, or a keyword used as a name) — skipping a leading
     /// `WithEvents` and any type suffix.
     pub fn declarator_name(&self) -> Option<SyntaxToken<'a>> {
-        self.child_tokens().into_iter().find(|t| {
+        self.tokens().find(|t| {
             !matches!(t.kind, SyntaxKind::KwWithEvents | SyntaxKind::TypeSuffix)
                 && (t.kind == SyntaxKind::Ident
                     || t.kind == SyntaxKind::BracketedIdent
@@ -410,23 +412,18 @@ impl<'a> SyntaxNode<'a> {
     /// First non-trivia direct child token (e.g. the operator of a Binary/Unary
     /// expression, or the name token of an `IdentExpr`).
     pub fn first_significant_token(&self) -> Option<SyntaxToken<'a>> {
-        self.child_tokens()
-            .into_iter()
-            .find(|t| !t.kind.is_trivia())
+        self.tokens().find(|t| !t.kind.is_trivia())
     }
 
     /// All expression child nodes, in source order.
     pub fn expr_children(&self) -> Vec<SyntaxNode<'a>> {
-        self.child_nodes()
-            .into_iter()
-            .filter(|n| n.kind().is_expr())
-            .collect()
+        self.nodes().filter(|n| n.kind().is_expr()).collect()
     }
 
     /// The first expression child node, if any (e.g. a statement's condition,
     /// a `ParenExpr`'s inner expression, a `UnaryExpr`'s operand).
     pub fn first_expr_child(&self) -> Option<SyntaxNode<'a>> {
-        self.child_nodes().into_iter().find(|n| n.kind().is_expr())
+        self.nodes().find(|n| n.kind().is_expr())
     }
 
     // ── Expression accessors ────────────────────────────────
@@ -493,9 +490,7 @@ impl<'a> SyntaxNode<'a> {
 
     /// `IndexExpr` base (the indexed expression, before the `(`).
     pub fn index_base(&self) -> Option<SyntaxNode<'a>> {
-        self.child_nodes()
-            .into_iter()
-            .find(|n| n.kind() != SyntaxKind::ArgList)
+        self.nodes().find(|n| n.kind() != SyntaxKind::ArgList)
     }
     /// `IndexExpr` argument list.
     pub fn index_arg_list(&self) -> Option<SyntaxNode<'a>> {
@@ -514,15 +509,12 @@ impl<'a> SyntaxNode<'a> {
     }
     /// The `TypeSuffix` token on an `IdentExpr`/`MemberExpr`, if present (`x%`, `s$`).
     pub fn type_suffix_token(&self) -> Option<SyntaxToken<'a>> {
-        self.child_tokens()
-            .into_iter()
-            .find(|t| t.kind == SyntaxKind::TypeSuffix)
+        self.tokens().find(|t| t.kind == SyntaxKind::TypeSuffix)
     }
 
     /// `LiteralExpr` value token (skips a leading `#` for a `#n` file-number literal).
     pub fn literal_token(&self) -> Option<SyntaxToken<'a>> {
-        self.child_tokens()
-            .into_iter()
+        self.tokens()
             .find(|t| !t.kind.is_trivia() && t.kind != SyntaxKind::Hash)
     }
 
@@ -650,7 +642,7 @@ impl<'a> SyntaxNode<'a> {
     }
     /// `For` counter variable token (range form; `None` for `For Each`).
     pub fn for_counter_token(&self) -> Option<SyntaxToken<'a>> {
-        self.child_tokens().into_iter().find(|t| {
+        self.tokens().find(|t| {
             !matches!(t.kind, SyntaxKind::KwFor | SyntaxKind::KwEach)
                 && (t.kind == SyntaxKind::Ident
                     || t.kind == SyntaxKind::BracketedIdent
@@ -713,7 +705,7 @@ impl<'a> SyntaxNode<'a> {
     }
     fn do_loop_keyword(&self, before_block: bool) -> Option<SyntaxToken<'a>> {
         let block = self.body_block().map(|b| b.text_range().0);
-        self.child_tokens().into_iter().find(|t| {
+        self.tokens().find(|t| {
             matches!(t.kind, SyntaxKind::KwWhile | SyntaxKind::KwUntil)
                 && match block {
                     Some(b) => {

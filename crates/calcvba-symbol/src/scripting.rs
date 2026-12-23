@@ -575,7 +575,12 @@ fn previous_word(out: &str) -> String {
 fn rewrite_source(source: &str, bare: bool, creation_shadowed: bool) -> String {
     let mut result = String::with_capacity(source.len());
     for line in calcvba_syntax::lines::split_inclusive(source) {
-        result.push_str(&rewrite_line(line, bare, creation_shadowed));
+        let lowered = line.to_ascii_lowercase();
+        if lowered.contains("dictionary") || lowered.contains("createobject") {
+            result.push_str(&rewrite_line(line, bare, creation_shadowed));
+        } else {
+            result.push_str(line);
+        }
     }
     result
 }
@@ -698,11 +703,34 @@ fn create_object_end(chars: &[char], mut i: usize) -> Option<usize> {
     (chars.get(i) == Some(&')')).then_some(i + 1)
 }
 
+/// Whether the name follows a word that ends the start of a declaration. Most projects only call
+/// it, and this spares parsing them once more.
+fn may_declare_create_object(source: &str) -> bool {
+    let mut declaring = false;
+    for (kind, text) in calcvba_syntax::lexer::tokenize(source) {
+        if kind.is_trivia() {
+            continue;
+        }
+        let is = |word: &str| text.eq_ignore_ascii_case(word);
+        if declaring
+            && text
+                .trim_matches(['[', ']'])
+                .eq_ignore_ascii_case("CreateObject")
+        {
+            return true;
+        }
+        declaring = ["Sub", "Function", "Property", "Get", "Let", "Set"]
+            .into_iter()
+            .any(is);
+    }
+    false
+}
+
 /// Project procedures take precedence over unqualified library calls. Use the parser's
 /// declaration names so comments, literals, bracketed names and multiline headers agree
 /// with the binder; class methods shadow only their own module.
 fn declares_create_object(source: &str, public_only: bool) -> bool {
-    if !source.to_ascii_lowercase().contains("createobject") {
+    if !source.to_ascii_lowercase().contains("createobject") || !may_declare_create_object(source) {
         return false;
     }
 

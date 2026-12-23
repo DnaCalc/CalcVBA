@@ -10,7 +10,31 @@ use crate::SyntaxKind;
 pub struct GreenNode {
     kind: SyntaxKind,
     width: u32,
+    /// The kinds of this node and of every node below it.
+    kinds: NodeKinds,
     children: Vec<GreenChild>,
+}
+
+/// A set of node kinds, one bit each. Should there ever be more than 128, some share a bit: a
+/// member is never missing, and a kind may then seem to be one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct NodeKinds(u128);
+
+impl NodeKinds {
+    pub(crate) fn of(kinds: &[SyntaxKind]) -> Self {
+        let first = SyntaxKind::SourceFile as u32;
+        Self(kinds.iter().fold(0, |set, kind| {
+            set | 1u128.rotate_left((*kind as u32).wrapping_sub(first))
+        }))
+    }
+
+    fn with(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+
+    fn meets(self, other: Self) -> bool {
+        self.0 & other.0 != 0
+    }
 }
 
 /// A child of a green node: either a token (leaf) or a sub-node.
@@ -23,9 +47,17 @@ pub enum GreenChild {
 impl GreenNode {
     pub fn new(kind: SyntaxKind, children: Vec<GreenChild>) -> Self {
         let width = children.iter().map(|c| c.width()).sum();
+        let kinds = children.iter().fold(NodeKinds::of(&[kind]), |set, child| {
+            if let GreenChild::Node(node) = child {
+                set.with(node.kinds)
+            } else {
+                set
+            }
+        });
         GreenNode {
             kind,
             width,
+            kinds,
             children,
         }
     }
@@ -40,6 +72,11 @@ impl GreenNode {
 
     pub fn children(&self) -> &[GreenChild] {
         &self.children
+    }
+
+    /// Whether this node or one below it may be of one of `kinds`. False is certain.
+    pub(crate) fn may_hold(&self, kinds: NodeKinds) -> bool {
+        self.kinds.meets(kinds)
     }
 }
 
@@ -152,6 +189,45 @@ impl GreenNodeBuilder {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::SyntaxNode;
+
+    /// A walk through [`SyntaxNode::child_nodes_with`] finds what a walk of the whole tree finds.
+    #[test]
+    fn a_walk_for_some_kinds_misses_none_of_them() {
+        fn all<'a>(node: SyntaxNode<'a>, found: &mut Vec<SyntaxNode<'a>>) {
+            found.push(node);
+            for child in node.child_nodes() {
+                all(child, found);
+            }
+        }
+        fn some<'a>(node: SyntaxNode<'a>, kinds: &[SyntaxKind], found: &mut Vec<SyntaxNode<'a>>) {
+            if kinds.contains(&node.kind()) {
+                found.push(node);
+            }
+            for child in node.child_nodes_with(kinds) {
+                some(child, kinds, found);
+            }
+        }
+        let tree = crate::parse(
+            "Enum E\r\n  A = 1\r\nEnd Enum\r\nType T\r\n  x(3) As Long\r\nEnd Type\r\n\
+             Function F(ByVal a As Long, Optional b As Variant = 2) As Long\r\n\
+             Dim i As Long\r\nFor i = 1 To a\r\nIf i > 2 Then\r\nConst c = 4\r\n\
+             ReDim q(i)\r\nF = F + (i * c) Mod 3\r\nEnd If\r\nNext i\r\nEnd Function\r\n",
+        );
+        let mut nodes = Vec::new();
+        all(tree.syntax(), &mut nodes);
+        assert!(nodes.len() > 40, "{}", nodes.len());
+        for kind in nodes.iter().map(SyntaxNode::kind) {
+            for kinds in [&[kind][..], &[kind, SyntaxKind::ConstStmt]] {
+                let mut found = Vec::new();
+                some(tree.syntax(), kinds, &mut found);
+                let expected = nodes.iter().filter(|node| kinds.contains(&node.kind()));
+                let expected: Vec<_> = expected.map(SyntaxNode::text_range).collect();
+                let found: Vec<_> = found.iter().map(SyntaxNode::text_range).collect();
+                assert_eq!(found, expected, "{kinds:?}");
+            }
+        }
+    }
 
     #[test]
     fn builder_round_trip() {

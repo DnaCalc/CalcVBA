@@ -488,7 +488,11 @@ impl OptionalDefaultFoldContext<'_> {
                 }
             }
         }
-        for child in node.child_nodes() {
+        for child in node.child_nodes_with(&[
+            SyntaxKind::SubDecl,
+            SyntaxKind::FunctionDecl,
+            SyntaxKind::PropertyDecl,
+        ]) {
             self.collect(child, out, found)?;
         }
         Ok(())
@@ -565,7 +569,7 @@ fn collect_consts<'a>(
             }
         }
     }
-    for child in node.child_nodes() {
+    for child in node.child_nodes_with(&[SyntaxKind::ConstStmt]) {
         let child_scope = match child.kind() {
             SyntaxKind::SubDecl | SyntaxKind::FunctionDecl | SyntaxKind::PropertyDecl => child
                 .proc_name_token()
@@ -800,7 +804,7 @@ fn fold_enums(
             next = value.wrapping_add(1);
         }
     }
-    for child in node.child_nodes() {
+    for child in node.child_nodes_with(&[SyntaxKind::EnumBlock]) {
         fold_enums(
             symbols,
             module_scope,

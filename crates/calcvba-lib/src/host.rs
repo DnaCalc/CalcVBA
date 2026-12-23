@@ -206,7 +206,7 @@ fn print_item_spec(args: &[Variant]) -> String {
 fn item_spec(args: &[Variant], index: usize) -> String {
     opt(args, index)
         .and_then(Variant::borrowed_string_units)
-        .map(String::from_utf16_lossy)
+        .map(calcvba_runtime::bstr::text_of_units)
         .unwrap_or_default()
 }
 
@@ -340,7 +340,7 @@ fn assemble_print_record_with_column(
     width: usize,
 ) -> LibResult<String> {
     let (seps, kinds) = (seps.as_bytes(), kinds.as_bytes());
-    let mut out = String::new();
+    let mut out = String::with_capacity(64);
     let mut col = start_col;
     let width = active_width(width);
     for (index, field) in fields.iter().enumerate() {

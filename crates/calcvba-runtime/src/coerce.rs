@@ -962,8 +962,8 @@ pub fn print_display_text(value: &Variant) -> String {
     match value.vtype() {
         VarType::ByRef => print_display_text(&value.clone()),
         VarType::String => value
-            .as_bstr()
-            .map(|text| text.as_str().to_string())
+            .borrowed_string_units()
+            .map(crate::bstr::text_of_units)
             .unwrap_or_default(),
         VarType::Boolean => {
             if value.as_bool().unwrap_or(false) {

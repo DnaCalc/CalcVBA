@@ -1992,13 +1992,13 @@ fn a_procedure_is_lowered_by_its_first_call() {
     assert_eq!(compiled.code.unlowered(0), [2]);
 }
 
-/// A floating expression never refuses, so a procedure with one waits too.
+/// A floating expression never refuses, so a procedure with one waits too, and so does the first
+/// one here, whose variables are all numbers and which may need no frame.
 #[test]
 fn a_procedure_with_a_floating_expression_waits() {
     let mut program = straight_line_program();
     let mut uncalled = program.funcs[0].clone();
     uncalled.name = "Uncalled".into();
-    // A procedure whose variables are all numbers may need no frame, and never waits.
     uncalled.locals = vec![
         local("d", CalcTy::Double, None),
         local("v", CalcTy::Variant, None),
@@ -2028,7 +2028,7 @@ fn a_procedure_with_a_floating_expression_waits() {
     program.funcs.extend([uncalled, late]);
     assert_eq!(verify_program(&program), Ok(()));
     let compiled = JitEngine.compile_image(&[&program]).expect("compile");
-    assert_eq!(compiled.code.unlowered(0), [1, 2]);
+    assert_eq!(compiled.code.unlowered(0), [0, 1, 2]);
 }
 
 #[test]
@@ -2133,7 +2133,6 @@ fn an_uncalled_procedure_is_admitted_only_when_it_lowers() {
         let mut program = straight_line_program();
         let mut uncalled = program.funcs[0].clone();
         uncalled.name = "Uncalled".into();
-        // A procedure whose variables are all numbers may need no frame, and never waits.
         uncalled.locals.push(local("v", CalcTy::Variant, None));
         uncalled.temps = temps;
         uncalled.blocks[0].instrs = instrs;

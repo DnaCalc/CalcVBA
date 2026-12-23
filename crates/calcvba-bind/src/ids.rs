@@ -1061,12 +1061,12 @@ type DeftypeRanges = Vec<(char, char)>;
 type DeftypeDirective = Option<(VarTypeRef, DeftypeRanges)>;
 
 fn parse_deftype_directive(node: SyntaxNode<'_>) -> DeftypeDirective {
-    let tokens = significant_tokens_deep(node);
-    let first = tokens.first()?;
+    let first = node.first_token()?;
     if first.kind != SyntaxKind::Ident {
         return None;
     }
     let ty = deftype_statement_type(first.text)?;
+    let tokens = significant_tokens_deep(node);
     let mut ranges = Vec::new();
     let mut i = 1usize;
     while i < tokens.len() {

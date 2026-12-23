@@ -36,7 +36,7 @@ pub(super) fn surely_lowers(programs: &[&CalcProgram], imports: Imports) -> Vec<
                         imports,
                         entries: std::ptr::null(),
                         frameless_entries: std::ptr::null(),
-                        candidates: &[],
+                        candidates: None,
                         literals: &literals,
                         blocks: HashMap::new(),
                         static_proc_refs: HashMap::new(),
@@ -106,7 +106,7 @@ impl LowerFunc<'_> {
                     || replaces_reference(inst, &references)
                     || needs_declared_types(self.func, inst)
                         .iter()
-                        .any(|place| narrowed.contains(place))
+                        .any(|place| narrowed.contains(place) && !self.keeps_variant(inst, place))
                     || !self.admits(inst, &block.instrs[index + 1..], &narrowed)?
                 {
                     return Ok(false);
@@ -138,7 +138,22 @@ impl LowerFunc<'_> {
     fn admits_terminator(&self, terminator: &CalcTerminator) -> Result<bool, JitError> {
         Ok(match terminator {
             CalcTerminator::Jump(target) => self.has_block(*target),
-            CalcTerminator::Return | CalcTerminator::Halt => true,
+            CalcTerminator::Return
+            | CalcTerminator::Halt
+            | CalcTerminator::Resume
+            | CalcTerminator::ResumeNext
+            | CalcTerminator::GoSubReturn => true,
+            CalcTerminator::ResumeLabel(label) => self.has_block(*label),
+            CalcTerminator::GoSub { target, ret } => {
+                self.has_block(*target) && self.has_block(*ret)
+            }
+            CalcTerminator::Raise { .. } => {
+                let operands = calcvba_ir::inst::terminator_operands(terminator);
+                operands.iter().all(|operand| match operand {
+                    CalcOperand::Use(place) => self.ty(*place).is_ok(),
+                    CalcOperand::Const(_) => has_plain_text(operand),
+                })
+            }
             CalcTerminator::Branch {
                 cond,
                 then_blk,
@@ -152,7 +167,6 @@ impl LowerFunc<'_> {
                 resume,
                 resume_next,
             } => self.has_block(*resume) && self.has_block(*resume_next),
-            #[allow(unreachable_patterns)]
             _ => false,
         })
     }
@@ -788,6 +802,12 @@ impl LowerFunc<'_> {
         }
     }
 
+    /// Whether `inst` itself writes this Variant temporary, and in a way that keeps `refine` from
+    /// giving it another type. A block no path reaches is not lowered.
+    fn keeps_variant(&self, inst: &CalcInst, place: &CalcPlace) -> bool {
+        self.leaves_variant(inst) && calcvba_ir::analysis::written_places(inst).contains(place)
+    }
+
     /// The lowering reads or writes a field of a record element in place, by its offset.
     fn admits_record_element(&self, array: &CalcTy, next: &[CalcInst]) -> Result<bool, JitError> {
         let CalcTy::Array(element, _) = array else {
@@ -908,7 +928,9 @@ fn has_plain_sizes(inst: &CalcInst) -> bool {
     };
     operands.len().max(counts).max(text) < MAX_SLOTS
         && names
-        && operands.iter().all(|operand| {
-            !matches!(operand, CalcOperand::Const(CalcConst::Str(text)) if text.len() >= MAX_SLOTS)
-        })
+        && operands.into_iter().all(has_plain_text)
+}
+
+fn has_plain_text(operand: &CalcOperand) -> bool {
+    !matches!(operand, CalcOperand::Const(CalcConst::Str(text)) if text.len() >= MAX_SLOTS)
 }

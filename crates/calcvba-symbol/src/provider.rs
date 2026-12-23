@@ -1778,7 +1778,7 @@ fn validate_optional_udt_parameter_types_in(
     {
         found.reject(error, declared_name_range(node))?;
     }
-    for child in node.child_nodes() {
+    for child in node.child_nodes_with(&SIGNATURE_DECLARATIONS) {
         validate_optional_udt_parameter_types_in(module, child, udt_fields, found)?;
     }
     Ok(())
@@ -1824,15 +1824,16 @@ fn validate_optional_udt_parameters(
     Ok(())
 }
 
+const SIGNATURE_DECLARATIONS: [SyntaxKind; 5] = [
+    SyntaxKind::SubDecl,
+    SyntaxKind::FunctionDecl,
+    SyntaxKind::PropertyDecl,
+    SyntaxKind::DeclareStmt,
+    SyntaxKind::EventDecl,
+];
+
 fn is_signature_declaration(kind: SyntaxKind) -> bool {
-    matches!(
-        kind,
-        SyntaxKind::SubDecl
-            | SyntaxKind::FunctionDecl
-            | SyntaxKind::PropertyDecl
-            | SyntaxKind::DeclareStmt
-            | SyntaxKind::EventDecl
-    )
+    SIGNATURE_DECLARATIONS.contains(&kind)
 }
 
 fn validate_property_set_reference_types_in(
@@ -1847,7 +1848,7 @@ fn validate_property_set_reference_types_in(
     {
         found.reject(error, declared_name_range(node))?;
     }
-    for child in node.child_nodes() {
+    for child in node.child_nodes_with(&[SyntaxKind::PropertyDecl]) {
         validate_property_set_reference_types_in(module, child, udt_fields, found)?;
     }
     Ok(())
@@ -1929,7 +1930,7 @@ fn collect_type_ref_names_in(node: SyntaxNode<'_>, names: &mut HashSet<String>) 
             names.insert(fold_identifier(&name));
         }
     }
-    for child in node.child_nodes() {
+    for child in node.child_nodes_with(&[SyntaxKind::TypeRef]) {
         collect_type_ref_names_in(child, names);
     }
 }
@@ -1950,7 +1951,7 @@ fn validate_type_refs_in(
             )?;
         }
     }
-    for child in node.child_nodes() {
+    for child in node.child_nodes_with(&[SyntaxKind::TypeRef]) {
         validate_type_refs_in(child, ambiguous_type_names, found)?;
     }
     Ok(())

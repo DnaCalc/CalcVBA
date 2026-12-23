@@ -111,7 +111,7 @@ impl AutomaticEvents {
         source: Variant,
         program: &CalcProgram,
         // `None`: the handlers run on the session's run.
-        entries: Option<&[Result<calcvba_vm3::typed::TypedInterpreter<'_>, String>]>,
+        entries: Option<&[crate::TypedCode<'_>]>,
     ) -> Result<(), i32> {
         let key = (unit, owner.raw(), binding);
         let state = self.state.borrow().clone();

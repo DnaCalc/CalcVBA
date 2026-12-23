@@ -550,13 +550,26 @@ fn effective_codepage(host: &dyn HostServices, module: &Module) -> Option<u16> {
     host.policy().codepage.or(module.codepage)
 }
 
+/// The typed form of a procedure, or why it has none, worked out when it is first asked for: a
+/// project may have thousands of procedures that nothing calls this way.
+type TypedCode<'a> = std::cell::LazyCell<
+    Result<calcvba_vm3::typed::TypedInterpreter<'a>, String>,
+    Box<dyn FnOnce() -> Result<calcvba_vm3::typed::TypedInterpreter<'a>, String> + 'a>,
+>;
+
+fn typed_code<'a>(
+    bind: impl FnOnce() -> Result<calcvba_vm3::typed::TypedInterpreter<'a>, String> + 'a,
+) -> TypedCode<'a> {
+    std::cell::LazyCell::new(Box::new(bind))
+}
+
 pub struct Session<'a> {
     module: &'a Module,
     programs: Vec<&'a CalcProgram>,
     host: &'a dyn HostServices,
     executable: Executable<'a>,
-    typed: Vec<Result<calcvba_vm3::typed::TypedInterpreter<'a>, String>>,
-    owning_typed: Vec<Vec<Result<calcvba_vm3::typed::TypedInterpreter<'a>, String>>>,
+    typed: Vec<TypedCode<'a>>,
+    owning_typed: Vec<Vec<TypedCode<'a>>>,
     owner: Rc<()>,
     generation: u64,
     executing: RefCell<()>,
@@ -673,44 +686,46 @@ impl<'a> Session<'a> {
         } else {
             None
         };
+        let programs = module.programs();
+        let has_classes = programs.iter().any(|program| !program.classes.is_empty());
+        let refused = if debug {
+            Some(debug::DEBUG_TYPED)
+        } else {
+            general_only
+        };
         let typed = module
             .program
             .funcs
             .iter()
             .map(|func| {
-                if debug {
-                    Err(debug::DEBUG_TYPED.into())
-                } else if let Some(why) = general_only {
-                    Err(why.into())
-                } else if module.programs().iter().any(|p| !p.classes.is_empty()) {
-                    Err("source class sessions require owning activations".into())
-                } else {
-                    calcvba_vm3::typed::TypedInterpreter::bind_with_interfaces(
-                        func,
-                        &module.program.com_interfaces,
-                    )
-                }
+                typed_code(move || {
+                    if let Some(why) = refused {
+                        Err(why.into())
+                    } else if has_classes {
+                        Err("source class sessions require owning activations".into())
+                    } else {
+                        calcvba_vm3::typed::TypedInterpreter::bind_with_interfaces(
+                            func,
+                            &module.program.com_interfaces,
+                        )
+                    }
+                })
             })
             .collect();
-        let programs = module.programs();
+        let all: Rc<[_]> = programs.as_slice().into();
         let owning_typed = programs
             .iter()
-            .map(|program| {
-                program
-                    .funcs
-                    .iter()
-                    .map(|func| {
-                        if debug {
-                            return Err(debug::DEBUG_TYPED.into());
-                        }
-                        if let Some(why) = general_only {
-                            return Err(why.into());
-                        }
-                        calcvba_vm3::typed::TypedInterpreter::bind_with_programs(
-                            func, program, &programs,
-                        )
+            .map(|&program| {
+                let bind = |func| {
+                    let all = all.clone();
+                    typed_code(move || match refused {
+                        Some(why) => Err(why.into()),
+                        None => calcvba_vm3::typed::TypedInterpreter::bind_with_programs(
+                            func, program, &all,
+                        ),
                     })
-                    .collect()
+                };
+                program.funcs.iter().map(bind).collect()
             })
             .collect();
         let event_state = match &executable {

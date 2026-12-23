@@ -637,13 +637,11 @@ fn seq_write_offset(entry: &FileHandleState) -> usize {
 }
 
 fn print_column_after_text(start_column: i32, text: &str) -> i32 {
-    let mut col = start_column.max(0) as usize;
-    for ch in text.chars() {
-        match ch {
-            '\r' | '\n' => col = 0,
-            _ => col = col.saturating_add(1),
-        }
-    }
+    let (start, line) = match text.rfind(['\r', '\n']) {
+        Some(at) => (0, &text[at + 1..]),
+        None => (start_column.max(0) as usize, text),
+    };
+    let col = start.saturating_add(line.chars().count());
     col.min(i32::MAX as usize) as i32
 }
 
@@ -2401,7 +2399,7 @@ impl FileSystemHal for StandardHostServices {
         // the text verbatim at the current position.
         let text = data
             .borrowed_string_units()
-            .map(String::from_utf16_lossy)
+            .map(calcvba_runtime::bstr::text_of_units)
             .unwrap_or_default();
         let bytes = ansi_encode(&text);
         let mut state = self.borrow_fs(capability, "print_line")?;

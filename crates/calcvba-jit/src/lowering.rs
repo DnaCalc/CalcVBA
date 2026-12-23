@@ -4,7 +4,7 @@ mod defer;
 
 use super::*;
 use crate::code::{Later, Literals, Lowered, Waiting};
-use crate::frameless::Tables;
+use crate::frameless::{Candidates, Tables};
 use crate::inline::{ArrayAt, InlineFault};
 use crate::plan::Lane;
 use calcvba_rt_abi::host_entry::ScalarType;
@@ -22,7 +22,7 @@ pub(crate) struct Compiler<'p> {
     entries: Vec<Box<[std::cell::Cell<Option<JitEntryFn>>]>>,
     frameless_entries: Vec<Box<[std::cell::Cell<usize>]>>,
     /// The procedures that may have a frameless form ([`crate::frameless`]).
-    candidates: Vec<Vec<bool>>,
+    candidates: Vec<Candidates<'p>>,
     waiting: HashMap<(usize, usize), Waiting>,
     snapshots: Vec<Option<Lowered>>,
     literals: Vec<Literals>,
@@ -120,7 +120,7 @@ impl<'p> Compiler<'p> {
                 .collect(),
             candidates: programs
                 .iter()
-                .map(|program| crate::frameless::candidates(program))
+                .map(|program| Candidates::new(program))
                 .collect(),
             waiting: HashMap::new(),
             snapshots: programs.iter().map(|_| None).collect(),
@@ -155,6 +155,7 @@ impl<'p> Compiler<'p> {
                 Later {
                     programs: programs.to_vec(),
                     imports: compiler.imports,
+                    configuration: configuration.clone(),
                     tables,
                     candidates: compiler.candidates,
                 },
@@ -200,11 +201,9 @@ impl<'p> Compiler<'p> {
                             && layout.host_calls.is_empty()
                     });
                 if !has_typed_body {
-                    // The frameless form is decided with those of the procedures it calls.
-                    let admitted = !self.candidates[program_index][index]
-                        && admitted
-                            .as_ref()
-                            .is_some_and(|admitted| admitted[program_index][index]);
+                    let admitted = admitted
+                        .as_ref()
+                        .is_some_and(|admitted| admitted[program_index][index]);
                     if admitted {
                         self.waiting
                             .insert((program_index, index), Waiting::Body(id));
@@ -248,26 +247,12 @@ impl<'p> Compiler<'p> {
                 }
             }
         }
-        for (program_index, candidates) in self.candidates.iter().enumerate() {
-            for (index, candidate) in candidates.iter().enumerate() {
-                if *candidate {
-                    bodies.push(Body {
-                        program_index,
-                        index,
-                        id: self.clif_ids[program_index][index],
-                        form: Form::Frameless,
-                        admitted: false,
-                    });
-                }
-            }
-        }
         let tables = self.tables();
         let shared = Shared {
             programs: &self.programs,
             tables: &tables,
             candidates: &self.candidates,
         };
-        let mut frameless = HashMap::new();
         for (body, lowered) in lower_bodies(
             shared,
             configuration,
@@ -286,35 +271,7 @@ impl<'p> Compiler<'p> {
                     self.waiting.entry(at).or_insert(lowered);
                 }
                 Form::Snapshot => self.snapshots[body.program_index] = Some(lowered),
-                Form::Frameless => {
-                    frameless.insert(at, lowered.function);
-                }
-            }
-        }
-        // A procedure that always ends up calling one without a frameless form has none either.
-        loop {
-            let missing: Vec<_> = frameless
-                .keys()
-                .copied()
-                .filter(|(program, index)| {
-                    crate::frameless::callees(&self.programs[*program].funcs[*index])
-                        .any(|callee| !frameless.contains_key(&(*program, callee)))
-                })
-                .collect();
-            if missing.is_empty() {
-                break;
-            }
-            for at in missing {
-                frameless.remove(&at);
-            }
-        }
-        for (at, function) in frameless {
-            let id = self
-                .module
-                .declare_anonymous_function(&function.signature)
-                .map_err(module_err)?;
-            if let Some(Waiting::Lowered(lowered)) = self.waiting.get_mut(&at) {
-                lowered.frameless = Some((id, function));
+                Form::Frameless => unreachable!("lowered at the first call"),
             }
         }
         Ok(())
@@ -354,7 +311,7 @@ impl<'p> Compiler<'p> {
                 imports: self.imports,
                 entries: self.entries[program_index].as_ptr().cast(),
                 frameless_entries: std::ptr::null(),
-                candidates: &[],
+                candidates: None,
                 literals: &literals,
                 blocks: HashMap::new(),
                 static_proc_refs: HashMap::new(),
@@ -439,7 +396,6 @@ impl<'p> Compiler<'p> {
             id: self.clif_ids[program_index][index],
             name: func.name.clone(),
             function: std::mem::replace(&mut ctx.func, ir::Function::new()),
-            frameless: None,
         })
     }
 }
@@ -517,7 +473,7 @@ struct Shared<'a> {
     programs: &'a [&'a CalcProgram],
     /// By program.
     tables: &'a [Tables],
-    candidates: &'a [Vec<bool>],
+    candidates: &'a [Candidates<'a>],
 }
 
 /// Lower `bodies` on as many threads as pay off. The first refused procedure, in program order,
@@ -599,6 +555,16 @@ fn lower_bodies(
     Err(refused.swap_remove(0).1.error)
 }
 
+/// A module for a thread that only lowers and compiles. It names the runtime imports, which it
+/// declares first and so under the same numbers as the image's module.
+pub(crate) fn importing_module(
+    configuration: &JitConfiguration,
+) -> Result<UnpublishedModule, JitError> {
+    let mut module = UnpublishedModule(Some(JITModule::new(configuration.builder())));
+    declare_imports(&mut *module)?;
+    Ok(module)
+}
+
 /// Lower procedures with a module of this thread's own. It only names the runtime imports,
 /// which it declares first and so under the same numbers as the image's module.
 fn lower_batch(shared: Shared<'_>, configuration: &JitConfiguration, bodies: &[Body]) -> Batch {
@@ -630,9 +596,7 @@ fn lower_batch(shared: Shared<'_>, configuration: &JitConfiguration, bodies: &[B
         ) {
             Ok(function) => function,
             Err(error) => {
-                if body.form != Form::Frameless {
-                    batch.refused.push((*body, error));
-                }
+                batch.refused.push((*body, error));
                 // The builder left its unfinished function there.
                 func_ctx = FunctionBuilderContext::new();
                 continue;
@@ -645,52 +609,70 @@ fn lower_batch(shared: Shared<'_>, configuration: &JitConfiguration, bodies: &[B
             id: body.id,
             name,
             function,
-            frameless: None,
         };
         batch.lowered.push((*body, lowered));
     }
     batch
 }
 
-/// Lower a procedure at its first call, with the image's own module.
-pub(crate) fn lower_later(
-    module: &mut JITModule,
-    later: &Later<'_>,
-    literals: &Literals,
-    (program_index, index): (usize, usize),
-    id: ClifFuncId,
-) -> Result<Lowered, JitError> {
-    let body = Body {
-        program_index,
-        index,
-        id,
-        form: Form::Ordinary,
-        admitted: true,
-    };
-    let shared = Shared {
-        programs: &later.programs,
-        tables: &later.tables,
-        candidates: &later.candidates,
-    };
-    let name = later.programs[program_index].funcs[index].name.clone();
-    let function = lower_body(
-        module,
-        later.imports,
-        shared,
-        literals,
-        body,
-        &mut FunctionBuilderContext::new(),
-    )
-    // Preparation admitted it, so this is a compiler defect and no refusal.
-    .map_err(|Refused { error, .. }| {
-        JitError::Compile(format!("{name}: admitted, then refused: {error}"))
-    })?;
-    Ok(Lowered {
-        id,
-        name,
-        function,
-        frameless: None,
-    })
+impl Later<'_> {
+    /// Lower a procedure at its first call.
+    pub(crate) fn lower(
+        &self,
+        module: &mut JITModule,
+        literals: &Literals,
+        (program_index, index): (usize, usize),
+        id: ClifFuncId,
+    ) -> Result<Lowered, JitError> {
+        let name = self.programs[program_index].funcs[index].name.clone();
+        let body = Body {
+            program_index,
+            index,
+            id,
+            form: Form::Ordinary,
+            admitted: true,
+        };
+        let function = self
+            .lower_form(module, literals, body)
+            // Preparation admitted it, so this is a compiler defect and no refusal.
+            .map_err(|Refused { error, .. }| {
+                JitError::Compile(format!("{name}: admitted, then refused: {error}"))
+            })?;
+        Ok(Lowered { id, name, function })
+    }
+
+    /// The form without a frame of a procedure, if it has one.
+    pub(crate) fn lower_frameless(
+        &self,
+        module: &mut JITModule,
+        literals: &Literals,
+        (program_index, index): (usize, usize),
+    ) -> Option<ir::Function> {
+        let body = Body {
+            program_index,
+            index,
+            // Only names the function, which gets a number of its own once it is compiled.
+            id: ClifFuncId::from_u32(index as u32),
+            form: Form::Frameless,
+            admitted: false,
+        };
+        self.lower_form(module, literals, body).ok()
+    }
+
+    fn lower_form(
+        &self,
+        module: &mut JITModule,
+        literals: &Literals,
+        body: Body,
+    ) -> Result<ir::Function, Refused> {
+        let shared = Shared {
+            programs: &self.programs,
+            tables: &self.tables,
+            candidates: &self.candidates,
+        };
+        let func_ctx = &mut FunctionBuilderContext::new();
+        lower_body(module, self.imports, shared, literals, body, func_ctx)
+    }
 }
 
 fn lower_body(
@@ -747,7 +729,7 @@ fn lower_body(
             imports,
             entries: shared.tables[program_index].entries as *const JitEntryFn,
             frameless_entries: shared.tables[program_index].frameless as *const usize,
-            candidates: &shared.candidates[program_index],
+            candidates: Some(&shared.candidates[program_index]),
             literals,
             blocks,
             static_proc_refs: collect_static_proc_refs(program, func),
@@ -787,7 +769,7 @@ pub(crate) struct LowerFunc<'a> {
     /// Its frameless entries, null until they have machine code, and the procedures that may
     /// get one.
     pub(crate) frameless_entries: *const usize,
-    pub(crate) candidates: &'a [bool],
+    pub(crate) candidates: Option<&'a Candidates<'a>>,
     pub(crate) literals: &'a Literals,
     pub(crate) blocks: HashMap<BlockId, ir::Block>,
     pub(crate) static_proc_refs: HashMap<CalcPlace, ProcRefStaticTarget>,

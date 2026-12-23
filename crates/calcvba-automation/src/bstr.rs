@@ -137,7 +137,7 @@ impl OwnedBStrCore {
     }
 
     pub fn to_utf8_lossy(&self) -> String {
-        String::from_utf16_lossy(self.payload_units())
+        text_of_units(self.payload_units())
     }
 }
 
@@ -152,7 +152,7 @@ impl BStr {
     }
 
     pub fn from_utf16_lossy(units: &[u16]) -> Self {
-        let text = String::from_utf16_lossy(units);
+        let text = text_of_units(units);
         let units = text.encode_utf16().collect::<Vec<_>>();
         Self::from_utf16_units(&units).expect("BSTR payload length should fit in u32 byte count")
     }
@@ -220,7 +220,7 @@ impl BStr {
     }
 
     pub fn as_str(&self) -> String {
-        String::from_utf16_lossy(self.payload_units())
+        text_of_units(self.payload_units())
     }
 
     pub fn into_string(self) -> String {
@@ -347,6 +347,17 @@ impl PartialEq for BStr {
 }
 
 impl Eq for BStr {}
+
+/// The text of UTF-16 units, unpaired surrogates replaced. Most texts are plain ASCII, which
+/// needs no decoding.
+pub fn text_of_units(units: &[u16]) -> String {
+    if units.iter().fold(0, |all, unit| all | unit) < 0x80 {
+        let bytes: Vec<u8> = units.iter().map(|unit| *unit as u8).collect();
+        String::from_utf8(bytes).expect("ASCII is UTF-8")
+    } else {
+        String::from_utf16_lossy(units)
+    }
+}
 
 impl From<String> for BStr {
     fn from(value: String) -> Self {
@@ -791,6 +802,20 @@ unsafe fn free_raw_bstr(ptr: *mut u16) {
 #[allow(clippy::undocumented_unsafe_blocks)]
 mod tests {
     use super::{BStr, OwnedBStrCore, borrow_raw_bstr};
+
+    #[test]
+    fn units_become_text_with_unpaired_surrogates_replaced() {
+        for units in [
+            &[][..],
+            &[65, 0, 127],
+            &[65, 128],
+            &[0xe9, 0x20ac],
+            &[0xd83d, 0xde00, 65],
+            &[65, 0xd83d],
+        ] {
+            assert_eq!(super::text_of_units(units), String::from_utf16_lossy(units));
+        }
+    }
 
     #[test]
     fn text_of_every_length_and_alphabet_becomes_its_units() {

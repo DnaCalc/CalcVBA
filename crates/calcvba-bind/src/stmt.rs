@@ -2148,7 +2148,7 @@ impl<'a> ProcLower<'a> {
         if node.kind() == SyntaxKind::DimStmt {
             out.extend(self.bind_dim(node)?);
         }
-        for child in node.child_nodes() {
+        for child in node.child_nodes_with(&[SyntaxKind::DimStmt]) {
             self.walk_fixed_array_inits(child, out)?;
         }
         Ok(())

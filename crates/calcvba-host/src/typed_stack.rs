@@ -504,7 +504,7 @@ impl TypedStack {
     }
     fn push_me(
         &mut self,
-        entries: &[Vec<Result<TypedInterpreter<'_>, String>>],
+        entries: &[Vec<crate::TypedCode<'_>>],
         unit: usize,
         proc: FuncId,
         object: &calcvba_runtime::ObjectRef,
@@ -561,7 +561,7 @@ impl TypedStack {
     fn continue_default_read(
         &mut self,
         programs: &[&CalcProgram],
-        entries: &[Vec<Result<TypedInterpreter<'_>, String>>],
+        entries: &[Vec<crate::TypedCode<'_>>],
         context: &mut TypedContext,
         mut value: calcvba_runtime::Variant,
         mut read: DefaultRead,
@@ -658,7 +658,7 @@ impl TypedStack {
     fn drive_drain(
         &mut self,
         programs: &[&CalcProgram],
-        entries: &[Vec<Result<TypedInterpreter<'_>, String>>],
+        entries: &[Vec<crate::TypedCode<'_>>],
     ) -> Result<bool, i32> {
         self.automatic.collect();
         let Some(classes) = &self.classes else {
@@ -721,7 +721,7 @@ impl TypedStack {
     pub(crate) fn resume(
         &mut self,
         programs: &[&CalcProgram],
-        entries: &[Vec<Result<TypedInterpreter<'_>, String>>],
+        entries: &[Vec<crate::TypedCode<'_>>],
         context: &mut TypedContext,
         mut operations: u64,
         host: &dyn calcvba_hal::HostServices,
@@ -911,7 +911,7 @@ impl TypedStack {
     fn control(
         &mut self,
         programs: &[&CalcProgram],
-        entries: &[Vec<Result<TypedInterpreter<'_>, String>>],
+        entries: &[Vec<crate::TypedCode<'_>>],
         context: &mut TypedContext,
         host: &dyn calcvba_hal::HostServices,
     ) -> Result<(), i32> {

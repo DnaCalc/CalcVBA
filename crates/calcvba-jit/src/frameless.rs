@@ -17,10 +17,12 @@
 use super::*;
 use crate::inline::{Inline, trusted};
 use crate::plan::{Lane, Plan, used_globals};
+use crate::refine::Refined;
 use calcvba_ir::analysis::written_places;
 use calcvba_rt_abi::stack_budget::{STACK_BUDGET, frame_cost};
 use std::cell::RefCell;
 use std::collections::HashSet;
+use std::sync::Mutex;
 
 /// What the lowering of a frameless body adds to [`Inline`].
 pub(crate) struct Frameless {
@@ -41,51 +43,76 @@ pub(crate) struct Tables {
     pub(crate) frameless: usize,
 }
 
-/// The procedures of each program that may have a frameless form.
-pub(crate) fn candidates(program: &CalcProgram) -> Vec<bool> {
-    let mut found: Vec<bool> = program
-        .funcs
-        .iter()
-        .map(|func| only_computes(program, func))
-        .collect();
-    // Module-level variables read and written, by the procedure itself or one it calls.
-    let mut globals: Vec<(bool, bool)> = program
-        .funcs
-        .iter()
-        .zip(&found)
-        .map(|(func, found)| {
-            if !found {
-                return (false, false);
-            }
-            let used = used_globals(func, &Plan::new(program, func, true).refined);
-            (!used.is_empty(), used.values().any(|written| *written))
-        })
-        .collect();
-    loop {
-        let mut changed = false;
-        for (index, func) in program.funcs.iter().enumerate() {
-            if !found[index] {
+/// The procedures of a program that may have a frameless form, each decided when first asked for:
+/// most programs hold many that never run.
+pub(crate) struct Candidates<'p> {
+    program: &'p CalcProgram,
+    known: Mutex<HashMap<usize, Known>>,
+}
+
+/// Whether a procedure may have a frameless form, and whether it reads and writes module-level
+/// variables, itself or through one it calls.
+#[derive(Clone, Copy, Default)]
+struct Known {
+    fits: bool,
+    reads: bool,
+    writes: bool,
+}
+
+impl<'p> Candidates<'p> {
+    pub(crate) fn new(program: &'p CalcProgram) -> Self {
+        Self {
+            program,
+            known: Mutex::default(),
+        }
+    }
+
+    pub(crate) fn contains(&self, proc: usize) -> bool {
+        let mut known = self
+            .known
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(known) = known.get(&proc) {
+            return known.fits;
+        }
+        // Decide it together with every procedure it can reach.
+        let mut asked = vec![proc];
+        let mut open = Vec::new();
+        while let Some(index) = asked.pop() {
+            let Some(func) = self.program.funcs.get(index) else {
+                continue;
+            };
+            if known.contains_key(&index) {
                 continue;
             }
-            // Until a procedure returns, the variables it writes are only in its registers: it
-            // cannot call one that uses any. And what a callee wrote could not be undone.
-            let own_writes = globals[index].1;
-            let mut fits = true;
-            for callee in callees(func) {
-                let (reads, writes) = globals.get(callee).copied().unwrap_or_default();
-                fits &= found.get(callee) == Some(&true) && !writes && !(own_writes && reads);
-                if reads && !globals[index].0 {
-                    globals[index].0 = true;
-                    changed = true;
-                }
-            }
-            if !fits {
-                found[index] = false;
-                changed = true;
+            let own = only_computes(self.program, func).unwrap_or_default();
+            known.insert(index, own);
+            if own.fits {
+                asked.extend(callees(func));
+                open.push(index);
             }
         }
-        if !changed {
-            return found;
+        loop {
+            let mut changed = false;
+            for &index in &open {
+                let mut own = known[&index];
+                if !own.fits {
+                    continue;
+                }
+                // Until a procedure returns, the variables it writes are only in its registers:
+                // it cannot call one that uses any. And what a callee wrote could not be undone.
+                for callee in callees(&self.program.funcs[index]) {
+                    let callee = known.get(&callee).copied().unwrap_or_default();
+                    own.fits &= callee.fits && !callee.writes && !(own.writes && callee.reads);
+                    changed |= callee.reads && !own.reads;
+                    own.reads |= callee.reads;
+                }
+                changed |= !own.fits;
+                known.insert(index, own);
+            }
+            if !changed {
+                return known.get(&proc).is_some_and(|known| known.fits);
+            }
         }
     }
 }
@@ -101,7 +128,8 @@ pub(crate) fn callees(func: &CalcFunc) -> impl Iterator<Item = usize> + '_ {
         })
 }
 
-fn only_computes(program: &CalcProgram, func: &CalcFunc) -> bool {
+/// What a procedure uses of the module-level variables, if it only computes with numbers.
+fn only_computes(program: &CalcProgram, func: &CalcFunc) -> Option<Known> {
     let numbers = func
         .locals
         .iter()
@@ -119,21 +147,10 @@ fn only_computes(program: &CalcProgram, func: &CalcFunc) -> bool {
         CalcPlace::Global(id) => Lane::of(&program.globals[id.0].ty).is_some(),
     };
     if !numbers {
-        return false;
+        return None;
     }
-    // A block no path reaches may hold anything, such as the default member of a number.
-    let plan = Plan::new(program, func, true);
-    // A ByRef parameter may name one of the module-level variables.
-    let by_ref =
-        (func.locals.iter()).any(|local| local.param.as_ref().is_some_and(|info| info.by_ref));
-    if by_ref && plan.globals.values().any(|(_, written)| *written) {
-        return false;
-    }
-    func.blocks
-        .iter()
-        .filter(|block| !plan.refined.is_dead(block.id))
-        .all(|block| {
-            matches!(
+    let computes = |block: &calcvba_ir::CalcBlock| {
+        matches!(
                 block.terminator,
                 CalcTerminator::Jump(_)
                     | CalcTerminator::Branch { .. }
@@ -185,7 +202,31 @@ fn only_computes(program: &CalcProgram, func: &CalcFunc) -> bool {
                     if args.iter().any(|arg| matches!(arg, CalcArg::ByRef(place) if other_global(place))));
                 computes && !reads_other && !gives_other && writes.iter().all(own)
             })
-        })
+    };
+    let every_block = func.blocks.iter().all(computes);
+    if !every_block && !func.blocks.get(func.entry.0).is_some_and(computes) {
+        return None;
+    }
+    // A block no path reaches may hold anything, such as the default member of a number.
+    let refined = if every_block && used_globals(func, &Refined::default()).is_empty() {
+        Refined::default()
+    } else {
+        Plan::new(program, func, true).refined
+    };
+    let mut reached = (func.blocks.iter()).filter(|block| !refined.is_dead(block.id));
+    if !every_block && !reached.all(computes) {
+        return None;
+    }
+    let used = used_globals(func, &refined);
+    let writes = used.values().any(|written| *written);
+    // A ByRef parameter may name one of the module-level variables.
+    let by_ref =
+        (func.locals.iter()).any(|local| local.param.as_ref().is_some_and(|info| info.by_ref));
+    (!(by_ref && writes)).then_some(Known {
+        fits: true,
+        reads: !used.is_empty(),
+        writes,
+    })
 }
 
 /// The step count of a procedure that gave up. One that finishes was charged at least one step,
@@ -325,6 +366,11 @@ impl<'a> LowerFunc<'a> {
         builder.ins().store(trusted(), at, self.run, offset);
     }
 
+    fn is_candidate(&self, proc: FuncId) -> bool {
+        self.candidates
+            .is_some_and(|candidates| candidates.contains(proc.0))
+    }
+
     pub(crate) fn frameless(&self) -> Option<&Frameless> {
         self.inline.as_ref()?.frameless.as_ref()
     }
@@ -342,7 +388,7 @@ impl<'a> LowerFunc<'a> {
     ) -> Result<bool, JitError> {
         let callee = &self.program.funcs[proc.0];
         // A class member called this way has its object among the arguments, as a variable.
-        if !self.candidates[proc.0] || args.len() != callee.param_count {
+        if !self.is_candidate(proc) || args.len() != callee.param_count {
             return Ok(false);
         }
         if let Some(dst) = dst
@@ -400,7 +446,7 @@ impl<'a> LowerFunc<'a> {
         };
         let proc = method.proc;
         let callee = &self.program.funcs[proc.0];
-        if !self.candidates[proc.0]
+        if !self.is_candidate(proc)
             || hidden_me_receiver_param_count(callee) != 1
             || callee.param_count != inputs.args.len() + 1
         {

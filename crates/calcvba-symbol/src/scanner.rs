@@ -292,6 +292,20 @@ struct ScanCtx<'a> {
     errors: &'a mut ScanErrors,
 }
 
+/// What [`ScanCtx::walk`] looks for.
+const DECLARATIONS: [SyntaxKind; 10] = [
+    SyntaxKind::SubDecl,
+    SyntaxKind::FunctionDecl,
+    SyntaxKind::PropertyDecl,
+    SyntaxKind::DeclareStmt,
+    SyntaxKind::EventDecl,
+    SyntaxKind::TypeBlock,
+    SyntaxKind::EnumBlock,
+    SyntaxKind::DimStmt,
+    SyntaxKind::ConstStmt,
+    SyntaxKind::ImplementsStmt,
+];
+
 impl ScanCtx<'_> {
     fn walk(
         &mut self,
@@ -530,7 +544,7 @@ impl ScanCtx<'_> {
             }
             _ => {}
         }
-        for child in node.child_nodes() {
+        for child in node.child_nodes_with(&DECLARATIONS) {
             if let Err(error) = self.walk(scope, child, module_level) {
                 self.errors.reject(error, child.significant_range())?;
             }
@@ -1793,8 +1807,7 @@ type DeftypeRanges = Vec<(char, char)>;
 type DeftypeDirective = Option<(VarTypeRef, DeftypeRanges)>;
 
 fn parse_deftype_directive(node: SyntaxNode<'_>) -> Result<DeftypeDirective, SymbolModelError> {
-    let tokens = significant_tokens_deep(node);
-    let Some(first) = tokens.first() else {
+    let Some(first) = node.first_token() else {
         return Ok(None);
     };
     if first.kind != SyntaxKind::Ident {
@@ -1804,6 +1817,7 @@ fn parse_deftype_directive(node: SyntaxNode<'_>) -> Result<DeftypeDirective, Sym
         Some(ty) => ty,
         None => return Ok(None),
     };
+    let tokens = significant_tokens_deep(node);
     let mut ranges = Vec::new();
     let mut i = 1usize;
     while i < tokens.len() {
@@ -1867,7 +1881,7 @@ fn reject_unsupported_declared_decimal_storage(
     if node.kind() == SyntaxKind::TypeRef && type_ref_name(node).eq_ignore_ascii_case("decimal") {
         return Err(SymbolModelError::UnsupportedDeclaredDecimal);
     }
-    for child in node.child_nodes() {
+    for child in node.child_nodes_with(&[SyntaxKind::TypeRef]) {
         reject_unsupported_declared_decimal_storage(child)?;
     }
     Ok(())
@@ -1962,7 +1976,7 @@ fn collect_member_attributes_with_user_mem_id(
     {
         attrs.insert(fold_identifier(&member));
     }
-    for child in node.child_nodes() {
+    for child in node.child_nodes_with(&[SyntaxKind::AttributeStmt]) {
         collect_member_attributes_with_user_mem_id(child, id, attrs);
     }
 }
@@ -2128,7 +2142,7 @@ fn collect_redim_stmt_nodes<'a>(node: SyntaxNode<'a>, out: &mut Vec<SyntaxNode<'
         out.push(node);
         return;
     }
-    for child in node.child_nodes() {
+    for child in node.child_nodes_with(&[SyntaxKind::ReDimStmt]) {
         collect_redim_stmt_nodes(child, out);
     }
 }
@@ -2496,7 +2510,7 @@ pub fn module_type_space_names(root: SyntaxNode<'_>) -> std::collections::HashSe
             }
             return;
         }
-        for child in node.child_nodes() {
+        for child in node.child_nodes_with(&[SyntaxKind::TypeBlock, SyntaxKind::EnumBlock]) {
             walk(child, out);
         }
     }
@@ -2540,7 +2554,7 @@ fn collect_udt_fields_in(
             .collect();
         out.insert(name, fields);
     }
-    for child in node.child_nodes() {
+    for child in node.child_nodes_with(&[SyntaxKind::TypeBlock]) {
         collect_udt_fields_in(child, option_base, out);
     }
 }

@@ -8,8 +8,10 @@ use calcvba_runtime::ansi::{ansi_decode, ansi_encode};
 use calcvba_runtime::vba_record::VbaRecordFieldKind;
 use calcvba_runtime::{VarType, Variant, bstr::BStr, vba_date::ymd_to_serial};
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::{self, OpenOptions};
+use std::fs::{self, File, OpenOptions};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
+use std::rc::Rc;
 
 use super::{StandardHostServices, local_fs::LocalFileSystem, time::file_time_to_local_vba_serial};
 
@@ -578,6 +580,8 @@ pub(super) struct FileHandleState {
     pub(super) len: i32,
     pub(super) host_path: Option<PathBuf>,
     pub(super) data: Vec<u8>,
+    /// The host file, open from `Open` to `Close` when the statement may write it.
+    file: Option<Rc<File>>,
     modified: bool,
     /// Opened `Access Read` (Binary or Random): never written, not rewritten at Close.
     pub(super) read_only: bool,
@@ -772,6 +776,17 @@ fn advance_input_separator(data: &[u8], mut cursor: usize) -> usize {
     cursor
 }
 
+/// Replace what an open file holds.
+fn rewrite(mut file: &File, data: &[u8]) -> std::io::Result<()> {
+    file.seek(SeekFrom::Start(0))?;
+    file.write_all(data)?;
+    let len = data.len() as u64;
+    if file.metadata()?.len() > len {
+        file.set_len(len)?;
+    }
+    Ok(())
+}
+
 fn same_host_path(files: &LocalFileSystem, left: &Path, right: &Path) -> bool {
     match (files.canonicalize(left), files.canonicalize(right)) {
         (Ok(left), Ok(right)) => {
@@ -814,7 +829,8 @@ impl StandardHostServices {
 
     fn flush_path<'a>(&self, entry: &'a FileHandleState) -> Option<&'a Path> {
         entry.host_path.as_deref().filter(|_| {
-            entry.mode != 0 && !entry.read_only && (!self.files.is_virtual() || entry.modified)
+            let reopens = entry.file.is_none() && !self.files.is_virtual();
+            entry.mode != 0 && !entry.read_only && (entry.modified || reopens)
         })
     }
 
@@ -834,7 +850,11 @@ impl StandardHostServices {
             return Ok(());
         };
         let flush = || -> std::io::Result<()> {
-            self.files.write(path, &entry.data, self.file_time())?;
+            if let Some(file) = &entry.file {
+                rewrite(file, &entry.data)?;
+            } else {
+                self.files.write(path, &entry.data, self.file_time())?;
+            }
             #[cfg(not(windows))]
             if entry.modified
                 && self.uses_windows_paths()
@@ -1540,6 +1560,76 @@ impl StandardHostServices {
             .map(FileOpenMode::from_packed)
     }
 
+    /// What the file of an `Open` statement holds, and the file itself when the statement may
+    /// write it. The folder is looked at only when there is an error to choose: on Windows every
+    /// question about a path opens it.
+    fn open_storage(
+        &self,
+        path: &Path,
+        request: FileOpenMode,
+    ) -> HalResult<(Vec<u8>, Option<Rc<File>>)> {
+        let fault = |message: String, code: i32| {
+            HalError::adapter_fault(self.profile, CapabilityId::FileSystemIo, "open", message)
+                .with_host_error_code(code)
+        };
+        // Whether Access Read creates a missing file is not in the reference.
+        if request.access_read() && !self.files.is_file(path) {
+            self.require_file_parent(path, "open")?;
+            return Err(self.unsupported(CapabilityId::FileSystemIo, "open_access_read"));
+        }
+        if !request.requires_write() {
+            return match self.files.read(path) {
+                Ok(data) => Ok((data, None)),
+                Err(err) => {
+                    self.require_file_parent(path, "open")?;
+                    Err(fault(
+                        format!("failed to read host path {}: {err}", path.display()),
+                        io_error_code(&err, 53, 53),
+                    ))
+                }
+            };
+        }
+        let truncate = request.kind() == MODE_OUTPUT;
+        // Excel 20625 reports Path/File access error for Output on a read-only file. Windows
+        // refuses to open one; elsewhere the host may truncate the file, so look first.
+        let refused = || {
+            truncate
+                && self
+                    .file_attributes(path)
+                    .is_ok_and(|attributes| attributes & VB_READONLY != 0)
+        };
+        let read_only = || fault(calcvba_runtime::default_error_message(75).into(), 75);
+        if (cfg!(not(windows)) || self.files.is_virtual()) && refused() {
+            return Err(read_only());
+        }
+        let file = match self.files.open_write(path, truncate, self.file_time()) {
+            Ok(file) => file,
+            Err(err) => {
+                self.require_file_parent(path, "open")?;
+                if refused() {
+                    return Err(read_only());
+                }
+                return Err(fault(
+                    format!("failed to open host path {}: {err}", path.display()),
+                    write_open_error_code(&err, path, &self.files),
+                ));
+            }
+        };
+        let data = match &file {
+            _ if truncate => Vec::new(),
+            Some(file) => {
+                let mut data = Vec::new();
+                let mut reader: &File = file;
+                match reader.read_to_end(&mut data) {
+                    Ok(_) => data,
+                    Err(_) => Vec::new(),
+                }
+            }
+            None => self.files.read(path).unwrap_or_default(),
+        };
+        Ok((data, file.map(Rc::new)))
+    }
+
     fn open_file(&self, path: Variant, request: FileOpenMode) -> HalResult<Variant> {
         let capability = CapabilityId::FileSystemIo;
         if !self.supports(capability) {
@@ -1584,117 +1674,22 @@ impl StandardHostServices {
                     "open",
                     request.requires_write(),
                 )?;
-                self.require_file_parent(&host_path, "open")?;
                 Some(host_path)
             } else {
                 None
             };
-            let (initial_data, initial_len, initial_position) = if let Some(host_path) =
-                host_path.as_ref()
-            {
-                match mode {
-                    // Whether Access Read creates a missing file is not in the reference.
-                    _ if read_only && !self.files.is_file(host_path) => {
-                        return Err(self.unsupported(capability, "open_access_read"));
-                    }
-                    _ if !request.requires_write() => {
-                        let data = self.files.read(host_path).map_err(|err| {
-                            HalError::adapter_fault(
-                                self.profile,
-                                capability,
-                                "open",
-                                format!("failed to read host path {}: {err}", host_path.display()),
-                            )
-                            .with_host_error_code(io_error_code(&err, 53, 53))
-                        })?;
-                        let len = clamp_u64_to_i32(data.len() as u64);
-                        (data, len, 0)
-                    }
-                    MODE_OUTPUT => {
-                        // Excel 20625 reports Path/File access error for Output on a read-only
-                        // file. Check the attribute before the host can truncate the file.
-                        if self
-                            .file_attributes(host_path)
-                            .is_ok_and(|attributes| attributes & VB_READONLY != 0)
-                        {
-                            return Err(HalError::adapter_fault(
-                                self.profile,
-                                capability,
-                                "open",
-                                calcvba_runtime::default_error_message(75),
-                            )
-                            .with_host_error_code(75));
-                        }
-                        self.files
-                            .open_write(host_path, true, self.file_time())
-                            .map_err(|err| {
-                                HalError::adapter_fault(
-                                    self.profile,
-                                    capability,
-                                    "open",
-                                    format!(
-                                        "failed to create output host path {}: {err}",
-                                        host_path.display()
-                                    ),
-                                )
-                                .with_host_error_code(
-                                    write_open_error_code(&err, host_path, &self.files),
-                                )
-                            })?;
-                        (Vec::new(), 0, 0)
-                    }
-                    MODE_APPEND => {
-                        self.files
-                            .open_write(host_path, false, self.file_time())
-                            .map_err(|err| {
-                                HalError::adapter_fault(
-                                    self.profile,
-                                    capability,
-                                    "open",
-                                    format!(
-                                        "failed to open append host path {}: {err}",
-                                        host_path.display()
-                                    ),
-                                )
-                                .with_host_error_code(
-                                    write_open_error_code(&err, host_path, &self.files),
-                                )
-                            })?;
-                        let data = self.files.read(host_path).unwrap_or_default();
-                        let len = clamp_u64_to_i32(data.len() as u64);
-                        // VBA `Append` reports `Seek = 1` / `Loc = 0` on a fresh
-                        // open even though the file is non-empty; the write cursor
-                        // is decoupled and writes always land at EOF (handled in
-                        // the sequential write paths). So the reported cursor is 0.
-                        (data, len, 0)
-                    }
-                    _ => {
-                        self.files
-                            .open_write(host_path, false, self.file_time())
-                            .map_err(|err| {
-                                HalError::adapter_fault(
-                                    self.profile,
-                                    capability,
-                                    "open",
-                                    format!(
-                                        "failed to open host path {}: {err}",
-                                        host_path.display()
-                                    ),
-                                )
-                                .with_host_error_code(
-                                    write_open_error_code(&err, host_path, &self.files),
-                                )
-                            })?;
-                        let data = self.files.read(host_path).unwrap_or_default();
-                        let len = clamp_u64_to_i32(data.len() as u64);
-                        (data, len, 0)
-                    }
-                }
-            } else if mode == MODE_INPUT {
-                (Vec::new(), i32::from(!path_text.is_empty()), 0)
-            } else {
-                (Vec::new(), 0, 0)
+            let (initial_data, file) = match &host_path {
+                Some(host_path) => self.open_storage(host_path, request)?,
+                None => (Vec::new(), None),
             };
+            let initial_len = if host_path.is_none() && mode == MODE_INPUT {
+                i32::from(!path_text.is_empty())
+            } else {
+                clamp_u64_to_i32(initial_data.len() as u64)
+            };
+            // `Append` reports `Seek = 1` and `Loc = 0` on a fresh open even though the file is
+            // not empty; its writes always land at the end (the sequential write paths).
+            let initial_position = 0;
             let print_column = initial_print_column(mode, &initial_data, initial_position);
             state.handles.insert(
                 handle,
@@ -1706,6 +1701,7 @@ impl StandardHostServices {
                     len: initial_len,
                     host_path,
                     data: initial_data,
+                    file,
                     modified: mode == MODE_OUTPUT,
                     read_only,
                     width: 0,
@@ -1841,6 +1837,7 @@ impl StandardHostServices {
                 len: initial_len,
                 host_path,
                 data: initial_data,
+                file: None,
                 modified: mode == MODE_OUTPUT,
                 read_only,
                 width: 0,
@@ -4015,6 +4012,42 @@ mod vba_file_tests {
         assert_eq!(code(host.width_variant(int(1), Variant::null())), Some(94));
         assert_eq!(host.print_width_variant(int(1)).unwrap(), int(3));
         host.close_variant(int(1)).unwrap();
+    }
+
+    #[test]
+    fn a_file_stays_open_until_close() {
+        let dir = Scratch::new("stays-open");
+        let host = host();
+        let file = |name: &str| dir.0.join(name);
+        let text = |text: &str| Variant::from_string(text);
+        // A name in a missing folder is Path not found, whatever the mode.
+        for mode in [0, 1, super::MODE_APPEND, super::MODE_BINARY] {
+            let missing = dir.path("none").as_bstr().unwrap().to_string() + "/a.txt";
+            assert_eq!(
+                code(open(&host, text(&missing), mode, 1, 0)),
+                Some(76),
+                "{mode}"
+            );
+        }
+        // What was in the file goes at `Open`, the new text arrives at `Close`.
+        std::fs::write(file("out.txt"), b"longer than the text").unwrap();
+        open(&host, dir.path("out.txt"), 1, 1, 0).unwrap();
+        assert_eq!(std::fs::read(file("out.txt")).unwrap(), b"");
+        host.print_line_variant(int(1), text("new\r\n")).unwrap();
+        host.close_variant(int(1)).unwrap();
+        assert_eq!(std::fs::read(file("out.txt")).unwrap(), b"new\r\n");
+        open(&host, dir.path("out.txt"), super::MODE_APPEND, 1, 0).unwrap();
+        host.print_line_variant(int(1), text("more")).unwrap();
+        host.close_variant(int(0)).unwrap();
+        assert_eq!(std::fs::read(file("out.txt")).unwrap(), b"new\r\nmore");
+        // A file that was only read is not written again.
+        open(&host, dir.path("out.txt"), super::MODE_BINARY, 1, 0).unwrap();
+        std::fs::write(file("out.txt"), b"another program's").unwrap();
+        host.close_variant(int(1)).unwrap();
+        assert_eq!(
+            std::fs::read(file("out.txt")).unwrap(),
+            b"another program's"
+        );
     }
 
     #[test]

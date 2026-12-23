@@ -117,17 +117,25 @@ impl LocalFileSystem {
         fs::read(path)
     }
 
-    pub(super) fn open_write(&self, path: &Path, truncate: bool, modified: f64) -> io::Result<()> {
+    /// Opens `path` to be read and written, created when it does not exist. The virtual tree
+    /// has no open files, so there the answer is `None`.
+    pub(super) fn open_write(
+        &self,
+        path: &Path,
+        truncate: bool,
+        modified: f64,
+    ) -> io::Result<Option<fs::File>> {
         if let Some(tree) = &self.virtual_tree {
-            return tree.borrow_mut().open_write(path, truncate, modified);
+            tree.borrow_mut().open_write(path, truncate, modified)?;
+            return Ok(None);
         }
         OpenOptions::new()
             .read(true)
             .write(true)
             .create(true)
             .truncate(truncate)
-            .open(path)?;
-        Ok(())
+            .open(path)
+            .map(Some)
     }
 
     pub(super) fn write(&self, path: &Path, bytes: &[u8], modified: f64) -> io::Result<()> {

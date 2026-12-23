@@ -1151,7 +1151,10 @@ pub(crate) unsafe extern "C" fn rt_jit_enter_member(
                     &site.name,
                     calcvba_rt_abi::runtime_invoke_kind(site.kind),
                     count == 0,
-                    (site.public_only && early.is_none()) || !same_project,
+                    calcvba_rt_abi::MemberAccess::of_call(
+                        !site.public_only || early.is_some(),
+                        same_project,
+                    ),
                 )
                 .ok()?;
                 let calcvba_runtime::RuntimeMemberBacking::Proc(proc) = member.backing else {

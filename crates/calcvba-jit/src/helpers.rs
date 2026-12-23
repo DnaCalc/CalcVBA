@@ -4317,7 +4317,8 @@ pub(crate) unsafe fn invoke_project_member_to_slot_for_jit(
             .last()
             .is_some_and(|frame| frame.program_index == program_index)
     };
-    let effective_public_only = (public_only && early_member.is_none()) || !same_project;
+    let access =
+        calcvba_rt_abi::MemberAccess::of_call(!public_only || early_member.is_some(), same_project);
     let member = {
         // SAFETY: bounded mutable borrow of ExecState for plan cache lookup; ends before entry.
         let Some(exec) = (unsafe { jit_exec_state_mut(state) }) else {
@@ -4330,7 +4331,7 @@ pub(crate) unsafe fn invoke_project_member_to_slot_for_jit(
             name,
             runtime_kind,
             args.is_empty(),
-            effective_public_only,
+            access,
         )
     };
     let member = match member {
@@ -4342,7 +4343,7 @@ pub(crate) unsafe fn invoke_project_member_to_slot_for_jit(
                 name,
                 runtime_kind,
                 args.len(),
-                effective_public_only,
+                access != calcvba_rt_abi::MemberAccess::Any,
                 fault,
             ) {
                 // SAFETY: the active JIT entry owns the live same-thread error state.

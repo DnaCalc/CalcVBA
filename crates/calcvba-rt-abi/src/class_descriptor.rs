@@ -76,6 +76,8 @@ pub fn runtime_invoke_kind_from_typelib(kind: TypeLibMemberInvokeKind) -> Runtim
 /// - Default-member calls (`name.is_empty()`) dispatch directly by DISPID `0`.
 /// - Late-bound named calls resolve exclusively through `RuntimeDispatchPlanCache` and index
 ///   directly into the class descriptor's dual interface member table.
+/// - A name `Interface.Member` is a call through a referenced project's interface: it reaches the
+///   class's `Interface_Member`, which is normally private, or `Member` of the class itself.
 pub fn resolve_project_member_for_call(
     cache: &mut RuntimeDispatchPlanCache,
     descriptor: &'static RuntimeClassDescriptor,
@@ -83,8 +85,9 @@ pub fn resolve_project_member_for_call(
     name: &str,
     invoke_kind: RuntimeMemberInvokeKind,
     args_empty: bool,
-    public_only: bool,
+    access: MemberAccess,
 ) -> Result<&'static RuntimeMemberDescriptor, crate::Fault> {
+    let public_only = access != MemberAccess::Any;
     if early_member.is_none() && name.is_empty() {
         return crate::resolve_project_default_member(
             descriptor,
@@ -93,16 +96,70 @@ pub fn resolve_project_member_for_call(
             public_only,
         );
     }
-    resolve_named_project_member(
-        cache,
-        descriptor,
-        early_member,
-        name,
-        invoke_kind,
-        args_empty,
-        public_only,
-    )
-    .ok_or_else(|| crate::Fault::standard(438))
+    let mut find = |name: &str, public_only: bool| {
+        resolve_named_project_member(
+            cache,
+            descriptor,
+            early_member,
+            name,
+            invoke_kind,
+            args_empty,
+            public_only,
+        )
+    };
+    let interfaces = || {
+        let names = descriptor.implements.iter();
+        names.map(|name| name.rsplit('.').next().unwrap_or(name))
+    };
+    let member = if early_member.is_some() {
+        find(name, public_only)
+    } else if let Some((interface, member)) = name.split_once('.') {
+        if interfaces().any(|name| name.eq_ignore_ascii_case(interface)) {
+            find(&format!("{interface}_{member}"), false)
+        } else {
+            find(member, public_only)
+        }
+    } else if access == MemberAccess::Implemented {
+        // The receiver is declared as a class of the calling project and the object belongs to
+        // another one, so its class implements the declared class. The calling project knows the
+        // name `Interface_Member` only if one of its own classes implements the interface too.
+        let implements = |interface: &str| {
+            (name.get(..interface.len())).is_some_and(|start| start.eq_ignore_ascii_case(interface))
+                && name[interface.len()..].starts_with('_')
+        };
+        if interfaces().any(implements) {
+            find(name, false)
+        } else {
+            interfaces()
+                .find_map(|interface| find(&format!("{interface}_{name}"), false))
+                .or_else(|| find(name, true))
+        }
+    } else {
+        find(name, public_only)
+    };
+    member.ok_or_else(|| crate::Fault::standard(438))
+}
+
+/// Which members of an object a call may reach.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MemberAccess {
+    /// A typed call within the object's own project: private and `Friend` members too.
+    Any,
+    /// A typed call from another project: how the class implements an interface of the caller,
+    /// and its public members.
+    Implemented,
+    /// A late-bound call.
+    Public,
+}
+
+impl MemberAccess {
+    pub fn of_call(typed: bool, same_project: bool) -> Self {
+        match (typed, same_project) {
+            (true, true) => Self::Any,
+            (true, false) => Self::Implemented,
+            (false, _) => Self::Public,
+        }
+    }
 }
 
 fn resolve_named_project_member(

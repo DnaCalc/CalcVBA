@@ -18,6 +18,7 @@ mod compiled_references;
 mod debugging;
 mod excel_probes;
 mod hosting;
+mod interfaces_across_projects;
 mod library_qualified;
 mod module_level_enum;
 mod native_host;

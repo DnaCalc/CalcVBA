@@ -2355,9 +2355,12 @@ impl<'a> ProcLower<'a> {
                     &param_optional_defaults,
                 )?;
                 args.push(CoreArg::ByVal(rhs.clone()));
-                Ok(Some(vec![CoreStmt::Eval(
-                    self.late_member_call(&m, kind, recv.value, args),
-                )]))
+                Ok(Some(vec![CoreStmt::Eval(self.late_member_call(
+                    &self.extern_dispatch_name(&recv.ty, &m),
+                    kind,
+                    recv.value,
+                    args,
+                ))]))
             }
             // `recv.field(index…) = rhs` where the field holds an object: the object's default
             // member Property Let/Set (`Me.UrlSegments(Key) = Value`), not an array store.
@@ -2697,9 +2700,12 @@ impl<'a> ProcLower<'a> {
                     )?;
                     args.push(CoreArg::ByVal(rhs.clone()));
                     self.note_default_dispatch(receiver_name, kind, &default_binding);
-                    Ok(Some(vec![CoreStmt::Eval(
-                        self.late_member_call(&member, kind, recv, args),
-                    )]))
+                    Ok(Some(vec![CoreStmt::Eval(self.late_member_call(
+                        &self.extern_dispatch_name(receiver_ty, &member),
+                        kind,
+                        recv,
+                        args,
+                    ))]))
                 } else {
                     Ok(None)
                 }
@@ -2800,7 +2806,12 @@ impl<'a> ProcLower<'a> {
                 };
                 self.note_default_dispatch(receiver_source, kind, &default_binding);
                 Ok(Some(value_bound(
-                    self.late_member_call(member, kind, receiver_value, Vec::new()),
+                    self.late_member_call(
+                        &self.extern_dispatch_name(receiver_ty, member),
+                        kind,
+                        receiver_value,
+                        Vec::new(),
+                    ),
                     VarTypeRef::Variant,
                 )))
             }
@@ -2899,7 +2910,7 @@ impl<'a> ProcLower<'a> {
                         &default_binding,
                     );
                     Ok(Some(vec![CoreStmt::Eval(self.late_member_call(
-                        &member,
+                        &self.extern_dispatch_name(receiver_ty, &member),
                         ProjectMemberKind::PropertyLet,
                         recv,
                         args,
@@ -3452,9 +3463,12 @@ impl<'a> ProcLower<'a> {
             }
             Some(DispatchRoute::ExternMember { member, .. }) => {
                 self.note_default_dispatch(key, kind, &default);
-                return Ok(vec![CoreStmt::Eval(
-                    self.late_member_call(member, kind, recv.value, args),
-                )]);
+                return Ok(vec![CoreStmt::Eval(self.late_member_call(
+                    &self.extern_dispatch_name(&recv.ty, member),
+                    kind,
+                    recv.value,
+                    args,
+                ))]);
             }
             _ => {}
         }
@@ -3999,15 +4013,23 @@ impl<'a> ProcLower<'a> {
                 // A referenced coclass member: dispatch by name on the receiver,
                 // whose `bundle_id` selects the class table in the object's bundle.
                 DispatchRoute::ExternMember {
-                    member: m, kind, ..
+                    member: m,
+                    kind,
+                    declared_return_type,
+                    ..
                 } => {
                     let kind = match kind {
                         ProjectMemberKind::Method => ProjectMemberKind::Method,
                         _ => ProjectMemberKind::PropertyGet,
                     };
                     Ok(value_bound(
-                        self.late_member_call(m, kind, recv.value, Vec::new()),
-                        VarTypeRef::Variant,
+                        self.late_member_call(
+                            &self.extern_dispatch_name(&recv.ty, m),
+                            kind,
+                            recv.value,
+                            Vec::new(),
+                        ),
+                        self.extern_result_type(declared_return_type.as_ref()),
                     ))
                 }
                 other => Err(BindError::Unsupported(format!(
@@ -4349,6 +4371,7 @@ impl<'a> ProcLower<'a> {
                     param_optional,
                     param_optional_defaults,
                     variadic,
+                    declared_return_type,
                     ..
                 } => {
                     // A value-context member call is a read: coerce a property
@@ -4374,8 +4397,13 @@ impl<'a> ProcLower<'a> {
                         self.bind_extern_args(arglist, param_types)?
                     };
                     Ok(value_bound(
-                        self.late_member_call(m, kind, recv.value, method_args),
-                        VarTypeRef::Variant,
+                        self.late_member_call(
+                            &self.extern_dispatch_name(&recv.ty, m),
+                            kind,
+                            recv.value,
+                            method_args,
+                        ),
+                        self.extern_result_type(declared_return_type.as_ref()),
                     ))
                 }
                 other => Err(BindError::Unsupported(format!(
@@ -4508,6 +4536,27 @@ impl<'a> ProcLower<'a> {
             return format!("{bare}_{member}");
         }
         member.to_string()
+    }
+
+    /// As [`Self::interface_dispatch_name`] for a member that a referenced project publishes.
+    /// `Interface.Member` tells the runtime the receiver's declared type, which the calling
+    /// program doesn't hold: see `calcvba_rt_abi::resolve_project_member_for_call`.
+    pub(crate) fn extern_dispatch_name(&self, recv_ty: &VarTypeRef, member: &str) -> String {
+        match recv_ty {
+            VarTypeRef::Object(name) if self.is_project_interface(name) => {
+                format!("{}.{member}", name.rsplit('.').next().unwrap_or(name))
+            }
+            _ => member.to_string(),
+        }
+    }
+
+    /// The type of what a referenced project's member returns. Only an interface is kept: its
+    /// members can't be found by their own names alone. Other results stay late bound.
+    pub(crate) fn extern_result_type(&self, declared: Option<&VarTypeRef>) -> VarTypeRef {
+        match declared {
+            Some(ty @ VarTypeRef::Object(name)) if self.is_project_interface(name) => ty.clone(),
+            _ => VarTypeRef::Variant,
+        }
     }
 
     /// True if `name` is an interface type of the active project or any referenced

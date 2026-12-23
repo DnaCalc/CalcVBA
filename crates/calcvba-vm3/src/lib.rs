@@ -4478,7 +4478,7 @@ impl<'h> Vm3<'h> {
                         &meta.name,
                         runtime_kind,
                         pargs.is_empty(),
-                        obj_bundle != cur_prog,
+                        calcvba_rt_abi::MemberAccess::of_call(true, obj_bundle == cur_prog),
                     )
                     .map_err(Vm3Error::Fault)?;
                     call.ic_descriptor.set(desc_ptr);
@@ -4558,7 +4558,10 @@ impl<'h> Vm3<'h> {
                             obj_bundle != cur_prog,
                         )
                     } else {
-                        let effective_public_only = call.public_only || obj_bundle != cur_prog;
+                        let access = calcvba_rt_abi::MemberAccess::of_call(
+                            !call.public_only,
+                            obj_bundle == cur_prog,
+                        );
                         calcvba_rt_abi::resolve_project_member_for_call(
                             &mut self.exec.dispatch_plan_cache,
                             descriptor,
@@ -4566,7 +4569,7 @@ impl<'h> Vm3<'h> {
                             &call.name,
                             runtime_kind,
                             pargs.is_empty(),
-                            effective_public_only,
+                            access,
                         )
                     };
                     let m = match resolved {
@@ -8148,8 +8151,10 @@ impl<'h> Vm3<'h> {
         }
         let runtime_kind = calcvba_rt_abi::runtime_invoke_kind_from_typelib(invoke_kind);
         let obj_bundle = object.bundle_id() as usize;
-        let effective_public_only =
-            (public_only && early_member.is_none()) || obj_bundle != self.cur;
+        let access = calcvba_rt_abi::MemberAccess::of_call(
+            !public_only || early_member.is_some(),
+            obj_bundle == self.cur,
+        );
         let member = match calcvba_rt_abi::resolve_project_member_for_call(
             &mut self.exec.dispatch_plan_cache,
             object.class_descriptor(),
@@ -8157,7 +8162,7 @@ impl<'h> Vm3<'h> {
             name,
             runtime_kind,
             args.is_empty(),
-            effective_public_only,
+            access,
         ) {
             Ok(member) => member,
             Err(fault) => {

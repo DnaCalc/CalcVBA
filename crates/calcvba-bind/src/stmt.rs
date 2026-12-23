@@ -920,7 +920,7 @@ impl<'a> ProcLower<'a> {
                         ..
                     }) => {
                         let call = self.late_member_call(
-                            &m,
+                            &self.extern_dispatch_name(&recv.ty, &m),
                             kind,
                             recv.value,
                             vec![CoreArg::ByVal(rhs.clone())],

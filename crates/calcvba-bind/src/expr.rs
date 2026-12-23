@@ -778,7 +778,12 @@ impl<'a> ProcLower<'a> {
                         let args = self.bind_extern_args(node.index_arg_list(), param_types)?;
                         self.note_default_dispatch(tok.text, kind, &binding);
                         return Ok(value_bound(
-                            self.late_member_call(member, kind, recv, args),
+                            self.late_member_call(
+                                &self.extern_dispatch_name(&ty, member),
+                                kind,
+                                recv,
+                                args,
+                            ),
                             VarTypeRef::Variant,
                         ));
                     }

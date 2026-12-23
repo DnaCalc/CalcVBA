@@ -404,7 +404,8 @@ impl IdAllocator {
             // `Interface_Member` implementation in this class.
             let implements = collect_module_implements(module.syntax);
             for iface in &implements {
-                alloc.interfaces.insert(fold_identifier(iface));
+                let bare = iface.rsplit('.').next().unwrap_or(iface);
+                alloc.interfaces.insert(fold_identifier(bare));
                 validate_interface_members(
                     env,
                     &module_scope_by_name,

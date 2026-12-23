@@ -103,7 +103,11 @@ fn a_project_runs_against_the_image_of_the_one_it_refers_to() {
         let total = session.procedures().find(|p| p.name == "Total").unwrap();
         let bound = session.bind_procedure(total).unwrap();
         let value = session.call_bound(&bound, &[], u64::MAX).unwrap();
-        assert_eq!(value, calcvba_runtime::Variant::from_i32(207), "{backend:?}");
+        assert_eq!(
+            value,
+            calcvba_runtime::Variant::from_i32(207),
+            "{backend:?}"
+        );
     }
 }
 

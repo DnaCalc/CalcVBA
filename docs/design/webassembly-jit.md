@@ -58,7 +58,7 @@ behind that table too, and such a loop is slow. A counting loop takes 1.3 times 
 procedure with an error handler as in one without; before the copies it was 2.2.
 
 **Cranelift does not optimize.** The engine does that itself. With Cranelift's optimizer in front of it
-the 25 programs below took 18% more time, first calls 10% more, and compiling 350 small
+the 25 programs below took 23% more time, first calls 11% more, and compiling 350 small
 procedures about a quarter more.
 
 **Rarely used branches are marked** in the standard section `metadata.code.branch_hint`, so that the

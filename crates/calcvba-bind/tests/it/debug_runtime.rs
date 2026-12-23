@@ -376,6 +376,7 @@ fn stop_statements_break_under_the_debugger_and_do_nothing_otherwise() {
 }
 
 #[test]
+#[cfg_attr(target_family = "wasm", ignore = "needs a thread")]
 fn a_pause_request_from_another_thread_stops_a_running_loop() {
     let source = "Function Spin() As Long\r\n    Dim i As Long\r\n    Do While i >= 0\r\n        i = i + 1\r\n        If i > 2000000000 Then i = 0\r\n    Loop\r\n    Spin = i\r\nEnd Function\r\n";
     let compiled = module(source);
@@ -1773,6 +1774,7 @@ fn a_source_map_from_another_compilation_is_refused() {
 }
 
 #[test]
+#[cfg_attr(target_family = "wasm", ignore = "needs a thread")]
 fn a_pause_interrupts_a_loop_with_no_statements() {
     // cvr1 finding 6: a loop whose body runs no statement still stops for a pause, on the
     // lines the VBE steps through in it (Q3b supplement).

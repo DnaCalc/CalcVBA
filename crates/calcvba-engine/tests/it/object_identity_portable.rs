@@ -464,6 +464,7 @@ End Sub
 "#;
 
 #[test]
+#[cfg_attr(target_family = "wasm", ignore = "needs a thread")]
 fn portable_identity_foreign_invoke_and_terminate_match_excel_on_vm3_and_jit() {
     let manifest = SymbolProjectManifest {
         project_name: "PortableObjId".to_string(),
@@ -640,6 +641,7 @@ End Function
 }
 
 #[test]
+#[cfg_attr(target_family = "wasm", ignore = "needs a thread")]
 fn foreign_thread_final_release_runs_class_terminate_once_on_owner_thread_on_vm3_and_jit() {
     let widget_src = r#"
 Public Value As Long

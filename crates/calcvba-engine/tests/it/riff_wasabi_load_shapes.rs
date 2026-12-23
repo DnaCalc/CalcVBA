@@ -5,7 +5,7 @@ use calcvba_symbol::manifest::{
     ModuleAttributes, ModuleKind, ModuleUnit, ProjectKind, SymbolProjectManifest,
 };
 
-fn run_with(config: HostConfig, main_src: &str) -> Result<Vec<calcvba_runtime::Variant>, String> {
+fn run_with(engine: Engine, main_src: &str) -> Result<Vec<calcvba_runtime::Variant>, String> {
     let manifest = SymbolProjectManifest {
         project_name: "Proj".into(),
         project_kind: ProjectKind::Source,
@@ -21,14 +21,14 @@ fn run_with(config: HostConfig, main_src: &str) -> Result<Vec<calcvba_runtime::V
         conditional_compilation_target: Default::default(),
         codepage: None,
     };
-    Engine::new(config)
+    engine
         .execute_manifest_with_variant_snapshot(&manifest)
         .map_err(|d| format!("{:?}: {}", d.phase(), d.message()))
 }
 
 fn both(src: &str, check: impl Fn(&[calcvba_runtime::Variant]) -> bool) {
     for (name, config) in [("vm3", HostConfig::vm3()), ("jit", HostConfig::jit())] {
-        let v = run_with(config, src).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let v = run_with(Engine::new(config), src).unwrap_or_else(|e| panic!("{name}: {e}"));
         assert!(check(&v), "{name}: {v:?}");
     }
 }
@@ -117,10 +117,22 @@ fn survey_project_from_files() {
 
 #[test]
 fn open_statement_with_a_with_member_path() {
-    both(
-        "Private Type Rec\n    path As String\nEnd Type\nPublic verdict As Long\nSub Main()\n    Dim r As Rec\n    Dim n As Integer\n    r.path = \"/nonexistent-dir-p10f/none.bin\"\n    n = FreeFile\n    On Error Resume Next\n    With r\n        Open .path For Binary Access Read As #n\n    End With\n    verdict = Err.Number\n    Close #n\nEnd Sub\n",
-        |v| v.iter().any(|x| matches!(x.as_i32(), Some(5 | 53 | 76))),
-    );
+    let src = "Private Type Rec\n    path As String\nEnd Type\nPublic verdict As Long\nSub Main()\n    Dim r As Rec\n    Dim n As Integer\n    r.path = \"/nonexistent-dir-p10f/none.bin\"\n    n = FreeFile\n    On Error Resume Next\n    With r\n        Open .path For Binary Access Read As #n\n    End With\n    verdict = Err.Number\n    Close #n\nEnd Sub\n";
+    for (name, config) in [("vm3", HostConfig::vm3()), ("jit", HostConfig::jit())] {
+        let mut engine = Engine::new(config);
+        // FreeFile needs the WASI runner's preopened filesystem before On Error is active.
+        if cfg!(target_os = "wasi") {
+            engine.set_host_policy(calcvba_hal::HostPolicy {
+                deterministic_mode: false,
+                ..Default::default()
+            });
+        }
+        let v = run_with(engine, src).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert!(
+            v.iter().any(|x| matches!(x.as_i32(), Some(5 | 53 | 76))),
+            "{name}: {v:?}"
+        );
+    }
 }
 
 const CONN: &str = "Private Type Conn\n    buf() As Byte\n    n As Long\nEnd Type\nPrivate m(0 To 3) As Conn\nPublic verdict As Long\n";
@@ -158,7 +170,8 @@ fn with_array_element_udt_indexes_an_array_field() {
             "{CONN}Sub Main()\n  Dim h As Long\n  h = 2\n  ReDim m(h).buf(0 To 4)\n{body}\nEnd Sub\n"
         );
         for (label, config) in [("vm3", HostConfig::vm3()), ("jit", HostConfig::jit())] {
-            let v = run_with(config, &src).unwrap_or_else(|e| panic!("{name} {label}: {e}"));
+            let v = run_with(Engine::new(config), &src)
+                .unwrap_or_else(|e| panic!("{name} {label}: {e}"));
             assert!(
                 v.iter().any(|x| x.as_i32() == Some(expected)),
                 "{name} {label}: {v:?}"

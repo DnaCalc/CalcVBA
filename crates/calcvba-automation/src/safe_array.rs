@@ -4115,7 +4115,18 @@ mod tests {
     /// Variant `&H880`, Object `&H440` with IID_IDispatch at `psa-16`, a UDT `0` with no vt,
     /// and a fixed-size array adds `FADF_STATIC | FADF_FIXEDSIZE` (`&H92`, `&H892`, `&H12`).
     #[test]
+    #[cfg(not(target_arch = "wasm32"))]
     fn descriptors_carry_the_features_and_hidden_bytes_vba_writes() {
+        check_descriptors(core::mem::size_of::<usize>() as u32);
+    }
+
+    #[test]
+    #[cfg(target_arch = "wasm32")]
+    fn wasm_descriptors_use_win64_pointer_slots() {
+        check_descriptors(8);
+    }
+
+    fn check_descriptors(pointer: u32) {
         fn hidden(array: &SafeArray) -> [u8; 16] {
             let mut out = [0u8; 16];
             unsafe {
@@ -4129,7 +4140,6 @@ mod tests {
         fn cb(array: &SafeArray) -> u32 {
             unsafe { (*array.header.as_ptr()).cb_elements }
         }
-        let pointer = core::mem::size_of::<usize>() as u32;
         let long = SafeArray::from_typed_variants(VT_I4_VALUE, vec![Variant::from_i32(1)]).unwrap();
         assert_eq!((long.feature_flags(), cb(&long)), (0x80, 4));
         assert_eq!(hidden(&long)[12..], 3u32.to_le_bytes());
@@ -4465,6 +4475,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "catches a panic")]
     fn safe_array_record_transactional_write_preserves_element_and_descriptor_until_commit() {
         let before_buffers = record_buffer_event_counts();
         {
@@ -4556,6 +4567,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "catches a panic")]
     fn borrowed_carrier_unwind_safety_safearray_bstr_clone_read_and_set_helpers() {
         let handles_before = thread_live_handle_counts();
         {
@@ -4723,6 +4735,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "catches a panic")]
     fn borrowed_carrier_unwind_safety_safearray_scalar_and_composite_raw_helpers() {
         let handles_before = thread_live_handle_counts();
         {
@@ -4907,6 +4920,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "catches a panic")]
     fn safe_array_payload_transactional_construction_cleans_prefix_and_header_failures() {
         let (inner_layout, outer_layout) = transactional_record_layouts();
 

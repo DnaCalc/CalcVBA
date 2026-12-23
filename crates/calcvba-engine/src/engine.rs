@@ -1148,7 +1148,8 @@ impl Engine {
             ConditionalCompilationHost, ConditionalCompilationPointerWidth,
             ConditionalCompilationTarget,
         };
-        let pointer_width = if cfg!(target_pointer_width = "64") {
+        // wasm32 uses Excel x64's VBA layout even though its addresses are 32 bits.
+        let pointer_width = if cfg!(any(target_arch = "wasm32", target_pointer_width = "64")) {
             ConditionalCompilationPointerWidth::Bits64
         } else {
             ConditionalCompilationPointerWidth::Bits32

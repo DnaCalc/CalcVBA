@@ -37,11 +37,8 @@ pub enum ConditionalCompilationHost {
     Mac,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ConditionalCompilationPointerWidth {
-    Bits32,
-    Bits64,
-}
+/// Conditional compilation and LongPtr use the same VBA target width.
+pub use calcvba_bundle::coreir::CoreLongPtrWidth as ConditionalCompilationPointerWidth;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ConditionalCompilationTarget {

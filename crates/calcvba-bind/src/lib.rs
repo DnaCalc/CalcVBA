@@ -31,8 +31,8 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
 use calcvba_bundle::coreir::{
-    CoreArg, CoreAsNew, CoreClass, CoreClassAsNewField, CoreConst, CoreLocal, CoreLongPtrWidth,
-    CorePlace, CoreProc, CoreProgram, CoreStmt, CoreValue, ErrorOp, LabelId, LocalId, ProcId,
+    CoreArg, CoreAsNew, CoreClass, CoreClassAsNewField, CoreConst, CoreLocal, CorePlace, CoreProc,
+    CoreProgram, CoreStmt, CoreValue, ErrorOp, LabelId, LocalId, ProcId,
 };
 use calcvba_bundle::{
     BundleExport, BundleImport, ComClassExport, EventRoute, ExportTarget, ExportToken,
@@ -1115,7 +1115,7 @@ fn bind_one_seeded(
     Ok(CoreProgram {
         record_types,
         record_display_names,
-        long_ptr_width: core_long_ptr_width(manifest.conditional_compilation_target),
+        long_ptr_width: manifest.conditional_compilation_target.pointer_width,
         globals: ids.globals.clone(),
         procs,
         classes,
@@ -1181,19 +1181,6 @@ fn resolve_implemented_typelib_interface(
         }
     }
     None
-}
-
-fn core_long_ptr_width(
-    target: calcvba_symbol::cond_comp::ConditionalCompilationTarget,
-) -> CoreLongPtrWidth {
-    match target.pointer_width {
-        calcvba_symbol::cond_comp::ConditionalCompilationPointerWidth::Bits32 => {
-            CoreLongPtrWidth::Bits32
-        }
-        calcvba_symbol::cond_comp::ConditionalCompilationPointerWidth::Bits64 => {
-            CoreLongPtrWidth::Bits64
-        }
-    }
 }
 
 /// True for a user-defined type, or an array of one.

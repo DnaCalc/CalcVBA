@@ -3308,6 +3308,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "catches a panic")]
     fn vba_record_transactional_write_preserves_every_owning_destination_until_commit() {
         let before_buffers = record_buffer_events();
         {
@@ -3742,6 +3743,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "catches a panic")]
     fn borrowed_carrier_unwind_safety_record_read_and_raw_clone_preserve_source() {
         let handles_before = thread_live_handle_counts();
         {

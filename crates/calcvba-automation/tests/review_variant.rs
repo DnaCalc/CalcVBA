@@ -160,6 +160,7 @@ fn a_null_vt_unknown_survives_trusted_cell_copy_and_safearray_decode() {
 }
 
 #[test]
+#[cfg_attr(target_family = "wasm", ignore = "needs a thread")]
 fn concurrent_safearray_lock_and_unlock_do_not_lose_counts() {
     use calcvba_automation::safe_array::{is_locked_raw, lock_raw, unlock_raw};
     let array = SafeArray::from_typed_variants(3, vec![Variant::from_i32(1)]).unwrap();

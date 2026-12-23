@@ -161,6 +161,7 @@ mod tests {
         assert!(!has_unhandled_event_fault(&first));
     }
     #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "needs a thread")]
     fn native_scopes_share_budget_reject_overlap_and_restore_after_nested_calls() {
         assert!(matches!(
             with_native_callback_context(|_| ()),
@@ -208,6 +209,7 @@ mod tests {
         ));
     }
     #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "catches a panic")]
     fn native_scope_and_borrow_restore_on_unwind() {
         let mut context = TypedContext {
             remaining_blocks: 5,

@@ -81,8 +81,18 @@ fn array(values: &[Variant], index: usize) -> SafeArray {
 const IID_IDISPATCH: [u8; 16] = [0, 4, 2, 0, 0, 0, 0, 0, 0xC0, 0, 0, 0, 0, 0, 0, 0x46];
 
 #[test]
+#[cfg(not(target_arch = "wasm32"))]
 fn vba_array_descriptors_carry_the_features_excel_writes_on_vm3_and_jit() {
-    let pointer = core::mem::size_of::<usize>() as u32;
+    check_array_descriptors(core::mem::size_of::<usize>() as u32);
+}
+
+#[test]
+#[cfg(target_arch = "wasm32")]
+fn wasm_array_descriptors_use_win64_pointer_slots_on_vm3_and_jit() {
+    check_array_descriptors(8);
+}
+
+fn check_array_descriptors(pointer: u32) {
     let variant = core::mem::size_of::<Variant>() as u32;
     for (name, config) in [("vm3", HostConfig::vm3()), ("jit", HostConfig::jit())] {
         let engine = Engine::new(config);
@@ -143,8 +153,18 @@ fn read_iid_via_oleaut(array: &SafeArray) -> [u8; 16] {
 }
 
 #[test]
+#[cfg(not(target_arch = "wasm32"))]
 fn class_typed_arrays_carry_class_iid_not_idispatch_on_vm3_and_jit() {
-    let pointer = core::mem::size_of::<usize>() as u32;
+    check_class_arrays(core::mem::size_of::<usize>() as u32);
+}
+
+#[test]
+#[cfg(target_arch = "wasm32")]
+fn wasm_class_arrays_carry_class_iids_in_win64_layout_on_vm3_and_jit() {
+    check_class_arrays(8);
+}
+
+fn check_class_arrays(pointer: u32) {
     let project_name = "ClassIidProject";
     let widget_iid = Guid::deterministic(project_name, "IWidget").to_le_bytes();
     let gadget_iid = Guid::deterministic(project_name, "IGadget").to_le_bytes();

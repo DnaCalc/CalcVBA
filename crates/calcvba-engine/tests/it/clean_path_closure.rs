@@ -69,6 +69,7 @@ fn write_project(
 }
 
 #[test]
+#[cfg_attr(target_family = "wasm", ignore = "needs a temporary folder")]
 fn cross_project_workspace_runs_from_disk() {
     let root = unique_root("app_lib");
     // Lib: a referenced library exporting `Add`.
@@ -114,6 +115,7 @@ fn cross_project_workspace_runs_from_disk() {
 }
 
 #[test]
+#[cfg_attr(target_family = "wasm", ignore = "needs a temporary folder")]
 fn cross_project_workspace_runs_from_disk_on_vm3() {
     // The `run-project` vm3 path (W8): the same cross-project workspace, run via
     // execute_project_closure_with_variant_snapshot_vm3 — bind the closure, elaborate each
@@ -165,6 +167,7 @@ fn cross_project_workspace_runs_from_disk_on_vm3() {
 }
 
 #[test]
+#[cfg_attr(target_family = "wasm", ignore = "needs a temporary folder")]
 fn class_enum_fields_are_scalar_across_project_closure() {
     let root = unique_root("class_enum_field");
     let app = write_project(
@@ -223,6 +226,7 @@ fn class_enum_fields_are_scalar_across_project_closure() {
 }
 
 #[test]
+#[cfg_attr(target_family = "wasm", ignore = "needs a temporary folder")]
 fn class_property_get_returns_me_public_field_across_project_closure() {
     let root = unique_root("class_me_public_field_get");
     let app = write_project(
@@ -365,6 +369,7 @@ fn class_method_indexed_put_on_com_field_mutates_dictionary() {
 /// The startup shim's own `Sub Main` hides none of the project's names: another module's call
 /// to the project's `Main` is not ambiguous (cvr1 15:29 finding 8).
 #[test]
+#[cfg_attr(target_family = "wasm", ignore = "needs a temporary folder")]
 fn another_module_of_an_executable_project_calls_its_main() {
     let root = unique_root("exe_main");
     let app = write_project(

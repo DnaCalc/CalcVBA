@@ -2041,23 +2041,22 @@ impl Values<'_> {
             clear_temps_from, ..
         } = inst
         {
-            for index in layout.local_count + clear_temps_from..layout.global_base {
+            let temporaries = layout.local_count + clear_temps_from..layout.global_base;
+            for (offset, &slot) in layout.slots[temporaries.clone()].iter().enumerate() {
+                let index = temporaries.start + offset;
                 if self.iterator_slots.contains(&index) {
                     let address = self.address(b, index);
                     self.call(module, b, "cvb_iter_clear", &[self.lower.runtime, address]);
                 }
-                if owning(layout.slots[index]) {
+                if owning(slot) {
                     self.clear(module, b, index);
                 } else {
-                    let value =
-                        if matches!(layout.slots[index], ScalarType::Double | ScalarType::Date) {
-                            b.ins().f64const(0.0)
-                        } else if layout.slots[index] == ScalarType::Single {
-                            b.ins().f32const(0.0)
-                        } else {
-                            b.ins().iconst(machine_type(layout.slots[index]), 0)
-                        };
-                    self.lower.store_slot(b, index, layout.slots[index], value);
+                    let value = match slot {
+                        ScalarType::Double | ScalarType::Date => b.ins().f64const(0.0),
+                        ScalarType::Single => b.ins().f32const(0.0),
+                        _ => b.ins().iconst(machine_type(slot), 0),
+                    };
+                    self.lower.store_slot(b, index, slot, value);
                 }
             }
             self.call(module, b, "cvb_drain_terminations", &[self.lower.runtime]);

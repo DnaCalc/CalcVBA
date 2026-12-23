@@ -1048,9 +1048,7 @@ impl DefaultTypeRules {
         } else {
             (end, start)
         };
-        for idx in lo..=hi {
-            self.ascii[idx] = Some(ty.clone());
-        }
+        self.ascii[lo..=hi].fill(Some(ty.clone()));
         if lo == 0 && hi == 25 && self.extended_alpha.is_none() {
             self.extended_alpha = Some(ty.clone());
         }

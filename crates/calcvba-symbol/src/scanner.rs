@@ -1761,16 +1761,14 @@ impl DefaultTypeTable {
         // Microsoft Learn "Deftype statements" documents any later range that
         // includes a previously defined letter as an error; do this before
         // mutating the table so a failing range cannot partly apply.
-        for idx in lo..=hi {
-            if self.ascii[idx].is_some() {
+        for (idx, defined) in self.ascii.iter().enumerate().take(hi + 1).skip(lo) {
+            if defined.is_some() {
                 return Err(SymbolModelError::DuplicateDefTypeLetter {
                     letter: (b'A' + idx as u8) as char,
                 });
             }
         }
-        for idx in lo..=hi {
-            self.ascii[idx] = Some(ty.clone());
-        }
+        self.ascii[lo..=hi].fill(Some(ty.clone()));
         // Microsoft Learn "Deftype statements"
         // (learn.microsoft.com/office/vba/language/concepts/getting-started/deftype-statements)
         // documents A-Z as also covering extended alphabetic names.

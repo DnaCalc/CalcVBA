@@ -142,3 +142,68 @@ fn class_terminate_runs_for_a_for_each_enumerated_collection_item() {
         "T,T,after",
     );
 }
+
+/// Faults at every statement of nested loops, each time continued in another way.
+#[test]
+fn handlers_continue_in_the_middle_of_nested_loops() {
+    check_both(
+        r#"Public r As Variant
+Function Work(ByVal n As Long) As String
+Dim i As Long, j As Long, k As Long, s As Long, zero As Long, faults As Long
+Dim a(3) As Long, text As String
+On Error GoTo bad
+For i = 1 To n
+    s = s * 3 + 12 \ (i - 2)
+    s = s And 65535
+    For j = i To 1 Step -1
+        s = s + a(j)
+        s = s + 100 \ (j - 3)
+        If s Mod 5 = 0 Then GoTo skip
+        k = 0
+        Do While k < 3
+            k = k + 1
+            s = s + 7 \ (k - 2)
+            a(k) = a(k) + s Mod 7
+        Loop
+skip:
+        s = s + 1
+    Next
+    s = s + a(i + zero)
+again:
+    s = s + 2: zero = 0
+Next
+Work = s & "/" & faults & "/" & text
+Exit Function
+bad:
+faults = faults + 1
+If faults > 200 Then Work = "many": Exit Function
+text = text & Err.Number & "." & i & j & k & " "
+Select Case faults Mod 5
+Case 0: Resume again
+Case 1: Resume Next
+Case 2: s = s + 11: Resume skip
+Case 3
+    If Err.Number = 9 Then zero = -i: Resume
+    k = k + 3: Resume
+Case Else: Resume Next
+End Select
+End Function
+Sub Main()
+Dim n As Long, all As String
+For n = 1 To 7
+    all = all & Work(n) & ";"
+Next
+r = all
+End Sub
+"#,
+        concat!(
+            "65480/1/11.112 ;",
+            "65497/2/11.112 11.203 ;",
+            "65429/5/11.112 11.203 11.333 11.336 11.332 ;",
+            "65324/10/11.112 11.203 11.333 11.336 11.332 9.442 11.442 11.432 11.435 11.432 ;",
+            "65054/15/11.112 11.203 11.333 11.336 11.332 9.442 11.442 11.432 11.435 11.432 9.552 11.552 9.542 9.542 11.542 ;",
+            "64176/20/11.112 11.203 11.333 11.336 11.332 9.442 11.442 11.432 11.435 11.432 9.552 11.552 9.542 9.542 11.542 9.662 11.662 9.652 9.652 11.652 ;",
+            "61516/25/11.112 11.203 11.333 11.336 11.332 9.442 11.442 11.432 11.435 11.432 9.552 11.552 9.542 9.542 11.542 9.662 11.662 9.652 9.652 11.652 9.772 11.772 9.762 9.762 11.762 ;",
+        ),
+    );
+}

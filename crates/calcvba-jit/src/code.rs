@@ -467,6 +467,18 @@ impl FrameTemplate {
     fn new(program: &CalcProgram, func: &CalcFunc) -> Result<Self, JitError> {
         let texts = crate::texts::Texts::find(func).variables.len();
         let types = func.locals.iter().map(|local| &local.ty);
+        let made: std::collections::HashSet<_> = func
+            .blocks
+            .iter()
+            .flat_map(|block| &block.instrs)
+            .filter_map(|inst| match inst {
+                CalcInst::NewRecord {
+                    dst: CalcPlace::Local(id),
+                    ..
+                } => Some(*id),
+                _ => None,
+            })
+            .collect();
         Ok(Self {
             params: func.param_count,
             cost: calcvba_rt_abi::stack_budget::frame_cost(func),
@@ -475,13 +487,17 @@ impl FrameTemplate {
             locals: InitialSlots::new(
                 func.locals
                     .iter()
-                    .map(|local| {
-                        // An array parameter is always the caller's array. A record is made where
-                        // it is declared; VM3's slot is empty before that too.
-                        let by_ref = local.param.as_ref().is_some_and(|info| info.by_ref);
-                        if matches!(local.ty, CalcTy::Record(_))
-                            || matches!(local.ty, CalcTy::Array(..)) && by_ref
-                        {
+                    .enumerate()
+                    .map(|(index, local)| {
+                        // The call fills a record or array parameter, and the procedure makes the
+                        // record of a declaration.
+                        let filled = match (&local.ty, &local.param) {
+                            (CalcTy::Record(_), None) => made.contains(&calcvba_ir::LocalId(index)),
+                            (CalcTy::Record(_), Some(_)) => true,
+                            (CalcTy::Array(..), Some(info)) => info.by_ref,
+                            _ => false,
+                        };
+                        if filled {
                             return Ok(Variant::empty());
                         }
                         default_slot_value_with_array_element(

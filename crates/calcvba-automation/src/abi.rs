@@ -11,7 +11,7 @@
 use core::mem::size_of;
 
 /// Bytes reserved for a VBA pointer, including zero extension on WASM.
-pub(crate) const POINTER_SLOT_SIZE: usize = if cfg!(target_arch = "wasm32") {
+pub const POINTER_SLOT_SIZE: usize = if cfg!(target_arch = "wasm32") {
     8
 } else {
     size_of::<*const ()>()

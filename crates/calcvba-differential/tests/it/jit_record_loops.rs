@@ -206,3 +206,23 @@ End Function
     assert_eq!(vm3[0], canon(&Variant::from_i32(1600)));
     assert_eq!(jit, vm3);
 }
+
+#[test]
+fn a_function_sizes_an_array_of_its_result() {
+    same(
+        r#"
+Private Function Filled(ByVal size As Long) As Part
+    Dim i As Long
+    ReDim Filled.V(size)
+    For i = 0 To size: Filled.V(i) = i * i: Next
+    ReDim Preserve Filled.V(size + 1)
+    Filled.N = size
+End Function
+Sub Main()
+    Dim p As Part
+    p = Filled(4): Note UBound(p.V): Note p.V(4): Note p.N
+End Sub
+"#,
+        "5 16 4 ",
+    );
+}

@@ -14,6 +14,7 @@ use calcvba_runtime::ObjectRefExt;
 use calcvba_runtime::calendar::{self, Calendar};
 use calcvba_runtime::coerce::RadixTarget;
 use calcvba_runtime::date_text::{self, DateTextError};
+use calcvba_runtime::extended::Extended;
 use calcvba_runtime::pow::pow;
 use calcvba_runtime::regional::TwoLetters;
 use calcvba_runtime::{
@@ -22,6 +23,7 @@ use calcvba_runtime::{
     variant::VarType,
     variant_to_vba_string,
 };
+use std::cmp::Ordering;
 // The VBA serial ↔ civil calendar math is canonical in `calcvba_runtime::vba_date`; re-export it
 // at `crate::pure::*` so this module's date functions (and `format.rs`) keep their call sites.
 pub(crate) use calcvba_runtime::{serial_to_hms, serial_to_ymd, ymd_to_serial};
@@ -3480,21 +3482,140 @@ fn opt_f64(args: &[Variant], index: usize, default: f64) -> LibResult<f64> {
     }
 }
 
-/// The `due` / `type` argument: any non-zero value means payments at the start of the period.
-fn due_flag(args: &[Variant], index: usize) -> LibResult<f64> {
-    Ok(if opt_f64(args, index, 0.0)? != 0.0 {
-        1.0
-    } else {
-        0.0
+/// The `due` argument, an Integer to VBA: 0.5 is 0 (the end of the period), 1.5 is 2 and 40000
+/// overflows. Any value but 0 means payments at the start of the period.
+fn due_flag(args: &[Variant], index: usize) -> LibResult<bool> {
+    Ok(match arg_present(args, index) {
+        Some(value) => as_i16(value)? != 0,
+        None => false,
     })
 }
 
-/// A financial result; a value that is not a finite number is "Invalid procedure call".
-fn finite_result(x: f64) -> LibResult<Variant> {
-    if x.is_finite() {
-        Ok(vf64(x))
+/// A value inside a financial formula. VBA evaluates these, in 64-bit Office too, with 64
+/// significant bits and rounds to Double where it stores a variable or returns: `Double`
+/// arithmetic misses the last bits of about half of Excel's answers (the runtime atlas's
+/// `fin-shape`), and those of the Access database engine, which does use it, differ (`fin-ace`).
+///
+/// The first operation that is invalid (0/0, inf/inf, inf - inf, 0 * inf) or divides by zero
+/// decides the error the formula raises. An infinity or a NaN that `^` returned passes through.
+#[derive(Clone, Copy)]
+struct Term {
+    value: Extended,
+    fault: Option<Fault>,
+}
+
+#[derive(Clone, Copy)]
+enum Fault {
+    DivisionByZero,
+    Invalid,
+}
+
+impl Fault {
+    fn error(self) -> LibError {
+        match self {
+            Fault::DivisionByZero => LibError::new(11, default_error_message(11)),
+            Fault::Invalid => LibError::overflow(default_error_message(6)),
+        }
+    }
+}
+
+const ONE: f64 = 1.0;
+
+fn x(value: f64) -> Term {
+    Term {
+        value: Extended::from_f64(value),
+        fault: None,
+    }
+}
+
+impl From<Extended> for Term {
+    fn from(value: Extended) -> Term {
+        Term { value, fault: None }
+    }
+}
+
+impl Term {
+    fn of(self, other: Term, value: Extended) -> Term {
+        let invalid = value.is_nan() && !self.value.is_nan() && !other.value.is_nan();
+        Term {
+            value,
+            fault: self
+                .fault
+                .or(other.fault)
+                .or(invalid.then_some(Fault::Invalid)),
+        }
+    }
+
+    /// The value stored as a Double. A finite value past the Double range is error 6.
+    fn store(self) -> LibResult<f64> {
+        if let Some(fault) = self.fault {
+            return Err(fault.error());
+        }
+        let stored = self.value.to_f64();
+        if stored.is_infinite() && self.value.is_finite() {
+            return Err(Fault::Invalid.error());
+        }
+        Ok(stored)
+    }
+
+    /// The value without rounding, for a comparison.
+    fn comparable(self) -> LibResult<Extended> {
+        match self.fault {
+            Some(fault) => Err(fault.error()),
+            None if self.value.is_nan() => Err(Fault::Invalid.error()),
+            None => Ok(self.value),
+        }
+    }
+}
+
+impl std::ops::Add for Term {
+    type Output = Term;
+    fn add(self, other: Term) -> Term {
+        self.of(other, self.value + other.value)
+    }
+}
+
+impl std::ops::Sub for Term {
+    type Output = Term;
+    fn sub(self, other: Term) -> Term {
+        self.of(other, self.value - other.value)
+    }
+}
+
+impl std::ops::Mul for Term {
+    type Output = Term;
+    fn mul(self, other: Term) -> Term {
+        self.of(other, self.value * other.value)
+    }
+}
+
+impl std::ops::Div for Term {
+    type Output = Term;
+    fn div(self, other: Term) -> Term {
+        let mut quotient = self.of(other, self.value / other.value);
+        if other.value.is_zero() && self.value.is_finite() && !self.value.is_zero() {
+            quotient.fault = quotient.fault.or(Some(Fault::DivisionByZero));
+        }
+        quotient
+    }
+}
+
+impl std::ops::Neg for Term {
+    type Output = Term;
+    fn neg(self) -> Term {
+        Term {
+            value: -self.value,
+            ..self
+        }
+    }
+}
+
+/// `VBA` comparing a NaN is an invalid operation: error 6.
+fn comparable(value: f64) -> LibResult<f64> {
+    if value.is_nan() {
+        Err(Fault::Invalid.error())
     } else {
-        Err(LibError::invalid_call("financial result is not a number"))
+        Ok(value)
     }
 }
 
@@ -3510,178 +3631,112 @@ fn cashflows(v: &Variant) -> LibResult<Vec<f64>> {
     }
 }
 
-/// The shape of Excel's annuity formulas, fitted to every measured FV/PV/Pmt/IPmt/PPmt case
-/// (P_FV, P_PV, P_Pmt, P_IPmt, P_PPmt): `g = (1 + i)^n` is VBA's `^`; the begin/end factor
-/// `1 + i*t` is rounded to a Double; everything else is evaluated in x87 extended precision and
-/// rounded to Double once, at the end. `IPmt`/`PPmt` call the Double-valued payment and balance
-/// functions and combine them. An exact-zero extended result takes the plain Double evaluation,
-/// because [`X80`] has no signed zero (Excel's `FV` of nper 0 is +0, `PV`'s is -0).
-fn annuity_terms(i: f64, n: f64, t: f64) -> (f64, f64) {
-    (pow(1.0 + i, n), 1.0 + i * t)
+/// `(1 + rate) ^ nper` and the begin/end factor `1 + rate * due`, each stored as a Double.
+fn annuity_terms(rate: f64, nper: f64, due: bool) -> LibResult<(Term, Term)> {
+    let base = (x(ONE) + x(rate)).store()?;
+    let factor = if due { base } else { ONE };
+    // A fractional power of a negative base is the processor's invalid result, whose sign is
+    // set; the sign of the answer it leads to shows it (fin-edges.343 to .348).
+    let growth = pow(base, nper);
+    let growth = if growth.is_nan() { -f64::NAN } else { growth };
+    Ok((x(growth), x(factor)))
 }
 
-fn ext_result(value: X80) -> Option<f64> {
-    if value.mant == 0 {
-        None
+/// Future value of `pv` and `nper` payments `pmt` at `rate` a period.
+fn fv_value(rate: f64, nper: f64, pmt: f64, pv: f64, due: bool) -> LibResult<f64> {
+    if rate == 0.0 {
+        return (-x(pv) - x(pmt) * x(nper)).store();
+    }
+    let (growth, factor) = annuity_terms(rate, nper, due)?;
+    (-x(pv) * growth - x(pmt) * factor * (growth - x(ONE)) / x(rate)).store()
+}
+
+/// The payment that takes `pv` to `fv` over `nper` periods at `rate`.
+fn pmt_value(rate: f64, nper: f64, pv: f64, fv: f64, due: bool) -> LibResult<f64> {
+    if nper == 0.0 {
+        return Err(LibError::invalid_call("Pmt requires nper <> 0"));
+    }
+    if rate == 0.0 {
+        return ((-x(fv) - x(pv)) / x(nper)).store();
+    }
+    let (growth, factor) = annuity_terms(rate, nper, due)?;
+    ((-x(fv) - x(pv) * growth) / (factor * (growth - x(ONE))) * x(rate)).store()
+}
+
+/// The payment and the interest in payment `per`: the balance carried into the period times the
+/// rate. Payments at the start of the period make the first one part of the opening balance, so
+/// it carries no interest and the balance before payment `per` has grown for `per - 2` periods.
+/// `IPmt` answers that 0 without working out the payment, so a fault there does not show.
+fn payment_and_interest(args: &[Variant], needs_payment: bool) -> LibResult<(f64, f64)> {
+    let rate = as_f64(need(args, 0)?)?;
+    let per = as_f64(need(args, 1)?)?;
+    let nper = as_f64(need(args, 2)?)?;
+    let pv = as_f64(need(args, 3)?)?;
+    let fv = opt_f64(args, 4, 0.0)?;
+    let due = due_flag(args, 5)?;
+    if per <= 0.0 || per >= nper + 1.0 {
+        return Err(LibError::invalid_call("period out of range"));
+    }
+    let no_interest = due && per == 1.0;
+    if no_interest && !needs_payment {
+        return Ok((0.0, 0.0));
+    }
+    let payment = pmt_value(rate, nper, pv, fv, due)?;
+    let balance = if no_interest {
+        return Ok((payment, 0.0));
+    } else if !due {
+        fv_value(rate, per - 1.0, payment, pv, false)?
     } else {
-        value.to_f64()
-    }
-}
-
-impl X80 {
-    fn negated(self) -> X80 {
-        X80 {
-            neg: !self.neg && self.mant != 0,
-            ..self
-        }
-    }
-}
-
-/// Future value of `pv` plus `nper` payments `pmt` at periodic rate `i`
-/// (`t` = 0 ordinary / end-of-period, 1 annuity-due / begin-of-period). Shared by
-/// `FV` and the `IPmt`/`PPmt` balance computation.
-fn fv_value(i: f64, n: f64, pmt: f64, pv: f64, t: f64) -> f64 {
-    if i == 0.0 {
-        return -(pv + pmt * n);
-    }
-    let (g, f) = annuity_terms(i, n, t);
-    if [i, n, pmt, pv, g, f].iter().all(|v| v.is_finite()) {
-        let x = X80::of;
-        let growth = x(g);
-        let balance = x(pv).mul(growth);
-        let payments = x(pmt).mul(x(f)).mul(growth.sub(x(1.0))).div(x(i));
-        if let Some(v) = ext_result(balance.negated().sub(payments)) {
-            return v;
-        }
-    }
-    -(pv * g) - pmt * f * (g - 1.0) / i
-}
-
-/// Periodic payment for present value `pv` reaching future value `fv` over `nper`
-/// periods at rate `i` (`t` as in [`fv_value`]). Shared by `Pmt` and `IPmt`/`PPmt`.
-fn pmt_value(i: f64, n: f64, pv: f64, fv: f64, t: f64) -> f64 {
-    if i == 0.0 {
-        return -(pv + fv) / n;
-    }
-    let (g, f) = annuity_terms(i, n, t);
-    if [i, n, pv, fv, g, f].iter().all(|v| v.is_finite()) && g != 1.0 {
-        let x = X80::of;
-        let growth = x(g);
-        let numerator = x(fv).add(x(pv).mul(growth));
-        let divisor = x(f).mul(growth.sub(x(1.0))).div(x(i));
-        if divisor.mant != 0
-            && let Some(v) = ext_result(numerator.negated().div(divisor))
-        {
-            return v;
-        }
-    }
-    -(fv + pv * g) / ((1.0 + i * t) * (g - 1.0) / i)
-}
-
-/// The interest portion of the `per`-th payment (the basis for `IPmt`/`PPmt`). The
-/// interest is the balance carried into the period times the rate; for an annuity
-/// due (`t = 1`) the first period carries no interest and later periods discount by
-/// one period — the numpy-financial/Excel convention, live-verified against VBA
-/// (`IPmt(0.1/12, 2, 36, 10000, 0, 1) = -80.6667`).
-fn ipmt_value(rate: f64, per: f64, nper: f64, pv: f64, fv: f64, t: f64) -> f64 {
-    let pmt = pmt_value(rate, nper, pv, fv, t);
-    let balance = fv_value(rate, per - 1.0, pmt, pv, t);
-    let mut interest = balance * rate;
-    if t == 1.0 && per == 1.0 {
-        return 0.0;
-    }
-    if balance.is_finite() && rate.is_finite() {
-        let x = X80::of;
-        let mut ext = x(balance).mul(x(rate));
-        if t == 1.0 && (1.0 + rate) != 0.0 {
-            ext = ext.div(x(1.0).add(x(rate)));
-        }
-        if let Some(v) = ext_result(ext) {
-            return v;
-        }
-    }
-    if t == 1.0 {
-        interest /= 1.0 + rate;
-    }
-    interest
+        let opening = (x(pv) + x(payment)).store()?;
+        fv_value(rate, per - 2.0, payment, opening, false)?
+    };
+    Ok((payment, (x(balance) * x(rate)).store()?))
 }
 
 pub fn fv(args: &[Variant]) -> LibResult<Variant> {
-    let (i, n, pmt) = (
+    let (rate, nper, pmt) = (
         as_f64(need(args, 0)?)?,
         as_f64(need(args, 1)?)?,
         as_f64(need(args, 2)?)?,
     );
     let pv = opt_f64(args, 3, 0.0)?;
-    let t = due_flag(args, 4)?;
-    finite_result(fv_value(i, n, pmt, pv, t))
+    fv_value(rate, nper, pmt, pv, due_flag(args, 4)?).map(vf64)
 }
 
 pub fn pv(args: &[Variant]) -> LibResult<Variant> {
-    let (i, n, pmt) = (
+    let (rate, nper, pmt) = (
         as_f64(need(args, 0)?)?,
         as_f64(need(args, 1)?)?,
         as_f64(need(args, 2)?)?,
     );
     let fv = opt_f64(args, 3, 0.0)?;
-    let t = due_flag(args, 4)?;
-    if i == 0.0 {
-        return finite_result(-(fv + pmt * n));
+    let due = due_flag(args, 4)?;
+    if rate == 0.0 {
+        return (-x(fv) - x(pmt) * x(nper)).store().map(vf64);
     }
-    let (g, f) = annuity_terms(i, n, t);
-    if g == 0.0 {
-        return Err(LibError::new(11, "Division by zero"));
-    }
-    if [i, n, pmt, fv, g, f].iter().all(|v| v.is_finite()) {
-        let x = X80::of;
-        let growth = x(g);
-        let payments = x(pmt).mul(x(f)).mul(growth.sub(x(1.0))).div(x(i));
-        if let Some(v) = ext_result(x(fv).add(payments).negated().div(growth)) {
-            return finite_result(v);
-        }
-    }
-    finite_result(-(fv + pmt * f * (g - 1.0) / i) / g)
+    let (growth, factor) = annuity_terms(rate, nper, due)?;
+    (-(x(fv) + x(pmt) * factor * (growth - x(ONE)) / x(rate)) / growth)
+        .store()
+        .map(vf64)
 }
 
 pub fn pmt(args: &[Variant]) -> LibResult<Variant> {
-    let (i, n, pv) = (
+    let (rate, nper, pv) = (
         as_f64(need(args, 0)?)?,
         as_f64(need(args, 1)?)?,
         as_f64(need(args, 2)?)?,
     );
     let fv = opt_f64(args, 3, 0.0)?;
-    let t = due_flag(args, 4)?;
-    if n == 0.0 {
-        return Err(LibError::invalid_call("Pmt requires nper <> 0"));
-    }
-    finite_result(pmt_value(i, n, pv, fv, t))
+    pmt_value(rate, nper, pv, fv, due_flag(args, 4)?).map(vf64)
 }
 
 pub fn ipmt(args: &[Variant]) -> LibResult<Variant> {
-    let rate = as_f64(need(args, 0)?)?;
-    let per = as_f64(need(args, 1)?)?;
-    let nper = as_f64(need(args, 2)?)?;
-    let pv = as_f64(need(args, 3)?)?;
-    let fv = opt_f64(args, 4, 0.0)?;
-    let t = due_flag(args, 5)?;
-    if nper <= 0.0 || per < 1.0 || per > nper {
-        return Err(LibError::invalid_call("IPmt period out of range"));
-    }
-    finite_result(ipmt_value(rate, per, nper, pv, fv, t))
+    Ok(vf64(payment_and_interest(args, false)?.1))
 }
 
 pub fn ppmt(args: &[Variant]) -> LibResult<Variant> {
-    let rate = as_f64(need(args, 0)?)?;
-    let per = as_f64(need(args, 1)?)?;
-    let nper = as_f64(need(args, 2)?)?;
-    let pv = as_f64(need(args, 3)?)?;
-    let fv = opt_f64(args, 4, 0.0)?;
-    let t = due_flag(args, 5)?;
-    if nper <= 0.0 || per < 1.0 || per > nper {
-        return Err(LibError::invalid_call("PPmt period out of range"));
-    }
-    let payment = pmt_value(rate, nper, pv, fv, t);
-    finite_result(payment - ipmt_value(rate, per, nper, pv, fv, t))
+    let (payment, interest) = payment_and_interest(args, true)?;
+    (x(payment) - x(interest)).store().map(vf64)
 }
 
 pub fn sln(args: &[Variant]) -> LibResult<Variant> {
@@ -3691,11 +3746,7 @@ pub fn sln(args: &[Variant]) -> LibResult<Variant> {
     if life == 0.0 {
         return Err(LibError::invalid_call("SLN requires life <> 0"));
     }
-    let depreciation = (cost - salvage) / life;
-    if depreciation.is_infinite() {
-        return Err(LibError::overflow("SLN"));
-    }
-    finite_result(depreciation)
+    ((x(cost) - x(salvage)) / x(life)).store().map(vf64)
 }
 
 pub fn syd(args: &[Variant]) -> LibResult<Variant> {
@@ -3709,12 +3760,14 @@ pub fn syd(args: &[Variant]) -> LibResult<Variant> {
     if life <= 0.0 || period <= 0.0 || period > life {
         return Err(LibError::invalid_call("SYD period out of range"));
     }
-    finite_result((cost - salvage) * (life - period + 1.0) * 2.0 / (life * (life + 1.0)))
+    let remaining = x(life) - x(period) + x(ONE);
+    ((x(cost) - x(salvage)) * remaining * x(2.0) / (x(life) * (x(life) + x(ONE))))
+        .store()
+        .map(vf64)
 }
 
-/// `DDB(cost, salvage, life, period, [factor = 2])` → double-declining-balance
-/// depreciation for `period`. Compute the period's payment and subtract any
-/// excess depreciation beyond salvage, in the order measured by `P_DDB`.
+/// `DDB(cost, salvage, life, period, [factor = 2])`, double-declining-balance depreciation for
+/// `period`: the period's payment less any depreciation beyond salvage (P_DDB).
 pub fn ddb(args: &[Variant]) -> LibResult<Variant> {
     let cost = as_f64(need(args, 0)?)?;
     let salvage = as_f64(need(args, 1)?)?;
@@ -3734,52 +3787,40 @@ pub fn ddb(args: &[Variant]) -> LibResult<Variant> {
         return Ok(vf64(0.0));
     }
     if period <= 1.0 {
-        return Ok(vf64((cost * factor / life).min(cost - salvage)));
+        let payment = (x(cost) * x(factor) / x(life)).store()?;
+        return Ok(vf64(payment.min(cost - salvage)));
     }
-    let rate = (life - factor) / life;
-    // Excel rounds the powers to Double, then evaluates each payment/total
-    // expression in extended precision before storing it as a Double.
-    let x = X80::of;
-    let growth = pow(rate, period - 1.0);
-    let end = pow(rate, period);
-    if !growth.is_finite() || !end.is_finite() {
-        return Err(LibError::overflow("DDB power is not finite"));
-    }
-    let payment = x(factor)
-        .mul(x(cost))
-        .div(x(life))
-        .mul(x(growth))
-        .to_f64()
-        .ok_or_else(|| LibError::overflow("DDB"))?;
-    let total = x(cost)
-        .mul(x(1.0).sub(x(end)))
-        .to_f64()
-        .ok_or_else(|| LibError::overflow("DDB"))?;
-    let excess = total - cost + salvage;
-    let depreciation = payment - excess.max(0.0);
-    finite_result(depreciation.max(0.0))
+    // The powers are rounded to Double, then each payment/total expression is evaluated in
+    // extended precision and stored.
+    let left = ((x(life) - x(factor)) / x(life)).store()?;
+    let payment = x(factor) * x(cost) / x(life) * x(pow(left, period - 1.0));
+    let payment = comparable(payment.store()?)?;
+    let total = (x(cost) * (x(ONE) - x(pow(left, period)))).store()?;
+    let excess = comparable(total - cost + salvage)?;
+    Ok(vf64((payment - excess.max(0.0)).max(0.0)))
 }
 
 pub fn nper(args: &[Variant]) -> LibResult<Variant> {
-    let (i, pmt, pv) = (
+    let (rate, pmt, pv) = (
         as_f64(need(args, 0)?)?,
         as_f64(need(args, 1)?)?,
         as_f64(need(args, 2)?)?,
     );
     let fv = opt_f64(args, 3, 0.0)?;
-    let t = due_flag(args, 4)?;
-    if i <= -1.0 || (i == 0.0 && pmt == 0.0) {
+    let due = due_flag(args, 4)?;
+    if rate <= -1.0 || (rate == 0.0 && pmt == 0.0) {
         return Err(LibError::invalid_call("NPer argument out of range"));
     }
-    if i == 0.0 {
-        return finite_result(-(pv + fv) / pmt);
+    if rate == 0.0 {
+        return (-(x(pv) + x(fv)) / x(pmt)).store().map(vf64);
     }
-    let payment = if t != 0.0 {
-        pmt * (1.0 + i) / i
+    let payment = if due {
+        ((x(ONE) + x(rate)) * x(pmt) / x(rate)).store()?
     } else {
-        pmt / i
+        (x(pmt) / x(rate)).store()?
     };
-    let (mut future, mut present) = (-fv + payment, pv + payment);
+    let mut future = (-x(fv) + x(payment)).store()?;
+    let mut present = (x(pv) + x(payment)).store()?;
     if future < 0.0 && present < 0.0 {
         future = -future;
         present = -present;
@@ -3788,7 +3829,23 @@ pub fn nper(args: &[Variant]) -> LibResult<Variant> {
     }
     // Separate logarithms preserve Excel's rounding, including its cancellation
     // at tiny rates (P_NPer.13). ln(future/present) gives a different answer.
-    finite_result((ln(future) - ln(present)) / ln(1.0 + i))
+    let base = (x(ONE) + x(rate)).store()?;
+    ((x(ln(future)) - x(ln(present))) / x(ln(base)))
+        .store()
+        .map(vf64)
+}
+
+/// The flows discounted at `rate`, the denominator and the sum kept in extended precision. The
+/// denominator's update also differs from multiplication by `1 + rate` near -1.
+fn discounted(flows: impl Iterator<Item = f64>, rate: f64) -> Term {
+    let (mut denominator, mut total) = (x(ONE), x(0.0));
+    for flow in flows {
+        denominator = denominator + denominator * x(rate);
+        if flow != 0.0 {
+            total = total + x(flow) / denominator;
+        }
+    }
+    total
 }
 
 pub fn npv(args: &[Variant]) -> LibResult<Variant> {
@@ -3800,19 +3857,9 @@ pub fn npv(args: &[Variant]) -> LibResult<Variant> {
     if array.vtype() == VarType::ArrayVariant && array.as_safearray().is_none() {
         return Err(LibError::invalid_call("NPV requires an allocated array"));
     }
-    let flows = cashflows(array)?;
-    let x = X80::of;
-    let rate = x(rate);
-    let (mut denominator, mut acc) = (x(1.0), x(0.0));
-    // Excel retains the denominator and sum in extended precision. Its ordered
-    // denominator update also differs from multiplication by (1 + rate) near -1.
-    for cf in flows {
-        denominator = denominator.add(denominator.mul(rate));
-        acc = acc.add(x(cf).div(denominator));
-    }
-    acc.to_f64()
+    discounted(cashflows(array)?.into_iter(), rate)
+        .store()
         .map(vf64)
-        .ok_or_else(|| LibError::overflow("NPV total"))
 }
 
 pub fn irr(args: &[Variant]) -> LibResult<Variant> {
@@ -3831,45 +3878,51 @@ pub fn irr(args: &[Variant]) -> LibResult<Variant> {
     // Evaluate each discounted payment in order. The polynomial has the same
     // roots, but Newton's method on it chooses different roots and accepts
     // cases for which Excel reports error 5 (P_IRR.3/.10/.13/.14/.21).
-    let npv = |rate: f64| -> LibResult<f64> {
+    let npv = |rate: f64| -> LibResult<Extended> {
         if rate <= -1.0 || !rate.is_finite() {
             return Err(no_root());
         }
-        // VBA keeps the running discount factor and sum in x87 extended precision.
-        // Rounding each payment to Double loses the captured IRR.1/.11/.15/.19 bits.
-        let x = X80::of;
-        let (mut denominator, mut total) = (x(1.0), x(0.0));
-        for flow in &flows {
-            denominator = denominator.add(denominator.mul(x(rate)));
-            total = total.add(x(*flow).div(denominator));
-        }
-        total.to_f64().ok_or_else(no_root)
+        discounted(flows.iter().copied(), rate).comparable()
+    };
+    let small = |value: Extended, tolerance: f64| {
+        value.abs().compare(Extended::from_f64(tolerance)) == Some(Ordering::Less)
     };
     let tolerance = flows.iter().map(|v| v.abs()).fold(0.0, f64::max) * 1e-9;
     let mut rate0 = opt_f64(args, 1, 0.1)?;
     let mut value0 = npv(rate0)?;
-    if value0.abs() < tolerance {
+    if small(value0, tolerance) {
         return Ok(vf64(rate0));
     }
-    let mut rate1 = rate0 + if value0 > 0.0 { 1e-5 } else { -1e-5 };
+    let falling = value0.is_negative();
+    let mut rate1 = rate0 + if falling { -1e-5 } else { 1e-5 };
     let mut value1 = npv(rate1)?;
     for _ in 0..40 {
-        if value0 == value1 {
+        if value0.compare(value1) == Some(Ordering::Equal) {
             rate0 += if rate1 > rate0 { -1e-5 } else { 1e-5 };
             value0 = npv(rate0)?;
-            if value0 == value1 {
+            if value0.compare(value1) == Some(Ordering::Equal) {
                 return Err(no_root());
             }
         }
-        rate0 = rate1 - (rate1 - rate0) * value1 / (value1 - value0);
+        rate0 = secant(rate0, rate1, value0, value1)?;
+        // A step to -1 or below, where no rate lies, goes halfway there from the last rate.
+        if rate0 <= -1.0 {
+            rate0 = (rate1 - 1.0) / 2.0;
+        }
         value0 = npv(rate0)?;
-        if value0.abs() < tolerance && (rate0 - rate1).abs() < 1e-7 {
+        if small(value0, tolerance) && (rate0 - rate1).abs() < 1e-7 {
             return Ok(vf64(rate0));
         }
         std::mem::swap(&mut rate0, &mut rate1);
         std::mem::swap(&mut value0, &mut value1);
     }
     Err(no_root())
+}
+
+/// The next rate of `IRR`'s and `Rate`'s secant iterations.
+fn secant(r0: f64, r1: f64, y0: Extended, y1: Extended) -> LibResult<f64> {
+    let (y0, y1) = (Term::from(y0), Term::from(y1));
+    (x(r1) - (x(r1) - x(r0)) * y1 / (y1 - y0)).store()
 }
 
 pub fn mirr(args: &[Variant]) -> LibResult<Variant> {
@@ -3885,179 +3938,21 @@ pub fn mirr(args: &[Variant]) -> LibResult<Variant> {
     if finance == -1.0 || reinvest == -1.0 || n <= 1.0 {
         return Err(invalid());
     }
-    let present_value = |rate: f64, positive: bool| {
-        let (mut denominator, mut total) = (1.0, 0.0);
-        for flow in &flows {
-            denominator += denominator * rate;
-            if if positive { *flow > 0.0 } else { *flow < 0.0 } {
-                total += flow / denominator;
-            }
-        }
-        total
+    // Neither sum is stored before the quotient (P_MIRR.13, fin-edges.990).
+    let present = |rate: f64, side: fn(f64, f64) -> f64| {
+        discounted(flows.iter().map(|flow| side(*flow, 0.0)), rate)
     };
-    let negative = present_value(finance, false);
-    if negative == 0.0 {
-        return Err(LibError::new(11, "MIRR has no negative cash flow"));
+    let negative = present(finance, f64::min);
+    if negative.value.is_zero() {
+        return Err(Fault::DivisionByZero.error());
     }
-    let positive = present_value(reinvest, true);
-    let growth = -positive * pow(reinvest + 1.0, n) / (negative * (finance + 1.0));
+    let positive = present(reinvest, f64::max);
+    let base = (x(reinvest) + x(ONE)).store()?;
+    let growth = (-positive * x(pow(base, n)) / (negative * (x(finance) + x(ONE)))).store()?;
     if growth < 0.0 {
         return Err(invalid());
     }
-    finite_result(pow(growth, 1.0 / (n - 1.0)) - 1.0)
-}
-
-/// An x87 80-bit extended value: a 64-bit significand rounded to nearest-even after every
-/// operation, `mant * 2^exp` with bit 63 of `mant` set (or `mant == 0` for zero). VBA's `Rate`
-/// evaluates its function and its secant step in this precision and rounds to Double only where
-/// it stores a variable; Double-only or exact arithmetic each leave one-ulp differences in
-/// RateShape (`lin_fv1.5`, `lin_fv2`, `far_n1_12`, `a360_g*`, ...). Finite values only; the
-/// exponent is unbounded here, and range is checked when a value is stored as a Double.
-#[derive(Clone, Copy)]
-struct X80 {
-    neg: bool,
-    mant: u64,
-    exp: i32,
-}
-
-impl X80 {
-    /// Round `mant * 2^exp` to 64 significant bits (nearest, ties to even). Callers keep at
-    /// least two bits below the last one and fold what they discard into the last bit (sticky).
-    /// A value but zero has its top bit set.
-    fn new(neg: bool, mant: u128, exp: i32) -> X80 {
-        if mant == 0 {
-            return X80 {
-                neg: false,
-                mant: 0,
-                exp: 0,
-            };
-        }
-        let zeros = mant.leading_zeros();
-        let mant = mant << zeros;
-        let (high, low) = ((mant >> 64) as u64, mant as u64);
-        Self::rounded(neg, high, low, exp + 64 - zeros as i32)
-    }
-
-    /// `(high + low * 2^-64) * 2^exp` rounded; `high` has its top bit set.
-    fn rounded(neg: bool, high: u64, low: u64, exp: i32) -> X80 {
-        let up = low > 1 << 63 || (low == 1 << 63 && high & 1 == 1);
-        let (mant, over) = high.overflowing_add(u64::from(up));
-        X80 {
-            neg,
-            mant: if over { 1 << 63 } else { mant },
-            exp: exp + i32::from(over),
-        }
-    }
-
-    /// A finite Double, exactly.
-    fn of(x: f64) -> X80 {
-        let bits = x.to_bits();
-        let neg = bits >> 63 != 0;
-        let biased = ((bits >> 52) & 0x7ff) as i32;
-        let frac = bits & ((1u64 << 52) - 1);
-        let (m, e) = if biased == 0 {
-            (frac, -1074)
-        } else {
-            (frac | (1u64 << 52), biased - 1075)
-        };
-        X80::new(neg, u128::from(m), e)
-    }
-
-    fn mul(self, o: X80) -> X80 {
-        X80::new(
-            self.neg != o.neg,
-            u128::from(self.mant) * u128::from(o.mant),
-            self.exp + o.exp,
-        )
-    }
-
-    /// `o` must be non-zero.
-    fn div(self, o: X80) -> X80 {
-        if self.mant == 0 {
-            return self;
-        }
-        // Both have their top bit set, so this quotient has 64 bits, the top one set.
-        let shift = 63 + u32::from(self.mant < o.mant);
-        let n = u128::from(self.mant) << shift;
-        let q = (n / u128::from(o.mant)) as u64;
-        let r = (n as u64).wrapping_sub(q.wrapping_mul(o.mant));
-        // The fraction the remainder leaves, to below, at or above a half.
-        let low = match (o.mant - r).cmp(&r) {
-            std::cmp::Ordering::Greater => 0,
-            std::cmp::Ordering::Equal => 1 << 63,
-            std::cmp::Ordering::Less => u64::MAX,
-        };
-        Self::rounded(self.neg != o.neg, q, low, self.exp - o.exp - shift as i32)
-    }
-
-    fn add(self, o: X80) -> X80 {
-        if o.mant == 0 {
-            return self;
-        }
-        if self.mant == 0 {
-            return o;
-        }
-        let (big, small) = if (self.exp, self.mant) >= (o.exp, o.mant) {
-            (self, o)
-        } else {
-            (o, self)
-        };
-        // 62 guard bits, with the bits shifted out of the smaller operand kept as a sticky bit.
-        let a = u128::from(big.mant) << 62;
-        let b = u128::from(small.mant) << 62;
-        let d = (big.exp - small.exp) as u32;
-        let b = if d >= 126 {
-            1
-        } else {
-            (b >> d) | u128::from(b & ((1u128 << d) - 1) != 0)
-        };
-        let m = if big.neg == small.neg { a + b } else { a - b };
-        X80::new(big.neg, m, big.exp - 62)
-    }
-
-    fn sub(self, o: X80) -> X80 {
-        self.add(X80 { neg: !o.neg, ..o })
-    }
-
-    /// The value stored as a Double; `None` when it overflows the Double range.
-    fn to_f64(self) -> Option<f64> {
-        let sign = u64::from(self.neg) << 63;
-        if self.mant == 0 {
-            return Some(f64::from_bits(sign));
-        }
-        if self.exp + 63 >= -1022 {
-            let (mut m, mut top) = (self.mant >> 11, self.exp + 63);
-            let rest = self.mant & 0x7ff;
-            if rest > 0x400 || (rest == 0x400 && m & 1 == 1) {
-                m += 1;
-                if m == 1 << 53 {
-                    m >>= 1;
-                    top += 1;
-                }
-            }
-            if top > 1023 {
-                return None;
-            }
-            let biased = (top + 1023) as u64;
-            Some(f64::from_bits(
-                sign | (biased << 52) | (m & ((1u64 << 52) - 1)),
-            ))
-        } else {
-            // Subnormal: round to a multiple of 2^-1074.
-            let s = (-(self.exp + 1074)) as u32;
-            if s >= 66 {
-                return Some(f64::from_bits(sign));
-            }
-            let mant = u128::from(self.mant);
-            let mut m = mant >> s;
-            let rem = mant & ((1u128 << s) - 1);
-            let half = 1u128 << (s - 1);
-            if rem > half || (rem == half && m & 1 == 1) {
-                m += 1;
-            }
-            Some(f64::from_bits(sign | m as u64))
-        }
-    }
+    (x(pow(growth, 1.0 / (n - 1.0))) - x(ONE)).store().map(vf64)
 }
 
 /// A double-double value `hi + lo`, for a `pow` accurate well past Double precision.
@@ -4183,33 +4078,18 @@ fn pow_rounded(base: f64, n: f64) -> f64 {
     sign * (v.0 + v.1)
 }
 
-/// `Rate`'s function of the rate `r`, `pv (1+r)^n + pmt (1+r type) ((1+r)^n - 1) / r + fv`,
-/// as VBA evaluates it: `1+r` and `(1+r)^n` stored as Doubles, the rest in x87 extended
-/// precision, the result stored as a Double. `(1+r)^n` or the result overflowing is error 6
-/// (RateShape `a360_far_g10`, `a360_far_g50`); a NaN (a negative base) is error 5.
+/// `Rate`'s function of the rate `r`, `pv (1+r)^n + pmt (1+r type) ((1+r)^n - 1) / r + fv`:
+/// `1+r` and `(1+r)^n` stored as Doubles, the rest in extended precision, the result stored as a
+/// Double.
 fn rate_eval(r: f64, nper: f64, pmt: f64, pv: f64, fv: f64, due: bool) -> LibResult<f64> {
-    let overflow = || LibError::overflow("Rate");
-    let x = X80::of;
-    if !r.is_finite() {
-        return Err(overflow());
+    if r == 0.0 {
+        return (x(pv) + x(pmt) * x(nper) + x(fv)).store();
     }
-    let v = if r == 0.0 {
-        x(pv).add(x(pmt).mul(x(nper))).add(x(fv))
-    } else {
-        let base = x(r).add(x(1.0)).to_f64().ok_or_else(overflow)?;
-        let growth = pow_rounded(base, nper);
-        if growth.is_nan() {
-            return Err(LibError::invalid_call("Rate failed to converge"));
-        }
-        if growth.is_infinite() {
-            return Err(overflow());
-        }
-        let g = x(growth);
-        let t2 = if due { x(base) } else { x(1.0) };
-        let annuity = x(pmt).mul(t2).mul(g.sub(x(1.0))).div(x(r));
-        x(pv).mul(g).add(annuity).add(x(fv))
-    };
-    v.to_f64().ok_or_else(overflow)
+    let base = (x(r) + x(ONE)).store()?;
+    let growth = x(pow_rounded(base, nper));
+    let factor = x(if due { base } else { ONE });
+    let annuity = x(pmt) * factor * (growth - x(ONE)) / x(r);
+    comparable((x(pv) * growth + annuity + x(fv)).store()?)
 }
 
 /// `Rate(nper, pmt, pv, [fv], [type], [guess])`, VBA's secant iteration, pinned bit for bit by
@@ -4231,35 +4111,26 @@ pub fn rate(args: &[Variant]) -> LibResult<Variant> {
     let pmt = as_f64(need(args, 1)?)?;
     let pv = as_f64(need(args, 2)?)?;
     let fv = opt_f64(args, 3, 0.0)?;
-    let due = due_flag(args, 4)? != 0.0;
+    let due = due_flag(args, 4)?;
+    let mut r0 = opt_f64(args, 5, 0.1)?;
     if nper <= 0.0 {
         return Err(LibError::invalid_call("Rate requires nper > 0"));
     }
     let no_root = || LibError::invalid_call("Rate failed to converge");
     let f = |r: f64| rate_eval(r, nper, pmt, pv, fv, due);
-    let x = X80::of;
-    let mut r0 = opt_f64(args, 5, 0.1)?;
     let mut y0 = f(r0)?;
     let mut r1 = if y0 > 0.0 { r0 / 2.0 } else { r0 * 2.0 };
     let mut y1 = f(r1)?;
     for _ in 0..MAX_STEPS {
         if y1 == y0 {
-            let moved = if r1 > r0 {
-                x(r0).sub(x(NUDGE))
-            } else {
-                x(r0).add(x(NUDGE))
-            };
-            r0 = moved.to_f64().ok_or_else(no_root)?;
+            let nudge = if r1 > r0 { -NUDGE } else { NUDGE };
+            r0 = (x(r0) + x(nudge)).store()?;
             y0 = f(r0)?;
             if y1 == y0 {
                 return Err(no_root());
             }
         }
-        let step = x(r1).sub(x(r0)).mul(x(y1)).div(x(y1).sub(x(y0)));
-        r0 = x(r1)
-            .sub(step)
-            .to_f64()
-            .ok_or_else(|| LibError::overflow("Rate"))?;
+        r0 = secant(r0, r1, Extended::from_f64(y0), Extended::from_f64(y1))?;
         y0 = f(r0)?;
         if y0.abs() < TOLERANCE {
             return Ok(vf64(r0));
@@ -4696,90 +4567,6 @@ pub fn grant_access_to_multiple_files(args: &[Variant]) -> LibResult<Variant> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// Round `mant * 2^exp` to `bits` significant bits (nearest, ties to even). Callers keep at
-    /// least two bits below the target and fold any discarded low bits into the last bit (sticky).
-    fn round_significand(mant: u128, exp: i32, bits: u32) -> (u128, i32) {
-        if mant == 0 {
-            return (0, 0);
-        }
-        let width = 128 - mant.leading_zeros();
-        if width <= bits {
-            let s = bits - width;
-            return (mant << s, exp - s as i32);
-        }
-        let shift = width - bits;
-        let mut m = mant >> shift;
-        let rem = mant & ((1u128 << shift) - 1);
-        let half = 1u128 << (shift - 1);
-        if rem > half || (rem == half && m & 1 == 1) {
-            m += 1;
-        }
-        let mut e = exp + shift as i32;
-        if m >> bits != 0 {
-            m >>= 1;
-            e += 1;
-        }
-        (m, e)
-    }
-
-    /// Extended arithmetic against wider integers rounded bit by bit.
-    #[test]
-    fn extended_arithmetic_is_rounded_exactly() {
-        let mut state = 0x9E37_79B9_7F4A_7C15_u64;
-        let mut next = || {
-            state ^= state << 13;
-            state ^= state >> 7;
-            state ^= state << 17;
-            state
-        };
-        let wide = |neg: bool, mant: u128, exp: i32| {
-            let (m, e) = round_significand(mant, exp, 64);
-            (neg && m != 0, m as u64, e)
-        };
-        let parts = |x: X80| (x.neg, x.mant, x.exp);
-        for round in 0..400_000 {
-            let mut number = || {
-                // Few bits at either end make ties and carries.
-                let mant = match next() % 4 {
-                    0 => next(),
-                    1 => next() & !0 << (next() % 64),
-                    2 => next() | u64::MAX >> (next() % 64),
-                    _ => (1 << 63) | (next() % 5),
-                } | 1 << 63;
-                X80 {
-                    neg: next() & 1 == 1,
-                    mant,
-                    exp: (next() % 140) as i32 - 70,
-                }
-            };
-            let (a, b) = (number(), number());
-            let product = u128::from(a.mant) * u128::from(b.mant);
-            assert_eq!(
-                parts(a.mul(b)),
-                wide(a.neg != b.neg, product, a.exp + b.exp),
-                "{round}"
-            );
-            let (n, d) = (u128::from(a.mant) << 64, u128::from(b.mant));
-            let rest = (n % d) << 62;
-            let quotient = ((n / d) << 62) | (rest / d) | u128::from(rest % d != 0);
-            assert_eq!(
-                parts(a.div(b)),
-                wide(a.neg != b.neg, quotient, a.exp - b.exp - 126),
-                "{round}"
-            );
-            let (m, e) = round_significand(u128::from(a.mant), a.exp, 53);
-            let value = m as f64 * 2f64.powi(e);
-            assert_eq!(a.to_f64(), Some(if a.neg { -value } else { value }));
-            let double = f64::from_bits(next());
-            if double.is_finite() {
-                assert_eq!(
-                    X80::of(double).to_f64().map(f64::to_bits),
-                    Some(double.to_bits())
-                );
-            }
-        }
-    }
 
     /// `TypeName` documents "Nothing" for an "object variable that doesn't refer to an object".
     /// An object the runtime did not make is its interface pointer and has no identity number

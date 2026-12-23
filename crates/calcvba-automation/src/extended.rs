@@ -231,10 +231,29 @@ impl Extended {
         }
     }
 
+    /// The NaN of an operation with a NaN operand: that operand, and of two the one with the
+    /// larger significand, a positive one first. `None` when neither is a NaN.
+    #[cold]
+    fn nan_of(self, other: Self) -> Option<Self> {
+        match (self.is_nan(), other.is_nan()) {
+            (false, false) => None,
+            (true, false) => Some(self),
+            (false, true) => Some(other),
+            (true, true) => {
+                let rank = |value: Self| (value.mant, !value.is_negative());
+                Some(if rank(self) >= rank(other) {
+                    self
+                } else {
+                    other
+                })
+            }
+        }
+    }
+
     #[cold]
     fn add_special(self, other: Self) -> Self {
-        if self.is_nan() || other.is_nan() {
-            return Self::NAN;
+        if let Some(nan) = self.nan_of(other) {
+            return nan;
         }
         match (self.is_special(), other.is_special()) {
             (true, true) if self.is_negative() != other.is_negative() => Self::NAN,
@@ -412,7 +431,8 @@ impl Sub for Extended {
 
     #[inline]
     fn sub(self, other: Self) -> Self {
-        self + -other
+        // A NaN keeps its sign.
+        self + if other.is_nan() { other } else { -other }
     }
 }
 
@@ -423,7 +443,9 @@ impl Mul for Extended {
     fn mul(self, other: Self) -> Self {
         let neg = self.is_negative() != other.is_negative();
         if self.is_special() || other.is_special() {
-            return if self.is_nan() || other.is_nan() || self.is_zero() || other.is_zero() {
+            return if let Some(nan) = self.nan_of(other) {
+                nan
+            } else if self.is_zero() || other.is_zero() {
                 Self::NAN
             } else {
                 Self::infinity(neg)
@@ -445,9 +467,9 @@ impl Div for Extended {
     fn div(self, other: Self) -> Self {
         let neg = self.is_negative() != other.is_negative();
         if self.is_special() || other.is_special() || self.is_zero() || other.is_zero() {
-            return if self.is_nan()
-                || other.is_nan()
-                || (self.is_special() && other.is_special())
+            return if let Some(nan) = self.nan_of(other) {
+                nan
+            } else if (self.is_special() && other.is_special())
                 || (self.is_zero() && other.is_zero())
             {
                 Self::NAN
@@ -686,14 +708,13 @@ mod tests {
     #[cfg(all(target_arch = "x86_64", not(miri)))]
     #[test]
     fn every_operation_matches_the_x87() {
-        let same = |a: Extended, b: Extended| a == b || (a.is_nan() && b.is_nan());
         let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
         for _ in 0..400_000 {
             let (a, b) = (rng.extended(), rng.extended());
-            assert!(same(a + b, x87::add(a, b)), "{a:x?} + {b:x?}");
-            assert!(same(a - b, x87::sub(a, b)), "{a:x?} - {b:x?}");
-            assert!(same(a * b, x87::mul(a, b)), "{a:x?} * {b:x?}");
-            assert!(same(a / b, x87::div(a, b)), "{a:x?} / {b:x?}");
+            assert!(a + b == x87::add(a, b), "{a:x?} + {b:x?}");
+            assert!(a - b == x87::sub(a, b), "{a:x?} - {b:x?}");
+            assert!(a * b == x87::mul(a, b), "{a:x?} * {b:x?}");
+            assert!(a / b == x87::div(a, b), "{a:x?} / {b:x?}");
             let (ours, theirs) = (a.to_f64(), x87::to_f64(a));
             assert!(
                 ours.to_bits() == theirs.to_bits() || (ours.is_nan() && theirs.is_nan()),
@@ -712,7 +733,7 @@ mod tests {
                 );
             }
             let x = rng.double();
-            assert!(same(Extended::from_f64(x), x87::from_f64(x)), "{x:e}");
+            assert!(Extended::from_f64(x) == x87::from_f64(x), "{x:e}");
         }
     }
 

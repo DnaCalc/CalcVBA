@@ -32,24 +32,39 @@ pub(super) fn given(func: &CalcFunc, inst: &CalcInst) -> bool {
     }
 }
 
-/// Whether the blocks of a procedure run in the order they are listed in, except for the ones
-/// that only return.
-pub(super) fn runs_forward(func: &CalcFunc) -> bool {
+/// For each block of a procedure, a number higher than that of every block that can run before
+/// it, if no block runs twice.
+pub(super) fn ranks(func: &CalcFunc) -> Option<Vec<usize>> {
     let position = |id: BlockId| func.blocks.iter().position(|block| block.id == id);
-    let returns = |at: usize| {
-        let block = &func.blocks[at];
-        block.instrs.is_empty() && matches!(block.terminator, CalcTerminator::Return)
-    };
-    func.blocks.iter().enumerate().all(|(at, block)| {
-        let next = match &block.terminator {
-            CalcTerminator::Jump(next) => vec![*next],
+    let mut before = vec![0; func.blocks.len()];
+    let mut next = Vec::with_capacity(func.blocks.len());
+    for block in &func.blocks {
+        let after = match &block.terminator {
+            CalcTerminator::Jump(next) => vec![position(*next)?],
             CalcTerminator::Branch {
                 then_blk, else_blk, ..
-            } => vec![*then_blk, *else_blk],
+            } => vec![position(*then_blk)?, position(*else_blk)?],
             _ => Vec::new(),
         };
-        (next.into_iter()).all(|next| position(next).is_some_and(|next| next > at || returns(next)))
-    })
+        for at in &after {
+            before[*at] += 1;
+        }
+        next.push(after);
+    }
+    let mut ready: Vec<usize> = (0..before.len()).filter(|at| before[*at] == 0).collect();
+    let mut ranks = vec![0; before.len()];
+    let mut ranked = 0;
+    while let Some(at) = ready.pop() {
+        ranks[at] = ranked;
+        ranked += 1;
+        for &after in &next[at] {
+            before[after] -= 1;
+            if before[after] == 0 {
+                ready.push(after);
+            }
+        }
+    }
+    (ranked == ranks.len()).then_some(ranks)
 }
 
 /// One write: its address, 0 until it happens, and what was there.
@@ -57,13 +72,18 @@ struct Change {
     address: Variable,
     before: Variable,
     ty: std::cell::Cell<Option<ir::Type>>,
+    /// The rank of its block.
+    rank: std::cell::Cell<usize>,
 }
 
-/// The writes of a procedure, in the order they run.
+/// The writes of a procedure, in the order they are lowered in.
 #[derive(Default)]
 pub(super) struct Changes {
     all: Vec<Change>,
     lowered: std::cell::Cell<usize>,
+    ranks: Vec<usize>,
+    /// The rank of the block being lowered.
+    rank: std::cell::Cell<usize>,
 }
 
 impl Changes {
@@ -82,17 +102,29 @@ impl Changes {
                     address,
                     before,
                     ty: Default::default(),
+                    rank: Default::default(),
                 }
             })
             .collect();
         Self {
             all,
             lowered: Default::default(),
+            ranks: ranks(func).unwrap_or_default(),
+            rank: Default::default(),
         }
     }
 }
 
 impl LowerFunc<'_> {
+    /// The block at this position is lowered next.
+    pub(crate) fn begin_changes(&self, position: usize) {
+        if let Some(frameless) = self.frameless() {
+            let changes = &frameless.changes;
+            let rank = changes.ranks.get(position).copied();
+            changes.rank.set(rank.unwrap_or_default());
+        }
+    }
+
     /// A number of this type is about to be written to `address`.
     pub(crate) fn keep_for_undo(
         &self,
@@ -121,6 +153,7 @@ impl LowerFunc<'_> {
             builder.ins().uextend(types::I64, before)
         };
         change.ty.set(Some(ty));
+        change.rank.set(changes.rank.get());
         builder.def_var(change.before, before);
         builder.def_var(change.address, address);
         Ok(())
@@ -131,7 +164,10 @@ impl LowerFunc<'_> {
         let Some(frameless) = self.frameless() else {
             return;
         };
-        for change in frameless.changes.all.iter().rev() {
+        let mut all: Vec<_> = frameless.changes.all.iter().collect();
+        // Those of one block keep their order.
+        all.sort_by_key(|change| change.rank.get());
+        for change in all.into_iter().rev() {
             let Some(ty) = change.ty.get() else { continue };
             let address = builder.use_var(change.address);
             let [put_back, next] = self.branches(builder);

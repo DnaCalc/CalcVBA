@@ -1,5 +1,29 @@
 # VBA performance against Excel
 
+## Linux, December 23, night: buffers in records
+
+RecordBuffer, one of the three workloads that Excel ran faster than the JIT, takes 0.09 to 0.14 ms in the cloud container, against 0.57 to 1.03 for
+6654654 (two runs each in turn). A run of 5,000 values on it took these instructions of compiled code and its helpers:
+
+| for each value | 6654654 | now |
+| --- | ---: | ---: |
+| `PushValue`, which appends it, with its call | about 1,650 | 94 |
+| the loop of `BufferSum`, four statements | 228 | 150 |
+
+`PushValue` runs without a frame now, except for the 9 calls out of 5,000 that resize the buffer. The loop finds the record and its array
+once. A good part of what is left there is the addition with the precision of Excel's Doubles. On the PC the workload took 1.13 ms against
+Excel's 0.87 before this; a new run there has to show the rest. No other workload changed clearly, and all checksums are the same.
+
+**Calls with texts**, ns for each call in a loop of 2,000,000, against f7984ae (three processes each in turn, median):
+
+| | f7984ae | now |
+| --- | ---: | ---: |
+| `Pick(s, i)`: a String ByRef, copied to a variable, `Len` | 186 | 105 |
+| `Tag(s, i)`: a String ByVal that the function returns, one time in four with `& "x"` | 281 | 176 |
+
+These calls copied more texts than VBA asks for: an empty one for each String variable and parameter, and a second copy of an argument
+and of a result.
+
 ## Linux, December 23, evening: Currency, arrays as arguments and results, dates as text
 
 Cloud container, ns for each call, against 9334e2a12 (three runs each in turn, median; the clock's step is 13 ns). These are the
@@ -32,7 +56,7 @@ The benchmark's checksums are the same, and its times are within the noise of th
 the two programs built, but runs the same number of instructions and is as fast in the other.
 
 RecordBuffer stays behind Excel: of about 1,900 instructions for each value, half go into entering and leaving `PushValue`, which has
-an ordinary frame because it resizes an array in a record. That is the next thing to make cheaper.
+an ordinary frame because it resizes an array in a record. The section above has what came of that.
 
 ## Windows, December 23: 9334e2a12, calls that pass variables
 

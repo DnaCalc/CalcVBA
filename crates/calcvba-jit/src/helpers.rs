@@ -1858,6 +1858,17 @@ pub(crate) unsafe extern "C" fn rt_jit_reference(
         .wrapping_add(calcvba_automation::abi::PAYLOAD_OFFSET)
 }
 
+/// The cell a ByRef parameter names, whatever it holds.
+pub(crate) unsafe extern "C" fn rt_jit_parameter_cell(
+    run: *mut JitRun,
+    index: u32,
+) -> *const Variant {
+    // SAFETY: compiled code passes its live run, which it owns alone.
+    let run = unsafe { &mut *run };
+    let own = run.current.locals.wrapping_add(index as usize);
+    parameter_mut(run, index).map_or(own.cast_const(), |cell| std::ptr::from_ref(cell))
+}
+
 /// The variable a parameter of the running procedure names, or its own slot.
 fn parameter_mut(run: &mut JitRun, index: u32) -> Option<&mut Variant> {
     let at = index as usize;

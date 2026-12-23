@@ -1998,6 +1998,15 @@ impl<'a> ProcLower<'a> {
                 .map(|n| VarTypeRef::Object(n.to_string()))
                 .unwrap_or(VarTypeRef::Variant);
             (me, class_ty)
+        } else if let Some(result) = self
+            .return_target(first)
+            .filter(|_| !matches!(indices.first(), Some(Some(_))))
+        {
+            // A field of the record that the function returns.
+            (
+                CoreValue::Load(CorePlace::Local(result)),
+                self.info.return_type.clone(),
+            )
         } else {
             let binding = self
                 .resolve(first)

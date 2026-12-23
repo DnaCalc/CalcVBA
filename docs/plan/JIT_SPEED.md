@@ -118,7 +118,10 @@ the benchmark checksums. Each records its figures in [VBA_PERFORMANCE.md](VBA_PE
    (`frameless.rs`). Since 23 December that includes procedures with ByRef parameters. The new
    values of ByRef numbers come back in registers. Arrays of numbers and records are reached where
    they are (`frameless/arguments.rs`), and a number written there is put back if the call gives up
-   (`frameless/undo.rs`). An element or a field as argument needs no reference then. Any other procedure reuses the memory of its last frame, and a call clears only
+   (`frameless/undo.rs`). An element or a field as argument needs no reference then.
+   A procedure that needs a frame only in some branches, such as one that resizes a full buffer,
+   gives up when it comes to one, and starts over with a frame. After 4,096 times it loses its
+   frameless form. Any other procedure reuses the memory of its last frame, and a call clears only
    the variables that can own something (`code.rs`). With `On Error`, what a fault leaves in
    temporaries is released on the way from the fault to the next statement, not by every statement
    (`plan.rs`, `live.rs`). A typed variable passed to a ByRef Variant and a ParamArray take the same
@@ -167,6 +170,7 @@ the benchmark checksums. Each records its figures in [VBA_PERFORMANCE.md](VBA_PE
    stay instead of copying them, in both engines, and resizes a class's own array where it is. In a
    loop the array's address and bounds stay in registers (`views.rs`); each access still
    compares its index with them.
+   Records and the arrays in their fields do too.
    Since 23 December arrays inside records and classes, and the records of `With`, are reached
    through references instead of being copied, also in the host that DNA Calc uses. A project with
    such references has no typed entries there, because typed frames cannot hold a reference.

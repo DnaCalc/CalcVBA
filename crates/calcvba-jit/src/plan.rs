@@ -7,6 +7,7 @@
 use super::*;
 use crate::live::Live;
 use crate::refine::{Refined, own_field};
+use calcvba_ir::CalcCoerceTarget;
 use calcvba_ir::analysis::{escape_facts, operands, written_places};
 use calcvba_ir::inst::terminator_operands;
 use std::collections::HashSet;
@@ -144,6 +145,9 @@ pub(crate) struct Plan {
     /// The operands, by address, that are the last read of a temporary with several: the
     /// assignment that reads them may take the value too.
     pub(crate) last_reads: HashSet<usize>,
+    /// The operands, by address, that name the array variable a function returns as its last
+    /// statement (`F = result`): it may take the array too.
+    pub(crate) returned: HashSet<usize>,
     /// How often each temporary is written and read in the whole procedure.
     pub(crate) uses: Vec<(usize, usize)>,
     /// Temporaries for a UDT array element that compiled code reads or writes in place. Where
@@ -168,6 +172,46 @@ pub(crate) struct Plan {
     pub(crate) runtime_targets: Vec<BlockId>,
     /// The Strings a loop appends to.
     pub(crate) texts: crate::texts::Texts,
+}
+
+/// Whether a procedure only returns from this block on.
+fn only_returns(func: &CalcFunc, mut block: BlockId) -> bool {
+    // A longer way than this may as well be a loop.
+    for _ in 0..8 {
+        let at = &func.blocks[block.0];
+        let idle = |inst: &CalcInst| matches!(inst, CalcInst::StmtBoundary { .. });
+        match &at.terminator {
+            CalcTerminator::Return if at.instrs.iter().all(idle) => return true,
+            CalcTerminator::Jump(next) if at.instrs.iter().all(idle) => block = *next,
+            _ => return false,
+        }
+    }
+    false
+}
+
+fn returned_arrays(func: &CalcFunc) -> HashSet<usize> {
+    let mut found = HashSet::new();
+    let Some(result) = func.return_local else {
+        return found;
+    };
+    for block in &func.blocks {
+        let (Some(CalcInst::Assign { dst, value }), CalcTerminator::Jump(next)) =
+            (block.instrs.last(), &block.terminator)
+        else {
+            continue;
+        };
+        if let CalcOperand::Use(CalcPlace::Local(source)) = value
+            && *dst == CalcPlace::Local(result)
+            && *source != result
+            && source.0 >= func.param_count
+            && matches!(func.locals[source.0].ty, CalcTy::Array(..))
+            && func.locals[source.0].ty == func.locals[result.0].ty
+            && only_returns(func, *next)
+        {
+            found.insert(std::ptr::from_ref(value) as usize);
+        }
+    }
+    found
 }
 
 /// One bit for each temporary.
@@ -720,7 +764,13 @@ impl Plan {
     /// Fill `last_reads`.
     fn find_last_reads(&mut self, func: &CalcFunc, escaped: &[bool]) {
         let taken = |inst: &CalcInst| match inst {
-            CalcInst::Assign { value, .. } | CalcInst::Box { src: value, .. } => match value {
+            CalcInst::Assign { value, .. }
+            | CalcInst::Box { src: value, .. }
+            | CalcInst::Coerce {
+                src: value,
+                target: CalcCoerceTarget::Str,
+                ..
+            } => match value {
                 CalcOperand::Use(CalcPlace::Temp(temp))
                     if matches!(
                         func.temps[temp.0],
@@ -802,6 +852,7 @@ impl Plan {
             })
             .collect();
         self.find_last_reads(func, &escaped);
+        self.returned = returned_arrays(func);
         self.uses = (0..temps)
             .map(|temp| (writes[temp], reads[temp].0))
             .collect();

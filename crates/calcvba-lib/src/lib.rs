@@ -440,6 +440,8 @@ pub const fn pure_body(id: NativeImplId) -> Option<PureBody> {
         Space => pure::space,
         StringRepeat => pure::string_repeat,
         StrReverse => pure::str_reverse,
+        Join => pure::join,
+        Format => |args| pure::format(args, calendar::current()),
         Abs => pure::abs,
         Int => pure::int_floor,
         Fix => pure::fix_trunc,
@@ -508,15 +510,14 @@ pub fn invoke_context_free(
         // ── Bodies that only read their arguments ──
         Len | LenB | Left | LeftB | AscB | ChrB | InStrB | MidB | Right | RightB | Mid | InStr
         | InStrRev | LCase | UCase | Replace | Trim | LTrim | RTrim | StrComp | Chr | Asc
-        | ChrW | AscW | Space | StringRepeat | StrReverse | Abs | Int | Fix | Sgn | Round | Sqr
-        | Sin | Cos | Log | Exp | Atn | Tan | TimeSerial | Weekday | Hour | Minute | Second
-        | Hex | Oct | CStr | Like | Val | CDate | CDbl | CSng | CInt | CLng | CByte | CBool
-        | CCur | Fv | Pv | Pmt | NPer | IPmt | PPmt | IsNumeric | IsObject | IsNull | IsEmpty => {
-            match pure_body(id) {
-                Some(body) => body(args),
-                None => return Err(ContextFreeInvokeError::ContextRequired),
-            }
-        }
+        | ChrW | AscW | Space | StringRepeat | StrReverse | Join | Abs | Int | Fix | Sgn
+        | Round | Sqr | Sin | Cos | Log | Exp | Atn | Tan | TimeSerial | Weekday | Hour
+        | Minute | Second | Hex | Oct | CStr | Like | Val | CDate | CDbl | CSng | CInt | CLng
+        | CByte | CBool | CCur | Fv | Pv | Pmt | NPer | IPmt | PPmt | IsNumeric | IsObject
+        | IsNull | IsEmpty => match pure_body(id) {
+            Some(body) => body(args),
+            None => return Err(ContextFreeInvokeError::ContextRequired),
+        },
 
         // ── Strings ──
         MidStmt => pure::mid_stmt(args),
@@ -524,7 +525,6 @@ pub fn invoke_context_free(
         LSetStmt => pure::lset_stmt(args),
         RSetStmt => pure::rset_stmt(args),
         Split => pure::split(args),
-        Join => pure::join(args),
         StrConv => pure::str_conv(args),
         Format => return Err(ContextFreeInvokeError::ContextRequired),
         FormatNumber => pure::format_number(args),

@@ -18,6 +18,7 @@ use calcvba_rt_abi::{EXEC_STEPS_OFFSET, ST_ABORT, StepBudget};
 use cranelift_frontend::Variable;
 use std::cell::{Cell, RefCell};
 
+pub(crate) mod currency;
 pub(crate) mod places;
 pub(crate) mod variants;
 
@@ -580,7 +581,7 @@ impl<'a> LowerFunc<'a> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn emit_checked_or<M: Module>(
+    pub(crate) fn emit_checked_or<M: Module>(
         &self,
         builder: &mut FunctionBuilder<'_>,
         module: &mut M,
@@ -2331,6 +2332,16 @@ impl<'a> LowerFunc<'a> {
         };
         let lane = lane.or((target == NumericCoerceTarget::Double).then_some(Lane::Double));
         if let Some(lane) = lane
+            && self.emit_from_currency(builder, module, dst, lane, src, general)?
+        {
+            return Ok(());
+        }
+        if target == NumericCoerceTarget::Currency
+            && self.emit_to_currency(builder, module, dst, src, general)?
+        {
+            return Ok(());
+        }
+        if let Some(lane) = lane
             && self.emit_number_conversion(builder, module, dst, lane, src, general)?
         {
             return Ok(());
@@ -2429,12 +2440,18 @@ impl<'a> LowerFunc<'a> {
                 return Ok(());
             }
         }
-        let whole_array = matches!(dst_ty, CalcTy::Array(..)) && self.takes(value) == plain::TAKE;
+        let returned = self
+            .inline_state()
+            .plan
+            .returned
+            .contains(&(std::ptr::from_ref(value) as usize));
+        let whole_array =
+            returned || matches!(dst_ty, CalcTy::Array(..)) && self.takes(value) == plain::TAKE;
         if !matches!(dst_ty, CalcTy::Variant | CalcTy::Str) && !whole_array {
             return general(builder, module);
         }
         let source = match value {
-            CalcOperand::Use(place) if self.takes(value) == plain::TAKE => {
+            CalcOperand::Use(place) if returned || self.takes(value) == plain::TAKE => {
                 self.owning_cell(builder, *place)?
             }
             _ => self.operand_cell(builder, module, value, 0)?,
@@ -2449,6 +2466,7 @@ impl<'a> LowerFunc<'a> {
             && matches!(value, CalcOperand::Const(CalcConst::Str(_)));
         let how = match self.takes(value) {
             _ if addresses => plain::ADDRESS_LITERAL,
+            _ if returned => plain::TAKE_VARIABLE,
             plain::TAKE if !matches!(dst, CalcPlace::Temp(_)) => plain::TAKE_INTO_VARIABLE,
             how => how,
         };
@@ -3415,16 +3433,25 @@ impl<'a> LowerFunc<'a> {
                     let Some(cell) = cell else {
                         return Ok(false);
                     };
-                    others.push((index, Some(cell), (0, 0)));
+                    others.push((index, Some(cell), (0, 0), helpers::BIND));
+                }
+                CalcArg::ByVal(CalcOperand::Use(place @ CalcPlace::Temp(_)))
+                    if is_m4_4_supported_paramarray_param(&param.ty, info) =>
+                {
+                    others.push((index, None, place_addr(*place), helpers::TAKE_PACK));
                 }
                 CalcArg::ByRef(place) if info.by_ref && !info.variadic => {
                     let given = self.place_ty(*place)?;
                     let same_array = matches!((given, &param.ty),
                         (CalcTy::Array(given, _), CalcTy::Array(wanted, _)) if given == wanted);
-                    if *given != param.ty && !same_array {
+                    let how = if *given == param.ty || same_array {
+                        helpers::BIND
+                    } else if param.ty == CalcTy::Variant && given.is_byref_variant_reference() {
+                        helpers::BIND_AS_VARIANT
+                    } else {
                         return Ok(false);
-                    }
-                    others.push((index, None, place_addr(*place)));
+                    };
+                    others.push((index, None, place_addr(*place), how));
                 }
                 _ => return Ok(false),
             }
@@ -3447,7 +3474,7 @@ impl<'a> LowerFunc<'a> {
                 (count * entry_size) as u32,
                 3,
             ));
-            for (at, (param, cell, (area, index))) in others.into_iter().enumerate() {
+            for (at, (param, cell, (area, index), how)) in others.into_iter().enumerate() {
                 let at = at * entry_size;
                 let cell = cell.unwrap_or_else(|| builder.ins().iconst(pointer, 0));
                 let offset = at + std::mem::offset_of!(JitEnterArg, cell);
@@ -3456,6 +3483,7 @@ impl<'a> LowerFunc<'a> {
                     (std::mem::offset_of!(JitEnterArg, param), param as u32),
                     (std::mem::offset_of!(JitEnterArg, area), area),
                     (std::mem::offset_of!(JitEnterArg, index), index),
+                    (std::mem::offset_of!(JitEnterArg, how), how),
                 ] {
                     let value = builder.ins().iconst(types::I32, i64::from(value));
                     builder.ins().stack_store(value, slot, (at + offset) as i32);

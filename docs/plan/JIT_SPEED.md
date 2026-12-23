@@ -90,6 +90,8 @@ the benchmark checksums. Each records its figures in [VBA_PERFORMANCE.md](VBA_PE
    tests that have one possible answer, and keep Double, Single, Date and Currency values in
    registers. The rules come from `calcvba-eval` and a test compares each with what it returns.
    *Done when* LoopDouble's loop calls no helper but the arithmetic Excel's precision needs.
+   Currency is computed as a 64-bit whole number of ten-thousandths (`inline/currency.rs`); values
+   beyond 2^53 of them go to the shared helper.
    Done for temporaries and for the number fields of a class's own object on 22 December
    (`refine.rs`); the other mathematical functions are still to do.
 2. **Exact Double expressions inline** (dc-tey4.12, dc-3xpyp), in one of the two ways above.
@@ -102,8 +104,9 @@ the benchmark checksums. Each records its figures in [VBA_PERFORMANCE.md](VBA_PE
    the 64-bit value. If everything within the bound rounds to one Double, that is the result;
    otherwise the helper runs the steps in 64 bits. The processor needs FMA; without it the helper
    always runs. Results in Double, Single, Date, Integer and Long are inline, with Int, Fix, Abs
-   and `Next` with a floating counter. Still to do: Currency operands and Boolean, Byte, LongLong
-   and Currency results, and the typed entries for hosts (`typed.rs`), which call the helper. The
+   and `Next` with a floating counter, and since 23 December Currency operands and results. Still to
+   do: Boolean, Byte and LongLong results, and the typed entries for hosts (`typed.rs`), which call
+   the helper. The
    speed against Excel waits for a run on Windows.
    ([figures](VBA_PERFORMANCE.md#linux-december-22-double-expressions-with-excels-precision))
 3. **Cheap calls.** Frames on one preallocated stack, only the parts a procedure uses, numbers
@@ -118,7 +121,9 @@ the benchmark checksums. Each records its figures in [VBA_PERFORMANCE.md](VBA_PE
    (`frameless/undo.rs`). An element or a field as argument needs no reference then. Any other procedure reuses the memory of its last frame, and a call clears only
    the variables that can own something (`code.rs`). With `On Error`, what a fault leaves in
    temporaries is released on the way from the fault to the next statement, not by every statement
-   (`plan.rs`, `live.rs`). Still to do: procedures with other variables, members that call other members, and inlining.
+   (`plan.rs`, `live.rs`). A typed variable passed to a ByRef Variant and a ParamArray take the same
+   direct way into a procedure as other arguments, and an array that a function returns as its last
+   statement moves to the caller (`plan.rs`, `returned`). Still to do: procedures with other variables, members that call other members, and inlining.
 4. **Real Variants.** Test the two type tags inline for the common pairs of numbers. Where a loop
    keeps a Variant at one type, compile the loop for that type behind one test. *Done when*
    VariantMix is at least three times as fast as Excel.
@@ -137,7 +142,8 @@ the benchmark checksums. Each records its figures in [VBA_PERFORMANCE.md](VBA_PE
    directly (`calcvba_lib::pure_body`), and `refine.rs` knows the type each gives. They still take
    and return Variants; the date functions that need the calendar go through the general entry.
    Also on 23 December: `Like`, `IIf`, `Format` and `DatePart` take the direct call, and plain texts
-   (`"12.5"`) and masks (`0.00`, `#,##0`) have a short way of their own.
+   (`"12.5"`) and masks (`0.00`, `#,##0`, `yyyy-mm-dd hh:nn`) have a short way of their own, in
+   both engines. `Join` makes its text in one piece.
    Dates near ours and the extended precision of the financial functions no longer divide 128-bit
    numbers.
 6. **No wait for the first call** (dc-467vw, dc-17aqo.7). Translate only what runs. Then start in
@@ -172,7 +178,7 @@ the benchmark checksums. Each records its figures in [VBA_PERFORMANCE.md](VBA_PE
    reads an element of any array a Variant holds with one light helper. The array of a ParamArray
    call and the result of a function move instead of being copied.
    `For Each` over an array reads the elements where they are, without the copy of the array both
-   engines made before the loop.
+   engines made before the loop; over a `Collection` it asks the enumerator with one light helper.
 8. **Specialize procedures on their arguments.** A procedure called with the same constants, or a
    worksheet function called from thousands of cells, gets a version for that use. This meets the
    engine's own plan for partial evaluation: a formula and the VBA function it calls could become

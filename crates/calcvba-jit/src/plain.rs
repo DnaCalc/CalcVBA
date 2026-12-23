@@ -191,6 +191,20 @@ pub(crate) const TAKE: u32 = 1;
 pub(crate) const ADDRESS_LITERAL: u32 = 2;
 /// [`TAKE`] into a variable: an array gets the storage kind of a variable's array.
 pub(crate) const TAKE_INTO_VARIABLE: u32 = 3;
+/// [`TAKE_INTO_VARIABLE`] out of a variable that nothing reads again.
+pub(crate) const TAKE_VARIABLE: u32 = 4;
+
+/// Whether an array may move from one variable to another in place of a copy: nothing has it
+/// locked, and it has no elements that a copy treats in another way than a move. Copying the
+/// Strings of an array builds strings, which `Err.LastDllError` can tell.
+fn array_may_move(cell: &Variant) -> bool {
+    use calcvba_automation::variant::VarType as Vt;
+    let element = cell.raw_vt() & 0x0FFF;
+    let number = Variant::raw_vt_is_trivial_copy(element)
+        && element != Vt::Empty as u16
+        && element != calcvba_automation::safe_array::VT_VARIANT_VALUE;
+    number && !cell.holds_locked_array()
+}
 
 /// A whole array, not a reference to one.
 fn is_array(cell: &Variant) -> bool {
@@ -209,17 +223,20 @@ pub(crate) unsafe extern "C" fn rt_jit_plain_copy(
         // SAFETY: as the contract above, and the two cells are distinct.
         let (src, out) = unsafe { (&mut *src, &mut *out) };
         if !(is_plain(src) && is_plain(out)) {
-            let takes = matches!(how, TAKE | TAKE_INTO_VARIABLE);
+            let takes = matches!(how, TAKE | TAKE_INTO_VARIABLE | TAKE_VARIABLE);
             let may_go = is_plain(out) || is_array(out) && !out.holds_locked_array();
+            if how == TAKE_VARIABLE && !(is_array(src) && array_may_move(src)) {
+                return None;
+            }
             if !(takes && may_go && (is_plain(src) || is_array(src))) {
                 return None;
             }
-            if how == TAKE_INTO_VARIABLE {
+            if how != TAKE {
                 src.adopt_assignment_target_fixedness(out);
             }
         }
         match how {
-            TAKE | TAKE_INTO_VARIABLE => {
+            TAKE | TAKE_INTO_VARIABLE | TAKE_VARIABLE => {
                 // A literal may have been materialized only for its address.
                 // Moving that temporary into a String still counts as a copy.
                 if !src.raw_bstr_ptr().is_null() {
@@ -1341,8 +1358,8 @@ unsafe fn element_at(vartype: u16, data: *const u8, position: usize) -> Option<V
     })
 }
 
-/// The next element of the array in a variable that a `For Each` loop of this procedure walks.
-/// The end of the loop is the general helper's.
+/// The next element of the array in a variable, or of the `Collection`, that a `For Each` loop of
+/// this procedure walks. The end of the loop is the general helper's.
 pub(crate) unsafe extern "C" fn rt_jit_plain_for_each(
     run: *mut JitRun,
     iterator: u32,
@@ -1351,13 +1368,27 @@ pub(crate) unsafe extern "C" fn rt_jit_plain_for_each(
 ) -> i32 {
     use calcvba_automation::safe_array::layout;
     answered(|| {
-        // SAFETY: as the contract above. The loop's lock keeps the descriptor allocated.
+        // SAFETY: as the contract above. The loop's lock keeps the descriptor allocated, and is held.
         unsafe {
             let run = &mut *run;
             let at = current_frame_slot(run, AREA_TEMP, iterator)?;
+            if !is_plain(&*item) {
+                return None;
+            }
             let state = run.for_each.get_mut(&at)?;
+            if let Some(enumerator) = &mut state.enumerator {
+                *item = enumerator.next_item_at_hand()?;
+                state.position += 1;
+                *has_value = Variant::from_bool(true);
+                return Some(());
+            }
+            // A `GoTo` can lead back into a loop that has ended and given up its lock.
+            let locks = &run.frames.last()?.loop_locks;
+            if !locks.iter().any(|(held, _)| *held == iterator as usize) {
+                return None;
+            }
             let (vartype, descriptor) = state.locked;
-            if descriptor.is_null() || state.position >= state.length || !is_plain(&*item) {
+            if descriptor.is_null() || state.position >= state.length {
                 return None;
             }
             let data = descriptor.add(layout::DATA).cast::<*const u8>().read();

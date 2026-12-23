@@ -15,12 +15,15 @@
 //! helper raises.
 
 use super::*;
+use crate::inline::currency::{EXACT, scaled_as_double};
 use crate::inline::{self, call_address};
 use crate::plan::Lane;
 use calcvba_bundle::RealStep;
 use cranelift_codegen::ir::condcodes::FloatCC;
 
 const ROUNDING: f64 = 1.0 / (1u64 << 63) as f64;
+/// What a Currency is a whole number of parts of.
+const SCALE: f64 = 10_000.0;
 /// 2^-1000.
 const TINY: f64 = f64::from_bits((1023 - 1000) << 52);
 
@@ -267,6 +270,28 @@ impl<M: Machine> Checked<'_, M> {
         }
     }
 
+    /// A Currency from its scaled value, which is a whole number that a Double holds exactly.
+    fn currency(&mut self, scaled: M::N) -> Term<M::N> {
+        let m = &mut *self.machine;
+        let (scale, inverse) = (m.constant(SCALE), m.constant(1.0 / SCALE));
+        let high = m.div(scaled, scale);
+        let minus = m.neg(high);
+        let left = m.fused(minus, scale, scaled);
+        let low = m.mul(left, inverse);
+        // Nothing here is near the smallest Double, and 0 is exact.
+        let (size, rounding) = (m.abs(high), m.constant(ROUNDING));
+        let bound = m.mul(size, rounding);
+        Term {
+            high,
+            rest: Some(Rest {
+                low,
+                bound,
+                small: true,
+                nearest: true,
+            }),
+        }
+    }
+
     fn absolute(&mut self, term: Term<M::N>) -> Term<M::N> {
         let term = self.small(term);
         let m = &mut *self.machine;
@@ -351,6 +376,38 @@ impl<M: Machine> Checked<'_, M> {
         self.answer(value)
     }
 
+    /// The scaled value of the Currency nearest to `term`, halves to the even one.
+    fn stored_currency(&mut self, term: Term<M::N>) -> Answer<M::N, M::Truth> {
+        let term = self.small(term);
+        let m = &mut *self.machine;
+        let scale = m.constant(SCALE);
+        let high = m.mul(term.high, scale);
+        let minus = m.neg(high);
+        // Scaling is exact: the bound only grows with the value, and a little for what is
+        // rounded here.
+        let mut low = m.fused(term.high, scale, minus);
+        let (size, rounding, tiny) = (m.abs(high), m.constant(ROUNDING), m.constant(TINY));
+        let mut bound = m.fused(size, rounding, tiny);
+        if let Some(rest) = term.rest {
+            low = m.fused(rest.low, scale, low);
+            bound = m.fused(rest.bound, scale, bound);
+        }
+        let answer = self.stored_whole(Term {
+            high,
+            rest: Some(Rest {
+                low,
+                bound,
+                small: true,
+                nearest: false,
+            }),
+        });
+        let m = &mut *self.machine;
+        let (size, most) = (m.abs(answer.value), m.constant(EXACT));
+        let fits = m.at_most(size, most);
+        self.require(fits);
+        self.answer(answer.value)
+    }
+
     /// The Single nearest to `term`.
     fn stored_single(&mut self, term: Term<M::N>) -> Answer<M::N, M::Truth> {
         let term = self.split(term);
@@ -402,9 +459,10 @@ impl<M: Machine> Checked<'_, M> {
         let mut held: Vec<Term<M::N>> = Vec::new();
         for step in steps {
             if step.is_load() {
-                held.push(Term {
-                    high: *operands.next()?,
-                    rest: None,
+                let high = *operands.next()?;
+                held.push(match step {
+                    RealStep::LoadCurrency => self.currency(high),
+                    _ => Term { high, rest: None },
                 });
                 continue;
             }
@@ -574,7 +632,6 @@ impl Machine for Emitter<'_, '_> {
 /// others.
 fn covers(steps: &[RealStep]) -> bool {
     steps.iter().all(|step| match step {
-        RealStep::LoadCurrency => false,
         RealStep::Add | RealStep::Sub | RealStep::Mul | RealStep::Div => true,
         RealStep::Neg | RealStep::Abs | RealStep::Int | RealStep::Fix => true,
         step => step.is_load(),
@@ -604,6 +661,15 @@ fn is_running_total(dst: CalcPlace, steps: &[RealStep], operands: &[CalcOperand]
     (first_waits && is_dst(operands.first())) || (before.is_load() && is_dst(operands.last()))
 }
 
+/// An operand as a Double.
+#[derive(Clone, Copy)]
+struct Loaded {
+    /// Of a Currency, the scaled value.
+    value: Value,
+    /// Of a Currency, the scaled value as it is, and whether the Double is exactly that.
+    scaled: Option<(Value, Value)>,
+}
+
 impl LowerFunc<'_> {
     /// The operand a step loads, as a Double, if it is a number in a register or in a slot that
     /// can hold nothing else.
@@ -613,7 +679,7 @@ impl LowerFunc<'_> {
         module: &mut impl Module,
         step: RealStep,
         operand: &CalcOperand,
-    ) -> Result<Option<Value>, JitError> {
+    ) -> Result<Option<Loaded>, JitError> {
         let Some(lane) = self.operand_lane(operand)? else {
             return Ok(None);
         };
@@ -623,7 +689,16 @@ impl LowerFunc<'_> {
         {
             return Ok(None);
         }
-        Ok(match (step, lane) {
+        if step == RealStep::LoadCurrency {
+            if lane != Lane::Currency {
+                return Ok(None);
+            }
+            let raw = self.lower_operand_currency_i64(builder, module, operand)?;
+            let [value, exact] = scaled_as_double(builder, raw);
+            let scaled = Some((raw, exact));
+            return Ok(Some(Loaded { value, scaled }));
+        }
+        let value = match (step, lane) {
             (_, Lane::Byte | Lane::Integer | Lane::Long) | (RealStep::LoadDouble, Lane::Double) => {
                 Some(self.lower_operand_f64(builder, module, operand)?)
             }
@@ -641,7 +716,11 @@ impl LowerFunc<'_> {
                 CalcOperand::Const(_) => None,
             },
             _ => None,
-        })
+        };
+        Ok(value.map(|value| Loaded {
+            value,
+            scaled: None,
+        }))
     }
 
     /// A typed floating expression.
@@ -673,26 +752,27 @@ impl LowerFunc<'_> {
             NumericCoerceTarget::Single => Lane::Single,
             NumericCoerceTarget::Integer => Lane::Integer,
             NumericCoerceTarget::Long => Lane::Long,
+            NumericCoerceTarget::Currency => Lane::Currency,
             _ => return self.emit_general(builder, module, plain::OPERATE),
         };
         let inline = can_check() && (covers(steps) || (is_next(steps) && lane == Lane::Integer));
         if self.is_reference(*dst)
             || self.place_lane(*dst)? != Some(lane)
             || !(inline || lane == Lane::Double)
-            || steps.contains(&RealStep::LoadCurrency)
             || operands.is_empty()
         {
             return self.emit_general(builder, module, plain::OPERATE);
         }
-        let mut values = Vec::with_capacity(operands.len());
+        let mut loaded = Vec::with_capacity(operands.len());
         for (step, operand) in calcvba_eval::real::loads(steps).zip(operands) {
-            let Some(value) = self.real_operand(builder, module, step, operand)? else {
+            let Some(operand) = self.real_operand(builder, module, step, operand)? else {
                 return self.emit_general(builder, module, plain::OPERATE);
             };
-            values.push(value);
+            loaded.push(operand);
         }
+        let values: Vec<_> = loaded.iter().map(|operand| operand.value).collect();
         if !inline {
-            let exact = self.call_real_helper(builder, module, inst, &values);
+            let exact = self.call_real_helper(builder, module, inst, &loaded);
             return self.emit_finite_or_general(builder, module, *dst, exact);
         }
         let mut machine = Emitter { builder };
@@ -700,6 +780,9 @@ impl LowerFunc<'_> {
             machine: &mut machine,
             holds: None,
         };
+        for (_, exact) in loaded.iter().filter_map(|operand| operand.scaled) {
+            checked.require(exact);
+        }
         if is_next(steps) {
             let [under, over, known] = checked.beyond([values[0], values[1], values[2]]);
             let sign = builder.ins().isub(over, under);
@@ -715,6 +798,11 @@ impl LowerFunc<'_> {
                 let (whole, fits) = inline::variants::round_to_whole(builder, answer.value, lane);
                 let holds = builder.ins().band(answer.holds, fits);
                 self.emit_checked_or_general(builder, module, *dst, lane, whole, holds)
+            }
+            Lane::Currency => {
+                let answer = checked.stored_currency(term);
+                let value = builder.ins().fcvt_to_sint_sat(types::I64, answer.value);
+                self.emit_checked_or_general(builder, module, *dst, lane, value, answer.holds)
             }
             Lane::Single => {
                 let answer = checked.stored_single(term);
@@ -752,10 +840,45 @@ impl LowerFunc<'_> {
                         .brif(answer.holds, good, &[answer.value.into()], rarer, &[]);
                     self.enter_cold(builder, rarer);
                 }
-                let exact = self.call_real_helper(builder, module, inst, &values);
+                let exact = self.call_real_helper(builder, module, inst, &loaded);
                 self.emit_known_or_general(builder, module, *dst, exact, good, result)
             }
         }
+    }
+
+    /// The conversion of a Double or Single to a Currency. False for other operands.
+    pub(crate) fn emit_to_currency<M: Module>(
+        &self,
+        builder: &mut FunctionBuilder<'_>,
+        module: &mut M,
+        dst: CalcPlace,
+        src: &CalcOperand,
+        general: impl FnOnce(&mut FunctionBuilder<'_>, &mut M) -> Result<(), JitError>,
+    ) -> Result<bool, JitError> {
+        let step = match self.operand_lane(src)? {
+            Some(Lane::Double) => RealStep::LoadDouble,
+            Some(Lane::Single) => RealStep::LoadSingle,
+            _ => return Ok(false),
+        };
+        if !can_check() || self.is_reference(dst) || self.place_lane(dst)? != Some(Lane::Currency) {
+            return Ok(false);
+        }
+        let Some(operand) = self.real_operand(builder, module, step, src)? else {
+            return Ok(false);
+        };
+        let mut machine = Emitter { builder };
+        let answer = Checked {
+            machine: &mut machine,
+            holds: None,
+        }
+        .stored_currency(Term {
+            high: operand.value,
+            rest: None,
+        });
+        let value = builder.ins().fcvt_to_sint_sat(types::I64, answer.value);
+        let lane = Lane::Currency;
+        self.emit_checked_or(builder, module, dst, lane, value, answer.holds, general)?;
+        Ok(true)
     }
 
     /// Call the helper that evaluates a [`CalcInst::Real`] for a Double in 64 bits. It answers
@@ -765,26 +888,31 @@ impl LowerFunc<'_> {
         builder: &mut FunctionBuilder<'_>,
         module: &impl Module,
         inst: &CalcInst,
-        values: &[Value],
+        operands: &[Loaded],
     ) -> Value {
         let CalcInst::Real { steps, quiet, .. } = inst else {
             unreachable!("the helper is given a Real");
         };
-        let (address, args) = if let ([_, _, op], [a, b], false) = (&steps[..], values, *quiet) {
+        let doubles = operands.iter().all(|operand| operand.scaled.is_none());
+        let (address, args) = if let ([_, _, op], [a, b], false, true) =
+            (&steps[..], operands, *quiet, doubles)
+        {
             let op = builder.ins().iconst(types::I32, i64::from(*op as u8));
-            (plain::rt_jit_real_pair as *const u8, vec![op, *a, *b])
+            let address = plain::rt_jit_real_pair as *const u8;
+            (address, vec![op, a.value, b.value])
         } else {
             let pointer = module.target_config().pointer_type();
             let cells = builder.create_sized_stack_slot(StackSlotData::new(
                 StackSlotKind::ExplicitSlot,
-                (values.len() * 8) as u32,
+                (operands.len() * 8) as u32,
                 3,
             ));
             let loads = calcvba_eval::real::loads(steps);
-            for (i, (value, step)) in values.iter().zip(loads).enumerate() {
-                let value = match step {
-                    RealStep::LoadDouble => *value,
-                    RealStep::LoadSingle => {
+            for (i, (Loaded { value, scaled }, step)) in operands.iter().zip(loads).enumerate() {
+                let value = match (step, scaled) {
+                    (_, Some((scaled, _))) => *scaled,
+                    (RealStep::LoadDouble, _) => *value,
+                    (RealStep::LoadSingle, _) => {
                         let single = builder.ins().fdemote(types::F32, *value);
                         let bits = ir::MemFlagsData::new();
                         let bits = builder.ins().bitcast(types::I32, bits, single);
@@ -942,8 +1070,15 @@ mod tests {
                     } else {
                         self.operand(rough)
                     };
+                    // Some of the whole numbers that a Double holds are Currencies.
+                    let whole = value.trunc() == value && value.abs() < EXACT;
+                    let currency = self.below(8) == 0;
+                    let value = match currency && !whole {
+                        true => (self.next() >> (11 + self.below(50))) as f64,
+                        false => value + 0.0,
+                    };
                     operands.push(value);
-                    steps.push(LoadDouble);
+                    steps.push(if currency { LoadCurrency } else { LoadDouble });
                     held += 1;
                 } else {
                     steps.push([Add, Sub, Mul, Div][self.below(4) as usize]);
@@ -964,7 +1099,13 @@ mod tests {
         for _ in 0..count {
             let (steps, operands) = rng.expression(rough);
             assert!(covers(&steps));
-            let raw: Vec<u64> = operands.iter().map(|x| x.to_bits()).collect();
+            let raw: Vec<u64> = calcvba_eval::real::loads(&steps)
+                .zip(&operands)
+                .map(|(step, x)| match step {
+                    LoadCurrency => *x as i64 as u64,
+                    _ => x.to_bits(),
+                })
+                .collect();
             let to = NumericCoerceTarget::Double;
             let stored = calcvba_eval::real::evaluate(&steps, &raw, to, false);
             let of = |work: fn(&mut Checked<'_, Now>, Term<f64>) -> Answer<f64, bool>| {
@@ -988,6 +1129,16 @@ mod tests {
                 let stored = calcvba_eval::real::evaluate(&steps, &raw, to, false);
                 let stored = stored.map(|s| s.raw as i64).ok();
                 assert_eq!(Some(value as i64), stored, "whole {steps:?} {operands:?}");
+            }
+            if let Some(value) = of(|checked, term| checked.stored_currency(term)) {
+                let to = NumericCoerceTarget::Currency;
+                let stored = calcvba_eval::real::evaluate(&steps, &raw, to, false);
+                let stored = stored.map(|s| s.raw as i64).ok();
+                assert_eq!(
+                    Some(value as i64),
+                    stored,
+                    "Currency {steps:?} {operands:?}"
+                );
             }
             for guess in [false, true] {
                 match inline(&steps, &operands, guess) {
@@ -1047,6 +1198,33 @@ mod tests {
             }
             assert!(left < 500, "{op:?}: {left} of 50000 left to the helper");
         }
+    }
+
+    #[test]
+    fn a_double_becomes_the_nearest_currency() {
+        let mut rng = Rng(9);
+        let mut left = 0;
+        for i in 0..200_000 {
+            let value = match i % 4 {
+                // Halves of a ten-thousandth, and their neighbours.
+                0 => (rng.below(1 << 40) as f64 + 0.5) / SCALE,
+                1 => rng.below(1 << 30) as f64 / 32.0,
+                _ => rng.operand(i % 4 == 2),
+            };
+            let answer = checked(|checked| {
+                checked.stored_currency(Term {
+                    high: value,
+                    rest: None,
+                })
+            });
+            if answer.holds {
+                let stored = calcvba_eval::typed::currency_from_f64(value);
+                assert_eq!(stored.ok(), Some(answer.value as i64), "{value:e}");
+            } else {
+                left += usize::from(i % 4 == 3);
+            }
+        }
+        assert!(left < 500, "{left} of 50000 left to the helper");
     }
 
     #[test]

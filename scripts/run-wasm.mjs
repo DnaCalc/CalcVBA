@@ -50,6 +50,15 @@ function run(path, args) {
     });
     const module = new WebAssembly.Module(readFileSync(path));
     const imports = { ...wasi.getImportObject(), calcvba_code };
+    // Node 22 can crash if V8 collects garbage inside a direct WASI fast
+    // callback (even path_filestat_get while libtest looks for terminfo).
+    // Enter WASI through a JavaScript frame so V8 can walk the stack.
+    if (process.versions.node.startsWith("22.")) {
+        const wasiImports = imports.wasi_snapshot_preview1;
+        for (const [name, call] of Object.entries(wasiImports)) {
+            wasiImports[name] = (...args) => call(...args);
+        }
+    }
     const instance = new WebAssembly.Instance(module, imports);
     program = instance.exports;
     process.exitCode = wasi.start(instance);

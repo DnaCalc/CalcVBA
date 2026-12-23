@@ -45,6 +45,13 @@ struct Options {
     dnacalc: Option<PathBuf>,
     corpus: Option<PathBuf>,
     only: Vec<String>,
+    wasm: Option<WasmWorker>,
+}
+
+struct WasmWorker {
+    node: PathBuf,
+    module: PathBuf,
+    root: PathBuf,
 }
 
 fn options(args: impl Iterator<Item = String>) -> Result<Options, String> {
@@ -60,6 +67,7 @@ fn options(args: impl Iterator<Item = String>) -> Result<Options, String> {
         corpus: std::env::home_dir().and_then(|home| present(home.join("corpus-macro"))),
         calcvba,
         only: Vec::new(),
+        wasm: None,
     };
     let mut args = args;
     while let Some(arg) = args.next() {
@@ -70,6 +78,22 @@ fn options(args: impl Iterator<Item = String>) -> Result<Options, String> {
             "--dnacalc" => options.dnacalc = Some(value()?.into()),
             "--corpus" => options.corpus = Some(value()?.into()),
             "--only" => options.only.push(value()?),
+            "--wasm" => {
+                let path = value()?;
+                let module = fs::canonicalize(&path).map_err(|err| format!("{path}: {err}"))?;
+                if !module.is_file() {
+                    return Err(format!("--wasm needs a file: {path}"));
+                }
+                let node = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+                    .map(|dir| dir.join("node"))
+                    .find(|node| node.is_file())
+                    .ok_or("node not found on PATH")?;
+                options.wasm = Some(WasmWorker {
+                    node,
+                    module,
+                    root: options.calcvba.clone(),
+                });
+            }
             _ => return Err(format!("unknown option {arg}")),
         }
     }
@@ -275,11 +299,12 @@ fn corpus(root: &Path, jobs: &mut Vec<Job>) -> Result<(), String> {
     Ok(())
 }
 
-fn sandboxed(visible: &BTreeSet<&PathBuf>) -> Result<Command, String> {
-    let runner = std::env::current_exe().map_err(|err| err.to_string())?;
+fn sandboxed(visible: &BTreeSet<&PathBuf>, wasm: Option<&WasmWorker>) -> Result<Command, String> {
     let mut command = Command::new("prlimit");
+    // V8 reserves a large range of inaccessible addresses. Limit writable data there.
+    let limit = if wasm.is_some() { "--data" } else { "--as" };
     command
-        .arg(format!("--as={MEMORY}"))
+        .arg(format!("{limit}={MEMORY}"))
         .arg("--core=0")
         .arg("bwrap");
     command.args(["--unshare-all", "--die-with-parent", "--clearenv"]);
@@ -291,14 +316,40 @@ fn sandboxed(visible: &BTreeSet<&PathBuf>) -> Result<Command, String> {
     for path in visible {
         command.arg("--ro-bind").arg(path).arg(path);
     }
-    command.arg("--ro-bind").arg(runner).arg("/runner");
-    command.args(["--", "/runner"]);
+    if let Some(wasm) = wasm {
+        command.arg("--ro-bind").arg(&wasm.node).arg("/node");
+        command
+            .arg("--ro-bind")
+            .arg(&wasm.module)
+            .arg("/worker.wasm");
+        for file in ["scripts/run-wasm.mjs", "examples/browser/code.mjs"] {
+            command
+                .arg("--ro-bind")
+                .arg(wasm.root.join(file))
+                .arg(format!("/{file}"));
+        }
+        command.args([
+            "--",
+            "/node",
+            "--no-warnings",
+            // Use V8's baseline compiler for the survey. TurboFan in Node 25 can
+            // exhaust the sandbox optimizing a large global initializer. Every
+            // fresh session calls it, so a higher tiering threshold only delays it.
+            "--liftoff-only",
+            "/scripts/run-wasm.mjs",
+            "/worker.wasm",
+        ]);
+    } else {
+        let runner = std::env::current_exe().map_err(|err| err.to_string())?;
+        command.arg("--ro-bind").arg(runner).arg("/runner");
+        command.args(["--", "/runner"]);
+    }
     Ok(command)
 }
 
 /// The project key of each input, read in the sandbox.
 fn digests(jobs: &[Job]) -> Result<Vec<Option<String>>, String> {
-    let mut command = sandboxed(&jobs.iter().flat_map(|job| &job.visible).collect())?;
+    let mut command = sandboxed(&jobs.iter().flat_map(|job| &job.visible).collect(), None)?;
     command.arg("digest");
     command.args(jobs.iter().map(|job| &job.input));
     let output = command
@@ -323,14 +374,14 @@ fn digests(jobs: &[Job]) -> Result<Vec<Option<String>>, String> {
 }
 
 /// Run one project, starting again after the run that ended the process.
-fn run(job: &Job) -> Result<Vec<Value>, String> {
+fn run(job: &Job, wasm: Option<&WasmWorker>) -> Result<Vec<Value>, String> {
     let mut rows = Vec::new();
     let mut first = 0;
     let mut lost = 0;
     // A run stopped for taking too long, which starts again with few steps.
     let mut slow = None;
     loop {
-        let mut child = sandboxed(&job.visible.iter().collect())?
+        let mut child = sandboxed(&job.visible.iter().collect(), wasm)?
             .arg("worker")
             .arg(&job.input)
             .arg(first.to_string())
@@ -351,14 +402,21 @@ fn run(job: &Job) -> Result<Vec<Value>, String> {
         });
         let stderr = child.stderr.take().expect("a piped error output");
         let errors = std::thread::spawn(move || {
+            // Node puts the cause before the stack trace.
+            let mut first = Vec::new();
             let mut last = VecDeque::new();
             for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+                if first.len() < 6 {
+                    first.push(line);
+                    continue;
+                }
                 last.push_back(line);
                 if last.len() > 6 {
                     last.pop_front();
                 }
             }
-            last.into_iter().collect::<Vec<_>>().join("\n")
+            first.extend(last);
+            first.join("\n")
         });
         let mut begun = Value::Null;
         let mut ended = false;
@@ -399,7 +457,7 @@ fn run(job: &Job) -> Result<Vec<Value>, String> {
                     Some("input" | "compile" | "jit-refused")
                 )
         });
-        if ended || (status.success() && project_ended) {
+        if status.success() && (ended || project_ended) {
             return Ok(rows);
         }
         if silent
@@ -502,7 +560,7 @@ pub fn main(args: impl Iterator<Item = String>) -> Result<bool, String> {
     let projects: Mutex<BTreeMap<&str, usize>> = Mutex::default();
     parallel(options.jobs, || {
         while let Some(job) = next(&distinct) {
-            let rows = run(job)?;
+            let rows = run(job, options.wasm.as_ref())?;
             let mut files = files.lock().unwrap();
             let mut counts = counts.lock().unwrap();
             *projects.lock().unwrap().entry(job.suite).or_default() += 1;

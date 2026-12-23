@@ -9402,7 +9402,9 @@ impl<'h> Vm3<'h> {
                 });
             }
             if !native_callback::is_synchronous(self.exec.host.policy(), descriptor, index) {
-                if native_callback::LINUX_THUNKS {
+                // A missing callback contract is a call error even on WebAssembly,
+                // where no native thunk can be installed.
+                if native_callback::LINUX_THUNKS || cfg!(target_family = "wasm") {
                     return Err(Vm3Error::Fault(Fault::internal(
                         "AddressOf needs a synchronous native callback contract",
                     )));

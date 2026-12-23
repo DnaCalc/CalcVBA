@@ -115,10 +115,30 @@ The work found mistakes that were there before: on WebAssembly both engines lost
 of a copied String array, and on every platform an unhandled event error that nobody took stayed behind for
 a later run on the same thread.
 
+### Comparing projects
+
+On Linux, build the WASI worker with the table flags above and run the native survey with Node
+and Bubblewrap on the path.
+
+```sh
+RUSTFLAGS="-Clink-arg=--export-table -Clink-arg=--growable-table" \
+  cargo build --release --target wasm32-wasip1 -p calcvba-differential --example source_parity
+cargo run --release -p calcvba-differential --example source_parity -- survey \
+  --wasm target/wasm32-wasip1/release/examples/source_parity.wasm --out temp/wasm-survey
+```
+
+Run the same survey without `--wasm` in a second output folder to compare with native execution.
+Match the runs in `rows.jsonl` by `suite`, `input` and `run`. The `digest` covers the full VM3
+observation, including saved module state and recorded host requests. Check `step_limit` too, since
+a run that went silent can have retried with a smaller budget on only one platform.
+
+The worker uses Node's default stack. V8 in Node 25 ran out of memory optimizing a large project
+initializer that the survey runs once per generated call. The survey uses V8's baseline compiler
+(Liftoff) for the worker and the WebAssembly that CalcVBA's JIT emits. Browser hosts still use
+their own engine settings.
+
 ## Limits
 
-- **A clean pass is not yet a survey.** `source_parity survey` compares the engines on thousands of
-  projects, and four times it found what every test missed. It has not run on WebAssembly.
 - **Doubles go through a helper.** Excel's 64-bit intermediate precision needs a fused
   multiply-add in the inline form, which WebAssembly lacks (LoopDouble, Amort).
 - **Every helper call is an indirect call**, with a signature check, and calls between procedures

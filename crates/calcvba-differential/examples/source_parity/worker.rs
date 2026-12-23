@@ -404,6 +404,7 @@ fn detail(run: &Observation) -> Value {
     let short = |text: String| text.chars().take(6_000).collect::<String>();
     json!({
         "result": short(format!("{:?}", run.outcome.result)),
+        "unsupported": run.outcome.unsupported,
         "raised": run.outcome.raised,
         "err": short(format!("{:?}", run.outcome.err)),
         "output": short(format!("{:?}", run.output)),
@@ -479,6 +480,10 @@ fn state_difference(names: &[String], vm3: &[Canon], jit: &[Canon]) -> Value {
 }
 
 fn stopped(run: &Observation) -> Option<&str> {
+    // An unimplemented operation has an empty Ok result and a separate reason.
+    if let Some(reason) = run.outcome.unsupported.as_deref() {
+        return Some(reason);
+    }
     match &run.outcome.result {
         Err(reason) if !run.outcome.raised => Some(reason),
         _ => None,
@@ -487,6 +492,24 @@ fn stopped(run: &Observation) -> Option<&str> {
 
 fn out_of_budget(run: &Observation) -> bool {
     stopped(run).is_some_and(|reason| reason.contains("budget exhausted"))
+}
+
+/// Compare the reference result across builds of the same source. Stream the full
+/// observation as text: hashing slices directly would include target-sized lengths.
+fn result_digest(run: &Observation) -> String {
+    use std::fmt::{self, Write};
+    use std::hash::{DefaultHasher, Hasher};
+
+    struct Digest(DefaultHasher);
+    impl Write for Digest {
+        fn write_str(&mut self, text: &str) -> fmt::Result {
+            self.0.write(text.as_bytes());
+            Ok(())
+        }
+    }
+    let mut digest = Digest(DefaultHasher::new());
+    write!(digest, "{run:?}").expect("writing to a hasher cannot fail");
+    format!("{:016x}", digest.0.finish())
 }
 
 fn compared(comparison: &Comparison, names: &[String]) -> Value {
@@ -513,7 +536,7 @@ fn compared(comparison: &Comparison, names: &[String]) -> Value {
         (None, None) => "matched",
     };
     let mut row = json!({"status": status, "requests": vm3.calls.len(),
-        "err": vm3.outcome.err.number});
+        "err": vm3.outcome.err.number, "digest": result_digest(vm3)});
     if !vm3.denied_host_calls.is_empty() {
         row["denied"] = json!(format!("{:?}", vm3.denied_host_calls));
     }
@@ -619,7 +642,7 @@ pub fn run(path: &Path, first: usize, few: bool) {
             vm3: observe(Executor::Vm3, steps),
             jit: observe(Executor::Jit, steps),
         };
-        let steps = if few && index == first {
+        let mut steps = if few && index == first {
             FEW_STEPS
         } else {
             STEPS
@@ -627,15 +650,49 @@ pub fn run(path: &Path, first: usize, few: bool) {
         let mut comparison = compare(steps);
         // The engines count steps differently: one may finish a long run the other did not.
         if out_of_budget(&comparison.vm3) != out_of_budget(&comparison.jit) {
-            comparison = compare(steps * 10);
+            steps *= 10;
+            comparison = compare(steps);
         }
         let mut row = compared(&comparison, &names);
+        row["step_limit"] = json!(steps);
         row["procedure"] = json!(driver.procedure);
         row["inputs"] = json!(driver.inputs);
         row["run"] = json!(index);
         emit(&row);
     }
     emit(&json!({"done": true}));
+}
+
+#[test]
+fn survey_reports_unsupported_runs_and_digests_module_state() {
+    let observation = || Observation {
+        outcome: calcvba_differential::RunOutcome {
+            result: Ok(Vec::new()),
+            err: Default::default(),
+            raised: false,
+            unsupported: None,
+            handle_balance: None,
+        },
+        output: Vec::new(),
+        files: Default::default(),
+        cells: Vec::new(),
+        denied_host_calls: Vec::new(),
+        state: vec![Canon::Empty],
+        calls: Vec::new(),
+    };
+    let mut comparison = Comparison {
+        vm3: observation(),
+        jit: observation(),
+    };
+    let original = compared(&comparison, &[]);
+    assert_eq!(original["status"], "matched");
+    comparison.vm3.state[0] = Canon::Null;
+    comparison.jit.state[0] = Canon::Null;
+    assert_ne!(original["digest"], compared(&comparison, &[])["digest"]);
+    comparison.vm3.outcome.unsupported = Some("missing operation".into());
+    let row = compared(&comparison, &[]);
+    assert_eq!(row["status"], "vm3-stopped");
+    assert_eq!(row["vm3"]["unsupported"], "missing operation");
 }
 
 /// Print the modules a survey run compiles, generated calls included.

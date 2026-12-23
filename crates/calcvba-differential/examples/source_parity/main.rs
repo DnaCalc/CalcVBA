@@ -264,12 +264,19 @@ fn compare(programs: &[CalcProgram], entry: FuncId, path: &Path, mode: Mode) -> 
 }
 
 /// VBA recursion and deep syntax trees need more than a main thread's stack.
+#[cfg(not(target_arch = "wasm32"))]
 fn on_deep_stack(work: impl FnOnce() + Send + 'static) -> Result<(), Box<dyn std::error::Error>> {
     std::thread::Builder::new()
         .stack_size(256 << 20)
         .spawn(work)?
         .join()
         .map_err(|_| "the worker failed".into())
+}
+
+#[cfg(target_arch = "wasm32")]
+fn on_deep_stack(work: impl FnOnce()) -> Result<(), Box<dyn std::error::Error>> {
+    work();
+    Ok(())
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -311,7 +318,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         _ => {}
     }
     let usage = "usage: source_parity survey [--jobs n] [--out folder] [--dnacalc folder] \
-                 [--corpus folder] [--only suite or name part]\n\
+                 [--corpus folder] [--only suite or name part] [--wasm source_parity.wasm]\n\
                  usage: source_parity inspect <files or directories...> | \
                  {compare|procedures|files|cells|excel} <reviewed files...>";
     let mut args = env::args_os().skip(1);

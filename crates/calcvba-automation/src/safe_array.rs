@@ -5167,6 +5167,19 @@ mod tests {
     }
 
     #[test]
+    fn joined_text_reads_each_string_slot() {
+        let array = SafeArray::from_typed_variants(
+            VT_BSTR_VALUE,
+            ["12", ".", "5 x"].map(Variant::from_string).into(),
+        )
+        .unwrap();
+        assert_eq!(
+            array.joined_text(&[]).unwrap().unwrap(),
+            BStr::from("12.5 x")
+        );
+    }
+
+    #[test]
     fn typed_bstr_safearray_roundtrips_strings_without_variant_normalization() {
         let array = SafeArray::from_typed_variants(
             VT_BSTR_VALUE,

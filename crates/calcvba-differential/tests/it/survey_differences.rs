@@ -41,6 +41,25 @@ fn text(outcome: &RunOutcome) -> String {
 }
 
 #[test]
+#[cfg(any(
+    target_family = "wasm",
+    all(target_os = "linux", target_arch = "x86_64")
+))]
+fn address_of_without_a_callback_contract_raises_error_before_the_native_call() {
+    let outcome = both(
+        r#"Private Declare PtrSafe Sub Register Lib "missing" (ByVal visit As LongPtr)
+Sub Main()
+    Register AddressOf Visit
+End Sub
+Private Sub Visit()
+End Sub
+"#,
+    );
+    assert!(outcome.raised);
+    assert_eq!(outcome.err.number, 5);
+}
+
+#[test]
 fn for_each_over_nothing_is_error_424() {
     for declared in ["Object", "Collection", "Variant"] {
         let outcome = both(&format!(

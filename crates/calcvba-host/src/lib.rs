@@ -454,6 +454,35 @@ impl Module {
         root.reference_programs = modules.into_iter().map(|m| m.program).collect();
         Ok(root)
     }
+    /// This module and what it refers to as a compiled image (`.oxi`), which
+    /// [`Self::load_project_with_compiled_references`] takes in place of the sources. A build
+    /// makes it once; it holds for the CalcVBA revision that wrote it.
+    pub fn to_image(&self) -> Result<Vec<u8>, Error> {
+        let programs = self.programs().into_iter().cloned().collect();
+        serde_json::to_vec(&calcvba_ir::CalcImage::new(programs))
+            .map_err(|e| Error::Compile(e.to_string()))
+    }
+
+    /// Compile `manifest` alone and link it to projects compiled before: `references` holds what
+    /// [`Self::to_image`] wrote for each, leaf first. `manifest.reference_projects` still
+    /// describes them, and only declarations are read there: procedures may have no body.
+    pub fn load_project_with_compiled_references(
+        manifest: &sym::SymbolProjectManifest,
+        references: &[&[u8]],
+        resolver: &dyn TypeLibResolver,
+        mode: portability::Mode,
+    ) -> Result<Self, Error> {
+        let mut programs = Vec::with_capacity(references.len());
+        for image in references {
+            let image = calcvba_ir::CalcImage::from_bytes(image)
+                .map_err(|e| Error::Compile(e.to_string()))?;
+            programs.extend(image.programs);
+        }
+        let mut module = Self::load_project_with_portability(manifest, resolver, mode)?;
+        module.reference_programs = programs;
+        Ok(module)
+    }
+
     /// The capabilities this module's code can request, read from its bound OxIR (and its
     /// reference programs). A static over-approximation; see `calcvba_lib::triage`.
     pub fn predicted_capabilities(&self) -> calcvba_lib::Prediction {

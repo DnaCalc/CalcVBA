@@ -134,6 +134,8 @@ impl RuntimeObjectOwner {
     }
 
     pub fn fresh() -> Option<Self> {
+        // `try_update` is the newer name, but Rust 1.94, with which DNA Calc builds, lacks it.
+        #[allow(deprecated)]
         let id = NEXT_OWNER
             .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
                 current.checked_add(1)

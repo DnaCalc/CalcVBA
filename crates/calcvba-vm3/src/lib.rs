@@ -1192,7 +1192,8 @@ impl<'h> Vm3<'h> {
                 initializes(**class) == Some(frame.func) && is_parked(instance)
             })
             .map(|(class, _)| *class);
-        if let Some(instance) = class.and_then(|class| program.predeclared_singletons.remove(&class))
+        if let Some(instance) =
+            class.and_then(|class| program.predeclared_singletons.remove(&class))
             && let Some(object) = instance.as_object_ref()
         {
             object.mark_initialization_failed();
@@ -7468,7 +7469,10 @@ impl<'h> Vm3<'h> {
         instance: Variant,
     ) -> Result<Variant, Vm3Error> {
         let result = self.initialize(class_idx, &instance);
-        if result.as_ref().is_err_and(|error| !matches!(error, Vm3Error::Waiting)) {
+        if result
+            .as_ref()
+            .is_err_and(|error| !matches!(error, Vm3Error::Waiting))
+        {
             self.exec.programs[self.cur]
                 .predeclared_singletons
                 .remove(&class_idx);

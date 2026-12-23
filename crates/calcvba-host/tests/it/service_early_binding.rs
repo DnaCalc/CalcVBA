@@ -2632,15 +2632,15 @@ End Function"#,
                 session
                     .bind_values(&open, &[], api::ValueType::Void)
                     .unwrap();
-                session
-                    .call_values(
-                        &open,
-                        &[],
-                        &mut api::TypedContext {
-                            remaining_blocks: 10_000,
-                        },
-                    )
-                    .unwrap_err()
+                let mut context = api::TypedContext {
+                    remaining_blocks: 10_000,
+                };
+                let error = session.call_values(&open, &[], &mut context).unwrap_err();
+                assert!(
+                    !api::has_unhandled_event_fault(&context),
+                    "{backend:?}: a later run at the same address would stop"
+                );
+                error
             } else {
                 session.call_bound(&open, &[], 10_000).unwrap_err()
             };

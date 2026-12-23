@@ -4,10 +4,10 @@ mod project_graph;
 pub use project_graph::*;
 mod native_callback;
 pub use native_callback::{
-    NativeCallbackSync, UNHANDLED_EVENT_ABORT, UnhandledEventFailure, has_unhandled_event_fault,
-    publish_unhandled_event_failure, publish_unhandled_event_fault, take_unhandled_event_failure,
-    take_unhandled_event_fault, with_native_call, with_native_callback_context,
-    with_native_callback_sync,
+    NativeCallbackSync, UNHANDLED_EVENT_ABORT, UnhandledEventFailure,
+    discard_unhandled_event_failure, has_unhandled_event_fault, publish_unhandled_event_failure,
+    publish_unhandled_event_fault, take_unhandled_event_failure, take_unhandled_event_fault,
+    with_native_call, with_native_callback_context, with_native_callback_sync,
 };
 mod invocation;
 pub mod object;
@@ -314,7 +314,8 @@ pub trait RuntimeProvider {
             && cfg!(any(
                 target_os = "windows",
                 target_os = "linux",
-                target_os = "macos"
+                target_os = "macos",
+                target_family = "wasm"
             ))
             && self.info().jit_available
         {

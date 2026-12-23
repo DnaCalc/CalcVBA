@@ -52,6 +52,14 @@ pub fn take_unhandled_event_failure(context: &TypedContext) -> Option<UnhandledE
     take_event_failure_if(context, |_| true)
 }
 
+/// Drop a failure that nobody took, once no typed run is left on the thread. A later run's context
+/// can have the same address, and would stop for it.
+pub fn discard_unhandled_event_failure() {
+    if CONTEXT.with(Cell::get).is_null() {
+        EVENT_FAULT.with(|slot| slot.borrow_mut().take());
+    }
+}
+
 fn take_event_failure_if(
     context: &TypedContext,
     accepts: impl FnOnce(&UnhandledEventFailure) -> bool,

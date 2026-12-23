@@ -601,7 +601,13 @@ thread_local! {
 }
 impl Drop for TypedActivation<'_> {
     fn drop(&mut self) {
-        TYPED_CALL_DEPTH.with(|depth| depth.set(depth.get() - 1));
+        let left = TYPED_CALL_DEPTH.with(|depth| {
+            depth.set(depth.get() - 1);
+            depth.get()
+        });
+        if left == 0 {
+            calcvba_host_api::discard_unhandled_event_failure();
+        }
         self.depth.set(self.depth.get() - 1);
         if self.depth.get() == 0 {
             self.context.set(std::ptr::null_mut());

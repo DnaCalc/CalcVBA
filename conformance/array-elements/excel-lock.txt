@@ -1,0 +1,12 @@
+Preserve: 10
+ReDim: 10
+Erase: 10
+module: 3 5
+class Preserve: 10
+class ReDim: 10
+class Erase: 10
+class: 3 5
+Erase records never dimensioned: 0
+records: 4 0
+Erase records: 0
+texts: 3 0

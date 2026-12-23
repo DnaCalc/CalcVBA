@@ -581,6 +581,104 @@ fn collect_consts<'a>(
     }
 }
 
+/// The values of the array bounds and string lengths in a module's `Type` blocks that name
+/// constants. The rest of the module is resolved by [`named_string_lengths`] and, for the bounds
+/// of variables, when the array is made.
+pub(crate) fn named_type_sizes(
+    symbols: &SymbolTable,
+    module_scope: ScopeId,
+    root: SyntaxNode<'_>,
+    values: &HashMap<SymbolId, CoreConst>,
+    external: ExternalConstants<'_>,
+) -> crate::scanner::NamedSizes {
+    let mut sizes = crate::scanner::NamedSizes::new();
+    for field in root
+        .children_of(SyntaxKind::TypeBlock)
+        .iter()
+        .flat_map(|block| block.type_fields())
+    {
+        let bounds = field
+            .array_bounds()
+            .map(|bounds| bounds.children_of(SyntaxKind::Bound))
+            .unwrap_or_default();
+        let bounds = bounds.iter().flat_map(|bound| bound.expr_children());
+        for expr in bounds.chain(field.fixed_string_length()) {
+            if fold_const_literal(expr).is_none()
+                && let Some(size) = named_size(symbols, module_scope, expr, values, external)
+            {
+                sizes.insert(expr.text_range().0, size);
+            }
+        }
+    }
+    sizes
+}
+
+fn named_size(
+    symbols: &SymbolTable,
+    scope: ScopeId,
+    expr: SyntaxNode<'_>,
+    values: &HashMap<SymbolId, CoreConst>,
+    external: ExternalConstants<'_>,
+) -> Option<i32> {
+    match eval_const_expr(
+        symbols,
+        scope,
+        expr,
+        values,
+        external,
+        StringCompareMode::Binary,
+    ) {
+        ConstEval::Value(value) => crate::scanner::size_from_const(value),
+        _ => None,
+    }
+}
+
+/// The variables declared `As String * N`, alone or as an array, whose length names a constant,
+/// with the length's text and value.
+pub(crate) fn named_string_lengths(
+    symbols: &SymbolTable,
+    scope: ScopeId,
+    node: SyntaxNode<'_>,
+    values: &HashMap<SymbolId, CoreConst>,
+    external: ExternalConstants<'_>,
+    found: &mut Vec<(SymbolId, String, i32)>,
+) {
+    let declared: Vec<(&str, SyntaxNode<'_>)> = match node.kind() {
+        SyntaxKind::DimStmt => node
+            .declarators()
+            .into_iter()
+            .filter_map(|declarator| {
+                let length = crate::scanner::named_string_length(declarator)?;
+                Some((declarator.declarator_name()?.text, length))
+            })
+            .collect(),
+        SyntaxKind::ReDimStmt => crate::scanner::redim_string_lengths(node),
+        _ => Vec::new(),
+    };
+    for (name, length) in declared {
+        let name = normalize_identifier_text(name);
+        // A variable declared at the top of a module is one of its members.
+        let symbol = [SymbolNamespace::Local, SymbolNamespace::Member]
+            .into_iter()
+            .find_map(|space| symbols.find_in_scope(scope, space, name).ok().flatten());
+        if let Some(symbol) = symbol
+            && let Some(size) = named_size(symbols, scope, length, values, external)
+        {
+            found.push((symbol, length.text(), size));
+        }
+    }
+    for child in node.child_nodes_with(&[SyntaxKind::DimStmt, SyntaxKind::ReDimStmt]) {
+        let child_scope = match child.kind() {
+            SyntaxKind::SubDecl | SyntaxKind::FunctionDecl | SyntaxKind::PropertyDecl => child
+                .proc_name_token()
+                .and_then(|t| proc_scope_of_decl(symbols, scope, child, t.text))
+                .unwrap_or(scope),
+            _ => scope,
+        };
+        named_string_lengths(symbols, child_scope, child, values, external, found);
+    }
+}
+
 /// The `Procedure` scope of the declaration `node` under `module_scope`. A Property accessor's
 /// scope is named `"{name} {Get|Let|Set}"` by the scanner, so each accessor has its own.
 fn proc_scope_of_decl(

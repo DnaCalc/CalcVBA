@@ -573,7 +573,8 @@ pub(super) unsafe fn evaluate(
                     }
                 }
             } else {
-                target.set_safearray_element(flat, &value).map_err(|_| 13)?;
+                calcvba_eval::arith::set_array_element(&mut target, flat, &value)
+                    .map_err(|e| e.code)?;
             }
             store(*array, target)
         }

@@ -1778,7 +1778,8 @@ impl<'a> ProcLower<'a> {
         let mut segments: Vec<&str> = Vec::new();
         let mut indices: Vec<Option<SyntaxNode<'_>>> = Vec::new();
         let mut last_variant = false;
-        for el in node.children() {
+        let children = node.children();
+        for (position, el) in children.iter().copied().enumerate() {
             match el {
                 SyntaxElement::Token(t)
                     if matches!(
@@ -1812,7 +1813,24 @@ impl<'a> ProcLower<'a> {
                     indices.clear();
                 }
                 SyntaxElement::Node(n) if n.kind() == SyntaxKind::TypeRef => {
-                    let ty = calcvba_symbol::scanner::type_ref_node(n);
+                    // `As String * 5`: the length follows the type.
+                    let mut length = None;
+                    for next in &children[position + 1..] {
+                        match next {
+                            SyntaxElement::Token(t) if t.kind == SyntaxKind::Comma => break,
+                            SyntaxElement::Node(n) if n.kind().is_expr() => {
+                                length = Some(*n);
+                                break;
+                            }
+                            _ => {}
+                        }
+                    }
+                    let mut ty = calcvba_symbol::scanner::redim_element_type(n, length);
+                    if let Some(length) = length
+                        && ty == VarTypeRef::Builtin(BuiltinType::String)
+                    {
+                        ty = VarTypeRef::FixedString(self.named_string_length(length)?);
+                    }
                     let requested = self.g.array_element_layout(&ty);
                     let Some(CoreStmt::ReDim {
                         explicit_element,
@@ -1836,6 +1854,23 @@ impl<'a> ProcLower<'a> {
             }
         }
         Ok(out)
+    }
+
+    /// The value of the constant in `ReDim x(3) As String * N`.
+    fn named_string_length(&mut self, length: SyntaxNode<'_>) -> Result<u32, BindError> {
+        let CoreValue::Const(value) = self.bind_expr(length)?.value else {
+            return Err(BindError::Malformed("fixed-length string length".into()));
+        };
+        let size = match value {
+            CoreConst::I16(value) => i64::from(value),
+            CoreConst::I32(value) => i64::from(value),
+            CoreConst::I64(value) => value,
+            _ => 0,
+        };
+        u32::try_from(size)
+            .ok()
+            .filter(|size| (1..=calcvba_symbol::scanner::MAX_FIXED_STRING_LEN).contains(size))
+            .ok_or_else(|| BindError::Malformed("fixed-length string length".into()))
     }
 
     /// The array place + element type for one ReDim target: a simple name (a
@@ -2279,24 +2314,30 @@ impl<'a> ProcLower<'a> {
             // A UDT value allocates a default record (recursively, so nested
             // UDT fields are themselves records).
             out.extend(self.udt_record_init(name.text)?);
-            if let Some(sym) = self.resolve(name.text).and_then(|b| b.symbol) {
-                let ty = self.symbol_type(sym);
-                if let Some((value, intent, target_kind, type_name)) =
-                    default_value_for_type(self.g.type_ctx, &ty)
-                {
-                    let place = self.place_by_name(name.text)?;
-                    out.push(CoreStmt::Assign {
-                        place,
-                        value,
-                        intent,
-                        target_kind,
-                        target_name: name.text.to_string(),
-                        target_type_name: type_name,
-                    });
-                }
-            }
+            out.extend(self.default_value_init(name.text)?);
         }
         Ok(out)
+    }
+
+    /// Gives the variable `name` its type's default value, for the types that have one.
+    pub(crate) fn default_value_init(&mut self, name: &str) -> Result<Vec<CoreStmt>, BindError> {
+        let Some(sym) = self.resolve(name).and_then(|b| b.symbol) else {
+            return Ok(Vec::new());
+        };
+        let ty = self.symbol_type(sym);
+        let Some((value, intent, target_kind, type_name)) =
+            default_value_for_type(self.g.type_ctx, &ty)
+        else {
+            return Ok(Vec::new());
+        };
+        Ok(vec![CoreStmt::Assign {
+            place: self.place_by_name(name)?,
+            value,
+            intent,
+            target_kind,
+            target_name: name.to_string(),
+            target_type_name: type_name,
+        }])
     }
 
     /// Whether `name` resolves to a procedure-local declared `Static` (or a local

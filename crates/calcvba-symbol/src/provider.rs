@@ -1422,6 +1422,29 @@ impl TypeNameIndex {
         }
     }
 
+    /// Decode the fields of a module's types again, now that the constants in their sizes have
+    /// values.
+    fn resolve_named_sizes(&mut self, module: &ModuleCst, sizes: scanner::NamedSizes) {
+        let syntax = module.parse.syntax();
+        let udts = scanner::with_named_sizes(sizes, || {
+            scanner::with_module_type_scope(&module.module_name, syntax, || {
+                scanner::collect_udt_fields(&[syntax])
+            })
+        });
+        for (name, fields) in udts {
+            let canonical = format!(
+                "{}.{}.{name}",
+                crate::model::fold_identifier(&module.project_name),
+                crate::model::fold_identifier(&module.module_name),
+            );
+            for (alias, declared) in &self.canonical_udts {
+                if *declared == canonical {
+                    self.udt_fields.insert(alias.clone(), fields.clone());
+                }
+            }
+        }
+    }
+
     fn ambiguous_type_names(&self) -> HashMap<String, HashSet<String>> {
         self.public_candidates
             .iter()
@@ -2394,6 +2417,38 @@ fn build_environment(
             name: crate::const_eval::const_symbol_name(&symbols, *sym),
         };
         errors.push(*invalid_const(&symbols, error, Some(sym)));
+    }
+    // Sizes that name constants: `As String * MAX_PATH`, and the bounds in a `Type`.
+    let mut lengths = Vec::new();
+    for module in &module_csts {
+        let (scope, syntax) = (module.module_scope, module.parse.syntax());
+        let sizes = crate::const_eval::named_type_sizes(
+            &symbols,
+            scope,
+            syntax,
+            &const_values,
+            external_constants,
+        );
+        if !sizes.is_empty() {
+            type_index.resolve_named_sizes(module, sizes);
+        }
+        crate::const_eval::named_string_lengths(
+            &symbols,
+            scope,
+            syntax,
+            &const_values,
+            external_constants,
+            &mut lengths,
+        );
+    }
+    for (symbol, length, size) in lengths {
+        if let Err(error) = scanner::set_string_length(&mut symbols, symbol, &length, size) {
+            let error = *invalid_const(&symbols, error, Some(&symbol));
+            if !collect {
+                return Err(Box::new(error));
+            }
+            errors.push(error);
+        }
     }
     // Optional-parameter defaults fold against the closure's const values plus the
     // referenced-project constants visible through the active project's export surfaces.

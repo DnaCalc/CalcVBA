@@ -88,6 +88,9 @@ pub fn resolve_redim_element(
                 } else {
                     return Err(13);
                 }
+            } else if vt == VT_BSTR_VALUE && matches!(declared, ArrayElementType::FixedString(_)) {
+                // The array's type has no length; the declaration does.
+                declared.clone()
             } else {
                 array_element_type_for_vartype(vt)
             };

@@ -44,7 +44,7 @@ impl Default for TypeContext {
 pub(crate) fn array_element_of_with(ctx: TypeContext, elem: &VarTypeRef) -> ArrayElementType {
     match elem {
         VarTypeRef::Builtin(b) => builtin_element(ctx, *b),
-        VarTypeRef::FixedString(_) => ArrayElementType::String,
+        VarTypeRef::FixedString(len) => ArrayElementType::FixedString(*len as usize),
         VarTypeRef::FixedArray { element, bounds } => ArrayElementType::FixedArray {
             element: Box::new(array_element_of_with(ctx, element)),
             bounds: bounds.clone(),

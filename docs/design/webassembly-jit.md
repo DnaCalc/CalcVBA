@@ -87,6 +87,30 @@ signature than it has. WebAssembly stops, saying only that some signature is wro
 each call to a constant address is compared with the function there when the module is made, and a
 test does the same for every declared helper.
 
+## Runs that wait
+
+A MsgBox or a form on a page has its answer only later, so the run parks at the call
+(`calcvba_hal::wait`). VM3 leaves its loop and keeps its frames. The JIT's frames are on the stack,
+so a run that may wait gets a stack of its own and leaves that (`calcvba-jit/src/waiting.rs`). On
+the desktop the `corosensei` crate changes stacks. In a browser that is what JSPI does
+(`WebAssembly.promising` and `WebAssembly.Suspending`; Chrome and Edge since version 137), with the
+stack in memory changed along (`calcvba-wasm-code/src/coroutine.rs`).
+
+- **The host's frames are never on a parked stack.** The host asks to wait and returns an error, as
+  on VM3; then the run parks, and makes the call again when it is resumed. A handler or a nested
+  procedure that the host delivers runs on another stack, for the same reason.
+- **What a run entered on its thread goes with it**: its policies, its event executor and what its
+  calls may do. While it is parked the thread is as it was before the run.
+- **Giving a run up resumes it with an end**, so that its frames let go of what they hold. No
+  handler and no `Class_Terminate` runs, as on VM3.
+- **A page enters the program with `coroutine::enter`** where macros start or go on, for example in
+  its message handler. No JavaScript may be on the stack between that and the run. The program
+  is linked with `-Clink-arg=--export=__stack_pointer` as well. While a run is on its own stack the
+  entry waits for it; only microtasks can come in between.
+
+One pause with its answer takes about a microsecond. The tests are VM3's own, run on every engine:
+`waiting_calls.rs` in `calcvba-host`, and `browser.rs` for Chrome.
+
 ## What was checked
 
 The commit of this note, Node 22 and Chrome, both V8:
@@ -154,4 +178,6 @@ a later run on the same thread.
 - One thread only: compiled code belongs to the thread that made it.
 - Only V8 was tried. Firefox and Safari have the features used.
 - VM3 gives `CLngLng("&HFFFFFFFF")` as -1 on WebAssembly and 4294967295 elsewhere.
-- UserForm calls that wait for a page's answer still need VM3 (dc-3uddm), as on the desktop.
+- A run can park for a page's answer only in a program built with wasm-bindgen, in a browser with
+  JSPI, and entered as described above. Elsewhere `waiting::available()` is false, a JIT run
+  finishes its call and none of its host calls may wait. A host that needs them to selects VM3.

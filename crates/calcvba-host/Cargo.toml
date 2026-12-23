@@ -41,7 +41,6 @@ serde_json.workspace = true
 [dev-dependencies]
 calcvba-com-matrix.workspace = true
 calcvba-jit = { workspace = true, features = ["test-decline"] }
-calcvba-wasm-code = { workspace = true, features = ["imported-host"] }
 calcvba-office.workspace = true
 calcvba-runtime = { workspace = true, features = ["live-counters"] }
 calcvba-com = { workspace = true, features = ["fixture-typelibs"] }
@@ -51,3 +50,15 @@ workspace = true
 
 [target.'cfg(windows)'.dev-dependencies]
 windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_Com", "Win32_UI_Accessibility", "Win32_UI_WindowsAndMessaging"] }
+
+[target.'cfg(target_os = "wasi")'.dev-dependencies]
+calcvba-wasm-code = { workspace = true, features = ["imported-host"] }
+
+[target.'cfg(all(target_family = "wasm", target_os = "unknown"))'.dev-dependencies]
+calcvba-wasm-code = { workspace = true, features = ["bindgen-host"] }
+wasm-bindgen-futures = "0.4"
+wasm-bindgen-test = "0.3.67"
+
+[[test]]
+name = "browser"
+required-features = ["bindgen-host"]

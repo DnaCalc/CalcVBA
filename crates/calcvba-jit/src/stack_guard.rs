@@ -53,6 +53,9 @@ pub(crate) fn native_stack_limit() -> usize {
 /// The address below which the current thread's native stack is nearly used up; 0 when unknown.
 #[cfg(not(target_family = "wasm"))]
 pub(crate) fn native_stack_limit() -> usize {
+    if let Some(low) = crate::coroutine::stack_low() {
+        return low + RESERVE_BYTES;
+    }
     let low = STACK_LOW.with(|cell| match cell.get() {
         Some(low) => low,
         None => {

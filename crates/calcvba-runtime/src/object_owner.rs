@@ -116,6 +116,10 @@ pub fn set_parked_termination_hook(hook: Option<fn()>) {
     PARKED_TERMINATION_HOOK.with(|slot| slot.set(hook));
 }
 
+pub(crate) fn thread_lives() -> bool {
+    CURRENT_OWNER.try_with(|_| ()).is_ok() && AMBIENT_CHANNEL.try_with(|_| ()).is_ok()
+}
+
 pub(crate) fn parked_termination_hook() -> Option<fn()> {
     PARKED_TERMINATION_HOOK
         .try_with(core::cell::Cell::get)

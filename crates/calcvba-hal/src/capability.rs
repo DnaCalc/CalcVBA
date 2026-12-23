@@ -554,6 +554,43 @@ impl HostPolicyScope {
 
 struct ProjectedPolicyScope(Rc<ActivePolicy>);
 
+/// How many policies a run entered on this thread, for projected classes and for COM.
+#[derive(Clone, Copy)]
+pub struct PolicyDepth(usize, usize);
+
+/// The policies of a run that is parked on a stack of its own.
+pub struct DetachedPolicies(Vec<Rc<ActivePolicy>>, calcvba_com::access_policy::Detached);
+
+impl PolicyDepth {
+    pub fn here() -> Self {
+        Self(
+            ACTIVE_POLICIES.with_borrow(Vec::len),
+            calcvba_com::access_policy::entered(),
+        )
+    }
+
+    /// `false` while the thread ends, when its policies may be gone already.
+    pub fn thread_lives() -> bool {
+        ACTIVE_POLICIES.try_with(|_| ()).is_ok() && calcvba_com::access_policy::thread_lives()
+    }
+
+    /// Takes away the policies entered since: their run is about to park.
+    pub fn detach(self) -> DetachedPolicies {
+        DetachedPolicies(
+            ACTIVE_POLICIES.with_borrow_mut(|policies| policies.split_off(self.0)),
+            calcvba_com::access_policy::detach(self.1),
+        )
+    }
+}
+
+impl DetachedPolicies {
+    /// The run goes on under its policies.
+    pub fn attach(self) {
+        ACTIVE_POLICIES.with_borrow_mut(|policies| policies.extend(self.0));
+        self.1.attach();
+    }
+}
+
 impl Drop for ProjectedPolicyScope {
     fn drop(&mut self) {
         ACTIVE_POLICIES.with_borrow_mut(|policies| {

@@ -228,6 +228,9 @@ impl Writer<'_> {
     /// Count the uses of every value and choose what is written inside its use.
     fn survey(&mut self, number: &SecondaryMap<Block, usize>) {
         let func = self.func;
+        for (index, param) in func.dfg.block_params(self.blocks[0]).iter().enumerate() {
+            self.places[*param] = Some(Place::Local(index as u32));
+        }
         let mut home = SecondaryMap::with_default(usize::MAX);
         for block in self.blocks.clone() {
             for param in func.dfg.block_params(block) {
@@ -322,14 +325,12 @@ impl Writer<'_> {
         }
         let mut predecessors = vec![Vec::new(); nodes];
         let mut used = Vec::new();
-        let first = self.blocks[0];
         for block in reachable {
             let here = number[*block];
             for inst in func.layout.block_insts(*block) {
                 for arg in func.dfg.inst_values(inst) {
                     let arg = func.dfg.resolve_aliases(arg);
-                    let given = home[arg] == 0 && func.dfg.block_params(first).contains(&arg);
-                    if !self.short[arg] && self.places[arg].is_none() && !given {
+                    if !self.short[arg] && self.places[arg].is_none() {
                         used.push((arg, here));
                     }
                 }
@@ -579,11 +580,6 @@ impl Writer<'_> {
 
     fn write(&mut self, number: &SecondaryMap<Block, usize>) -> Result<(), String> {
         let func = self.func;
-        let entry = func.layout.entry_block().ok_or("a function without code")?;
-        let params = func.dfg.block_params(entry);
-        for (index, param) in params.iter().enumerate() {
-            self.places[*param] = Some(Place::Local(index as u32));
-        }
         let mut size = 0u32;
         for (slot, data) in func.sized_stack_slots.iter() {
             size = size.next_multiple_of(1 << data.align_shift.clamp(3, 4));
@@ -599,11 +595,12 @@ impl Writer<'_> {
             let frame = self.new_local(ValType::I32);
             let cell = crate::stack::pointer_cell() as i32;
             self.frame = Some(frame);
-            if size > crate::stack::UNCHECKED_BYTES {
+            if crate::stack::needs_check(size, func.dfg.num_values()) {
                 self.sink()
                     .i32_const(cell)
                     .i32_load(memory(0))
-                    .i32_const(crate::stack::low() as i32);
+                    .i32_const(crate::stack::low_cell() as i32)
+                    .i32_load(memory(0));
                 self.frame_size();
                 self.sink()
                     .i32_add()

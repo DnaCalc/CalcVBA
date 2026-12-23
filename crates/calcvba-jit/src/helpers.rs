@@ -4007,6 +4007,7 @@ unsafe fn invoke_member_values(
         saved_err: RtSavedErrState::default(),
         current_line: 0,
         site: 0,
+        native_low: 0,
     };
     // SAFETY: the push borrow ends before entering compiled VBA or host code.
     unsafe { &mut *run }.push_frame(frame);
@@ -4759,20 +4760,31 @@ pub(crate) unsafe fn invoke_foreign_member_to_slot_for_jit(
 /// # Safety
 /// The active state is unborrowed across the synchronous host call, which
 /// may reenter this run or call a typed procedure in a different session.
-unsafe fn call_host_member<T>(
+unsafe fn call_host_member<T, E>(
     state: *mut RawExecState,
-    call: impl FnOnce(&dyn calcvba_hal::HostServices) -> T,
-) -> Result<T, i32> {
-    let (steps, host) = {
-        // SAFETY: the live state borrow ends before calling the host.
-        let exec = unsafe { jit_exec_state_mut(state) }.ok_or(ST_FAULT)?;
-        (exec.steps, exec.host)
+    mut call: impl FnMut(&dyn calcvba_hal::HostServices) -> Result<T, E>,
+) -> Result<Result<T, E>, i32> {
+    if state.is_null() {
+        return Err(ST_FAULT);
+    }
+    let mut paid = true;
+    let answered = calcvba_hal::wait::until_answered(|| {
+        let (steps, host) = {
+            // SAFETY: the live state borrow ends before calling the host.
+            let exec = unsafe { jit_exec_state_mut(state) }.expect("not null");
+            (exec.steps, exec.host)
+        };
+        let (result, end) = steps.with_callbacks(|| call(host));
+        // SAFETY: the call returned and the state is no longer borrowed.
+        paid = unsafe { jit_exec_state_mut(state) }
+            .expect("not null")
+            .settle_callbacks(end);
+        result
+    });
+    let Ok(result) = answered else {
+        // SAFETY: as above.
+        return Err(unsafe { calcvba_rt_abi::give_up(state) });
     };
-    let (result, end) = steps.with_callbacks(|| call(host));
-    // SAFETY: the call returned and the state is no longer borrowed.
-    let paid = unsafe { jit_exec_state_mut(state) }
-        .ok_or(ST_FAULT)?
-        .settle_callbacks(end);
     // SAFETY: the state borrow above has ended.
     if let Some(status) = unsafe { crate::events::event_abort_status(state) } {
         return Err(status);

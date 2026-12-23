@@ -9118,7 +9118,9 @@ impl<'h> Vm3<'h> {
         match self.exec.events.pending_abort.take() {
             Some(calcvba_rt_abi::RunAbort::Fault(fault)) => Err(Vm3Error::EventAbort(fault)),
             Some(calcvba_rt_abi::RunAbort::Compile(message)) => Err(Vm3Error::VbaCompile(message)),
-            Some(calcvba_rt_abi::RunAbort::End) => Err(Vm3Error::Halted),
+            Some(calcvba_rt_abi::RunAbort::End | calcvba_rt_abi::RunAbort::GivenUp) => {
+                Err(Vm3Error::Halted)
+            }
             None => Ok(()),
         }
     }

@@ -3384,6 +3384,50 @@ End Function
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// A Dictionary finds a key that is an object by that object, not by the text it holds (Excel
+/// 16.0.20625, dc-2b973).
+#[test]
+fn an_object_is_a_dictionary_key_as_itself() {
+    let project = api::Project::module(
+        "Api",
+        r#"
+Public Function AsKey(ByVal one As Object, ByVal other As Object) As String
+    Dim d As Object
+    Set d = CreateObject("Scripting.Dictionary")
+    d.Add one, "object"
+    AsKey = d.Exists(one) & " " & d.Exists(other) & " " & d.Exists("same")
+    d.Add "same", "text"
+    AsKey = AsKey & " " & d.Exists(one) & " " & d.Exists(other) & " " & d.Count
+End Function
+"#,
+    );
+    let module = Provider::default().compile(&project).unwrap();
+    let world = Rc::new(World::default());
+    (world.cells.borrow_mut()).insert("A1".into(), Variant::from_string("same"));
+    let object = |kind| Variant::from_object_ref(make_object(world.clone(), kind).object_ref());
+    let sheet = || object(NodeKind::Sheet("Main".into()));
+    let item = || object(NodeKind::Item("A1".into()));
+    for backend in [Backend::Interpreter, Backend::Jit]
+        .into_iter()
+        .filter(|backend| *backend != Backend::Jit || cfg!(feature = "jit"))
+    {
+        let session = module.clone().into_session(backend).unwrap();
+        let bound = (session.bind("Api", "AsKey", ProcedureKind::Function)).unwrap();
+        let answers = [[sheet(), sheet()], [item(), item()]].map(|arguments| {
+            let value = session.call_bound(&bound, &arguments, 100_000).unwrap();
+            value.as_bstr().unwrap().to_string()
+        });
+        assert_eq!(
+            answers,
+            [
+                "True True False True True 2",
+                "True False False True False 2"
+            ],
+            "{backend:?}"
+        );
+    }
+}
+
 /// `ThisWorkbook` passed ByRef As Workbook is the variable that holds the workbook: once the
 /// procedure sets its parameter to Nothing, the module's name holds nothing, in the next run too
 /// (Excel 16.0.20625, dc-1m71t).

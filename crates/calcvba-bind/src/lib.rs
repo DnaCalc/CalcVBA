@@ -1938,6 +1938,15 @@ impl Lower<'_> {
         self.tolerate(error)
     }
 
+    /// Whether `class` is a document module of the project.
+    fn is_document_class(&self, class: calcvba_bundle::coreir::ClassId) -> bool {
+        let name = &self.ids.classes[class.0].name;
+        self.env.modules().any(|module| {
+            module.module_kind == calcvba_symbol::manifest::ModuleKind::Document
+                && module.module_name.eq_ignore_ascii_case(name)
+        })
+    }
+
     /// Register a cross-bundle import and return its index in `CoreProgram.imports`.
     fn intern_import(&self, import: BundleImport) -> usize {
         self.imports.borrow_mut().intern(import)

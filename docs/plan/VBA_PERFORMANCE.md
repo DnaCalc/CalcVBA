@@ -1,5 +1,48 @@
 # VBA performance against Excel
 
+## Linux, December 23: from a fresh project through its first call
+
+Milliseconds to load the benchmark project, prepare it and run one call with size 2, the best of five fresh processes, in a cloud
+container with 4 cores. "Before" is 34be4bbac, "after" is 359e80316. Times here vary by about 15%.
+
+| Workload | VM3 before | VM3 after | JIT before | JIT after |
+| --- | ---: | ---: | ---: | ---: |
+| LoopLong | 16.1 | 9.8 | 22.9 | 11.0 |
+| StrFuncs | 18.7 | 10.2 | 24.0 | 17.1 |
+| ArraySort | 15.9 | 9.5 | 27.7 | 15.9 |
+| Coll | 14.0 | 12.1 | 28.5 | 16.3 |
+| Dict | 17.6 | 11.6 | 42.5 | 28.1 |
+| UdtArray | 19.8 | 13.4 | 32.2 | 18.2 |
+| ClassCalls | 15.5 | 10.3 | 25.4 | 15.4 |
+| FileLines | 17.6 | 11.5 | 23.7 | 19.7 |
+| Recursion | 19.1 | 9.9 | 25.9 | 15.6 |
+| VariantMix | 15.8 | 10.8 | 22.5 | 15.8 |
+| Amort | 15.0 | 8.9 | 29.1 | 17.4 |
+| SampleInvoices | 14.9 | 10.9 | 28.3 | 16.0 |
+| MatrixMultiply | 14.5 | 10.4 | 28.6 | 19.4 |
+| CharScan | 21.1 | 11.0 | 23.4 | 17.0 |
+
+- Loading takes about 10 ms instead of 14, on both engines: walks through the syntax tree skip the branches that cannot hold what
+  they look for.
+- The JIT prepares in about 2 ms instead of 7 to 8. It compiles nothing before the first call, not even the numbers-only form of a
+  procedure. The first call compiles that procedure and those it reaches, on up to eight threads.
+- VM3 is still the quicker engine for a macro that runs once and does little: by 1 to 9 ms, and 17 for Dict. Nearly all of that is
+  Cranelift's compile time, about 60 to 75 µs for each IR instruction. Starting in VM3 (step 6 of the [plan](JIT_SPEED.md)) would
+  remove it. Windows has not timed this version yet.
+- Repeated calls are as quick as before, and all 24 checksums are the same.
+- FileLines with 20,000 lines runs 11% fewer instructions, because `Print #` writes plain text without the general conversion.
+
+## Windows, December 23: the first open of a file just written
+
+[FileSteps.bas](../../conformance/perf/vba-bench/FileSteps.bas) times each step of FileLines. Most of the gap to Excel is one step:
+the first `Open For Input` after writing the file takes 16 to 18 ms at 1,000 lines, and 0.9 in Excel. `Print #` takes 4.1 (VM3) and
+3.4 ms (JIT) against 1.5 at 1,000 lines, and 39 and 23 against 11 at 10,000. The other steps are level.
+
+[FileOpen.ps1](../../conformance/perf/vba-bench/FileOpen.ps1) opens a file it has just written from PowerShell, and the same wait
+appears there: about 2 ms up to 5,000 bytes, 13 to 16 at 13,900 and 25 to 31 at 139,000. The share mode and the size of the writes
+make no difference, and opening the file again takes about 0.4 ms. A virus scan of the changed file is the likely cause, but that is
+not proven, and we don't know why Excel does not have the wait. CalcVBA's open stays as it is.
+
 ## Windows, December 23: FileLines after files stay open
 
 CalcVBA 34be4bbac keeps a file open until Close. On GOVERT-OMEN that did not make FileLines quicker: the JIT's three rounds have
@@ -16,7 +59,7 @@ The same program with other numbers of lines, in milliseconds (Excel one round, 
 
 From 10 to 1,000 lines CalcVBA takes 12 to 14 ms more and Excel 1; from 1,000 to 10,000 lines 19 to 26 ms more and Excel 12. So most of
 the gap comes with the first thousand lines, about 12,000 bytes, and neither the opening nor a fixed price per line explains it. What
-happens there is not known; a profile on Windows would show it. Every round is in the
+happens there is in the section above this one. Every round is in the
 [TSV](../../conformance/perf/vba-bench/windows-20261223-34be4bbac-filelines.tsv).
 
 ## Windows, December 23: the JIT is faster than Excel in 22 of 24 workloads

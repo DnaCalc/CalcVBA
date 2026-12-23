@@ -137,6 +137,11 @@ the benchmark checksums. Each records its figures in [VBA_PERFORMANCE.md](VBA_PE
    VM3 and compile on another thread the procedures and loops that prove hot. Both engines use the
    same cells for variables, so a loop can change engine at a statement boundary. *Done when* no
    workload's first call is slower than VM3's.
+   Done on 23 December: nothing is compiled before the first call. That call compiles the procedure
+   and those it reaches, on several threads (`code/ahead.rs`), and loading skips the parts of the
+   syntax tree that cannot matter. On Linux the JIT's way from a fresh project through its first call
+   went from about 27 ms to 17 (mean of 14 workloads). VM3 takes about 11, so starting in VM3 is still
+   to do; it needs the change of engine inside a loop.
 7. **Loops over arrays.** Check the bounds once before a loop whose index range is known, read the
    array's address and size once, and tell Cranelift that variables and array data never overlap.
    *Done when* ArrayScan and ArraySort are at least three times as fast as Excel.

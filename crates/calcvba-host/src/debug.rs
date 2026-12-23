@@ -147,9 +147,7 @@ impl FrameCompiler<'_> {
         let (mut program, map) =
             calcvba_ir::elaborate::elaborate_with_source_map_keeping_interfaces(
                 &core,
-                &ElaborateOptions {
-                    byref_references: false,
-                },
+                &ElaborateOptions::default(),
                 &linked.com_interfaces,
             )
             .map_err(|error| format!("elaborate: {error}"))?;
@@ -193,9 +191,7 @@ impl FrameCompiler<'_> {
             func,
             input,
             // As the project was elaborated (`Module::load_project_unchecked`).
-            &ElaborateOptions {
-                byref_references: false,
-            },
+            &ElaborateOptions::default(),
         )
     }
 }
@@ -221,9 +217,7 @@ impl FrameCompiler<'_> {
             &*source.source.typelibs,
             &program,
             input,
-            &ElaborateOptions {
-                byref_references: false,
-            },
+            &ElaborateOptions::default(),
         )
     }
 }

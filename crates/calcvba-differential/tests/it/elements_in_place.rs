@@ -3,8 +3,11 @@
 //! conversions, errors and the order of effects stay those of the plain statement.
 
 use calcvba_differential::{Canon, Executor, canon, run_modules};
+use calcvba_hal::adapters::builder::HostBuilder;
+use calcvba_host::{Backend, Module, ProcedureKind};
 use calcvba_runtime::Variant;
-use calcvba_symbol::manifest::ModuleKind;
+use calcvba_symbol::CatalogTypeLibResolver;
+use calcvba_symbol::manifest::{self as sym, ModuleKind};
 
 const TYPES: &str = "Private Type Part\n    V() As Long\n    S() As String\n    X() As Variant\n\
     \x20   F(1 To 3) As Integer\n    N As String\n    B As Byte\n    D As Double\nEnd Type\n\
@@ -18,12 +21,15 @@ const TYPES: &str = "Private Type Part\n    V() As Long\n    S() As String\n    
     \x20   For i = 0 To n: p.V(i) = i * 10: p.S(i) = \"s\" & i: p.X(i) = i / 4: Next i\nEnd Sub\n";
 
 fn check(classes: &[(&str, &str)], main: &str, expected: &str) {
-    let main = format!("{TYPES}{main}");
+    let main = format!(
+        "{TYPES}{main}Public Function Answer() As String\n    Main\n    Answer = r\nEnd Function\n"
+    );
     let mut modules: Vec<_> = classes
         .iter()
         .map(|(name, source)| (*name, ModuleKind::Class, *source))
         .collect();
     modules.push(("Main", ModuleKind::Procedural, &main));
+    in_a_host(&modules, expected);
     let expected: Canon = canon(&Variant::from_string(expected));
     for engine in [Executor::Vm3, Executor::Jit] {
         let outcome = run_modules(engine, &modules, "Main");
@@ -35,6 +41,39 @@ fn check(classes: &[(&str, &str)], main: &str, expected: &str) {
             values.contains(&expected),
             "{engine:?} {values:?} has no {expected:?}\n{main}"
         );
+    }
+}
+
+/// The same project in a session of a host such as DNA Calc.
+fn in_a_host(modules: &[(&str, ModuleKind, &str)], expected: &str) {
+    let manifest = sym::SymbolProjectManifest {
+        project_name: "Main".into(),
+        project_kind: sym::ProjectKind::Source,
+        modules: modules
+            .iter()
+            .map(|(name, kind, source)| sym::ModuleUnit {
+                module_name: (*name).into(),
+                module_kind: *kind,
+                attributes: sym::ModuleAttributes::named(*name),
+                source: (*source).into(),
+            })
+            .collect(),
+        references: Vec::new(),
+        reference_projects: Vec::new(),
+        conditional_constants: Default::default(),
+        conditional_compilation_target: Default::default(),
+        codepage: None,
+    };
+    for backend in [Backend::Interpreter, Backend::Jit] {
+        let module = Module::load_project(&manifest, &CatalogTypeLibResolver)
+            .expect("the project compiles")
+            .with_host(HostBuilder::new().build());
+        let session = module.prepare(backend).expect("a session");
+        let answer = session
+            .bind("Main", "Answer", ProcedureKind::Function)
+            .expect("Answer");
+        let answer = session.call_bound(&answer, &[], 1_000_000).expect("runs");
+        assert_eq!(canon(&answer), canon(&Variant::from_string(expected)));
     }
 }
 

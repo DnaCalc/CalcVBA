@@ -1611,6 +1611,94 @@ End Sub
             assert_eq!(counter(), Some(0), "{backend:?}");
         }
     }
+
+    /// A project that passes array elements and fields ByRef: its document handlers run when no
+    /// VBA does and on a macro's run, and a write made while the element is passed is kept.
+    #[test]
+    fn a_document_handler_and_a_macro_pass_elements_by_reference() {
+        let mut project = api::Project::module(
+            "Api",
+            r#"
+Public Type Entry
+    Tally(1 To 3) As Long
+End Type
+Public Entries(1 To 2) As Entry
+Public Sub Bump(ByRef tally As Long, ByVal by As Long)
+    tally = tally + by
+    Entries(2).Tally(3) = Entries(2).Tally(3) * 2
+    tally = tally + 1
+End Sub
+Public Function ReadTally() As Long
+    ReadTally = Entries(2).Tally(3)
+End Function
+Public Function WriteAndRead(ByVal Target As AlphaLib.Item, ByVal v As Long) As Long
+    Target.Value = v
+    Bump Entries(2).Tally(3), 1
+    WriteAndRead = Entries(2).Tally(3)
+End Function
+Public Function Plain(ByVal x As Double) As Double
+    Plain = x * 2
+End Function
+"#,
+        );
+        project.modules.push(api::SourceModule {
+            name: "Doc1".into(),
+            source: "Private Sub SheetDoc_Changed(ByVal Target As AlphaLib.Item)\n\
+                     Bump Entries(2).Tally(3), Target.Value\nEnd Sub\n"
+                .into(),
+        });
+        project.references = vec![
+            api::TypeLibraryReference::named("AlphaLib"),
+            api::TypeLibraryReference::named("BetaLib"),
+        ];
+        for backend in backends() {
+            let world = Rc::new(World::default());
+            let host = Arc::new(TestHost {
+                base: calcvba_hal::adapters::builder::HostBuilder::new().build(),
+                root: Mutex::new(None),
+            });
+            let session = Provider::with_host(host)
+                .with_type_libraries(Rc::new(TwoLibResolver))
+                .with_document_modules(vec![("Doc1".into(), "AlphaLib.SheetDoc".into())])
+                .compile(&project)
+                .unwrap()
+                .into_session(backend)
+                .unwrap();
+            let sheet = make_object(world.clone(), NodeKind::Sheet("Main".into()));
+            session.attach_document("Doc1", &sheet).unwrap();
+            let item = make_object(world.clone(), NodeKind::Item("A1".into()));
+            let call = |name: &str, args: &[Variant]| {
+                let handle = session.bind("Api", name, ProcedureKind::Function).unwrap();
+                session.call_bound(&handle, args, 10_000).unwrap()
+            };
+            world
+                .cells
+                .borrow_mut()
+                .insert("A1".into(), Variant::from_i32(5));
+            let callback = world.callbacks.borrow().last().cloned().unwrap();
+            assert_eq!(
+                callback(&mut [api::Value::Object(Some(item.clone()))]),
+                Ok(()),
+                "{backend:?} {:?}",
+                session.take_event_error()
+            );
+            // (0 + 5) * 2 + 1
+            assert_eq!(call("ReadTally", &[]).as_i32(), Some(11), "{backend:?}");
+            world.raise_on_write.set(true);
+            let target = Variant::from_object_ref(item.object_ref());
+            // The handler: (11 + 7) * 2 + 1 = 37; then the macro: (37 + 1) * 2 + 1.
+            assert_eq!(
+                call("WriteAndRead", &[target, Variant::from_i32(7)]).as_i32(),
+                Some(77),
+                "{backend:?}"
+            );
+            assert_eq!(
+                call("Plain", &[Variant::from_f64(1.5)]).as_f64(),
+                Some(3.0),
+                "{backend:?}"
+            );
+        }
+    }
 }
 
 #[test]

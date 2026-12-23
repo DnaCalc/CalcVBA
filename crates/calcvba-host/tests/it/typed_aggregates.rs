@@ -1,5 +1,6 @@
 use calcvba_host::provider::Provider;
 use calcvba_host_api::{self as api, RuntimeProvider};
+use calcvba_runtime::Variant;
 use std::rc::Rc;
 
 fn backends() -> Vec<api::Backend> {
@@ -190,15 +191,32 @@ fn paramarray_private_repeated_object_aliases_and_detached_copy_match_vba() {
             .unwrap();
         let payload = Rc::new(());
         let object = api::HostObject::new_with_payload([11; 16], vec![], payload.clone());
-        let result = run(
-            session.as_ref(),
+        // `IsArray(items(0))` refers to an element, which only the Variant entry can do.
+        let refused = session.bind_values(
+            "Api",
             "Observe",
-            &[api::ValueSlot::Object(object.argument())],
+            &[api::ValueSlot::Object(object.argument()).ty()],
             api::ValueType::String,
         );
         assert!(
-            matches!(&result,api::Value::String(s) if s.as_str()=="private=5|repeat=9:9|copy=9:27:9|bad=13:9:9|nested=0:0:True|object=True"),
-            "{backend:?}: {result:?}"
+            matches!(&refused, Err(api::Error::UnsupportedSignature(why))
+                if why.contains("elements or fields")),
+            "{backend:?}"
+        );
+        let handle = session
+            .bind("Api", "Observe", api::ProcedureKind::Function)
+            .unwrap();
+        let result = session
+            .call_bound(
+                &handle,
+                &[Variant::from_object_ref(object.object_ref())],
+                10_000,
+            )
+            .unwrap();
+        assert_eq!(
+            result.as_bstr().unwrap().as_str(),
+            "private=5|repeat=9:9|copy=9:27:9|bad=13:9:9|nested=0:0:True|object=True",
+            "{backend:?}"
         );
         assert_eq!(Rc::strong_count(&payload), 2);
         drop(object);

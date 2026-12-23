@@ -51,42 +51,65 @@ End Function
 Public Function Kind(value) As String
     Kind = TypeName(value) & "|" & VBA.TypeName(value) & "|" & CStr(IsObject(value))
 End Function
+"#;
+    // The portable Dictionary is a CalcVBA class that passes its own fields ByRef, so a project
+    // with one has no typed entries and only the Variant entry answers.
+    let dictionary = r#"
 Public Function DictionaryValue() As Object
     Dim value As New Scripting.Dictionary
     Set DictionaryValue = value
 End Function
 "#;
-    let mut project = api::Project::module("Api", source);
-    project.modules.push(api::SourceModule {
+    for (typed, source, name, expected) in [
+        (true, source.to_owned(), "ClassValue", "Widget|Widget|True"),
+        (
+            false,
+            format!("{source}{dictionary}"),
+            "DictionaryValue",
+            "Dictionary|Dictionary|True",
+        ),
+    ] {
+        let mut project = api::Project::module("Api", source);
+        project.modules.push(api::SourceModule {
         name: "Widget".into(),
         source: "Public Property Get Value() As Long\nAttribute Value.VB_UserMemId = 0\n Err.Raise 5\nEnd Property\n".into(),
     });
-    for backend in [api::Backend::Interpreter, api::Backend::Jit] {
-        if backend == api::Backend::Jit && !cfg!(feature = "jit") {
-            continue;
-        }
-        let session = Provider::default()
-            .with_class_modules(vec!["Widget".into()])
-            .load(&project, backend, api::HOST_API_ABI)
-            .unwrap();
-        for (name, expected) in [
-            ("ClassValue", "Widget|Widget|True"),
-            ("DictionaryValue", "Dictionary|Dictionary|True"),
-        ] {
+        for backend in [api::Backend::Interpreter, api::Backend::Jit] {
+            if backend == api::Backend::Jit && !cfg!(feature = "jit") {
+                continue;
+            }
+            let session = Provider::default()
+                .with_class_modules(vec!["Widget".into()])
+                .load(&project, backend, api::HOST_API_ABI)
+                .unwrap();
             let handle = session
                 .bind("Api", name, api::ProcedureKind::Function)
                 .unwrap();
             let object = session.call_bound(&handle, &[], 10000).unwrap();
-            let result = run(
-                session.as_ref(),
-                "Kind",
-                &[api::ValueSlot::Variant(&object)],
-                api::ValueType::String,
-            );
-            assert!(
-                matches!(&result, api::Value::String(s) if s.as_str() == expected),
-                "{backend:?} {name}: {result:?}"
-            );
+            if typed {
+                let result = run(
+                    session.as_ref(),
+                    "Kind",
+                    &[api::ValueSlot::Variant(&object)],
+                    api::ValueType::String,
+                );
+                assert!(
+                    matches!(&result, api::Value::String(s) if s.as_str() == expected),
+                    "{backend:?} {name}: {result:?}"
+                );
+            } else {
+                let refused = session.bind_values(
+                    "Api",
+                    "Kind",
+                    &[api::ValueType::Variant],
+                    api::ValueType::String,
+                );
+                assert!(
+                    matches!(&refused, Err(api::Error::UnsupportedSignature(why))
+                        if why.contains("elements or fields")),
+                    "{backend:?} {name}"
+                );
+            }
             let handle = session
                 .bind("Api", "Kind", api::ProcedureKind::Function)
                 .unwrap();

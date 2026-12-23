@@ -265,14 +265,9 @@ impl Module {
         let (core, catalogue) =
             calcvba_bind::bind_host_project(manifest, resolver, mode, debug.is_some())
                 .map_err(|e| Error::Compile(e.to_diagnostic().render_human()))?;
-        // The host's typed-stack interpreter has no `VT_BYREF` cells yet (step 10 of the
-        // VARIANT-layout programme moves it onto the shared session): elements and fields passed
-        // ByRef keep copy-in and copy-out here, as in native builds.
         let (mut program, mut source_map) = calcvba_ir::elaborate::elaborate_with_source_map(
             &core,
-            &calcvba_ir::elaborate::ElaborateOptions {
-                byref_references: false,
-            },
+            &calcvba_ir::elaborate::ElaborateOptions::default(),
         )
         .map_err(|e| Error::Compile(e.to_string()))?;
         // A source-module host has explicit bound procedures, not an implicit
@@ -586,8 +581,9 @@ pub struct Session<'a> {
     automatic: Rc<events::AutomaticEvents>,
     /// The debug agent's hooks while one is installed ([`OwnedSession::attach_debugger`]).
     debugger: RefCell<Option<debug::DebugHooks<'a>>>,
-    /// Why the project has no typed entries ([`END_TYPED`], [`OUTSIDE_TYPED`]), if it has none:
-    /// its document event handlers then run on the session's run.
+    /// Why the project has no typed entries ([`END_TYPED`], [`OUTSIDE_TYPED`],
+    /// [`REFERENCE_TYPED`]), if it has none: its document event handlers then run on the
+    /// session's run.
     general_only: Option<&'static str>,
 }
 struct TypedActivation<'a> {
@@ -620,6 +616,10 @@ const END_TYPED: &str = "the project uses End, which runs through the Variant en
 /// asks for it ([`HostServices::typed_route_takes_outside_objects`]).
 const OUTSIDE_TYPED: &str =
     "the project uses outside objects, which are called through the Variant entry";
+/// Why a project with ByRef references has no typed entries: a reference reaches into the cell of
+/// the element or field it stands for, and typed frames hold no such cells.
+const REFERENCE_TYPED: &str =
+    "the project refers to elements or fields, which the Variant entry reaches in place";
 /// Whether the code can make or get an object that is neither the host's nor CalcVBA's own.
 fn uses_outside_objects(module: &Module, host: &dyn HostServices) -> bool {
     let predicted = module.predicted_capabilities();
@@ -679,10 +679,20 @@ impl<'a> Session<'a> {
                     .any(|block| matches!(block.terminator, calcvba_ir::CalcTerminator::Halt))
             })
         });
+        let refers = module.programs().iter().any(|program| {
+            program.funcs.iter().any(|func| {
+                func.blocks
+                    .iter()
+                    .flat_map(|block| &block.instrs)
+                    .any(|inst| matches!(inst, calcvba_ir::CalcInst::MakeRef { .. }))
+            })
+        });
         let general_only = if ends {
             Some(END_TYPED)
         } else if !host.typed_route_takes_outside_objects() && uses_outside_objects(module, host) {
             Some(OUTSIDE_TYPED)
+        } else if refers {
+            Some(REFERENCE_TYPED)
         } else {
             None
         };

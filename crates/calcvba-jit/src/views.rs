@@ -5,6 +5,9 @@
 //! access: only the comparison with the bounds is left for the next ones. An array whose first
 //! count is 0 there is unknown, and the access reads the descriptor again.
 //!
+//! The same goes for an array in a field of a record variable, `r.Values(i)`, and for the
+//! address of the record's own fields.
+//!
 //! Compiled code never moves an array itself. An instruction that writes the variable makes it
 //! unknown, and so does, for an array that other procedures can reach, every call that may run
 //! VBA code ([`LowerFunc::steps_to_memory`]).
@@ -12,16 +15,21 @@
 use super::*;
 use crate::plan::Lane;
 use crate::texts::loops;
+use calcvba_ir::CalcAddrBase;
 use calcvba_ir::analysis::{escape_facts, written_places};
+use calcvba_runtime::VbaRecordFieldKind as Kind;
 use cranelift_frontend::Variable;
 
 /// Arrays kept in registers at most, and the dimensions of one.
 const MAX_VIEWS: usize = 6;
 const MAX_DIMENSIONS: usize = 3;
 
-/// An array variable that a loop indexes.
+/// An array variable that a loop indexes, an array in a record variable, or with no dimensions
+/// a record variable whose fields a loop uses.
 pub(crate) struct Viewed {
     place: CalcPlace,
+    /// Where in the record the field starts.
+    field: Option<usize>,
     dimensions: usize,
     /// Another procedure may give it other elements.
     shared: bool,
@@ -30,10 +38,11 @@ pub(crate) struct Viewed {
 pub(crate) fn find(program: &CalcProgram, func: &CalcFunc) -> Vec<Viewed> {
     let mut found: Vec<Viewed> = Vec::new();
     let mut in_loop = None;
+    let none = Vec::new();
     let mut escaped = None;
     for (position, block) in func.blocks.iter().enumerate() {
         for inst in &block.instrs {
-            let (place, indices) = match inst {
+            let (place, index, indices) = match inst {
                 CalcInst::ArrayGet {
                     array: CalcOperand::Use(place),
                     indices,
@@ -43,15 +52,43 @@ pub(crate) fn find(program: &CalcProgram, func: &CalcFunc) -> Vec<Viewed> {
                     array: place,
                     indices,
                     ..
-                } => (*place, indices),
+                } => (*place, None, indices),
+                CalcInst::RecordArrayGet {
+                    record: CalcOperand::Use(place),
+                    index,
+                    indices,
+                    ..
+                }
+                | CalcInst::RecordArraySet {
+                    record: place,
+                    index,
+                    indices,
+                    ..
+                } => (*place, Some(*index), indices),
+                CalcInst::RecordGet {
+                    record: CalcOperand::Use(place),
+                    ..
+                }
+                | CalcInst::RecordSet { record: place, .. } => (*place, None, &none),
                 _ => continue,
             };
             if indices.len() > MAX_DIMENSIONS
                 || found.len() == MAX_VIEWS
-                || found.iter().any(|known| known.place == place)
                 || !in_loop.get_or_insert_with(|| loops(func))[position]
-                || !matches!(place_ty(program, func, place), Ok(CalcTy::Array(..)))
             {
+                continue;
+            }
+            let field = match (place_ty(program, func, place), index) {
+                (Ok(CalcTy::Array(..) | CalcTy::Record(_)), None) => None,
+                (Ok(CalcTy::Record(record)), Some(index)) => {
+                    match array_field(program, *record, index) {
+                        Some(offset) => Some(offset),
+                        None => continue,
+                    }
+                }
+                _ => continue,
+            };
+            if (found.iter()).any(|known| known.place == place && known.field == field) {
                 continue;
             }
             let shared = match place {
@@ -65,6 +102,7 @@ pub(crate) fn find(program: &CalcProgram, func: &CalcFunc) -> Vec<Viewed> {
             };
             found.push(Viewed {
                 place,
+                field,
                 dimensions: indices.len(),
                 shared,
             });
@@ -73,9 +111,30 @@ pub(crate) fn find(program: &CalcProgram, func: &CalcFunc) -> Vec<Viewed> {
     found
 }
 
+/// Where in a record a field with a dynamic array starts.
+fn array_field(
+    program: &CalcProgram,
+    record: calcvba_ir::RecordLayoutId,
+    index: usize,
+) -> Option<usize> {
+    let layout = calcvba_rt_abi::vba_record_layout_for_program_record(program, record).ok()?;
+    let field = layout.fields().get(index)?;
+    matches!(field.kind(), Kind::DynamicArray { .. }).then(|| field.offset())
+}
+
+/// Whether a new value of this kind may bring other arrays along.
+fn brings_arrays(kind: &Kind) -> bool {
+    matches!(
+        kind,
+        Kind::Record(_) | Kind::DynamicArray { .. } | Kind::FixedArray { .. }
+    )
+}
+
 pub(crate) struct View {
     place: CalcPlace,
+    field: Option<usize>,
     shared: bool,
+    pointer: ir::Type,
     data: Variable,
     /// The lower bound and the count of each dimension, in the descriptor's order.
     bounds: Vec<(Variable, Variable)>,
@@ -95,7 +154,9 @@ impl View {
         };
         Self {
             place: viewed.place,
+            field: viewed.field,
             shared: viewed.shared,
+            pointer,
             data: variable(pointer),
             bounds: (0..viewed.dimensions)
                 .map(|_| (variable(types::I32), variable(types::I32)))
@@ -129,19 +190,28 @@ impl View {
     }
 
     fn forget(&self, builder: &mut FunctionBuilder<'_>) {
-        if let Some((_, count)) = self.bounds.first() {
-            let unknown = builder.ins().iconst(types::I32, 0);
-            builder.def_var(*count, unknown);
-        }
+        let (unknown, ty) = match self.bounds.first() {
+            Some((_, count)) => (*count, types::I32),
+            None => (self.data, self.pointer),
+        };
+        let none = builder.ins().iconst(ty, 0);
+        builder.def_var(unknown, none);
     }
 }
 
 impl LowerFunc<'_> {
-    pub(crate) fn view(&self, place: CalcPlace, dimensions: usize) -> Option<&View> {
+    /// The registers for an array variable, for the array at `field` of a record variable, or with
+    /// no dimensions for a record variable itself.
+    pub(crate) fn view(
+        &self,
+        place: CalcPlace,
+        field: Option<usize>,
+        dimensions: usize,
+    ) -> Option<&View> {
         let views = &self.inline.as_ref()?.views;
-        views
-            .iter()
-            .find(|view| view.place == place && view.bounds.len() == dimensions)
+        views.iter().find(|view| {
+            view.place == place && view.field == field && view.bounds.len() == dimensions
+        })
     }
 
     /// VBA code may run now.
@@ -153,11 +223,11 @@ impl LowerFunc<'_> {
         }
     }
 
-    /// `inst` is next: forget the arrays it may replace.
+    /// The first of `insts` is next: forget the arrays it may replace.
     pub(crate) fn forget_written_views(
         &self,
         builder: &mut FunctionBuilder<'_>,
-        inst: &CalcInst,
+        insts: &[CalcInst],
     ) -> Result<(), JitError> {
         let Some(inline) = self
             .inline
@@ -166,22 +236,89 @@ impl LowerFunc<'_> {
         else {
             return Ok(());
         };
-        if matches!(inst, CalcInst::ArraySet { .. }) {
+        let Some(inst) = insts.first() else {
             return Ok(());
+        };
+        if self.keeps_arrays(insts)? {
+            return Ok(());
+        }
+        // What an object holds may be here as a ByRef parameter.
+        if matches!(
+            inst,
+            CalcInst::FieldSet { .. }
+                | CalcInst::FieldArraySet { .. }
+                | CalcInst::PredeclaredSet { .. }
+                | CalcInst::PredeclaredExternSet { .. }
+                | CalcInst::ExternGlobalSet { .. }
+                | CalcInst::MakeRef { .. }
+                | CalcInst::AddrOf { .. }
+        ) {
+            self.forget_shared_views(builder);
         }
         for place in written_places(inst) {
             if Lane::of(self.declared_ty(place)?).is_some() {
                 continue;
             }
-            // Two parameters may name one array.
-            if !matches!(place, CalcPlace::Temp(_)) && self.can_be_shared(place) {
-                self.forget_shared_views(builder);
+            match place {
+                CalcPlace::Temp(temp) if !self.names_a_variable(temp) => {}
+                // It may name an array or a record that no other procedure can reach.
+                CalcPlace::Temp(_) if !matches!(inst, CalcInst::ReleaseRef { .. }) => {
+                    for view in &inline.views {
+                        view.forget(builder);
+                    }
+                }
+                CalcPlace::Temp(_) => {}
+                // Two parameters may name one array.
+                place if self.can_be_shared(place) => self.forget_shared_views(builder),
+                _ => {}
             }
             for view in inline.views.iter().filter(|view| view.place == place) {
                 view.forget(builder);
             }
         }
         Ok(())
+    }
+
+    /// Whether the first instruction replaces no array, though it writes into one, into a record
+    /// or into an object.
+    fn keeps_arrays(&self, insts: &[CalcInst]) -> Result<bool, JitError> {
+        let number = |value: &CalcOperand| Ok::<_, JitError>(self.operand_lane(value)?.is_some());
+        let keeps = |ty: &CalcTy| self.kind_of(ty).is_some_and(|kind| !brings_arrays(&kind));
+        Ok(match &insts[0] {
+            CalcInst::ArraySet { array, .. } => match self.declared_ty(*array)? {
+                CalcTy::Array(element, _) => keeps(element),
+                CalcTy::Variant => true,
+                _ => false,
+            },
+            CalcInst::RecordSet { record, index, .. }
+            | CalcInst::RecordArraySet { record, index, .. } => {
+                match self.kind_of(self.declared_ty(*record)?) {
+                    Some(Kind::Record(layout)) => match layout.fields().get(*index) {
+                        Some(field) => match (field.kind(), &insts[0]) {
+                            (
+                                Kind::DynamicArray { element } | Kind::FixedArray { element, .. },
+                                CalcInst::RecordArraySet { .. },
+                            ) => !brings_arrays(element),
+                            (kind, _) => !brings_arrays(kind),
+                        },
+                        None => false,
+                    },
+                    _ => false,
+                }
+            }
+            CalcInst::FieldSet { value, .. } | CalcInst::FieldArraySet { value, .. } => {
+                number(value)?
+            }
+            CalcInst::MakeRef {
+                base: CalcAddrBase::Place(place),
+                path,
+                ..
+            } => {
+                crate::inline::places::reference_in_passing(insts)
+                    || (self.kind_at(*place, path)?).is_some_and(|kind| !brings_arrays(&kind))
+            }
+            _ => false,
+        })
     }
 
     fn can_be_shared(&self, place: CalcPlace) -> bool {

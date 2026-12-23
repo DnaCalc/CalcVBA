@@ -984,7 +984,7 @@ impl<'a> LowerFunc<'a> {
                     .and_then(|used| match used {
                         0 => {
                             self.settle_texts(builder, module, rest)?;
-                            self.forget_written_views(builder, inst)?;
+                            self.forget_written_views(builder, rest)?;
                             self.emit_record_element(builder, module, at, rest)
                         }
                         _ => Ok(used),

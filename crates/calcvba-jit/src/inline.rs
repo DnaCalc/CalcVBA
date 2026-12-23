@@ -1437,7 +1437,7 @@ impl<'a> LowerFunc<'a> {
         other: ir::Block,
     ) -> Result<Value, JitError> {
         let view = match array {
-            ArrayAt::Variable(place) => self.view(place, subscripts.len()),
+            ArrayAt::Variable(place) => self.view(place, None, subscripts.len()),
             ArrayAt::OwnField(..) => None,
         };
         let Some(view) = view else {
@@ -1445,18 +1445,40 @@ impl<'a> LowerFunc<'a> {
                 self.emit_described_element(builder, module, array, shape, subscripts, other)?;
             return Ok(element.address);
         };
+        self.emit_viewed_element(
+            builder,
+            module,
+            view,
+            shape.1,
+            subscripts,
+            |builder, module| {
+                self.emit_described_element(builder, module, array, shape, subscripts, other)
+            },
+        )
+    }
+
+    /// The address of an element of an array that `view` keeps in registers, or that `describe`
+    /// finds when they hold nothing.
+    fn emit_viewed_element<M: Module>(
+        &self,
+        builder: &mut FunctionBuilder<'_>,
+        module: &mut M,
+        view: &crate::views::View,
+        size: u32,
+        subscripts: &[Value],
+        describe: impl FnOnce(&mut FunctionBuilder<'_>, &mut M) -> Result<Element, JitError>,
+    ) -> Result<Value, JitError> {
         let pointer = module.target_config().pointer_type();
         let [unknown, found] = self.branches(builder);
         let address = builder.append_block_param(found, pointer);
         let bounds = view.bounds(builder);
         let position = self.emit_position(builder, pointer, &bounds, subscripts, unknown)?;
         let data = view.data(builder);
-        let distance = builder.ins().imul_imm(position, i64::from(shape.1));
+        let distance = builder.ins().imul_imm(position, i64::from(size));
         let known = builder.ins().iadd(data, distance);
         builder.ins().jump(found, &[known.into()]);
         self.enter_cold(builder, unknown);
-        let element =
-            self.emit_described_element(builder, module, array, shape, subscripts, other)?;
+        let element = describe(builder, module)?;
         view.keep(builder, element.data, &element.bounds);
         builder.ins().jump(found, &[element.address.into()]);
         self.enter(builder, found);

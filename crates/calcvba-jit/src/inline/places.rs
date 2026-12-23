@@ -89,7 +89,7 @@ pub(crate) fn reference_in_passing(insts: &[CalcInst]) -> bool {
 }
 
 impl LowerFunc<'_> {
-    fn kind_of(&self, ty: &CalcTy) -> Option<Kind> {
+    pub(crate) fn kind_of(&self, ty: &CalcTy) -> Option<Kind> {
         Some(match ty {
             CalcTy::Bool => Kind::Boolean,
             CalcTy::Byte => Kind::Byte,
@@ -108,6 +108,19 @@ impl LowerFunc<'_> {
             ),
             _ => return None,
         })
+    }
+
+    /// What a path from a variable leads to, when compiled code can walk it.
+    pub(crate) fn kind_at(
+        &self,
+        place: CalcPlace,
+        path: &[CalcAddrStep],
+    ) -> Result<Option<Kind>, JitError> {
+        let path = path.iter().map(|step| match step {
+            CalcAddrStep::Field(index) => Ok(*index),
+            CalcAddrStep::Index(indices) => Err(indices.as_slice()),
+        });
+        Ok(self.way(place, path)?.map(|way| way.kind))
     }
 
     /// The way from a variable along `path`, when compiled code can walk it.
@@ -205,10 +218,38 @@ impl LowerFunc<'_> {
         record: CalcPlace,
         other: ir::Block,
     ) -> Result<Value, JitError> {
-        // The cell that holds the record: a ByRef parameter's leads to the caller's.
+        // A frameless procedure gets the address itself.
+        if self.frameless().is_some()
+            && let Some(reference) = self.reference(record)
+        {
+            return Ok(reference.payload);
+        }
+        let Some(view) = self.view(record, None, 0) else {
+            return self.emit_held_record(builder, record, other);
+        };
+        let known = view.data(builder);
+        let [unknown, found] = self.branches(builder);
+        let data = builder.append_block_param(found, types::I64);
+        builder
+            .ins()
+            .brif(known, found, &[known.into()], unknown, &[]);
+        self.enter_cold(builder, unknown);
+        let held = self.emit_held_record(builder, record, other)?;
+        view.keep(builder, held, &[]);
+        builder.ins().jump(found, &[held.into()]);
+        self.enter(builder, found);
+        Ok(data)
+    }
+
+    /// The same as the variable's cell has it.
+    fn emit_held_record(
+        &self,
+        builder: &mut FunctionBuilder<'_>,
+        record: CalcPlace,
+        other: ir::Block,
+    ) -> Result<Value, JitError> {
+        // A ByRef parameter's cell leads to the caller's.
         let cell = match self.reference(record) {
-            // A frameless procedure gets the address itself.
-            Some(reference) if self.frameless().is_some() => return Ok(reference.payload),
             Some(Reference { payload, header }) => {
                 let held = builder.create_block();
                 builder.ins().brif(payload, held, &[], other, &[]);
@@ -251,10 +292,50 @@ impl LowerFunc<'_> {
         module: &mut impl Module,
         way: &Way<'_>,
         other: ir::Block,
+    ) -> Result<Value, JitError> {
+        Ok(self
+            .emit_way_from(builder, module, way, other, false)?
+            .address)
+    }
+
+    /// The same, with the descriptors of the arrays on the way if `described`.
+    fn emit_way_from(
+        &self,
+        builder: &mut FunctionBuilder<'_>,
+        module: &mut impl Module,
+        way: &Way<'_>,
+        other: ir::Block,
+        described: bool,
     ) -> Result<Found, JitError> {
         let mut at = None;
         let mut arrays = Vec::new();
-        for step in &way.steps {
+        let mut steps = way.steps.as_slice();
+        if let [
+            Step::Field(field),
+            Step::Element {
+                size, subscripts, ..
+            },
+            rest @ ..,
+        ] = steps
+            && !described
+            && let Some(view) = self.view(way.place, Some(*field), subscripts.len())
+        {
+            steps = rest;
+            let subscripts = self.lower_subscripts(builder, module, subscripts)?;
+            at = Some(self.emit_viewed_element(
+                builder,
+                module,
+                view,
+                *size,
+                &subscripts,
+                |builder, module| {
+                    let record = self.emit_record_data(builder, way.place, other)?;
+                    let slot = (record, *field as i32);
+                    self.emit_element_in(builder, module, slot, *size, &subscripts, other)
+                },
+            )?);
+        }
+        for step in steps {
             at = Some(match step {
                 Step::Field(offset) => {
                     let record = match at {
@@ -360,7 +441,7 @@ impl LowerFunc<'_> {
         };
         let in_memory = self.inline_state().steps_in_memory.get();
         let [other, next] = self.ways_on(builder);
-        let element = self.emit_way(builder, module, &way, other)?.address;
+        let element = self.emit_way(builder, module, &way, other)?;
         match (lane, cell) {
             (Some(lane), _) => {
                 let value = self.load_payload(builder, lane, element, 0);
@@ -424,7 +505,7 @@ impl LowerFunc<'_> {
         }
         let in_memory = self.inline_state().steps_in_memory.get();
         let [other, next] = self.ways_on(builder);
-        let element = self.emit_way(builder, module, &way, other)?.address;
+        let element = self.emit_way(builder, module, &way, other)?;
         let how = self.takes(value);
         match (scalar, source) {
             (Some((value, lane)), _) => {
@@ -535,7 +616,7 @@ impl LowerFunc<'_> {
         way: &Way<'_>,
         other: ir::Block,
     ) -> Result<Value, JitError> {
-        Ok(self.emit_way(builder, module, way, other)?.address)
+        self.emit_way(builder, module, way, other)
     }
 
     /// Call the frameless form of a procedure with elements or fields as ByRef arguments, for
@@ -649,7 +730,7 @@ impl LowerFunc<'_> {
         };
         let in_memory = self.inline_state().steps_in_memory.get();
         let [other, next] = self.branches(builder);
-        let found = self.emit_way(builder, module, &way, other)?;
+        let found = self.emit_way_from(builder, module, &way, other, true)?;
         let none = builder.ins().iconst(types::I64, 0);
         let array = |nth: usize| found.arrays.get(nth).copied().unwrap_or(none);
         let args = [
@@ -753,7 +834,7 @@ impl LowerFunc<'_> {
         };
         let (cell, offset) = match (&way, array) {
             (Some(way), _) if matches!(way.kind, Kind::DynamicArray { .. }) => {
-                (self.emit_way(builder, module, way, other)?.address, 0)
+                (self.emit_way(builder, module, way, other)?, 0)
             }
             (Some(_), _) => return Ok(0),
             (None, CalcOperand::Use(place @ (CalcPlace::Local(_) | CalcPlace::Global(_))))

@@ -78,6 +78,7 @@ mod jit_optimised_loop_errors;
 mod jit_portable_vm3_parity;
 mod jit_project_objects;
 mod jit_rare_branches;
+mod jit_record_loops;
 mod jit_short_ways;
 mod jit_udt_class_aggregates;
 mod jit_unary_variant;

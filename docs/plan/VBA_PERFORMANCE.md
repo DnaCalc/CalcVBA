@@ -1,5 +1,52 @@
 # VBA performance against Excel
 
+## Windows, December 23: the JIT is faster than Excel in 22 of 24 workloads
+
+64-bit Excel 16.0.20625 and release CalcVBA ae84e7435 ran on GOVERT-OMEN (AMD Ryzen 7 4800H) between 03:13 and 03:16: Excel,
+CalcVBA three times, Excel again. Every round is five calls after a warm-up and gives their median. The table has Excel's quicker
+round and the middle one of CalcVBA's three. All 24 checksums are Excel's to the last bit, on both engines, LoopDouble included.
+Before each round the PC was 14 to 39% busy: a history archive ran at idle priority, and no build or other DNA Calc did. The
+slowest round of a workload took up to about twice as long as its quickest, so read a ratio near 1 as level.
+
+| Workload | Size | Excel ms | VM3 ms | JIT ms | Excel / JIT | JIT ms, December 18 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| LoopLong | 500,000 | 7.657 | 34.072 | 1.898 | 4.03 | 211.6 |
+| LoopDouble | 300,000 | 8.624 | 65.910 | 3.209 | 2.69 | 475.7 |
+| StrBuild | 20,000 | 11.313 | 11.989 | 5.294 | 2.14 | 69.3 |
+| StrFuncs | 20,000 | 31.788 | 30.950 | 15.210 | 2.09 | 151.3 |
+| ArrayScan | 20,000 | 0.659 | 2.928 | 0.180 | 3.67 | 25.9 |
+| ArraySort | 4,096 | 2.793 | 16.446 | 1.006 | 2.78 | 142.0 |
+| Coll | 5,000 | 34.085 | 5.342 | 2.968 | 11.48 | 24.0 |
+| Dict | 2,000 | 10.231 | 10.437 | 10.326 | 0.99 | 18.0 |
+| UdtArray | 50,000 | 3.803 | 14.492 | 1.701 | 2.24 | 239.8 |
+| ClassCalls | 50,000 | 6.409 | 24.291 | 0.646 | 9.92 | 179.3 |
+| LateClassCalls | 50,000 | 102.556 | 25.603 | 0.550 | 186.33 | 212.1 |
+| WorksheetSum | 5,000 | 19.188 | 7.995 | 5.682 | 3.38 | 11.2 |
+| FileLines | 1,000 | 4.514 | 14.625 | 14.149 | 0.32 | 24.3 |
+| Recursion | 21 | 1.811 | 10.980 | 0.116 | 15.63 | 51.9 |
+| VariantMix | 100,000 | 28.675 | 32.514 | 10.646 | 2.69 | 363.4 |
+| Amort | 2,000 | 48.352 | 36.003 | 15.525 | 3.11 | 104.2 |
+| SampleInvoices | 20,000 | 3.333 | 31.300 | 0.540 | 6.17 | 140.9 |
+| SampleLoads | 20,000 | 3.460 | 25.940 | 0.475 | 7.28 | 133.9 |
+| ModuleState | 100,000 | 9.302 | 38.217 | 1.073 | 8.67 | — |
+| MatrixMultiply | 60 | 6.863 | 136.075 | 2.918 | 2.35 | — |
+| VariantGrid | 10,000 | 26.618 | 72.641 | 9.084 | 2.93 | — |
+| SelectCases | 200,000 | 9.455 | 42.044 | 1.188 | 7.96 | — |
+| ErrorResume | 20,000 | 5.202 | 8.049 | 3.376 | 1.54 | — |
+| CharScan | 5,000 | 46.070 | 114.422 | 1.594 | 28.91 | — |
+| RangeBlock | 2,000 | 4.578 | — | — | — | — |
+| RangeCells | 2,000 | 132.569 | — | — | — | — |
+| UdfRecalculate | 10,000 | 72.585 | — | — | — | — |
+
+- FileLines is the one workload still slower than in Excel, by three to five times.
+- Dict is level: two of the JIT's three rounds were as quick as Excel, one slower.
+- These figures leave out CalcVBA's preparation before the first call (`setup_ms` in the TSV) and Excel's own compile.
+- RangeBlock, RangeCells and UdfRecalculate need a sheet, so only Excel ran them.
+
+The [Excel TSV](../../conformance/perf/vba-bench/excel-20261223.tsv) and
+[CalcVBA TSV](../../conformance/perf/vba-bench/windows-20261223-ae84e7435.tsv) keep every run. BenchExcel.bas now knows the six newest
+workloads too.
+
 ## Linux, December 22, evening: cheaper calls, text elements, `ReDim Preserve`, dates, files, Variants
 
 0ac89402d against the same code with the third batch, JIT, ms: the best of four rounds taken in
@@ -144,7 +191,7 @@ Windows has been timed only at `daf74a3f4`, an earlier step without the in-place
 the direct entry into class members and Collections, or the threaded preparation
 ([TSV](../../conformance/perf/vba-bench/windows-20261222-daf74a3f4.tsv), GOVERT-OMEN). There the
 JIT was ahead of VM3 on LoopLong (2.2 ms against 61.1), ArrayScan, ArraySort and Recursion, and
-behind on the other 14. The run of the finished work is still to do.
+behind on the other 14. The run at the top of this page has the finished work.
 
 ## Windows, December 18
 

@@ -14,6 +14,16 @@ RecordBuffer, one of the three workloads that Excel ran faster than the JIT, tak
 once. A good part of what is left there is the addition with the precision of Excel's Doubles. On the PC the workload took 1.13 ms against
 Excel's 0.87 before this; a new run there has to show the rest. No other workload changed clearly, and all checksums are the same.
 
+**Calls with texts**, ns for each call in a loop of 2,000,000, against f7984ae (three processes each in turn, median):
+
+| | f7984ae | now |
+| --- | ---: | ---: |
+| `Pick(s, i)`: a String ByRef, copied to a variable, `Len` | 186 | 105 |
+| `Tag(s, i)`: a String ByVal that the function returns, one time in four with `& "x"` | 281 | 176 |
+
+These calls copied more texts than VBA asks for: an empty one for each String variable and parameter, and a second copy of an argument
+and of a result.
+
 ## Linux, December 23, evening: Currency, arrays as arguments and results, dates as text
 
 Cloud container, ns for each call, against 9334e2a12 (three runs each in turn, median; the clock's step is 13 ns). These are the

@@ -715,12 +715,14 @@ impl NameResolver for ProgramResolver {
 /// `Excel.Range`); a member is identified within its interface by its dispid + accessor,
 /// so a get and a put that share a dispid are distinct entries. (Grouping by the
 /// per-member `interface_iid` and reconciling alias names is a later refinement; the
-/// per-member IID is preserved on each descriptor regardless.)
+/// per-member IID is preserved on each descriptor regardless.) Whether it is called as a dual
+/// member also counts: the binder calls an application object's own instance by DISPID and a
+/// variable of the same class through the vtable.
 #[derive(Default)]
 struct ComInterner {
     interfaces: Vec<ComInterface>,
     iface_of: HashMap<String, usize>,
-    method_of: HashMap<(String, i32, TypeLibMemberInvokeKind), ComMethodRef>,
+    method_of: HashMap<(String, i32, TypeLibMemberInvokeKind, bool), ComMethodRef>,
 }
 
 impl ComInterner {
@@ -751,7 +753,12 @@ impl ComInterner {
             let name = meta.name.to_ascii_lowercase();
             for (member, descriptor) in meta.members.iter().enumerate() {
                 self.method_of.insert(
-                    (name.clone(), descriptor.token, descriptor.invoke_kind),
+                    (
+                        name.clone(),
+                        descriptor.token,
+                        descriptor.invoke_kind,
+                        descriptor.is_dual,
+                    ),
                     ComMethodRef {
                         iface: IfaceId(index),
                         member,
@@ -776,7 +783,12 @@ impl ComInterner {
     }
     fn intern(&mut self, interface_name: &str, member: &TypeLibMemberMetadata) -> ComMethodRef {
         let folded = interface_name.to_ascii_lowercase();
-        let key = (folded.clone(), member.token, member.invoke_kind);
+        let key = (
+            folded.clone(),
+            member.token,
+            member.invoke_kind,
+            member.is_dual,
+        );
         if let Some(&existing) = self.method_of.get(&key) {
             return existing;
         }

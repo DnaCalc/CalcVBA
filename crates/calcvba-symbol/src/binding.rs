@@ -151,7 +151,8 @@ pub enum DispatchRoute {
     },
     /// A coclass of a host-injected reference used as a value (`Application` for an
     /// `Excel.Application` host reference): the host's instance of that class, lowered to
-    /// `AppObject(prog_id)` like an application object.
+    /// `AppObject(prog_id)` like an application object. Also the class name of a library's own
+    /// application object (DAO's `DBEngine`), with its CLSID.
     ComObjectRoot {
         type_name: String,
         prog_id: Option<String>,

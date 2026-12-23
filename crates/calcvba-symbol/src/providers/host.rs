@@ -50,6 +50,12 @@ impl Provider for HostProvider {
             .find_map(|blob| blob.resolve_qualified(parts))
     }
 
+    fn is_app_object_type(&self, type_name: &str) -> bool {
+        self.blobs
+            .iter()
+            .any(|blob| blob.is_app_object_type(type_name))
+    }
+
     fn is_extensible_object_type(&self, type_name: &str) -> bool {
         self.blobs
             .iter()

@@ -23,7 +23,6 @@ use body::{CALL_LENGTH, Patch, Signature, padded};
 use cranelift_codegen::ir::{self, LibCall};
 use cranelift_codegen::isa::TargetIsa;
 use cranelift_codegen::{CodegenError, Context};
-use cranelift_control::ControlPlane;
 use cranelift_module::{
     DataDescription, DataId, FuncId, Linkage, Module, ModuleDeclarations, ModuleError, ModuleReloc,
     ModuleResult,
@@ -129,6 +128,9 @@ fn no_host() -> ModuleError {
     failed("nothing here can instantiate WebAssembly")
 }
 
+/// The places that the function table grows by, at least.
+const GROW: u32 = 256;
+
 /// Take places of the function table.
 fn take_places(host: &dyn Host, count: u32) -> Result<u32, ModuleError> {
     let reused = FREE.with_borrow_mut(|free| {
@@ -142,9 +144,16 @@ fn take_places(host: &dyn Host, count: u32) -> Result<u32, ModuleError> {
         }
         Some(place)
     });
-    reused
-        .or_else(|| host.grow_table(count))
-        .ok_or_else(|| failed("the function table cannot grow"))
+    if let Some(place) = reused {
+        return Ok(place);
+    }
+    // Growing takes the engine a while, whatever the number.
+    if let Some(first) = (count < GROW).then(|| host.grow_table(GROW)).flatten() {
+        give_places(first + count, GROW - count);
+        return Ok(first);
+    }
+    let first = host.grow_table(count);
+    first.ok_or_else(|| failed("the function table cannot grow"))
 }
 
 /// Give places of the function table back, joined with the free ones next to them.
@@ -199,11 +208,17 @@ pub struct WasmModule {
     places: Vec<(u32, u32)>,
 }
 
-/// Optimize a function and translate it.
+/// Translate a function. Cranelift only tidies it: the engine optimizes the WebAssembly itself, and
+/// does it better on code that Cranelift has not rearranged.
 pub fn compile(isa: &dyn TargetIsa, function: ir::Function) -> Result<Body, CodegenError> {
     let mut context = Context::for_function(function);
     context.verify_if(isa)?;
-    context.optimize(isa, &mut ControlPlane::default())?;
+    context.legalize(isa)?;
+    context.compute_cfg();
+    context.compute_domtree();
+    context.eliminate_unreachable_code(isa)?;
+    context.remove_constant_phis(isa)?;
+    context.func.dfg.resolve_all_aliases();
     body::translate(&context.func).map_err(CodegenError::Unsupported)
 }
 
@@ -528,7 +543,7 @@ impl Module for WasmModule {
         &mut self,
         id: FuncId,
         context: &mut Context,
-        _control: &mut ControlPlane,
+        _control: &mut cranelift_control::ControlPlane,
     ) -> ModuleResult<()> {
         let function = std::mem::replace(&mut context.func, ir::Function::new());
         let body = compile(&*self.isa, function)?;

@@ -6,7 +6,7 @@
 
 use crate::flow::{self, Flow, Route};
 use cranelift_codegen::entity::SecondaryMap;
-use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
+use cranelift_codegen::ir::condcodes::{CondCode, FloatCC, IntCC};
 use cranelift_codegen::ir::{
     self, ArgumentExtension, Block, BlockArg, BlockCall, ExternalName, Function, Inst,
     InstructionData, Opcode, StackSlot, Type, Value, ValueDef, types,
@@ -347,13 +347,43 @@ impl Writer<'_> {
         }
         used.sort_unstable();
         used.dedup();
+        // Without a dispatcher a value lives in all blocks from the first to the last, and the
+        // loops there are enough to know: by position, where each starts and ends.
+        let loops = self.flow.dispatcher.is_none().then(|| {
+            let mut loops: Vec<(usize, usize)> = Vec::new();
+            for (node, from) in predecessors.iter().enumerate() {
+                let start = self.flow.position[node];
+                let end = from.iter().map(|from| self.flow.position[*from]).max();
+                loops.extend(end.filter(|end| *end >= start).map(|end| (start, end)));
+            }
+            loops.sort_unstable();
+            loops
+        });
         let mut spans = Vec::new();
         let mut seen = vec![usize::MAX; nodes];
         for uses in used.chunk_by(|a, b| a.0 == b.0) {
             let value = uses[0].0;
+            let homes = &nodes_of[home[value]];
+            let used_in = uses.iter().flat_map(|(_, block)| &nodes_of[*block]);
             let mut span = (usize::MAX, 0);
-            let mut left = nodes_of[home[value]].clone();
-            left.extend(uses.iter().flat_map(|(_, block)| &nodes_of[*block]));
+            if let Some(loops) = &loops {
+                for node in homes.iter().chain(used_in) {
+                    let at = self.flow.position[*node];
+                    span = (span.0.min(at), span.1.max(at));
+                }
+                // A value from before a loop is needed until the loop ends.
+                let inside = loops.partition_point(|(header, _)| *header <= span.0);
+                for (header, end) in &loops[inside..] {
+                    if *header > span.1 {
+                        break;
+                    }
+                    span.1 = span.1.max(*end);
+                }
+                spans.push((span.0, span.1, value));
+                continue;
+            }
+            let mut left = homes.clone();
+            left.extend(used_in);
             while let Some(node) = left.pop() {
                 if seen[node] == spans.len() {
                     continue;
@@ -493,13 +523,34 @@ impl Writer<'_> {
         }
     }
 
-    /// Push 0 for zero and something else for any other integer.
-    fn push_condition(&mut self, value: Value) -> Result<(), String> {
-        self.push_unsigned(value)?;
-        if self.ty(value) == types::I64 {
-            self.sink().i64_const(0).i64_ne();
+    /// Push 0 for zero and something else for any other integer, or with `zero` the opposite.
+    fn push_condition(&mut self, value: Value, zero: bool) -> Result<(), String> {
+        let func = self.func;
+        let made = self.resolve(value);
+        if self.places[made] == Some(Place::Inside)
+            && let Some(inst) = self.maker(made)
+            && let InstructionData::IntCompare { cond, args, .. } = func.dfg.insts[inst]
+        {
+            let cond = if zero { cond.complement() } else { cond };
+            if cond == IntCC::NotEqual && self.is_zero(args[1]) && self.ty(args[0]) != types::I64 {
+                return self.push_unsigned(args[0]);
+            }
+            return self.compare(cond, &args);
         }
+        self.push_unsigned(value)?;
+        match (zero, self.ty(value) == types::I64) {
+            (true, true) => self.sink().i64_eqz(),
+            (true, false) => self.sink().i32_eqz(),
+            (false, true) => self.sink().i64_const(0).i64_ne(),
+            (false, false) => return Ok(()),
+        };
         Ok(())
+    }
+
+    fn is_zero(&self, value: Value) -> bool {
+        let maker = self.maker(self.resolve(value));
+        let data = maker.map(|inst| self.func.dfg.insts[inst]);
+        matches!(data, Some(InstructionData::UnaryImm { opcode: Opcode::Iconst, imm }) if imm.bits() == 0)
     }
 
     fn push_address(&mut self, value: Value) -> Result<(), String> {
@@ -730,7 +781,12 @@ impl Writer<'_> {
             let BlockArg::Value(arg) = arg else {
                 return Err("a jump with the result of a call".into());
             };
-            if self.resolve(arg) != *param {
+            let arg = self.resolve(arg);
+            // One may have got the local of the other, which ends here.
+            let same = self.places[arg] == self.places[*param]
+                && matches!(self.places[arg], Some(Place::Local(_)))
+                && !self.short[arg];
+            if arg != *param && !same {
                 self.push(arg)?;
                 passed.push(*param);
             }
@@ -782,7 +838,6 @@ impl Writer<'_> {
                 self.branch(node, destination, number, tasks)
             }
             InstructionData::Brif { arg, blocks, .. } => {
-                self.push_condition(arg)?;
                 let mut size = [0; 2];
                 let [first, second] =
                     blocks.map(|call| self.cold[self.flow.block[self.target(node, call, number)]]);
@@ -792,9 +847,7 @@ impl Writer<'_> {
                     let target = self.target(node, call, number);
                     match self.jump_label(node, target)? {
                         Some(label) if !self.passes(node, call, target) => {
-                            if index == 1 {
-                                self.sink().i32_eqz();
-                            }
+                            self.push_condition(arg, index == 1)?;
                             self.hint(usual.map(|usual| usual == index));
                             self.sink().br_if(label);
                             tasks.push(Task::Branch(node, blocks[1 - index]));
@@ -806,9 +859,7 @@ impl Writer<'_> {
                 }
                 // The smaller part goes inside, so that long code does not nest ever deeper.
                 let inner = usize::from(size[1] < size[0]);
-                if inner == 1 {
-                    self.sink().i32_eqz();
-                }
+                self.push_condition(arg, inner == 1)?;
                 self.hint(usual.map(|usual| usual == inner));
                 self.sink().if_(BlockType::Empty);
                 self.scopes.push(Scope::Other);
@@ -950,10 +1001,7 @@ impl Writer<'_> {
                 self.body.code.push(0);
             }
             InstructionData::CondTrap { opcode, arg, .. } => {
-                self.push_condition(arg)?;
-                if opcode == Opcode::Trapz {
-                    self.sink().i32_eqz();
-                }
+                self.push_condition(arg, opcode == Opcode::Trapz)?;
                 self.sink().if_(BlockType::Empty).unreachable().end();
                 return Ok(());
             }
@@ -1434,7 +1482,7 @@ impl Writer<'_> {
             Opcode::Select | Opcode::SelectSpectreGuard => {
                 self.push(args[1])?;
                 self.push(args[2])?;
-                self.push_condition(args[0])?;
+                self.push_condition(args[0], false)?;
                 self.sink().select();
             }
             Opcode::Bitselect if matches!(ty, types::I8 | types::I16 | types::I32 | types::I64) => {
@@ -1461,7 +1509,7 @@ impl Writer<'_> {
             }
             Opcode::Bmask => {
                 // All ones for anything but zero.
-                self.push_condition(args[0])?;
+                self.push_condition(args[0], false)?;
                 self.sink().i32_eqz().i32_const(1).i32_sub();
                 if wide {
                     self.sink().i64_extend_i32_s();
@@ -1649,6 +1697,15 @@ impl Writer<'_> {
                 | IntCC::SignedGreaterThan
                 | IntCC::SignedGreaterThanOrEqual
         );
+        if cond == IntCC::Equal && self.is_zero(args[1]) {
+            self.push_unsigned(args[0])?;
+            if ty == types::I64 {
+                self.sink().i64_eqz();
+            } else {
+                self.sink().i32_eqz();
+            }
+            return Ok(());
+        }
         for arg in args {
             if signed {
                 self.push_signed(*arg)?;

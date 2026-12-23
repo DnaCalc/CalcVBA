@@ -7,13 +7,13 @@ what was decided and why, what it does not do, and what comes next.
 ## What it does
 
 VBA compiles as on the desktop: the same optimized IR, the same plan, inlining and frameless calls,
-the same runtime helpers. Only the last step differs. `calcvba-wasm-code` takes Cranelift's IR after
-Cranelift's own optimizations and writes WebAssembly instead of machine code. Everything above it is
+the same runtime helpers. Only the last step differs. `calcvba-wasm-code` takes Cranelift's IR
+and writes WebAssembly instead of machine code. Everything above it is
 shared, so a mistake fixed or a shape made faster in the JIT counts on every platform.
 
 ```
-VBA source -> OxIR -> plan, lowering -> Cranelift IR -> optimize -+-> machine code (cranelift-jit)
-                                                                  +-> WebAssembly  (calcvba-wasm-code)
+VBA source -> OxIR -> plan, lowering -> Cranelift IR -+-> optimize -> machine code (cranelift-jit)
+                                                      +-> WebAssembly  (calcvba-wasm-code)
 ```
 
 `WasmModule` implements `cranelift_module::Module`, so `calcvba-jit` uses it under the name
@@ -56,6 +56,10 @@ around it are entered through their headers, which look at a number first. The h
 through a loop with a jump table around the procedure. A `GoTo` into a loop puts the loop's start
 behind that table too, and such a loop is slow. A counting loop takes 1.3 times as long in a
 procedure with an error handler as in one without; before the copies it was 2.2.
+
+**Cranelift does not optimize.** The engine does that itself. With Cranelift's optimizer in front of it
+the 25 programs below took 18% more time, first calls 10% more, and compiling 350 small
+procedures about a quarter more.
 
 **Rarely used branches are marked** in the standard section `metadata.code.branch_hint`, so that the
 engine keeps values in registers on the usual path. Chrome reads it; Node 22 needs

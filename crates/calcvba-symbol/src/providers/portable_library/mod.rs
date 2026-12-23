@@ -136,6 +136,11 @@ pub(crate) fn find(
 }
 
 impl Library {
+    /// The id of the library's current version, in the form a reference stores.
+    pub(crate) fn first_id(&self) -> Option<String> {
+        self.ids.first().map(|(id, _)| format!("{{{id}}}"))
+    }
+
     fn class(&self, name: &str) -> Option<&'static Class> {
         self.classes
             .iter()

@@ -1017,9 +1017,6 @@ pub(crate) fn declare_imports(module: &mut impl Module) -> Result<Imports, JitEr
         .push(AbiParam::new(types::I32));
     validate_assignment_sig.params.push(AbiParam::new(ptr_ty));
     validate_assignment_sig
-        .params
-        .push(AbiParam::new(types::I32));
-    validate_assignment_sig
         .returns
         .push(AbiParam::new(types::I32));
     let validate_assignment = module
@@ -6458,16 +6455,10 @@ pub(crate) unsafe extern "C" fn rt_jit_validate_assignment(
     operand: *const JitVariantOperandDesc,
     intent: i32,
     target_kind: i32,
-    target_type_name_ptr: *const u8,
-    target_type_name_len: i32,
+    target: *const SetTarget,
 ) -> i32 {
     status_guard(|| {
-        if run.is_null()
-            || state.is_null()
-            || operand.is_null()
-            || target_type_name_len < 0
-            || (target_type_name_len > 0 && target_type_name_ptr.is_null())
-        {
+        if run.is_null() || state.is_null() || operand.is_null() {
             return ST_FAULT;
         }
         // SAFETY: null was rejected and the compiled caller writes one descriptor to
@@ -6512,19 +6503,22 @@ pub(crate) unsafe extern "C" fn rt_jit_validate_assignment(
                 // SAFETY: the enclosing JIT boundary validated `state` as the live, uniquely owned execution state.
                 unsafe { rt_raise_runtime_error_number(state, 424) }
             }
-            JIT_ASSIGN_INTENT_SET
-                if matches!(value.vtype(), VarType::Object) && target_type_name_len > 0 =>
-            {
-                // SAFETY: the JIT entry contract supplies the live state and a
-                // pointer/length pair for one initialized target-name byte range;
-                // typed `run_ref` and `value` borrows remain live and nonaliasing.
-                unsafe {
-                    validate_jit_project_set_compatibility(
-                        state,
-                        &value,
-                        target_type_name_ptr,
-                        target_type_name_len,
-                    )
+            JIT_ASSIGN_INTENT_SET if !target.is_null() => {
+                // SAFETY: the image retains its assignment sites, and this helper
+                // owns the live state until it returns.
+                let Some(exec) = (unsafe { jit_exec_state_mut(state) }) else {
+                    return ST_FAULT;
+                };
+                // SAFETY: null was rejected and the site belongs to the live image.
+                let target = unsafe { &*target };
+                let Some(object) = value.as_object_ref() else {
+                    return ST_OK;
+                };
+                match target.mismatch(exec, &object) {
+                    Some(false) => ST_OK,
+                    // SAFETY: the enclosing JIT boundary owns the live execution state.
+                    Some(true) => unsafe { rt_raise_type_mismatch(state) },
+                    None => ST_FAULT,
                 }
             }
             JIT_ASSIGN_INTENT_IMPLICIT | JIT_ASSIGN_INTENT_LET | JIT_ASSIGN_INTENT_SET => ST_OK,
@@ -6533,65 +6527,49 @@ pub(crate) unsafe extern "C" fn rt_jit_validate_assignment(
     })
 }
 
-// SAFETY CONTRACT: `state` must be null or the exact live, uniquely borrowed,
-// same-thread handle produced by `exec_state_as_raw`; any additional raw pointer
-// and length arguments must identify the initialized, nonaliasing storage described
-// by their typed parameters for the complete synchronous call.
-pub(crate) unsafe fn validate_jit_project_set_compatibility(
-    state: *mut RawExecState,
-    value: &Variant,
-    target_type_name_ptr: *const u8,
-    target_type_name_len: i32,
-) -> i32 {
-    if jit_is_nothing(value) {
-        return ST_OK;
-    }
-    let Some(object) = value.as_object_ref() else {
-        return ST_OK;
-    };
-    let target_type_name = if target_type_name_len == 0 {
-        ""
-    } else {
-        // SAFETY: pointer and length were validated by the extern helper and point to
-        // immutable OxIR metadata that outlives the compiled run.
-        let bytes = unsafe {
-            std::slice::from_raw_parts(target_type_name_ptr, target_type_name_len as usize)
-        };
-        match std::str::from_utf8(bytes) {
-            Ok(name) => name,
-            Err(_) => return ST_FAULT,
-        }
-    };
-    // SAFETY: the compiled run owns the unique state; no callback is made.
-    let Some(exec) = (unsafe { jit_exec_state_mut(state) }) else {
-        return ST_FAULT;
-    };
-    match project_set_mismatch(exec, &object, target_type_name) {
-        Some(false) => ST_OK,
-        // SAFETY: the enclosing JIT boundary owns the live execution state.
-        Some(true) => unsafe { rt_raise_type_mismatch(state) },
-        None => ST_FAULT,
-    }
+/// The declared type at one Set, retained by the compiled image. Only project
+/// instances have a stable class identity in the image. A foreign object may
+/// require the host to decide on every assignment.
+pub(crate) struct SetTarget {
+    name: Box<str>,
+    classes: std::cell::RefCell<HashMap<(usize, i32), bool>>,
 }
 
-/// The check a frameless getter can try without raising an error in its caller.
-pub(crate) fn project_set_mismatch(
-    exec: &ExecState<'_>,
-    object: &ObjectRef,
-    name: &str,
-) -> Option<bool> {
-    let source = if object.is_project_instance() {
-        Some(exec.programs.get(object.bundle_id() as usize)?.program)
-    } else {
-        None
-    };
-    Some(calcvba_rt_abi::object_types::set_type_mismatch(
-        exec.host,
-        object,
-        name,
-        source,
-        exec.programs.iter().map(|p| p.program),
-    ))
+impl SetTarget {
+    pub(crate) fn new(name: &str) -> Self {
+        Self {
+            name: name.into(),
+            classes: Default::default(),
+        }
+    }
+
+    pub(crate) fn mismatch(&self, exec: &ExecState<'_>, object: &ObjectRef) -> Option<bool> {
+        if object.is_nothing_placeholder() {
+            return Some(false);
+        }
+        let check = |source| {
+            calcvba_rt_abi::object_types::set_type_mismatch(
+                exec.host,
+                object,
+                &self.name,
+                source,
+                exec.programs.iter().map(|p| p.program),
+            )
+        };
+        if !object.is_project_instance() {
+            return Some(check(None));
+        }
+        let program = object.bundle_id() as usize;
+        let source = exec.programs.get(program)?.program;
+        let key = (program, object.route_key());
+        Some(
+            *self
+                .classes
+                .borrow_mut()
+                .entry(key)
+                .or_insert_with(|| check(Some(source))),
+        )
+    }
 }
 
 pub(crate) unsafe extern "C" fn rt_jit_array_literal_to_slot(

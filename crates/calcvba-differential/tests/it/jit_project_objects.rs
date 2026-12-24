@@ -1535,3 +1535,50 @@ End Sub
         );
     }
 }
+
+#[test]
+fn typed_set_checks_each_source_class_at_a_shared_site() {
+    let modules = [
+        (
+            "Main",
+            Procedural,
+            r#"
+Public score As Long
+Public finished As Long
+Private Sub TrySet(ByVal item As Object)
+    Dim cell As Widget
+    On Error Resume Next
+    Err.Clear
+    Set cell = item
+    If Err.Number = 13 Then score = score + 10
+    If Not cell Is Nothing Then score = score + 1
+End Sub
+Sub Main()
+    Dim i As Long
+    For i = 1 To 3
+        TrySet New Widget
+        TrySet New Other
+        TrySet Nothing
+    Next
+End Sub
+"#,
+        ),
+        (
+            "Widget",
+            Class,
+            "Private Sub Class_Terminate()\n finished = finished + 1\nEnd Sub\n",
+        ),
+        (
+            "Other",
+            Class,
+            "Private Sub Class_Terminate()\n finished = finished + 10\nEnd Sub\n",
+        ),
+    ];
+    for engine in [Executor::Vm3, Executor::Jit] {
+        assert_completed_prefix_i32(
+            "typed Set",
+            run_modules(engine, &modules, "VBAProject"),
+            &[33, 33],
+        );
+    }
+}

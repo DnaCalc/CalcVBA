@@ -13,7 +13,7 @@ pub(crate) struct Getter {
 enum ResultKind {
     Text,
     Value,
-    Set(Box<str>),
+    Set(SetTarget),
 }
 
 impl Getter {
@@ -90,7 +90,7 @@ impl Getter {
                             && *id == ret
                             && matches!(ty, CalcTy::Object(_) | CalcTy::Variant) =>
                         {
-                            result = Some(ResultKind::Set(target_type_name.as_str().into()));
+                            result = Some(ResultKind::Set(SetTarget::new(target_type_name)));
                         }
                         [
                             Coerce {
@@ -183,9 +183,9 @@ impl Getter {
         match &self.result {
             ResultKind::Text if value.raw_vt() == VarType::String as u16 => {}
             ResultKind::Value if crate::plain::is_plain(&value) => {}
-            ResultKind::Set(name) if value.raw_vt() == VarType::Object as u16 => {
+            ResultKind::Set(target) if value.raw_vt() == VarType::Object as u16 => {
                 if let Some(object) = value.as_object_ref()
-                    && (!object.is_project_instance() || project_set_mismatch(exec, &object, name)?)
+                    && (!object.is_project_instance() || target.mismatch(exec, &object)?)
                 {
                     return None;
                 }

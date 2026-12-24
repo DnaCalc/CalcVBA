@@ -23,6 +23,8 @@ pub(crate) struct Literals {
     /// Boxed: machine code holds their addresses while the list grows.
     #[allow(clippy::vec_box)]
     sites: RefCell<Vec<Box<crate::plain::MemberSite>>>,
+    #[allow(clippy::vec_box)]
+    targets: RefCell<Vec<Box<SetTarget>>>,
     lists: RefCell<std::collections::HashSet<Box<[u32]>>>,
     texts: RefCell<std::collections::HashSet<Box<str>>>,
     /// Records that calls take ByRef out of arrays and other records.
@@ -82,6 +84,12 @@ impl Literals {
     ) -> *const VbaRecordLayout {
         self.layouts.borrow_mut().push(layout.clone());
         std::sync::Arc::as_ptr(layout)
+    }
+
+    pub(crate) fn set_target(&self, name: &str) -> *const SetTarget {
+        let mut targets = self.targets.borrow_mut();
+        targets.push(Box::new(SetTarget::new(name)));
+        &raw const **targets.last().expect("the target just added")
     }
 
     pub(crate) fn site(&self, site: crate::plain::MemberSite) -> *const crate::plain::MemberSite {

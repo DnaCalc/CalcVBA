@@ -1640,3 +1640,69 @@ End Sub
         );
     }
 }
+
+#[test]
+fn interface_getters_can_return_different_constants() {
+    let modules = [
+        (
+            "Main",
+            Procedural,
+            r#"
+Public score As Long
+Public finished As Long
+Sub Main()
+    Dim x As Flag, i As Long
+    For i = 1 To 4
+        If i Mod 2 = 1 Then Set x = New OnFlag Else Set x = New OffFlag
+        If x.Active Then score = score + x.Weight()
+    Next
+    Set x = Nothing
+End Sub
+"#,
+        ),
+        (
+            "Flag",
+            Class,
+            "Public Property Get Active() As Boolean\nEnd Property\nPublic Function Weight() As Long\nEnd Function\n",
+        ),
+        (
+            "OnFlag",
+            Class,
+            r#"
+Implements Flag
+Private Property Get Flag_Active() As Boolean
+    Flag_Active = True
+End Property
+Private Function Flag_Weight() As Long
+    Flag_Weight = 70000
+End Function
+Private Sub Class_Terminate()
+    finished = finished + 1
+End Sub
+"#,
+        ),
+        (
+            "OffFlag",
+            Class,
+            r#"
+Implements Flag
+Private Property Get Flag_Active() As Boolean
+    Flag_Active = False
+End Property
+Private Function Flag_Weight() As Long
+    Flag_Weight = 80000
+End Function
+Private Sub Class_Terminate()
+    finished = finished + 10
+End Sub
+"#,
+        ),
+    ];
+    for engine in [Executor::Vm3, Executor::Jit] {
+        assert_completed_prefix_i32(
+            "interface constants",
+            run_modules(engine, &modules, "VBAProject"),
+            &[140000, 22],
+        );
+    }
+}

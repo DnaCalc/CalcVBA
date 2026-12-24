@@ -1,13 +1,18 @@
-//! A member that just copies a field into its result. The receiver is borrowed until
+//! A member that copies one field or a constant into its result. The receiver is borrowed until
 //! the copy is made. Only the caller acquires a reference, and the field keeps its own.
 
 use super::*;
 use calcvba_runtime::ObjectRefExt;
 
 pub(crate) struct Getter {
-    field: i32,
+    input: Input,
     result: ResultKind,
     steps: u64,
+}
+
+enum Input {
+    Field(i32),
+    Constant(Variant),
 }
 
 enum ResultKind {
@@ -29,12 +34,11 @@ impl Getter {
         if func.param_count != 1
             || func.locals.len() != 2
             || hidden_me_receiver_param_count(func) != 1
-            || !matches!(ty, CalcTy::Str | CalcTy::Variant | CalcTy::Object(_))
         {
             return None;
         }
         let mut at = func.entry;
-        let mut field = None;
+        let mut input = None;
         let mut value = None;
         let mut result = None;
         for steps in 1..=func.blocks.len() {
@@ -46,12 +50,27 @@ impl Getter {
             let mut test = None;
             match insts {
                 [] => {}
+                // Interface dispatch may select a constant implementation that
+                // no single callee was known for at the call site.
+                [
+                    Assign {
+                        dst: Local(id),
+                        value: Const(c),
+                    },
+                ] if input.is_none()
+                    && *id == ret
+                    && crate::plan::const_lane(c).is_some()
+                    && crate::plan::const_lane(c) == crate::plan::Lane::of(ty) =>
+                {
+                    input = Some(Input::Constant(calcvba_rt_abi::ox_const_variant(c)));
+                    result = Some(ResultKind::Value);
+                }
                 [
                     Assign {
                         dst: Local(id),
                         value: Const(CalcConst::NullStr),
                     },
-                ] if field.is_none() && *id == ret && *ty == CalcTy::Str => {}
+                ] if input.is_none() && *id == ret && *ty == CalcTy::Str => {}
                 [
                     ValidateAssignment {
                         src: Const(CalcConst::Nothing),
@@ -62,7 +81,7 @@ impl Getter {
                         dst: Local(id),
                         value: Const(CalcConst::Nothing),
                     },
-                ] if field.is_none() && *id == ret && matches!(ty, CalcTy::Object(_)) => {}
+                ] if input.is_none() && *id == ret && matches!(ty, CalcTy::Object(_)) => {}
                 [
                     FieldGet {
                         dst: from @ Temp(_),
@@ -70,9 +89,9 @@ impl Getter {
                         field: token,
                     },
                     rest @ ..,
-                ] if field.is_none() => {
+                ] if input.is_none() => {
                     crate::refine::own_field(program, func, object, *token)?;
-                    field = Some(*token);
+                    input = Some(Input::Field(*token));
                     match rest {
                         [
                             ValidateAssignment {
@@ -161,7 +180,7 @@ impl Getter {
                 } if test == Some(*cond) => *else_blk,
                 CalcTerminator::Return if test.is_none() => {
                     return Some(Self {
-                        field: field?,
+                        input: input?,
                         result: result?,
                         steps: steps as u64,
                     });
@@ -178,8 +197,12 @@ impl Getter {
         if !crate::slices::can_spend(exec.steps, self.steps) {
             return None;
         }
-        let value =
-            calcvba_runtime::object_ref::borrow_project_field_get_plain(receiver, self.field)?;
+        let value = match &self.input {
+            Input::Field(token) => {
+                calcvba_runtime::object_ref::borrow_project_field_get_plain(receiver, *token)?
+            }
+            Input::Constant(value) => value.clone(),
+        };
         match &self.result {
             ResultKind::Text if value.raw_vt() == VarType::String as u16 => {}
             ResultKind::Value if crate::plain::is_plain(&value) => {}

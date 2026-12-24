@@ -397,3 +397,23 @@ Public Function RecordBuffer(ByVal n As Long) As Double
     Next i
     RecordBuffer = BufferSum(values) + values.Length
 End Function
+
+' Walks the parts of a form as a hit test does: small properties that return an object, a text or
+' a Variant, through the class and through its interface.
+Public Function ObjectWalk(ByVal n As Long) As Double
+    Dim parts(0 To 15) As B_IPart, own(0 To 15) As B_Part, i As Long, k As Long, acc As Double
+    For i = 0 To 15
+        Set own(i) = New B_Part
+        If i = 0 Then own(i).Core.Start "p0", Nothing, 0 Else own(i).Core.Start "p" & i, own(i - 1).Core, i
+        Set parts(i) = own(i)
+    Next i
+    Dim hit As B_Core
+    For i = 1 To n
+        k = i And 15
+        Set hit = parts(k).Core
+        If hit.Name = "p7" Then acc = acc + 1
+        If Not hit.Parent Is Nothing Then acc = acc + hit.Left
+        If own(k).Core.Tag = "p9!" Then acc = acc + own(k).Core.Left
+    Next i
+    ObjectWalk = acc
+End Function

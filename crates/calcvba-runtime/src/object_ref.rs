@@ -1171,6 +1171,8 @@ pub(crate) struct CompatObjectBase {
     pub(crate) terminated: AtomicBool,
     /// How many of the references are event subscriptions' ([`ObjectRefExt::add_event_hold`]).
     event_holds: AtomicU32,
+    /// Set once a WithEvents variable of the object was connected ([`crate::Listener`]).
+    pub(crate) listener: std::cell::OnceCell<std::rc::Rc<()>>,
 }
 
 pub(crate) static COMPAT_OBJECT_VTBL: IUnknownVtbl = IUnknownVtbl {
@@ -1309,7 +1311,14 @@ unsafe fn free_compat_box_on_owner_thread(owner: *mut CompatObjectBase) {
         let faces = (*owner).implements_faces;
         drop(Box::from_raw(faces));
         crate::live_counters::object_box_freed();
-        drop(Box::from_raw(owner));
+        let owner = Box::from_raw(owner);
+        if owner.listener.get().is_some()
+            && let Some(channel) = owner.object_owner.channel.upgrade()
+            && channel.alive.load(Ordering::Acquire)
+        {
+            let identity = &owner.identity;
+            channel.listener_ended(identity.compat_identity, identity.bundle_id);
+        }
     }
 }
 
@@ -2654,6 +2663,7 @@ fn from_compat_object(
         running_termination: AtomicBool::new(false),
         terminated: AtomicBool::new(false),
         event_holds: AtomicU32::new(0),
+        listener: std::cell::OnceCell::new(),
     });
     let raw = Box::into_raw(boxed);
     // Link every embedded and implemented COM face back to `raw` using raw-pointer projection so

@@ -173,3 +173,4 @@ mod vba_bench;
 mod vba_runtime_atlas;
 mod vm3_record_and_perf_regressions;
 mod weekday_firstday_vm3;
+mod withevents_lifetime;

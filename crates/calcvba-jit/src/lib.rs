@@ -27,9 +27,9 @@ use calcvba_ir::{
     CalcTerminator, CalcTy, CmpOp, ErrField, ErrorHandler, FuncId, LogicalOp, ObjClass,
 };
 use calcvba_rt_abi::{
-    EventBinding, ExecState, Fault, LoadedProgram, RT_ARITH_ADD, RT_ARITH_DIV, RT_ARITH_INT_DIV,
-    RT_ARITH_MOD, RT_ARITH_MUL, RT_ARITH_POW, RT_ARITH_SUB, RT_COMPARE_EQ, RT_COMPARE_GE,
-    RT_COMPARE_GT, RT_COMPARE_LE, RT_COMPARE_LT, RT_COMPARE_NE, RT_ERR_FIELD_DESCRIPTION,
+    ExecState, Fault, LoadedProgram, RT_ARITH_ADD, RT_ARITH_DIV, RT_ARITH_INT_DIV, RT_ARITH_MOD,
+    RT_ARITH_MUL, RT_ARITH_POW, RT_ARITH_SUB, RT_COMPARE_EQ, RT_COMPARE_GE, RT_COMPARE_GT,
+    RT_COMPARE_LE, RT_COMPARE_LT, RT_COMPARE_NE, RT_ERR_FIELD_DESCRIPTION,
     RT_ERR_FIELD_HELP_CONTEXT, RT_ERR_FIELD_HELP_FILE, RT_ERR_FIELD_LAST_DLL_ERROR,
     RT_ERR_FIELD_NUMBER, RT_ERR_FIELD_SOURCE, RT_ERROR_HANDLER_GOTO_0, RT_ERROR_HANDLER_GOTO_LABEL,
     RT_ERROR_HANDLER_GOTO_MINUS_1, RT_ERROR_HANDLER_RESUME_NEXT, RT_FAULT_DISP_HANDLER,
@@ -39,7 +39,7 @@ use calcvba_rt_abi::{
     RT_NUMERIC_CHECKED_INTEGER, RT_NUMERIC_CHECKED_LONG, RT_NUMERIC_CHECKED_LONGLONG,
     RT_NUMERIC_CHECKED_SINGLE, RT_NUMERIC_WIDENING, RT_RESUME_LABEL, RT_RESUME_NEXT,
     RT_RESUME_SAME, RT_STRING_COMPARE_BINARY, RT_STRING_COMPARE_TEXT, RawExecState,
-    RtSavedErrState, ST_FAULT, ST_HALT, ST_OK, exec_state_as_raw, rt_arith_v,
+    RtSavedErrState, ST_FAULT, ST_HALT, ST_OK, exec_state_as_raw, key_owner, rt_arith_v,
     rt_clear_proc_invoker, rt_coerce_fixed_string_v, rt_coerce_numeric_v, rt_coerce_string_v,
     rt_currency_add, rt_currency_mul, rt_currency_sub, rt_div_i32, rt_div_i64, rt_erl_get,
     rt_err_clear, rt_err_clear_on_exit, rt_err_enter_activation, rt_err_i32_field,
@@ -51,7 +51,7 @@ use calcvba_rt_abi::{
     rt_raise_out_of_memory, rt_raise_out_of_stack, rt_raise_runtime_error_number,
     rt_raise_subscript_out_of_range, rt_raise_type_mismatch, rt_rem_i32, rt_rem_i64, rt_resume,
     rt_route_fault, rt_set_error_handler, rt_truthy_v, runtime_class_descriptors_for_program,
-    variant_changed,
+    variable_key, variant_changed,
 };
 use calcvba_runtime::{
     Decimal96, RUNTIME_CLASS_LIFECYCLE_NONE, RuntimeClassDescriptor, VarType, Variant, VbaRecord,

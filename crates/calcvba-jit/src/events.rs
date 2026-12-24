@@ -107,9 +107,8 @@ impl EventExecutor for JitEventExecutor {
         };
         // SAFETY: the handler returned and the temporary frame is topmost again.
         let run_ref = unsafe { &mut *run };
-        if let Some(frame) = run_ref.pop_frame() {
-            // SAFETY: nothing still borrows the completed frame.
-            let _ = unsafe { after_jit_frame_pop(run_ref, state, &frame) };
+        if run_ref.pop_frame().is_some() {
+            after_jit_frame_pop(run_ref);
         }
         match result {
             Ok(_) => Ok(true),
@@ -338,8 +337,7 @@ impl EventExecutor for JitEventExecutor {
                             *slot = updated.clone();
                         }
                     }
-                    // SAFETY: nothing still borrows the completed frame.
-                    let _ = unsafe { after_jit_frame_pop(run_ref, state, &frame) };
+                    after_jit_frame_pop(run_ref);
                 }
                 match result {
                     Ok(value) => {
@@ -579,8 +577,7 @@ impl JitEventExecutor {
             for (slot, value) in args.iter_mut().zip(&frame.temps) {
                 *slot = value.clone();
             }
-            // SAFETY: nothing still borrows the completed frame.
-            let _ = unsafe { after_jit_frame_pop(run_ref, state, &frame) };
+            after_jit_frame_pop(run_ref);
         }
         // SAFETY: the handler returned; the state may be borrowed again.
         let Some(exec) = (unsafe { jit_exec_state_mut(state) }) else {

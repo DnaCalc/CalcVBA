@@ -55,12 +55,12 @@ use calcvba_rt_abi::automatic_events::AutomaticEventState;
 use calcvba_rt_abi::native_callback::{self, CallbackOutcome, ScopedCallbacks};
 use calcvba_rt_abi::outside;
 use calcvba_rt_abi::{
-    ClassOperandPick, ErrorMode, EventBinding, ExecState, Fault, FaultAction, LoadedProgram,
-    MarshalArgRef, ObjectMemberRoute, ProcInvoker, ResumePoint, ResumeTarget, SavedErrState,
+    ClassOperandPick, ErrorMode, ExecState, Fault, FaultAction, LoadedProgram, MarshalArgRef,
+    ObjectMemberRoute, ProcInvoker, ResumePoint, ResumeTarget, SavedErrState,
     VBA_COLLECTION_ROUTE_KEY, array_subscript, class_operand_pick, collection_member_name,
-    marshal_ox_args, marshal_ox_call_args, object_member_route, object_receiver, ox_const_variant,
-    project_has_default_get, read_default_value, resolve_project_default_member,
-    runtime_class_descriptors_for_program, variant_changed,
+    key_owner, marshal_ox_args, marshal_ox_call_args, object_member_route, object_receiver,
+    ox_const_variant, project_has_default_get, read_default_value, resolve_project_default_member,
+    runtime_class_descriptors_for_program, variable_key, variant_changed,
 };
 use calcvba_runtime::collection::CollectionCursor;
 use calcvba_runtime::object_ref::{
@@ -75,7 +75,7 @@ use calcvba_runtime::object_ref::{
 };
 use calcvba_runtime::safe_array::{SafeArray, SafeArrayBound};
 use calcvba_runtime::variant::VarType;
-use calcvba_runtime::{CallbackExecutor, Variant, VbaRecord};
+use calcvba_runtime::{CallbackExecutor, Listener, Variant, VbaRecord};
 
 /// `DISP_E_PARAMNOTFOUND` — the sentinel an omitted optional argument carries into a
 /// callee slot, so `IsMissing`/`IsError` observe it exactly as vm2 does.
@@ -318,8 +318,8 @@ struct Frame {
     raising: Option<Vec<EventTarget>>,
 }
 
-/// One handler of a raised event: its subscription order, its object, procedure and program.
-type EventTarget = (u64, Variant, usize, usize);
+/// One handler of a raised event: its object, procedure and program.
+type EventTarget = (Variant, usize, usize);
 
 impl Frame {
     #[inline]
@@ -824,12 +824,9 @@ impl<'h> Vm3<'h> {
         self.invoke_member_values_captured(object, name, kind_hint, args, None)
     }
 
-    /// Release one host owner using the same WithEvents cleanup and finalizer
-    /// boundaries as a VBA slot overwrite. Other held owners keep it alive.
+    /// Release one host owner as a VBA slot overwrite does. Other held owners keep it alive.
     pub fn release_project_instance(&mut self, object: ObjectRef) {
-        let value = Variant::from_object_ref(object);
-        self.clear_withevents_owners_before_releasing_values(std::iter::once(&value));
-        drop(value);
+        drop(object);
         self.maybe_drain();
     }
     /// Run queued finalizers after host storage released its owning values.
@@ -1205,7 +1202,7 @@ impl<'h> Vm3<'h> {
             self.forget_initializing(&parked);
             self.frames.extend(parked.frames);
         }
-        self.truncate_frames_with_withevents_cleanup(base);
+        self.truncate_frames(base);
         self.prune_param_array_aliases_from_depth(base);
         self.maybe_drain();
         self.halting = halting;
@@ -1267,7 +1264,7 @@ impl<'h> Vm3<'h> {
             .and_then(|frame| frame.return_local.and_then(|id| frame.local(id.0).cloned()))
             .unwrap_or_else(Variant::empty);
         self.exec.err_engine.restore(saved);
-        self.truncate_frames_with_withevents_cleanup(base);
+        self.truncate_frames(base);
         self.prune_param_array_aliases_from_depth(base);
         self.maybe_drain();
         self.debug_end_after_drain()?;
@@ -1392,7 +1389,7 @@ impl<'h> Vm3<'h> {
         if let Some(saved) = frame.map(Frame::saved_err) {
             self.exec.err_engine.restore(saved);
         }
-        self.truncate_frames_with_withevents_cleanup(base);
+        self.truncate_frames(base);
         self.prune_param_array_aliases_from_depth(base);
         outcome.map(|()| value)
     }
@@ -1512,9 +1509,6 @@ impl<'h> Vm3<'h> {
     }
 
     fn recycle_frame(&mut self, mut frame: Frame) {
-        if !self.exec.events.withevents.is_empty() {
-            self.clear_withevents_owners_in_frame_before_drop(&frame);
-        }
         let reset_end = frame.temp_hwm.max(frame.num_locals).min(frame.slots.len());
         for slot in &mut frame.slots[..reset_end] {
             if slot.raw_vt() != 0 {
@@ -1730,7 +1724,7 @@ impl<'h> Vm3<'h> {
         self.debug_note_end();
         self.ended = true;
         self.halting = true;
-        self.truncate_frames_with_withevents_cleanup(base + 1);
+        self.truncate_frames(base + 1);
         self.prune_param_array_aliases_from_depth(self.frames.len());
         // Re-derive `cur` to the surviving (base/entry) frame's program: `End` may fire inside a
         // cross-program callee, and the post-run snapshot reader (`slot`) reads
@@ -1809,7 +1803,6 @@ impl<'h> Vm3<'h> {
             let ops = code.ops.as_slice();
             let mut fast_frame = self.as_new_slots.is_empty()
                 && self.param_array_aliases.is_empty()
-                && self.exec.events.withevents.is_empty()
                 && self.frames[top].local_alias_mask == 0;
             let debugging = self.debugger.is_some();
 
@@ -3094,7 +3087,6 @@ impl<'h> Vm3<'h> {
                         }
                         fast_frame = self.as_new_slots.is_empty()
                             && self.param_array_aliases.is_empty()
-                            && self.exec.events.withevents.is_empty()
                             && self.frames[top].local_alias_mask == 0;
                     }
                     VmOp::CallExternLib(idx) => {
@@ -3106,7 +3098,6 @@ impl<'h> Vm3<'h> {
                         if !code.lib_calls[idx as usize].pure_no_events {
                             fast_frame = self.as_new_slots.is_empty()
                                 && self.param_array_aliases.is_empty()
-                                && self.exec.events.withevents.is_empty()
                                 && self.frames[top].local_alias_mask == 0;
                         }
                     }
@@ -3122,7 +3113,6 @@ impl<'h> Vm3<'h> {
                         }
                         fast_frame = self.as_new_slots.is_empty()
                             && self.param_array_aliases.is_empty()
-                            && self.exec.events.withevents.is_empty()
                             && self.frames[top].local_alias_mask == 0;
                     }
                     VmOp::CallComLate(idx) => {
@@ -3137,7 +3127,6 @@ impl<'h> Vm3<'h> {
                         }
                         fast_frame = self.as_new_slots.is_empty()
                             && self.param_array_aliases.is_empty()
-                            && self.exec.events.withevents.is_empty()
                             && self.frames[top].local_alias_mask == 0;
                     }
                     VmOp::StmtBoundary { clear_temps_from } => {
@@ -3173,7 +3162,6 @@ impl<'h> Vm3<'h> {
                             self.maybe_drain();
                             fast_frame = self.as_new_slots.is_empty()
                                 && self.param_array_aliases.is_empty()
-                                && self.exec.events.withevents.is_empty()
                                 && self.frames[top].local_alias_mask == 0;
                         }
                         // A debugger stops after the boundary's cleanup and before the
@@ -3257,7 +3245,6 @@ impl<'h> Vm3<'h> {
                         }
                         fast_frame = self.as_new_slots.is_empty()
                             && self.param_array_aliases.is_empty()
-                            && self.exec.events.withevents.is_empty()
                             && self.frames[top].local_alias_mask == 0;
                     }
                     VmOp::SlowTerm(blk_idx) => {
@@ -3527,7 +3514,6 @@ impl<'h> Vm3<'h> {
         if !self.param_array_aliases.is_empty() {
             return None;
         }
-        let has_withevents = !self.exec.events.withevents.is_empty();
         let slot = match dst.tag() {
             TAG_TEMP => {
                 let fr = &mut self.frames[top];
@@ -3565,7 +3551,7 @@ impl<'h> Vm3<'h> {
         if hi == 0x2000 || hi == 0x4000 || hi == 0x6000 {
             return None;
         }
-        if has_withevents && (old_vt == 9 || old_vt == 13) || slot.is_record_view() {
+        if slot.is_record_view() {
             return None;
         }
         Some(slot)
@@ -3585,7 +3571,6 @@ impl<'h> Vm3<'h> {
         if !self.param_array_aliases.is_empty() {
             return None;
         }
-        let has_withevents = !self.exec.events.withevents.is_empty();
         let (dst_tag, dst_idx) = (dst.tag(), dst.index());
         // Resolve dst into a top-frame flat slot index (handles non-aliased locals and all temps).
         let dst_top_slot = match dst_tag {
@@ -3682,9 +3667,6 @@ impl<'h> Vm3<'h> {
         }
         let hi = old_vt & 0xF000;
         if hi == 0x2000 || hi == 0x4000 || hi == 0x6000 {
-            return None;
-        }
-        if has_withevents && (old_vt == 9 || old_vt == 13) {
             return None;
         }
         Some((src_ref, dst_slot))
@@ -6091,13 +6073,9 @@ impl<'h> Vm3<'h> {
             } => {
                 let owner_value = self.operand(owner)?;
                 let owner_ref = variant_to_object(&owner_value)?;
-                let key = withevents_key(&owner_ref, *binding as i64);
-                let value = self
-                    .exec
-                    .events
-                    .withevents
-                    .get(&key)
-                    .map(|b| b.source.clone())
+                let connected = &self.exec.events.withevents;
+                let value = connected
+                    .source(&owner_ref, *binding)
                     .or_else(|| {
                         let automatic = self.exec.events.automatic.borrow();
                         automatic.source(self.cur, &owner_ref, *binding)
@@ -6113,7 +6091,7 @@ impl<'h> Vm3<'h> {
             } => {
                 let owner_value = self.operand(owner)?;
                 let owner_ref = variant_to_object(&owner_value)?;
-                let key = withevents_key(&owner_ref, *binding as i64);
+                let key = variable_key(&owner_ref, *binding);
                 let v = self.operand(value)?;
                 // Replacing a binding tears down its old host (COM) subscriptions first.
                 self.unsubscribe_com_key(key);
@@ -6123,7 +6101,7 @@ impl<'h> Vm3<'h> {
                 let subscribed = AutomaticEventState::subscribe(&automatic, variable, &v, program)
                     .map_err(Vm3Error::Fault)?;
                 if subscribed || is_nothing(&v) {
-                    self.exec.events.withevents.remove(&key);
+                    self.exec.events.withevents.disconnect(key);
                 } else {
                     // A COM/foreign source is wired through the host's connection points (the
                     // shared, live-tested HAL `subscribe_event`); a project source dispatches
@@ -6132,19 +6110,10 @@ impl<'h> Vm3<'h> {
                     if let Some(source) = v.as_object_ref()
                         && !source.is_project_instance()
                     {
-                        self.advise_com_events(key, *binding, &owner_value, &source)?;
+                        self.advise_com_events(key, *binding, &owner_ref, &source)?;
                     }
-                    let order = self.exec.events.next_withevents_order;
-                    self.exec.events.next_withevents_order =
-                        self.exec.events.next_withevents_order.wrapping_add(1);
-                    self.exec.events.withevents.insert(
-                        key,
-                        EventBinding {
-                            owner: owner_value,
-                            source: v.clone(),
-                            order,
-                        },
-                    );
+                    let connected = &mut self.exec.events.withevents;
+                    connected.connect(&owner_ref, *binding, v.clone());
                 }
                 self.store(dst, v)?;
             }
@@ -6154,10 +6123,7 @@ impl<'h> Vm3<'h> {
                 self.unsubscribe_com_owner(owner_raw);
                 let automatic = self.exec.events.automatic.clone();
                 AutomaticEventState::unsubscribe_owner(&automatic, self.cur, owner_raw);
-                self.exec
-                    .events
-                    .withevents
-                    .retain(|key, _| withevents_owner_raw(*key) != owner_raw);
+                self.exec.events.withevents.disconnect_owner(owner_raw);
                 self.store(dst, Variant::from_i32(0))?;
             }
             CalcInst::WithEventsFirstOwner {
@@ -6166,19 +6132,14 @@ impl<'h> Vm3<'h> {
                 binding,
             } => {
                 let source = self.operand(source)?;
-                let mut owners: Vec<(u64, ObjectRef)> = Vec::new();
-                if !is_nothing(&source) {
-                    for (key, binding_data) in &self.exec.events.withevents {
-                        if withevents_binding(*key) == (*binding as i64 & 0xFFFF_FFFF)
-                            && object_identity(&binding_data.source) == object_identity(&source)
-                            && let Some(owner) = binding_data.owner.as_object_ref()
-                        {
-                            owners.push((binding_data.order, owner));
-                        }
-                    }
+                let owners: Vec<ObjectRef> = match source.as_object_ref() {
+                    Some(source) => self.exec.events.withevents.listeners(&source),
+                    None => Vec::new(),
                 }
-                owners.sort_unstable_by_key(|(order, _)| *order);
-                let owners: Vec<ObjectRef> = owners.into_iter().map(|(_, owner)| owner).collect();
+                .into_iter()
+                .filter(|(_, connected)| connected == binding)
+                .map(|(owner, _)| owner)
+                .collect();
                 match owners.first().cloned() {
                     Some(first) => {
                         self.exec.events.withevents_iters.push((owners, 1));
@@ -6214,7 +6175,6 @@ impl<'h> Vm3<'h> {
                 args,
             } => {
                 let source_object = variant_to_object(&self.operand(source)?)?;
-                let source_id = source_object.is_identity();
                 let event_id = *event;
                 // Collect subscribers whose binding holds this source and routes this event,
                 // then run each handler in VBA subscription order with the sink as `me` and
@@ -6224,34 +6184,25 @@ impl<'h> Vm3<'h> {
                     .frames
                     .last_mut()
                     .and_then(|frame| frame.raising.take());
-                let resumed = kept.is_some();
-                let mut targets: Vec<EventTarget> = kept.unwrap_or_default();
-                for (key, binding) in &self.exec.events.withevents {
-                    if resumed {
-                        break;
-                    }
-                    if object_identity(&binding.source) != source_id {
-                        continue;
-                    }
-                    let token = withevents_binding(*key) as i32;
-                    // A sink's event routes + handler proc live in the SINK OWNER's program, which
-                    // may differ from the raiser's `cur` for a cross-project `WithEvents` (project
-                    // A sinks project B's source). Look the route up — and run the handler — there.
-                    let owner_bundle = binding
-                        .owner
-                        .as_object_ref()
-                        .map(|o| o.bundle_id() as usize)
-                        .unwrap_or(self.cur);
-                    if let Some(&handler) = self.exec.programs[owner_bundle]
-                        .event_routes
-                        .get(&(token, event_id))
-                    {
-                        targets.push((binding.order, binding.owner.clone(), handler, owner_bundle));
-                    }
-                }
-                targets.sort_by_key(|(order, ..)| *order);
+                let mut targets: Vec<EventTarget> = kept.unwrap_or_else(|| {
+                    let listeners = self.exec.events.withevents.listeners(&source_object);
+                    listeners
+                        .into_iter()
+                        .filter_map(|(sink, binding)| {
+                            // The handlers are the sink's program's, which may differ from the
+                            // raiser's.
+                            let program = match sink.is_project_instance() {
+                                true => sink.bundle_id() as usize,
+                                false => self.cur,
+                            };
+                            let routes = &self.exec.programs[program].event_routes;
+                            let handler = *routes.get(&(binding, event_id))?;
+                            Some((Variant::from_object_ref(sink), handler, program))
+                        })
+                        .collect()
+                });
                 for index in 0..targets.len() {
-                    let (_, sink, handler, owner_bundle) = targets[index].clone();
+                    let (sink, handler, owner_bundle) = targets[index].clone();
                     match self.run_method(owner_bundle, FuncId(handler), sink, args, None) {
                         Ok(_) => {}
                         Err(Vm3Error::Waiting) => {
@@ -7773,7 +7724,7 @@ impl<'h> Vm3<'h> {
         if let Some(saved_err) = saved_err {
             self.exec.err_engine.restore(saved_err);
         }
-        self.truncate_frames_with_withevents_cleanup(base);
+        self.truncate_frames(base);
         self.prune_param_array_aliases_from_depth(self.frames.len());
         self.cur = saved_cur;
         self.maybe_drain();
@@ -7927,7 +7878,7 @@ impl<'h> Vm3<'h> {
         if let Some(saved_err) = saved_err {
             self.exec.err_engine.restore(saved_err);
         }
-        self.truncate_frames_with_withevents_cleanup(base);
+        self.truncate_frames(base);
         self.prune_param_array_aliases_from_depth(self.frames.len());
         self.cur = saved_cur;
         self.maybe_drain();
@@ -7977,7 +7928,7 @@ impl<'h> Vm3<'h> {
         &mut self,
         key: i64,
         binding_token: i32,
-        owner: &Variant,
+        owner: &ObjectRef,
         source: &ObjectRef,
     ) -> Result<(), Vm3Error> {
         let Some(interface) = self.exec.com_event_interface(self.cur, binding_token) else {
@@ -7991,7 +7942,7 @@ impl<'h> Vm3<'h> {
             key,
             calcvba_rt_abi::ComEventConnection {
                 connection,
-                owner: owner.clone(),
+                owner: Listener::new(owner),
                 program: self.cur,
                 binding: binding_token,
             },
@@ -8009,7 +7960,7 @@ impl<'h> Vm3<'h> {
     fn unsubscribe_com_owner(&mut self, owner_raw: i32) {
         let connections = self
             .exec
-            .take_com_connections(|key| withevents_owner_raw(key) == owner_raw);
+            .take_com_connections(|key| key_owner(key) == owner_raw);
         drop(connections);
     }
 
@@ -9754,7 +9705,7 @@ impl<'h> Vm3<'h> {
         if let Some(saved_err) = saved_err {
             self.exec.err_engine.restore(saved_err);
         }
-        self.truncate_frames_with_withevents_cleanup(base);
+        self.truncate_frames(base);
         self.prune_param_array_aliases_from_depth(self.frames.len());
         self.cur = saved_cur;
         self.maybe_drain();
@@ -9928,77 +9879,14 @@ impl<'h> Vm3<'h> {
         if !self.param_array_aliases.is_empty() {
             self.param_array_aliases.remove(&loc);
         }
-        if !self.exec.events.withevents.is_empty() && (old_vt == 9 || old_vt == 13) {
-            self.clear_withevents_owners_before_releasing_values(std::iter::once(&old));
-        }
         drop(old);
         Ok(())
     }
 
-    fn clear_withevents_owners_in_frame_before_drop(&mut self, frame: &Frame) {
-        if self.exec.events.withevents.is_empty() {
-            return;
-        }
-        self.clear_withevents_owners_before_releasing_values(frame.slots.iter());
-    }
-
-    fn truncate_frames_with_withevents_cleanup(&mut self, len: usize) {
+    fn truncate_frames(&mut self, len: usize) {
         while self.frames.len() > len {
             let frame = self.frames.pop().expect("frame length checked before pop");
             self.recycle_frame(frame);
-        }
-    }
-
-    fn clear_withevents_owners_before_releasing_values<'a>(
-        &mut self,
-        values: impl IntoIterator<Item = &'a Variant>,
-    ) {
-        if self.exec.events.withevents.is_empty() {
-            return;
-        }
-        let mut candidates: HashMap<i32, (ObjectRef, u32)> = HashMap::new();
-        for value in values {
-            let Some(owner) = value.as_object_ref() else {
-                continue;
-            };
-            if !owner.is_project_instance() {
-                continue;
-            }
-            let owner_raw = owner.raw();
-            if self.exec.events.connected_variables(owner_raw) == 0 {
-                continue;
-            }
-            match candidates.entry(owner_raw) {
-                std::collections::hash_map::Entry::Vacant(entry) => {
-                    entry.insert((owner, 1));
-                }
-                std::collections::hash_map::Entry::Occupied(mut entry) => {
-                    entry.get_mut().1 += 1;
-                }
-            }
-        }
-
-        for (owner_raw, (owner, releasing_refs)) in candidates {
-            let event_binding_refs = self.exec.events.connected_variables(owner_raw) as u32;
-            let com_sink_refs = self
-                .exec
-                .events
-                .com_connections
-                .values()
-                .filter(|sink| object_identity(&sink.owner) == owner_raw as u32 as usize)
-                .count() as u32;
-            // A variable on an object of the host's own library holds the owner too.
-            let retained_event_refs = event_binding_refs + com_sink_refs + owner.event_holds();
-            // `owner` is one temporary AddRef taken while inspecting the values. If every
-            // remaining non-temporary reference is either in `values` or in the event fabric,
-            // break the event-owner cycle before dropping `values` so the object can terminate.
-            if owner.strong_count() == retained_event_refs + releasing_refs + 1 {
-                self.unsubscribe_com_owner(owner_raw);
-                self.exec
-                    .events
-                    .withevents
-                    .retain(|key, _| withevents_owner_raw(*key) != owner_raw);
-            }
         }
     }
 
@@ -10789,25 +10677,6 @@ fn is_nothing(value: &Variant) -> bool {
         VarType::Empty | VarType::Null => true,
         _ => value.as_i16() == Some(0) || value.as_i32() == Some(0),
     }
-}
-
-/// The raw identity (an `i32`) of an object value, or 0 for a non-object/`Nothing`.
-fn object_identity(value: &Variant) -> usize {
-    value.as_object_ref().map(|o| o.is_identity()).unwrap_or(0)
-}
-
-/// The `withevents` map key: the sink owner's identity in the high 32 bits, the binding token
-/// in the low 32 (mirrors vm2). One sink can hold several `WithEvents` sources, one per token.
-fn withevents_key(owner: &ObjectRef, binding: i64) -> i64 {
-    (i64::from(owner.raw()) << 32) | (binding & 0xFFFF_FFFF)
-}
-/// The sink owner identity recovered from a `withevents` key.
-fn withevents_owner_raw(key: i64) -> i32 {
-    (key >> 32) as i32
-}
-/// The binding token recovered from a `withevents` key.
-fn withevents_binding(key: i64) -> i64 {
-    key & 0xFFFF_FFFF
 }
 
 /// The project accessor kind a late-bound call's COM invoke-kind selects (the inverse of the

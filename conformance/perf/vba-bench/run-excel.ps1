@@ -28,6 +28,9 @@ $specPath = Join-Path $run spec.json
 @{ cases = @(@{ id = 'VbaBench'; entry = 'BenchExcel.RunAll'; modules = @(
     @{ name = 'B_Work'; kind = 1; path = (Join-Path $PSScriptRoot B_Work.bas) }
     @{ name = 'B_Acc'; kind = 2; path = (Join-Path $PSScriptRoot B_Acc.cls) }
+    @{ name = 'B_IPart'; kind = 2; path = (Join-Path $PSScriptRoot B_IPart.cls) }
+    @{ name = 'B_Core'; kind = 2; path = (Join-Path $PSScriptRoot B_Core.cls) }
+    @{ name = 'B_Part'; kind = 2; path = (Join-Path $PSScriptRoot B_Part.cls) }
     @{ name = 'B_Sheet'; kind = 1; path = (Join-Path $PSScriptRoot B_Sheet.bas) }
     @{ name = 'BusinessCalc'; kind = 1; path = (Join-Path $repo 'examples/reflection_wrapper/business_calc/BusinessCalc.bas') }
     @{ name = 'EngineeringMath'; kind = 1; path = (Join-Path $repo 'examples/reflection_wrapper/engineering_math/EngineeringMath.bas') }

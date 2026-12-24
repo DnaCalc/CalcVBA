@@ -29,7 +29,8 @@ unsafe impl Send for SendCompatPtr {}
 
 #[derive(Default)]
 pub(crate) struct OwnerQueueState {
-    /// Parked instances awaiting `Class_Terminate`: `(instance_id, bundle_id, route_key)`.
+    /// Parked instances awaiting `Class_Terminate`: `(instance_id, bundle_id, route_key)`; also
+    /// listeners that are gone ([`OwnerTerminationChannel::listener_ended`]).
     pub(crate) pending: Vec<(i32, i32, i32)>,
     /// Parked boxes owned by the queue until `finish_pending_termination` or discard.
     pub(crate) parked: BTreeMap<i32, SendCompatPtr>,
@@ -53,6 +54,18 @@ impl OwnerTerminationChannel {
             has_pending: AtomicBool::new(false),
             queue: Mutex::new(OwnerQueueState::default()),
         })
+    }
+
+    /// Queues an object that is gone, so that the executor drops its event connections.
+    pub(crate) fn listener_ended(&self, instance: i32, bundle: i32) {
+        let mut queue = self
+            .queue
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        queue
+            .pending
+            .push((instance, bundle, crate::listener::ENDED_LISTENER));
+        self.has_pending.store(true, Ordering::Release);
     }
 }
 

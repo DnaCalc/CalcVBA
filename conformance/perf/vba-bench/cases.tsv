@@ -10,6 +10,7 @@ Dict	2000	long
 UdtArray	50000	long
 ClassCalls	50000	long
 LateClassCalls	50000	long
+ObjectWalk	50000	long
 WorksheetSum	5000	worksheet
 FileLines	1000	file
 Recursion	21	long

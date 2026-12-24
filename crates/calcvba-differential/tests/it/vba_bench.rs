@@ -19,6 +19,9 @@ use calcvba_symbol::CatalogTypeLibResolver;
 
 const WORK: &str = include_str!("../../../../conformance/perf/vba-bench/B_Work.bas");
 const ACC: &str = include_str!("../../../../conformance/perf/vba-bench/B_Acc.cls");
+const PART_INTERFACE: &str = include_str!("../../../../conformance/perf/vba-bench/B_IPart.cls");
+const CORE: &str = include_str!("../../../../conformance/perf/vba-bench/B_Core.cls");
+const PART: &str = include_str!("../../../../conformance/perf/vba-bench/B_Part.cls");
 const BUSINESS_CALC: &str =
     include_str!("../../../../examples/reflection_wrapper/business_calc/BusinessCalc.bas");
 const ENGINEERING_MATH: &str =
@@ -32,6 +35,9 @@ const PROJECT: &str = r#"<Project>
     <ItemGroup>
         <Module Include="B_Work.bas"/>
         <ClassModule Include="B_Acc.cls"/>
+        <ClassModule Include="B_IPart.cls"/>
+        <ClassModule Include="B_Core.cls"/>
+        <ClassModule Include="B_Part.cls"/>
         <Module Include="BusinessCalc.bas"/>
         <Module Include="EngineeringMath.bas"/>
     </ItemGroup>
@@ -127,6 +133,9 @@ fn vba_bench() {
     for (file, source) in [
         ("B_Work.bas", WORK),
         ("B_Acc.cls", ACC),
+        ("B_IPart.cls", PART_INTERFACE),
+        ("B_Core.cls", CORE),
+        ("B_Part.cls", PART),
         ("BusinessCalc.bas", BUSINESS_CALC),
         ("EngineeringMath.bas", ENGINEERING_MATH),
     ] {

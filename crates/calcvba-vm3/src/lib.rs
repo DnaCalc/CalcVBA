@@ -261,6 +261,8 @@ struct Frame {
     block: BlockId,
     pc: usize,
     at_block_start: bool,
+    /// The run is parked before the instruction at `pc`, and not at a host call to make again.
+    between: bool,
     /// Unified frame slot storage: `[0..num_locals]` are locals (parameters first, then
     /// declared locals) and `[num_locals..]` are temporaries. Sized once from the function's
     /// local + temp tables so a live cell never moves (`VarPtr` / `VT_BYREF` pointer stability).
@@ -481,6 +483,8 @@ pub struct Vm3<'h> {
     resumable: Option<ResumableCall>,
     /// The resumable call is parked at a host call, which it makes again first.
     repeat_host_call: bool,
+    /// Blocks run since a person's interrupt, which raises its error at a statement.
+    interrupt_waited: u32,
     /// The first frame of the innermost running handler that may park.
     waiting_handler: Option<usize>,
     /// The parked handlers, innermost first.
@@ -511,6 +515,7 @@ impl<'h> Vm3<'h> {
             halting: false,
             resumable: None,
             repeat_host_call: false,
+            interrupt_waited: 0,
             waiting_handler: None,
             parked_handlers: Vec::new(),
         }
@@ -763,6 +768,7 @@ impl<'h> Vm3<'h> {
             halting: false,
             resumable: None,
             repeat_host_call: false,
+            interrupt_waited: 0,
             waiting_handler: None,
             parked_handlers: Vec::new(),
         };
@@ -1584,6 +1590,7 @@ impl<'h> Vm3<'h> {
             pooled.block = f.entry;
             pooled.pc = pc;
             pooled.at_block_start = true;
+            pooled.between = false;
             pooled.num_locals = num_locals;
             pooled.temp_hwm = num_locals;
             pooled.dst = dst;
@@ -1602,6 +1609,7 @@ impl<'h> Vm3<'h> {
                 block: f.entry,
                 pc,
                 at_block_start: true,
+                between: false,
                 slots: vec![Variant::empty(); num_slots],
                 num_locals,
                 temp_hwm: num_locals,
@@ -1681,7 +1689,12 @@ impl<'h> Vm3<'h> {
         let result = {
             let _wait = calcvba_hal::wait::scope(waits);
             if waits && std::mem::take(&mut self.repeat_host_call) {
-                calcvba_hal::wait::repeat();
+                let between = |frame: &mut Frame| std::mem::take(&mut frame.between);
+                if !self.frames.last_mut().is_some_and(between) {
+                    calcvba_hal::wait::repeat();
+                } else if calcvba_hal::wait::interrupted() {
+                    self.exec.steps = calcvba_rt_abi::StepBudget::new(Some(0));
+                }
             }
             self.run_loop_body(base)
         };
@@ -1728,6 +1741,49 @@ impl<'h> Vm3<'h> {
         }
     }
 
+    /// The budget is used up before the instruction at `pc` of the top frame: the run parks there
+    /// or ends, unless a person interrupts it, whose error it raises.
+    #[cold]
+    #[inline(never)]
+    fn out_of_steps(
+        &mut self,
+        base: usize,
+        code: &bytecode::CompiledFunc,
+        block: u32,
+        pc: usize,
+    ) -> Result<(), Vm3Error> {
+        /// After so many blocks without a statement (an empty loop) the error comes anyway.
+        const LONGEST_WAIT: u32 = 1000;
+        let frame = self.frames.last_mut().expect("a running frame");
+        frame.block = BlockId(block as usize);
+        frame.pc = pc;
+        frame.at_block_start = false;
+        let (prog, func) = (frame.prog, frame.func);
+        if calcvba_hal::wait::interrupted() {
+            let pad = self.exec.programs[prog].program.funcs[func.0].blocks[block as usize]
+                .fault_target
+                .is_some();
+            let statement = matches!(code.ops.get(pc), Some(VmOp::StmtBoundary { .. }));
+            if !(pad && statement) && self.interrupt_waited < LONGEST_WAIT {
+                self.interrupt_waited += 1;
+                self.exec.steps = calcvba_rt_abi::StepBudget::new(Some(1));
+                return Ok(());
+            }
+            self.interrupt_waited = 0;
+            let _ = calcvba_hal::wait::take_interrupted();
+            let fault = Fault::new(18, calcvba_rt_abi::default_error_message(18));
+            return if pad {
+                self.route_fault(fault)
+            } else {
+                self.propagate_fault(fault, base)
+            };
+        }
+        let steps = calcvba_hal::wait::end_slice().ok_or(Vm3Error::BudgetExceeded)?;
+        self.exec.steps = calcvba_rt_abi::StepBudget::new(Some(steps));
+        self.frames.last_mut().expect("a running frame").between = true;
+        Err(Vm3Error::Waiting)
+    }
+
     fn run_loop_body(&mut self, base: usize) -> Result<(), Vm3Error> {
         let _policy = self.exec.host.enter_policy();
         'dispatch: while self.frames.len() > base {
@@ -1741,7 +1797,8 @@ impl<'h> Vm3<'h> {
             if self.frames[top].at_block_start {
                 self.frames[top].at_block_start = false;
                 if !self.exec.consume_execution_step() {
-                    return Err(Vm3Error::BudgetExceeded);
+                    self.out_of_steps(base, &code, cur_block, pc)?;
+                    continue 'dispatch;
                 }
             }
             if (cur_block as usize) >= code.block_start_pc.len() {
@@ -1785,6 +1842,16 @@ impl<'h> Vm3<'h> {
                             return Err(Vm3Error::Waiting);
                         }
                         Err(other) => return Err(other),
+                    }
+                };
+            }
+
+            // Pay for the blocks that a jump enters, once `cur_block` and `pc` are where it goes.
+            macro_rules! charge {
+                ($steps:expr) => {
+                    if !self.exec.consume_execution_steps($steps) {
+                        self.out_of_steps(base, &code, cur_block, pc)?;
+                        continue 'dispatch;
                     }
                 };
             }
@@ -2364,9 +2431,7 @@ impl<'h> Vm3<'h> {
                             pc = data.else_pc as usize;
                             u64::from(data.else_steps)
                         };
-                        if !self.exec.consume_execution_steps(steps) {
-                            return Err(Vm3Error::BudgetExceeded);
-                        }
+                        charge!(steps);
                         back_edge!(from);
                     }
                     VmOp::ForCheck(idx) => {
@@ -2457,15 +2522,9 @@ impl<'h> Vm3<'h> {
                                     back_edge!(from);
                                     continue;
                                 }
-                                if data.to_step_steps > 0
-                                    && !self
-                                        .exec
-                                        .consume_execution_steps(u64::from(data.to_step_steps))
-                                {
-                                    return Err(Vm3Error::BudgetExceeded);
-                                }
                                 cur_block = data.step_block;
                                 pc = data.slow_pc as usize;
+                                charge!(u64::from(data.to_step_steps));
                                 try_vm!(Err(arith_fault(ArithError::overflow())));
                             }
                         }
@@ -2509,27 +2568,16 @@ impl<'h> Vm3<'h> {
                                     continue;
                                 }
                             } else {
-                                if data.to_step_steps > 0
-                                    && !self
-                                        .exec
-                                        .consume_execution_steps(u64::from(data.to_step_steps))
-                                {
-                                    return Err(Vm3Error::BudgetExceeded);
-                                }
                                 cur_block = data.step_block;
                                 pc = data.slow_pc as usize;
+                                charge!(u64::from(data.to_step_steps));
                                 try_vm!(Err(arith_fault(ArithError::overflow())));
                             }
                         }
                         if data.to_step_steps > 0 {
-                            if !self
-                                .exec
-                                .consume_execution_steps(u64::from(data.to_step_steps))
-                            {
-                                return Err(Vm3Error::BudgetExceeded);
-                            }
                             cur_block = data.step_block;
                             pc = data.slow_pc as usize;
+                            charge!(u64::from(data.to_step_steps));
                         }
                     }
                     VmOp::Truthy { dst, src } => {
@@ -3160,9 +3208,7 @@ impl<'h> Vm3<'h> {
                         let from = cur_block;
                         cur_block = target_block;
                         pc = target_pc as usize;
-                        if !self.exec.consume_execution_steps(u64::from(steps)) {
-                            return Err(Vm3Error::BudgetExceeded);
-                        }
+                        charge!(u64::from(steps));
                         back_edge!(from);
                     }
                     VmOp::Branch(idx) => {
@@ -3192,9 +3238,7 @@ impl<'h> Vm3<'h> {
                             pc = data.else_pc as usize;
                             u64::from(data.else_steps)
                         };
-                        if !self.exec.consume_execution_steps(steps) {
-                            return Err(Vm3Error::BudgetExceeded);
-                        }
+                        charge!(steps);
                         back_edge!(from);
                     }
                     VmOp::Return => {

@@ -29,6 +29,7 @@ mod portability_report;
 mod portability_schema;
 mod provider_api;
 mod service_early_binding;
+mod slices;
 mod survey_files;
 mod suspended_invocation;
 mod typed_aggregates;

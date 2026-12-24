@@ -10,6 +10,9 @@
 //! delivers the handler again with [`Delivery::Resume`] when that call is made again. Every other
 //! nested entry (a worksheet function, another project's macro) runs on the host's own stack, which
 //! cannot be parked, so it enters with waiting refused.
+//!
+//! A host can also have a run park between two instructions after a number of steps ([`slices`]), to
+//! look for a person who wants to stop it. Resuming then makes no call again.
 
 use std::cell::Cell;
 
@@ -20,6 +23,9 @@ thread_local! {
     static REPEATED: Cell<bool> = const { Cell::new(false) };
     static DELIVERY: Cell<Option<Delivery>> = const { Cell::new(None) };
     static PAUSED: Cell<bool> = const { Cell::new(false) };
+    static SLICES: Cell<Option<Slices>> = const { Cell::new(None) };
+    static SLICED: Cell<bool> = const { Cell::new(false) };
+    static INTERRUPTED: Cell<bool> = const { Cell::new(false) };
 }
 
 /// An event handler or a nested procedure that may park.
@@ -199,4 +205,88 @@ pub fn request() -> bool {
 /// Engines: whether the host call that just failed asked to wait.
 pub fn take_request() -> bool {
     ALLOWED.get() && REQUESTED.replace(false)
+}
+
+#[derive(Clone, Copy)]
+struct Slices {
+    steps: u64,
+    /// What code that cannot be parked may still use.
+    unparked: u64,
+}
+
+/// Restores the slices of the enclosing run.
+#[must_use]
+pub struct SliceScope {
+    slices: Option<Slices>,
+    sliced: bool,
+    interrupted: bool,
+}
+
+impl Drop for SliceScope {
+    fn drop(&mut self) {
+        SLICES.set(self.slices);
+        SLICED.set(self.sliced);
+        INTERRUPTED.set(self.interrupted);
+    }
+}
+
+/// Hosts: a run started or resumed until the scope drops parks whenever its budget is used up,
+/// and has `steps` more when it goes on. Code that cannot be parked goes on for up to `unparked`
+/// steps, and then ends the run as without slices.
+pub fn slices(steps: u64, unparked: u64) -> SliceScope {
+    SliceScope {
+        slices: SLICES.replace(Some(Slices { steps, unparked })),
+        sliced: SLICED.replace(false),
+        interrupted: INTERRUPTED.replace(false),
+    }
+}
+
+/// Hosts, inside [`slices`]: whether the run is parked between two instructions, and asks nothing.
+pub fn take_sliced() -> bool {
+    SLICED.take()
+}
+
+/// Hosts, inside [`slices`]: the parked run that is resumed next raises error 18 at the start of a
+/// statement, as at a person's Ctrl+Break.
+pub fn interrupt() {
+    INTERRUPTED.set(true);
+}
+
+/// Engines: whether [`interrupt`] waits for a statement.
+pub fn interrupted() -> bool {
+    INTERRUPTED.get()
+}
+
+/// Engines: [`interrupted`], by the statement that raises the error.
+pub fn take_interrupted() -> bool {
+    INTERRUPTED.take()
+}
+
+/// Engines: the steps of the next slice, when the run that used up its budget parks here.
+pub fn end_slice() -> Option<u64> {
+    let slices = SLICES.get().filter(|_| ALLOWED.get())?;
+    SLICED.set(true);
+    Some(slices.steps)
+}
+
+/// Engines: more steps for a run that used up its budget where it cannot park.
+pub fn more_steps() -> Option<u64> {
+    let mut slices = SLICES.get()?;
+    let steps = slices.steps.min(slices.unparked);
+    slices.unparked -= steps;
+    SLICES.set(Some(slices));
+    (steps > 0).then_some(steps)
+}
+
+/// Engines: the budget of a run that may park and is limited only by its slices, if it has any.
+pub fn next_slice() -> Option<u64> {
+    SLICES.get().map(|slices| slices.steps)
+}
+
+/// Engines that do not park between instructions: the budget of a whole run whose first slice is
+/// `steps`.
+pub fn unsliced(steps: u64) -> u64 {
+    SLICES
+        .get()
+        .map_or(steps, |slices| steps.saturating_add(slices.unparked))
 }

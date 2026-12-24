@@ -712,6 +712,66 @@ fn a_handler_the_host_raised_waits_by_itself(backend: Backend) {
     assert_eq!(run.log(), ["in 3", "asked handler 3"]);
 }
 
+/// Long handlers park between two instructions as a run does (`wait::slices`).
+#[test]
+fn a_handler_takes_the_slices_of_its_host() {
+    let handler = r#"
+Private Sub SheetDoc_Changed(ByVal Target As AlphaLib.Item)
+    Dim i As Long, sum As Long
+    For i = 1 To 100
+        If i Mod 2 = 0 Then sum = sum + i
+    Next
+    Level = Level + 1
+    Debug.Print "sum " & sum & " got " & MsgBox("ask")
+End Sub
+"#;
+    let run = with_document(RAISES, handler, Backend::Interpreter);
+    let asked = |parks: &mut u32| {
+        let sliced = wait::take_sliced();
+        *parks += u32::from(sliced);
+        !sliced
+    };
+
+    // An event the host raises by itself.
+    let _slices = wait::slices(20, 1_000_000);
+    let mut parks = 0;
+    let mut how = wait::Delivery::Start;
+    loop {
+        let delivery = wait::deliver(how);
+        let result = deliver();
+        drop(delivery);
+        if !wait::take_paused() {
+            assert_eq!(result, Ok(()));
+            break;
+        }
+        how = wait::Delivery::Resume;
+        if asked(&mut parks) {
+            run.host.answers.lock().unwrap().push_back(6);
+        }
+    }
+    assert!(parks > 5, "{parks}");
+    assert_eq!(run.log(), ["asked ask", "sum 2550 got 6"]);
+
+    // Two events that a run raises, which parks with them.
+    parks = 0;
+    let mut progress = run.start_with("Write", 20);
+    while let Ok(CallProgress::Waiting) = progress {
+        progress = if asked(&mut parks) {
+            run.answer(7)
+        } else {
+            run.session.resume_waiting()
+        };
+    }
+    assert_eq!(returned(progress), 117);
+    assert!(parks > 10, "{parks}");
+    let once = ["asked ask", "sum 2550 got 7"];
+    assert_eq!(
+        run.log(),
+        [&["write 1"][..], &once, &["write 2"], &once, &["asked own"]].concat()
+    );
+    assert_eq!(run.call("Levels").unwrap().as_i32(), Some(3));
+}
+
 /// A run that may wait sets its WithEvents variables in frames; their handlers wait as a document's do.
 fn a_withevents_variable_set_by_a_waiting_run_hears_the_hosts_object(backend: Backend) {
     let main = r#"

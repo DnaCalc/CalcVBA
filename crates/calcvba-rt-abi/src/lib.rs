@@ -912,14 +912,24 @@ impl<'h> ExecState<'h> {
     /// never a catchable VBA error, so On Error cannot defeat a host budget.
     #[inline]
     pub fn consume_execution_step(&mut self) -> bool {
-        self.steps.consume(1)
+        self.consume_execution_steps(1)
     }
 
     /// Charge `steps` bounded execution checkpoints in one check (used when fused
     /// bytecode hops over empty jump blocks or a loop header chain).
     #[inline]
     pub fn consume_execution_steps(&mut self, steps: u64) -> bool {
-        self.steps.consume(steps)
+        self.steps.consume(steps) || !calcvba_hal::wait::allowed() && self.go_on()
+    }
+
+    /// Where a run cannot park, it goes on when its host lets it (`calcvba_hal::wait::slices`).
+    #[cold]
+    fn go_on(&mut self) -> bool {
+        let more = calcvba_hal::wait::more_steps();
+        if more.is_some() {
+            self.steps = StepBudget::new(more);
+        }
+        more.is_some()
     }
 
     /// Charges a host call for its callbacks. An error a handler left unhandled ends the run
@@ -949,7 +959,7 @@ impl<'h> ExecState<'h> {
                     UnhandledEventFailure::Compile(message) => RunAbort::Compile(message),
                 });
         }
-        self.steps.consume(end.spent)
+        self.steps.consume(end.spent) || self.go_on()
     }
 }
 
@@ -1091,7 +1101,7 @@ pub unsafe extern "C" fn rt_execution_step(state: *mut RawExecState) -> i32 {
         let Some(exec) = (unsafe { state_from_raw(state) }) else {
             return ST_FAULT;
         };
-        if exec.consume_execution_step() {
+        if exec.consume_execution_step() || exec.go_on() {
             ST_OK
         } else {
             ST_ABORT

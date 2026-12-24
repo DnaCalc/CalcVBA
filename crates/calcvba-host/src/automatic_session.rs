@@ -570,7 +570,9 @@ impl Session<'_> {
         match &self.executable {
             Executable::Interpreter(state) => {
                 let mut vm = state.try_borrow_mut().ok()?;
-                vm.set_execution_budget(u64::MAX);
+                // One that may park takes the slices of its host.
+                let slice = calcvba_hal::wait::delivery().and(calcvba_hal::wait::next_slice());
+                vm.set_execution_budget(slice.unwrap_or(u64::MAX));
                 // An earlier run the debugger or `End` ended is not this handler's.
                 vm.debug_take_terminated();
                 vm.take_ended();

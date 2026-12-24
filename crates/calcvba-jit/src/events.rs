@@ -271,7 +271,7 @@ impl EventExecutor for JitEventExecutor {
                             }
                         } else if is_param_array {
                             JitCallArgDesc {
-                                kind: JIT_CALL_ARG_BYVAL_VARIANT,
+                                kind: JIT_CALL_ARG_PACKED,
                                 aux: JIT_VARIANT_OPERAND_PLACE,
                                 value: 0,
                                 area: AREA_TEMP as i32,

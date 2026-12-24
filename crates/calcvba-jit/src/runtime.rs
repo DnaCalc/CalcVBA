@@ -396,7 +396,7 @@ impl<'p> CompiledImage<'p> {
                         .is_some_and(|param| param.variadic);
                     JitCallArgDesc {
                         kind: if is_variadic {
-                            JIT_CALL_ARG_BYVAL_VARIANT
+                            JIT_CALL_ARG_PACKED
                         } else {
                             JIT_CALL_ARG_BYREF_ALIAS
                         },
@@ -2191,7 +2191,10 @@ pub(crate) fn scalar_arg_variant(ty: &CalcTy, value: i64) -> Option<Variant> {
 
 pub(crate) fn call_arg_variant_value(run: &JitRun, arg: JitCallArgDesc) -> Option<Variant> {
     match arg.kind {
-        JIT_CALL_ARG_BYVAL_VARIANT | JIT_CALL_ARG_BYREF_COPY | JIT_CALL_ARG_BYVAL_OVERRIDE => {
+        JIT_CALL_ARG_BYVAL_VARIANT
+        | JIT_CALL_ARG_BYREF_COPY
+        | JIT_CALL_ARG_BYVAL_OVERRIDE
+        | JIT_CALL_ARG_PACKED => {
             variant_operand_value_from_compiled_desc!(
                 run,
                 JitVariantOperandDesc {
@@ -2503,11 +2506,21 @@ pub(crate) unsafe fn seed_jit_member_frame_args(
         {
             return ST_FAULT;
         }
-        let mut waiting = rest.iter();
-        let array = SafeArray::array_literal_of(0, rest.len(), || {
-            call_arg_variant_value(run, *waiting.next()?)
-        });
-        let Ok(Some(array)) = array else {
+        let array = if let [packed] = rest
+            && packed.kind == JIT_CALL_ARG_PACKED
+        {
+            call_arg_variant_value(run, *packed)
+                .filter(|array| array.safearray_bounds_len().is_some())
+        } else {
+            let mut waiting = rest.iter();
+            SafeArray::array_literal_of(0, rest.len(), || {
+                call_arg_variant_value(run, *waiting.next()?)
+            })
+            .ok()
+            .flatten()
+            .map(Variant::from_safearray)
+        };
+        let Some(array) = array else {
             return ST_FAULT;
         };
         let aliases: Vec<_> = rest
@@ -2519,7 +2532,7 @@ pub(crate) unsafe fn seed_jit_member_frame_args(
                     .and_then(|alias| resolve_slot_alias(run, alias))
             })
             .collect();
-        frame.locals[index] = Variant::from_safearray(array);
+        frame.locals[index] = array;
         if aliases.iter().any(Option::is_some) {
             pending_param_array_aliases.push((index, aliases));
         }

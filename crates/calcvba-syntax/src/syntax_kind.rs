@@ -300,6 +300,9 @@ impl SyntaxKind {
                 | SyntaxKind::KwLib
                 // `Alias` likewise belongs to `Declare` alone (Excel 16.0.20625, dc-ji7oo).
                 | SyntaxKind::KwAlias
+                // `Property` begins a declaration only with `Get`, `Let` or `Set` after it;
+                // `Property Get Property(...)` assigns its result with `Property = value`.
+                | SyntaxKind::KwProperty
         )
     }
 

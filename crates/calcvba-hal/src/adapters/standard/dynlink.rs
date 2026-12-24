@@ -619,6 +619,14 @@ fn invoke_m1_native(
         Some("Single") => FfiReturnType::Single,
         Some("LongLong" | "Currency") => FfiReturnType::LongLong,
         Some("LongPtr") => FfiReturnType::LongPtr,
+        Some("Array") => {
+            return Err(HalError::adapter_fault(
+                host.profile,
+                capability,
+                "invoke_symbol",
+                ARRAY_RETURN,
+            ));
+        }
         // A `String` return is a BSTR — pointer-sized in the return register;
         // `unmarshal_ffi_to_variant` decodes and frees it.
         Some("String") => FfiReturnType::LongPtr,
@@ -829,6 +837,14 @@ fn invoke_m1_native(
         Some("Single") => FfiReturnType::Single,
         Some("LongLong" | "Currency") => FfiReturnType::LongLong,
         Some("LongPtr") => FfiReturnType::LongPtr,
+        Some("Array") => {
+            return Err(HalError::adapter_fault(
+                host.profile,
+                capability,
+                "invoke_symbol",
+                ARRAY_RETURN,
+            ));
+        }
         // The `String` return contract is BSTR-based (OLE) — Windows-only.
         Some("String") => {
             return Err(HalError::adapter_fault(
@@ -1321,6 +1337,12 @@ fn marshal_variant_to_ffi(
         _ => Ok(FfiArg::Long(variant_i32(value))),
     }
 }
+
+/// A library function that returns a SAFEARRAY (`As Byte()`) is declared, so its module compiles
+/// and the rest of it runs; a call to it is refused.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) const ARRAY_RETURN: &str =
+    "a Declare function that returns an array (`As Byte()`) cannot be called yet";
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn unmarshal_ffi_to_variant(raw: i64, return_type: Option<&str>) -> Variant {

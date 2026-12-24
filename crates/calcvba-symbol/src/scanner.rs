@@ -2386,11 +2386,17 @@ fn declare_return_type(
     name_token: SyntaxToken<'_>,
     default_types: &DefaultTypeTable,
 ) -> VarTypeRef {
-    node.return_type()
+    let base = node
+        .return_type()
         .map(type_ref_node)
         .or_else(|| type_suffix_type_after_proc_name(node))
         .or_else(|| default_types.type_for(name_token.text))
-        .unwrap_or(VarTypeRef::Variant)
+        .unwrap_or(VarTypeRef::Variant);
+    if node.return_type().is_some() && node.array_bounds().is_some() {
+        VarTypeRef::Array(Box::new(base))
+    } else {
+        base
+    }
 }
 
 fn type_suffix_type(node: SyntaxNode<'_>) -> Option<VarTypeRef> {

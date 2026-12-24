@@ -1541,6 +1541,11 @@ impl<'a> Parser<'a> {
             self.bump();
             self.eat_whitespace();
             self.parse_type_ref();
+            self.eat_whitespace();
+            // A library function that returns a SAFEARRAY: `As Byte()`.
+            if self.at(SyntaxKind::LParen) {
+                self.parse_array_bounds();
+            }
         }
         self.finish_node();
     }
@@ -3899,6 +3904,23 @@ End Property
         let p = parse_ok(src);
         assert_eq!(p.syntax().text(), src);
         assert!(has_node_kind(&p.syntax(), SyntaxKind::DeclareStmt));
+    }
+
+    #[test]
+    fn a_declare_may_return_an_array() {
+        let src = "Declare PtrSafe Function V Lib \"oleaut32\" Alias \"SafeArrayCreateVector\" (ByVal t As Long) As Byte()\nDeclare Sub Beep Lib \"kernel32\" ()\n";
+        let p = parse_ok(src);
+        assert_eq!(p.syntax().text(), src);
+        assert!(has_node_kind(&p.syntax(), SyntaxKind::ArrayBounds));
+    }
+
+    #[test]
+    fn a_procedure_may_be_named_property() {
+        // `Property` starts a declaration only before Get, Let or Set.
+        let src = "Public Property Get Property(ByVal n As Long) As Variant\n    Property = n\nEnd Property\nFunction F() As Long\n    F = Property(2)\nEnd Function\n";
+        let p = parse_ok(src);
+        assert_eq!(p.syntax().text(), src);
+        assert!(has_node_kind(&p.syntax(), SyntaxKind::AssignStmt));
     }
 
     #[test]

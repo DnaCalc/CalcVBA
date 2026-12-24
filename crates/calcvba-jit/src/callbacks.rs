@@ -153,7 +153,7 @@ unsafe fn run_callback(
     unsafe { &mut *run }.push_frame(frame);
     // SAFETY: the JIT entry ABI with the run's stable roots; no typed borrow spans the call.
     let status = unsafe { entry(run, state) };
-    let (result, cleanup) = {
+    let (result, popped) = {
         // SAFETY: the compiled callback returned and no typed run borrow is live.
         let run_ref = unsafe { &mut *run };
         if let Some(frame) = run_ref.pop_frame() {
@@ -162,17 +162,16 @@ unsafe fn run_callback(
                 .and_then(|ret| frame.locals.get(ret.0))
                 .cloned()
                 .unwrap_or_else(Variant::empty);
-            // SAFETY: the completed frame is no longer borrowed by a compiled entry.
-            let cleanup = unsafe { after_jit_frame_pop(run_ref, state, &frame) };
+            after_jit_frame_pop(run_ref);
             run_ref.recycle(frame);
-            (value, cleanup)
+            (value, ST_OK)
         } else {
             (Variant::empty(), ST_FAULT)
         }
     };
     // SAFETY: entry and frame cleanup have finished, so the state can be borrowed again.
     let exec = unsafe { jit_exec_state_mut(state) }.ok_or_else(missing)?;
-    let status = if status == ST_OK { cleanup } else { status };
+    let status = if status == ST_OK { popped } else { status };
     let err = std::mem::replace(&mut *exec.err_engine, saved_err);
     match status {
         ST_OK => Ok(result),

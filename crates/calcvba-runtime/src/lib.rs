@@ -23,6 +23,7 @@ pub use calcvba_automation::decimal;
 pub use calcvba_automation::extended;
 pub mod events;
 pub use calcvba_automation::live_counters;
+mod listener;
 pub mod object_owner;
 pub mod object_ref;
 pub use calcvba_automation::oleaut;
@@ -63,6 +64,7 @@ pub use class_dispatch::{
 pub use coerce::{print_display_text, variant_to_vba_string, write_display_text};
 pub use com_record::{ComRecord, ComRecordRef};
 pub use decimal::Decimal96;
+pub use listener::Listener;
 #[cfg(any(test, feature = "live-counters"))]
 pub use live_counters::current_thread_live_handle_counts;
 pub use live_counters::{HandleBalance, LiveHandleCounts, live_handle_counts};

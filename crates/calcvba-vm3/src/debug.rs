@@ -1216,7 +1216,7 @@ impl<'h> Vm3<'h> {
 
     fn finish_debug_invocation(&mut self, invocation: Invocation) {
         self.exec.err_engine.restore(invocation.saved);
-        self.truncate_frames_with_withevents_cleanup(invocation.base);
+        self.truncate_frames(invocation.base);
         self.prune_param_array_aliases_from_depth(invocation.base);
         self.maybe_drain();
     }
@@ -1944,7 +1944,7 @@ impl<'h> Vm3<'h> {
             _ => None,
         };
         self.exec.err_engine.restore(saved);
-        self.truncate_frames_with_withevents_cleanup(base);
+        self.truncate_frames(base);
         self.prune_param_array_aliases_from_depth(base);
         self.maybe_drain();
         outcome.map(|()| value)

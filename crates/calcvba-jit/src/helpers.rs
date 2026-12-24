@@ -2274,9 +2274,7 @@ pub(crate) unsafe extern "C" fn rt_jit_store_variant(
         if dst_area != AREA_TEMP {
             src.adopt_assignment_target_fixedness(slot);
         }
-        // SAFETY: the current compiled-run boundary owns the live unique state handle;
-        // typed references and owned values remain live and nonaliasing for this call.
-        unsafe { replace_jit_slot_with_cleanup(state, slot, src) }
+        store_slot(state, slot, src)
     })
 }
 
@@ -2584,9 +2582,7 @@ pub(crate) unsafe extern "C" fn rt_jit_new_collection_to_slot(
         let Some(slot) = slot_mut(run, dst_area as u32, dst_index as u32) else {
             return ST_FAULT;
         };
-        // SAFETY: the current compiled-run boundary owns the live unique state handle;
-        // typed references and owned values remain live and nonaliasing for this call.
-        unsafe { replace_jit_slot_with_cleanup(state, slot, value) }
+        store_slot(state, slot, value)
     })
 }
 
@@ -2627,9 +2623,7 @@ pub(crate) unsafe extern "C" fn rt_jit_new_object_to_slot(
         let Some(slot) = slot_mut(run, dst_area as u32, dst_index as u32) else {
             return ST_FAULT;
         };
-        // SAFETY: the current compiled-run boundary owns the live unique state handle;
-        // typed references and owned values remain live and nonaliasing for this call.
-        unsafe { replace_jit_slot_with_cleanup(state, slot, value) }
+        store_slot(state, slot, value)
     })
 }
 
@@ -2670,9 +2664,7 @@ pub(crate) unsafe extern "C" fn rt_jit_predeclared_to_slot(
         let Some(slot) = slot_mut(run, dst_area as u32, dst_index as u32) else {
             return ST_FAULT;
         };
-        // SAFETY: the current compiled-run boundary owns the live unique state handle;
-        // typed references and owned values remain live and nonaliasing for this call.
-        unsafe { replace_jit_slot_with_cleanup(state, slot, value) }
+        store_slot(state, slot, value)
     })
 }
 
@@ -2797,9 +2789,7 @@ pub(crate) unsafe extern "C" fn rt_jit_extern_global_get_to_slot(
         let Some(slot) = slot_mut(run, dst_area as u32, dst_index as u32) else {
             return ST_FAULT;
         };
-        // SAFETY: the current compiled-run boundary owns the live unique state handle;
-        // typed references and owned values remain live and nonaliasing for this call.
-        unsafe { replace_jit_slot_with_cleanup(state, slot, value) }
+        store_slot(state, slot, value)
     })
 }
 
@@ -2833,9 +2823,7 @@ pub(crate) unsafe extern "C" fn rt_jit_extern_global_set(
         };
         // An array copied into a variable takes that variable's storage kind.
         value.adopt_assignment_target_fixedness(slot);
-        // SAFETY: the current compiled-run boundary owns the live unique state handle;
-        // typed references and owned values remain live and nonaliasing for this call.
-        unsafe { replace_jit_slot_with_cleanup(state, slot, value) }
+        store_slot(state, slot, value)
     })
 }
 
@@ -2870,76 +2858,6 @@ pub(crate) unsafe fn jit_exec_state_mut<'a>(
     }
 }
 
-pub(crate) fn jit_object_identity(value: &Variant) -> i32 {
-    value
-        .as_object_ref()
-        .map(|object| object.raw())
-        .unwrap_or(0)
-}
-
-pub(crate) fn jit_withevents_key(owner: &ObjectRef, binding: i64) -> i64 {
-    (i64::from(owner.raw()) << 32) | (binding & 0xFFFF_FFFF)
-}
-
-pub(crate) fn jit_withevents_owner_raw(key: i64) -> i32 {
-    (key >> 32) as i32
-}
-
-pub(crate) fn jit_withevents_binding(key: i64) -> i64 {
-    key & 0xFFFF_FFFF
-}
-
-// SAFETY CONTRACT: `state` must be null or the exact live, uniquely borrowed,
-// same-thread handle produced by `exec_state_as_raw`; any additional raw pointer
-// and length arguments must identify the initialized, nonaliasing storage described
-// by their typed parameters for the complete synchronous call.
-pub(crate) unsafe fn clear_jit_withevents_owners_before_releasing_values<'a>(
-    state: *mut RawExecState,
-    values: impl IntoIterator<Item = &'a Variant>,
-) -> i32 {
-    // SAFETY: this helper inherits the exact live, uniquely borrowed, same-thread
-    // execution-state handle contract from its checked compiled-run caller.
-    let Some(exec) = (unsafe { jit_exec_state_mut(state) }) else {
-        return ST_FAULT;
-    };
-    if exec.events.withevents.is_empty() {
-        return ST_OK;
-    }
-    let mut candidates: HashMap<i32, (ObjectRef, u32)> = HashMap::new();
-    for value in values {
-        let Some(owner) = value.as_object_ref() else {
-            continue;
-        };
-        if !owner.is_project_instance() {
-            continue;
-        }
-        let owner_raw = owner.raw();
-        if exec.events.connected_variables(owner_raw) == 0 {
-            continue;
-        }
-        candidates
-            .entry(owner_raw)
-            .and_modify(|(_, count)| *count += 1)
-            .or_insert((owner, 1));
-    }
-
-    for (owner_raw, (owner, releasing_refs)) in candidates {
-        let event_binding_refs = exec.events.connected_variables(owner_raw) as u32;
-        // A variable on an object of the host's own library holds the owner too.
-        let retained_event_refs = event_binding_refs + owner.event_holds();
-        if owner.strong_count() == retained_event_refs + releasing_refs + 1 {
-            exec.events
-                .withevents
-                .retain(|key, _| jit_withevents_owner_raw(*key) != owner_raw);
-        }
-    }
-    ST_OK
-}
-
-// SAFETY CONTRACT: `state` must be null or the exact live, uniquely borrowed,
-// same-thread handle produced by `exec_state_as_raw`; any additional raw pointer
-// and length arguments must identify the initialized, nonaliasing storage described
-// by their typed parameters for the complete synchronous call.
 /// Store `value` into a VBA slot. A slot holding a `VT_BYREF` reference (a ByRef Variant
 /// parameter bound to a typed variable) stores into the referenced variable, coerced to its
 /// type as VM3's `write_loc` does (`"abc"` into a Long raises 13).
@@ -2973,58 +2891,8 @@ pub(crate) fn store_slot(state: *mut RawExecState, slot: &mut Variant, value: Va
     }
 }
 
-pub(crate) unsafe fn replace_jit_slot_with_cleanup(
-    state: *mut RawExecState,
-    slot: &mut Variant,
-    value: Variant,
-) -> i32 {
-    let status =
-        // SAFETY: the current compiled-run boundary owns the live unique state handle;
-        // typed references and owned values remain live and nonaliasing for this call.
-        unsafe { clear_jit_withevents_owners_before_releasing_values(state, std::iter::once(&*slot)) };
-    if status != ST_OK {
-        return status;
-    }
-    let status = store_slot(state, slot, value);
-    if status != ST_OK {
-        return status;
-    }
-    ST_OK
-}
-
-// SAFETY CONTRACT: `state` must be null or the exact live, uniquely borrowed,
-// same-thread handle produced by `exec_state_as_raw`; any additional raw pointer
-// and length arguments must identify the initialized, nonaliasing storage described
-// by their typed parameters for the complete synchronous call.
-pub(crate) unsafe fn cleanup_jit_frame_withevents_owners(
-    state: *mut RawExecState,
-    frame: &JitFrame,
-) -> i32 {
-    // SAFETY: this helper inherits the live unique state handle; the frame's
-    // Variant storage remains initialized and immutably borrowed for the call.
-    unsafe {
-        clear_jit_withevents_owners_before_releasing_values(
-            state,
-            frame.locals.iter().chain(frame.temps.iter()),
-        )
-    }
-}
-
-// SAFETY CONTRACT: `state` must be null or the exact live, uniquely borrowed,
-// same-thread handle produced by `exec_state_as_raw`; any additional raw pointer
-// and length arguments must identify the initialized, nonaliasing storage described
-// by their typed parameters for the complete synchronous call.
-pub(crate) unsafe fn after_jit_frame_pop(
-    run: &mut JitRun,
-    state: *mut RawExecState,
-    frame: &JitFrame,
-) -> i32 {
-    // SAFETY: the current compiled-run boundary owns the live unique state handle;
-    // typed references and owned values remain live and nonaliasing for this call.
-    let status = unsafe { cleanup_jit_frame_withevents_owners(state, frame) };
-    if status != ST_OK {
-        return status;
-    }
+/// What the run remembers of a frame that ended.
+pub(crate) fn after_jit_frame_pop(run: &mut JitRun) {
     if !run.for_each.is_empty() {
         prune_for_each_from_depth(run, run.frames.len());
     }
@@ -3034,7 +2902,6 @@ pub(crate) unsafe fn after_jit_frame_pop(
     if !run.param_array_aliases.is_empty() {
         prune_param_array_aliases_from_depth(run, run.frames.len());
     }
-    ST_OK
 }
 
 /// The linked program whose code runs.
@@ -3086,7 +2953,6 @@ pub(crate) unsafe extern "C" fn rt_jit_withevents_get_to_slot(
             Ok(owner) => owner,
             Err(status) => return status,
         };
-        let key = jit_withevents_key(&owner_ref, binding as i64);
         // SAFETY: this helper inherits the exact live, uniquely borrowed, same-thread
         // execution-state handle contract from its checked compiled-run caller.
         let Some(exec) = (unsafe { jit_exec_state_mut(state) }) else {
@@ -3094,8 +2960,8 @@ pub(crate) unsafe extern "C" fn rt_jit_withevents_get_to_slot(
         };
         // SAFETY: a short read of the run's current program index.
         let unit = unsafe { current_program(run) };
-        let value = (exec.events.withevents.get(&key))
-            .map(|held| held.source.clone())
+        let value = (exec.events.withevents)
+            .source(&owner_ref, binding)
             .or_else(|| (exec.events.automatic.borrow()).source(unit, &owner_ref, binding))
             .unwrap_or_else(Variant::nothing);
         let _ = exec;
@@ -3145,7 +3011,7 @@ pub(crate) unsafe extern "C" fn rt_jit_withevents_set_to_slot(
             Ok(owner) => owner,
             Err(status) => return status,
         };
-        let key = jit_withevents_key(&owner_ref, binding as i64);
+        let key = variable_key(&owner_ref, binding);
         // SAFETY: a short read of the run's current program index.
         let program = unsafe { current_program(run) };
         // SAFETY: this helper inherits the exact live, uniquely borrowed, same-thread
@@ -3187,7 +3053,7 @@ pub(crate) unsafe extern "C" fn rt_jit_withevents_set_to_slot(
                         key,
                         calcvba_rt_abi::ComEventConnection {
                             connection,
-                            owner: owner_value.clone(),
+                            owner: calcvba_runtime::Listener::new(&owner_ref),
                             program,
                             binding,
                         },
@@ -3204,18 +3070,10 @@ pub(crate) unsafe extern "C" fn rt_jit_withevents_set_to_slot(
             return ST_FAULT;
         };
         if subscribed || jit_is_nothing(&value) {
-            exec.events.withevents.remove(&key);
+            exec.events.withevents.disconnect(key);
         } else {
-            let order = exec.events.next_withevents_order;
-            exec.events.next_withevents_order = exec.events.next_withevents_order.wrapping_add(1);
-            exec.events.withevents.insert(
-                key,
-                EventBinding {
-                    owner: owner_value,
-                    source: value.clone(),
-                    order,
-                },
-            );
+            let connected = &mut exec.events.withevents;
+            connected.connect(&owner_ref, binding, value.clone());
         }
         let _ = exec;
         // SAFETY: callback-capable lookups returned and no typed run borrow is live.
@@ -3263,11 +3121,8 @@ pub(crate) unsafe extern "C" fn rt_jit_withevents_clear_owner_to_slot(
         let Some(exec) = (unsafe { jit_exec_state_mut(state) }) else {
             return ST_FAULT;
         };
-        exec.events
-            .withevents
-            .retain(|key, _| jit_withevents_owner_raw(*key) != owner_raw);
-        let connections =
-            exec.take_com_connections(|key| jit_withevents_owner_raw(key) == owner_raw);
+        exec.events.withevents.disconnect_owner(owner_raw);
+        let connections = exec.take_com_connections(|key| key_owner(key) == owner_raw);
         let automatic = exec.events.automatic.clone();
         let _ = exec;
         // Unadvised with no borrow of the state held (Unadvise may deliver events).
@@ -3309,25 +3164,19 @@ pub(crate) unsafe extern "C" fn rt_jit_withevents_first_owner_to_slot(
                 Ok(value) => value,
                 Err(status) => return status,
             };
-        let mut owners: Vec<(u64, ObjectRef)> = Vec::new();
-        if !jit_is_nothing(&source_value) {
+        let mut owners: Vec<ObjectRef> = Vec::new();
+        if let Some(source) = source_value.as_object_ref() {
             // SAFETY: this helper inherits the exact live, uniquely borrowed, same-thread
             // execution-state handle contract from its checked compiled-run caller.
             let Some(exec) = (unsafe { jit_exec_state_mut(state) }) else {
                 return ST_FAULT;
             };
-            let source_id = jit_object_identity(&source_value);
-            for (key, binding_data) in &exec.events.withevents {
-                if jit_withevents_binding(*key) == (binding as i64 & 0xFFFF_FFFF)
-                    && jit_object_identity(&binding_data.source) == source_id
-                    && let Some(owner) = binding_data.owner.as_object_ref()
-                {
-                    owners.push((binding_data.order, owner));
+            for (owner, connected) in exec.events.withevents.listeners(&source) {
+                if connected == binding {
+                    owners.push(owner);
                 }
             }
         }
-        owners.sort_unstable_by_key(|(order, _)| *order);
-        let owners: Vec<ObjectRef> = owners.into_iter().map(|(_, owner)| owner).collect();
         let value = match owners.first().cloned() {
             Some(first) => {
                 // SAFETY: this helper inherits the exact live, uniquely borrowed, same-thread
@@ -3439,7 +3288,6 @@ pub(crate) unsafe extern "C" fn rt_jit_raise_event(
             Ok(object) => object,
             Err(status) => return status,
         };
-        let source_id = source_object.raw();
         let current_program = {
             // SAFETY: callback-capable source lookup returned; this shared borrow is
             // bounded before any handler entry and supplies only a copied index.
@@ -3449,33 +3297,25 @@ pub(crate) unsafe extern "C" fn rt_jit_raise_event(
                 .map(|frame| frame.program_index)
                 .unwrap_or(0)
         };
-        let targets: Vec<(u64, Variant, usize, usize)> = {
+        let targets: Vec<(Variant, usize, usize)> = {
             // SAFETY: this helper inherits the exact live, uniquely borrowed, same-thread
             // execution-state handle contract from its checked compiled-run caller.
             let Some(exec) = (unsafe { jit_exec_state_mut(state) }) else {
                 return ST_FAULT;
             };
-            let mut targets = Vec::new();
-            for (key, binding) in &exec.events.withevents {
-                if jit_object_identity(&binding.source) != source_id {
-                    continue;
-                }
-                let token = jit_withevents_binding(*key) as i32;
-                let owner_bundle = binding
-                    .owner
-                    .as_object_ref()
-                    .map(|owner| owner.bundle_id() as usize)
-                    .unwrap_or(current_program);
-                if let Some(&handler) = exec
-                    .programs
-                    .get(owner_bundle)
-                    .and_then(|program| program.event_routes.get(&(token, event)))
-                {
-                    targets.push((binding.order, binding.owner.clone(), handler, owner_bundle));
-                }
-            }
-            targets.sort_by_key(|(order, ..)| *order);
-            targets
+            let listeners = exec.events.withevents.listeners(&source_object);
+            listeners
+                .into_iter()
+                .filter_map(|(sink, binding)| {
+                    let program = match sink.is_project_instance() {
+                        true => sink.bundle_id() as usize,
+                        false => current_program,
+                    };
+                    let routes = &exec.programs.get(program)?.event_routes;
+                    let handler = *routes.get(&(binding, event))?;
+                    Some((Variant::from_object_ref(sink), handler, program))
+                })
+                .collect()
         };
         let names = vec![
             JitCallArgNameDesc {
@@ -3485,7 +3325,7 @@ pub(crate) unsafe extern "C" fn rt_jit_raise_event(
             };
             args.len()
         ];
-        for (_, sink, handler, owner_bundle) in targets {
+        for (sink, handler, owner_bundle) in targets {
             if let Err(status) =
                 // SAFETY: the current compiled-run boundary owns the live unique state handle;
                 // typed references and owned values remain live and nonaliasing for this call.
@@ -3775,7 +3615,7 @@ pub(crate) unsafe fn invoke_project_member_with_me(
     }
     // SAFETY: entry uses the JIT ABI and the stable raw run root/state remain live.
     let status = unsafe { entry(run, state) };
-    let (return_value, cleanup_status) = {
+    let return_value = {
         // SAFETY: entry returned; no typed run borrow spans it.
         let run_ref = unsafe { &mut *run };
         let return_value = if status == ST_OK {
@@ -3799,18 +3639,14 @@ pub(crate) unsafe fn invoke_project_member_with_me(
                 restore_status
             });
         };
-        // SAFETY: post-entry cleanup owns the bounded run borrow.
-        let cleanup_status = unsafe { after_jit_frame_pop(run_ref, state, &frame) };
+        after_jit_frame_pop(run_ref);
         run_ref.recycle(frame);
-        (return_value, cleanup_status)
+        return_value
     };
     // SAFETY: the enclosing JIT boundary validated the live state; saved-error storage is initialized and live for this call.
     let restore_status = unsafe { rt_err_restore_activation(state, &saved_err) };
     if restore_status != ST_OK {
         return Err(restore_status);
-    }
-    if cleanup_status != ST_OK {
-        return Err(cleanup_status);
     }
     if status != ST_OK {
         return Err(status);
@@ -3888,7 +3724,7 @@ pub(crate) unsafe fn invoke_project_procedure_values(
     }
     // SAFETY: entry uses the JIT ABI and the stable raw run root/state remain live.
     let status = unsafe { entry(run, state) };
-    let (return_value, cleanup_status) = {
+    let return_value = {
         // SAFETY: entry returned; no typed run borrow spans it.
         let run_ref = unsafe { &mut *run };
         let return_value = if status == ST_OK {
@@ -3911,18 +3747,14 @@ pub(crate) unsafe fn invoke_project_procedure_values(
                 restore_status
             });
         };
-        // SAFETY: post-entry cleanup owns the bounded run borrow.
-        let cleanup_status = unsafe { after_jit_frame_pop(run_ref, state, &frame) };
+        after_jit_frame_pop(run_ref);
         run_ref.recycle(frame);
-        (return_value, cleanup_status)
+        return_value
     };
     // SAFETY: as for the enter call above.
     let restore_status = unsafe { rt_err_restore_activation(state, &saved_err) };
     if restore_status != ST_OK {
         return Err(restore_status);
-    }
-    if cleanup_status != ST_OK {
-        return Err(cleanup_status);
     }
     if status != ST_OK {
         return Err(status);
@@ -4032,12 +3864,9 @@ unsafe fn invoke_member_values(
     let run_ref = unsafe { &mut *run };
     let frame = run_ref.pop_frame().ok_or(ST_FAULT)?;
     let result = frame.temps[values.len()].clone();
-    // SAFETY: no member or host callback still borrows this completed frame.
-    let cleanup = unsafe { after_jit_frame_pop(run_ref, state, &frame) };
+    after_jit_frame_pop(run_ref);
     if status != ST_OK {
         Err(status)
-    } else if cleanup != ST_OK {
-        Err(cleanup)
     } else {
         Ok(result)
     }
@@ -9194,12 +9023,7 @@ pub(crate) unsafe extern "C" fn rt_jit_direct_exit_noarg_sub(
         let Some(frame) = run.pop_frame() else {
             return ST_FAULT;
         };
-        // SAFETY: the current compiled-run boundary owns the live unique state handle;
-        // typed references and owned values remain live and nonaliasing for this call.
-        let cleanup_status = unsafe { after_jit_frame_pop(run, state, &frame) };
-        if cleanup_status != ST_OK {
-            return cleanup_status;
-        }
+        after_jit_frame_pop(run);
         // SAFETY: the enclosing JIT boundary validated the live state; saved-error storage is initialized and live for this call.
         let restore_status = unsafe { rt_err_restore_activation(state, &frame.saved_err) };
         run.recycle(frame);
@@ -9262,12 +9086,7 @@ pub(crate) unsafe extern "C" fn rt_jit_direct_exit_noarg_func(
         let Some(frame) = run.pop_frame() else {
             return ST_FAULT;
         };
-        // SAFETY: the current compiled-run boundary owns the live unique state handle;
-        // typed references and owned values remain live and nonaliasing for this call.
-        let cleanup_status = unsafe { after_jit_frame_pop(run, state, &frame) };
-        if cleanup_status != ST_OK {
-            return cleanup_status;
-        }
+        after_jit_frame_pop(run);
         // SAFETY: the enclosing JIT boundary validated the live state; saved-error storage is initialized and live for this call.
         let restore_status = unsafe { rt_err_restore_activation(state, &frame.saved_err) };
         run.recycle(frame);
@@ -9700,7 +9519,7 @@ pub(crate) unsafe extern "C" fn rt_jit_call_extern_proc_i32(
         // SAFETY: the function pointer uses the JIT entry ABI and raw `run`/`state`
         // remain live for the nested call.
         let status = unsafe { entry(run, state) };
-        let (return_value, cleanup_status) = {
+        let return_value = {
             // SAFETY: entry returned; this post-entry borrow is bounded.
             let run_ref = unsafe { &mut *run };
             let return_value = if status == ST_OK {
@@ -9723,18 +9542,14 @@ pub(crate) unsafe extern "C" fn rt_jit_call_extern_proc_i32(
                     restore_status
                 };
             };
-            // SAFETY: post-entry cleanup owns the bounded run borrow.
-            let cleanup_status = unsafe { after_jit_frame_pop(run_ref, state, &frame) };
+            after_jit_frame_pop(run_ref);
             run_ref.recycle(frame);
-            (return_value, cleanup_status)
+            return_value
         };
         // SAFETY: the enclosing JIT boundary validated the live state; saved-error storage is initialized and live for this call.
         let restore_status = unsafe { rt_err_restore_activation(state, &saved_err) };
         if restore_status != ST_OK {
             return restore_status;
-        }
-        if cleanup_status != ST_OK {
-            return cleanup_status;
         }
         if status == ST_OK
             && let Some((area, index)) = dst
@@ -9979,7 +9794,7 @@ pub(crate) unsafe extern "C" fn rt_jit_call_proc_i32(
         // SAFETY: the function pointer uses the JIT entry ABI and raw `run`/`state`
         // remain live for the nested call.
         let status = unsafe { entry(run, state) };
-        let (return_value, cleanup_status) = {
+        let return_value = {
             // SAFETY: entry returned; this post-entry borrow is bounded.
             let run_ref = unsafe { &mut *run };
             let return_value = if status == ST_OK {
@@ -10002,18 +9817,14 @@ pub(crate) unsafe extern "C" fn rt_jit_call_proc_i32(
                     restore_status
                 };
             };
-            // SAFETY: post-entry cleanup owns the bounded run borrow.
-            let cleanup_status = unsafe { after_jit_frame_pop(run_ref, state, &frame) };
+            after_jit_frame_pop(run_ref);
             run_ref.recycle(frame);
-            (return_value, cleanup_status)
+            return_value
         };
         // SAFETY: the enclosing JIT boundary validated the live state; saved-error storage is initialized and live for this call.
         let restore_status = unsafe { rt_err_restore_activation(state, &saved_err) };
         if restore_status != ST_OK {
             return restore_status;
-        }
-        if cleanup_status != ST_OK {
-            return cleanup_status;
         }
         if status == ST_OK
             && let Some((area, index)) = dst

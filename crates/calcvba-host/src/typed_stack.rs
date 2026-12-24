@@ -678,7 +678,7 @@ impl TypedStack {
             self.owns_drain = true;
         }
         loop {
-            let form = (self.automatic.state.borrow().borrow()).unreferenced_form(|_| 0);
+            let form = (self.automatic.state.borrow().borrow()).unreferenced_form();
             if let Some((owner, form)) = form {
                 if let Some(handler) = form.terminate {
                     self.push_me(entries, owner.bundle_id() as usize, FuncId(handler), &owner)?;

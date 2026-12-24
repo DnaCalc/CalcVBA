@@ -6,6 +6,7 @@
 use calcvba_runtime::ObjectRefExt;
 mod call_policy;
 mod class_descriptor;
+mod connections;
 mod default_member;
 mod library_object;
 mod termination;
@@ -21,6 +22,7 @@ pub use class_descriptor::{
     runtime_invoke_kind_from_typelib, runtime_member_params, runtime_value_type,
     vba_record_layout_for_program_record,
 };
+pub use connections::{EventConnections, key_owner, variable_key};
 pub use default_member::{
     ClassOperandPick, ObjectMemberRoute, VBA_COLLECTION_ROUTE_KEY, class_operand_pick,
     collection_member_name, document_member_object, has_no_default_value, indexed_object,
@@ -304,19 +306,12 @@ pub struct ErrEngine {
     pub pending_fault: Option<Fault>,
 }
 
-/// A `WithEvents` binding shared by interpreter and JIT event ingress.
-pub struct EventBinding {
-    pub owner: Variant,
-    pub source: Variant,
-    pub order: u64,
-}
-
 /// A WithEvents variable's sink advised on a COM source (step 8c): the sink delivers its events
 /// synchronously to the running program for this subscription. Dropping it unadvises the sink.
 pub struct ComEventConnection {
     pub connection: Box<dyn calcvba_com::call::ComEventConnection>,
     /// The instance holding the WithEvents variable (`Me` of its handlers).
-    pub owner: Variant,
+    pub owner: calcvba_runtime::Listener,
     /// The program whose routes name the handlers.
     pub program: usize,
     /// The WithEvents binding token the routes are keyed by.
@@ -376,9 +371,7 @@ pub fn deferred_compile_message(args: &[Variant]) -> String {
 #[derive(Default)]
 pub struct EventFabric<'h> {
     pub automatic: Rc<std::cell::RefCell<automatic_events::AutomaticEventState>>,
-    /// By owner and variable: the owner's number is the upper half of the key.
-    pub withevents: std::collections::BTreeMap<i64, EventBinding>,
-    pub next_withevents_order: u64,
+    pub withevents: EventConnections,
     /// WithEvents sinks advised on COM sources, by WithEvents key.
     pub com_connections: HashMap<i64, ComEventConnection>,
     /// How a procedure VBA code re-entered through a host call (a WithEvents handler) ended the
@@ -386,14 +379,6 @@ pub struct EventFabric<'h> {
     pub pending_abort: Option<RunAbort>,
     pub withevents_iters: Vec<(Vec<ObjectRef>, usize)>,
     pub project_event_sink: Option<ProjectEventSink<'h>>,
-}
-
-impl EventFabric<'_> {
-    /// How many WithEvents variables of an object are connected.
-    pub fn connected_variables(&self, owner: i32) -> usize {
-        let first = i64::from(owner) << 32;
-        self.withevents.range(first..=first | 0xffff_ffff).count()
-    }
 }
 
 /// Synchronous engine callback used by the runtime for VBA procedure activation.
@@ -497,6 +482,7 @@ impl ExecState<'_> {
                         .is_some_and(|native| native.dispatch_member_id == Some(dispid))
             })?
             .handler;
+        let me = Variant::from_object_ref(connection.owner.object()?);
         let function = loaded.program.funcs.get(handler)?;
         let args = args
             .iter()
@@ -519,7 +505,7 @@ impl ExecState<'_> {
         Some(EventHandlerCall {
             program: connection.program,
             handler,
-            me: connection.owner.clone(),
+            me,
             args,
         })
     }
@@ -4750,7 +4736,9 @@ mod tests {
                             id: 42,
                             host: self.host,
                         }),
-                        owner: Variant::from_i32((self.host.owner_key >> 32) as i32),
+                        owner: calcvba_runtime::Listener::new(&ObjectRef::from_compat_identity(
+                            key_owner(self.host.owner_key),
+                        )),
                         program: 0,
                         binding: 9,
                     },
@@ -4765,7 +4753,8 @@ mod tests {
         // while cleanup has released every typed state borrow.
         unsafe {
             let owner_raw = 73i32;
-            let key = (i64::from(owner_raw) << 32) | 9;
+            let owner = ObjectRef::from_compat_identity(owner_raw);
+            let key = variable_key(&owner, 9);
             let host: &'static ReentrantUnsubscribeHost =
                 Box::leak(Box::new(ReentrantUnsubscribeHost::new(key)));
             let mut state = ExecState::new(host);
@@ -4773,19 +4762,13 @@ mod tests {
                 key,
                 ComEventConnection {
                     connection: Box::new(ReentrantConnection { id: 41, host }),
-                    owner: Variant::from_i32(owner_raw),
+                    owner: calcvba_runtime::Listener::new(&owner),
                     program: 0,
                     binding: 9,
                 },
             );
-            state.events.withevents.insert(
-                key,
-                EventBinding {
-                    owner: Variant::from_i32(owner_raw),
-                    source: Variant::empty(),
-                    order: 0,
-                },
-            );
+            let connected = &mut state.events.withevents;
+            connected.connect(&owner, 9, Variant::empty());
             let mut raw_state = exec_state_as_raw(&mut state);
             host.state.store(raw_state, Ordering::SeqCst);
 

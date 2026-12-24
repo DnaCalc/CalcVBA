@@ -22,9 +22,9 @@ fn collect_released(events: std::rc::Rc<std::cell::RefCell<AutomaticEventState>>
     }
 }
 
-/// Drain queued Class_Terminate procedures and their releases on this session's
-/// owning thread. The engine supplies its procedure entry (true when the procedure ended in an
-/// unhandled error) and short state borrows.
+/// Run the queued Class_Terminate procedures, drop the connections of ended listeners and release
+/// what both let go of, on this session's owning thread. The engine supplies its procedure entry
+/// (true when the procedure ended in an unhandled error) and short state borrows.
 pub fn drain_terminations<'h, T>(
     context: &mut T,
     state: StateAccess<'h, T>,
@@ -43,13 +43,7 @@ pub fn drain_terminations<'h, T>(
     let guard = DrainGuard { context, state };
 
     loop {
-        let form = {
-            let events = &state(guard.context).events;
-            events
-                .automatic
-                .borrow()
-                .unreferenced_form(|owner| events.connected_variables(owner.raw()) as u32)
-        };
+        let form = events.borrow().unreferenced_form();
         if let Some((owner, form)) = form {
             // Last release bypasses QueryClose. Keep Me and the controls
             // available for Terminate, then disconnect just this instance.
@@ -133,20 +127,17 @@ pub(super) fn cleanup_terminated_owner<'h, T>(
     state: StateAccess<'h, T>,
     instance: i32,
 ) {
-    let owned_key = |key: i64| (key >> 32) as i32 == instance;
     // Unadvise can deliver events that install another connection. Drop each
     // batch outside the state borrow and repeat until the owner has no sinks.
     loop {
-        let connections = state(context).take_com_connections(owned_key);
+        let connections =
+            state(context).take_com_connections(|key| crate::key_owner(key) == instance);
         if connections.is_empty() {
             break;
         }
         drop(connections);
     }
-    state(context)
-        .events
-        .withevents
-        .retain(|key, _| !owned_key(*key));
+    state(context).events.withevents.disconnect_owner(instance);
 }
 
 struct DrainGuard<'a, 'h, T> {

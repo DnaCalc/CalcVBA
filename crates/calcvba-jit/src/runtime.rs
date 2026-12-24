@@ -457,8 +457,7 @@ impl<'p> CompiledImage<'p> {
                         args[index] = value.clone();
                     }
                 }
-                // SAFETY: nothing still borrows the completed frame.
-                let _ = unsafe { crate::helpers::after_jit_frame_pop(run_ref, state, &frame) };
+                crate::helpers::after_jit_frame_pop(run_ref);
             }
             result
         };
@@ -1126,7 +1125,7 @@ pub(crate) unsafe extern "C" fn jit_proc_invoke(
         // SAFETY: the function pointer uses the JIT entry ABI and the stable raw
         // run root/state remain live. No typed run borrow spans this call.
         let status = unsafe { entry(ctx.run, ctx.state) };
-        let cleanup_status = {
+        {
             // SAFETY: entry returned and no typed run borrow is live.
             let run = unsafe { &mut *ctx.run };
             let Some(frame) = run.pop_frame() else {
@@ -1139,19 +1138,14 @@ pub(crate) unsafe extern "C" fn jit_proc_invoke(
                     restore_status
                 };
             };
-            // SAFETY: state helpers used by frame cleanup do not invoke entries;
-            // this typed run borrow is confined to the post-entry phase.
-            let cleanup_status = unsafe { after_jit_frame_pop(run, ctx.state, &frame) };
+            after_jit_frame_pop(run);
             run.recycle(frame);
-            cleanup_status
-        };
+        }
         // SAFETY: the callback state remains live and `saved_err` was initialized
         // by the successful enter call above.
         let restore_status = unsafe { rt_err_restore_activation(ctx.state, &saved_err) };
         if restore_status != ST_OK {
             restore_status
-        } else if cleanup_status != ST_OK {
-            cleanup_status
         } else {
             status
         }

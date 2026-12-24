@@ -23,6 +23,8 @@ pub(crate) struct Literals {
     /// Boxed: machine code holds their addresses while the list grows.
     #[allow(clippy::vec_box)]
     sites: RefCell<Vec<Box<crate::plain::MemberSite>>>,
+    #[allow(clippy::vec_box)]
+    targets: RefCell<Vec<Box<SetTarget>>>,
     lists: RefCell<std::collections::HashSet<Box<[u32]>>>,
     texts: RefCell<std::collections::HashSet<Box<str>>>,
     /// Records that calls take ByRef out of arrays and other records.
@@ -82,6 +84,12 @@ impl Literals {
     ) -> *const VbaRecordLayout {
         self.layouts.borrow_mut().push(layout.clone());
         std::sync::Arc::as_ptr(layout)
+    }
+
+    pub(crate) fn set_target(&self, name: &str) -> *const SetTarget {
+        let mut targets = self.targets.borrow_mut();
+        targets.push(Box::new(SetTarget::new(name)));
+        &raw const **targets.last().expect("the target just added")
     }
 
     pub(crate) fn site(&self, site: crate::plain::MemberSite) -> *const crate::plain::MemberSite {
@@ -401,6 +409,7 @@ impl<'p> NativeCode<'p> {
 /// What a new activation of one procedure starts with.
 pub(crate) struct FrameTemplate {
     cost: u64,
+    getter: Option<crate::frameless::Getter>,
     params: usize,
     local_types: std::rc::Rc<[CalcTy]>,
     temp_types: std::rc::Rc<[CalcTy]>,
@@ -527,6 +536,7 @@ impl FrameTemplate {
             .collect();
         Ok(Self {
             compiled: Cell::new(false),
+            getter: crate::frameless::Getter::find(program, func),
             params: func.param_count,
             cost: calcvba_rt_abi::stack_budget::frame_cost(func),
             local_types: func.locals.iter().map(|local| local.ty.clone()).collect(),
@@ -687,6 +697,33 @@ impl JitRun {
 }
 
 impl JitProgramImage {
+    /// A field copy uses the same logical stack and first statement as a framed call.
+    pub(crate) fn read_field_result(
+        &self,
+        run: &JitRun,
+        exec: &mut ExecState<'_>,
+        proc: usize,
+        receiver: &Variant,
+    ) -> Option<Variant> {
+        // SAFETY: the live run retains the code, its program and the pending flag.
+        let (code, program, waiting) = unsafe {
+            (
+                self.code.as_ref()?,
+                self.program.as_ref()?,
+                *run.current.pending,
+            )
+        };
+        if waiting || run.current.stack_used > run.current.gave_up_at {
+            return None;
+        }
+        let template = code.template(self.index, proc, program).ok()?;
+        let getter = template.getter.as_ref()?;
+        if run.stack_limit_reached(template.cost) {
+            return None;
+        }
+        getter.read(exec, receiver)
+    }
+
     /// The entry of a procedure of this program, with machine code generated if need be.
     pub(crate) fn entry(&self, proc: usize) -> Result<JitEntryFn, JitError> {
         // SAFETY: null only for a run built without an image (unit tests).

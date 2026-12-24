@@ -700,22 +700,20 @@ mod tests {
                 Executor::Vm3,
                 "Sub Main()\nEnd Sub\n",
                 "QueueProbe",
-                std::time::Duration::from_millis(100),
+                std::time::Duration::from_secs(2),
             );
             tx.send(result).unwrap();
         });
         // Exceed the entire execution allowance while the worker is queued.
-        std::thread::sleep(std::time::Duration::from_millis(300));
+        std::thread::sleep(std::time::Duration::from_millis(2500));
         assert!(matches!(
             rx.try_recv(),
             Err(std::sync::mpsc::TryRecvError::Empty)
         ));
         drop(guard);
-        assert!(
-            rx.recv_timeout(std::time::Duration::from_secs(10))
-                .unwrap()
-                .is_some()
-        );
+        // Other tests may take the lock first, for minutes. The queue watchdog ends a wait that is
+        // too long, and the sender with it.
+        assert!(rx.recv().unwrap().is_some());
         caller.join().unwrap();
     }
 

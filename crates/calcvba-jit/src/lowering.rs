@@ -4331,6 +4331,11 @@ impl<'a> LowerFunc<'a> {
         let operand_ptr = self.emit_variant_operand_descriptors(builder, module, &operands)?;
         let variant_source = matches!(src, CalcOperand::Use(_))
             && operand_static_ty(self.program, self.func, src)? == CalcTy::Variant;
+        let target = if intent == AssignmentIntent::Set && !target_type_name.is_empty() {
+            self.literals.set_target(target_type_name)
+        } else {
+            std::ptr::null()
+        };
         let intent = builder.ins().iconst(
             types::I32,
             i64::from(raw_assignment_intent(intent) | if variant_source { 0x100 } else { 0 }),
@@ -4340,16 +4345,7 @@ impl<'a> LowerFunc<'a> {
             i64::from(raw_assignment_target_kind(target_kind)),
         );
         let ptr_ty = module.target_config().pointer_type();
-        let target_type_ptr = if target_type_name.is_empty() {
-            builder.ins().iconst(ptr_ty, 0)
-        } else {
-            builder
-                .ins()
-                .iconst(ptr_ty, target_type_name.as_ptr() as i64)
-        };
-        let target_type_len = i32::try_from(target_type_name.len())
-            .map_err(|_| JitError::unsupported("JIT assignment target type name is too long"))?;
-        let target_type_len = builder.ins().iconst(types::I32, i64::from(target_type_len));
+        let target = builder.ins().iconst(ptr_ty, target as i64);
         let callee = self.import(builder, module, self.imports.validate_assignment);
         let call = builder.ins().call(
             callee,
@@ -4359,8 +4355,7 @@ impl<'a> LowerFunc<'a> {
                 operand_ptr,
                 intent,
                 target_kind,
-                target_type_ptr,
-                target_type_len,
+                target,
             ],
         );
         let status = builder.inst_results(call)[0];

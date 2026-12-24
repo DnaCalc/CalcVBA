@@ -1037,11 +1037,13 @@ enum NativeObjectState {
     Local(Rc<dyn Any>),
 }
 
-const DENSE_FIELD_LIMIT: usize = 64;
+// Up to 1 KiB of field pointers on 64-bit hosts, allocated only as fields are
+// written. Frameless members can read any field covered by this table.
+const DENSE_FIELD_LIMIT: usize = 128;
 
 /// Per-instance class field store. Each field stays in its own `Box<Variant>` so
 /// `VarPtr` addresses never move even when the dense table grows; small non-negative
-/// field tokens (`0..64`) index directly in O(1) without tree traversal.
+/// field tokens below `DENSE_FIELD_LIMIT` index directly in O(1) without tree traversal.
 #[derive(Default)]
 pub(crate) struct ProjectFieldStore {
     dense: Vec<Option<Box<Variant>>>,

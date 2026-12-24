@@ -18,7 +18,7 @@ pub(crate) const DECLINED: i32 = -1;
 /// Numbers, strings, Null, Empty, Boolean, Decimal and Error values: no object, record, array
 /// or reference.
 #[inline]
-fn is_plain(cell: &Variant) -> bool {
+pub(crate) fn is_plain(cell: &Variant) -> bool {
     // Empty to String, Error, Boolean, Decimal and the integer types.
     matches!(cell.raw_vt(), 0..=8 | 10 | 11 | 14 | 16..=23)
 }
@@ -265,6 +265,31 @@ pub(crate) unsafe extern "C" fn rt_jit_plain_string(
     }
     // SAFETY: as the contract above.
     unsafe { rt_jit_plain_copy(src, out, how) }
+}
+
+/// Replacing a live reference or writing through an alias needs the ordinary helper.
+fn can_receive(slot: &Variant) -> bool {
+    is_plain(slot) || slot.raw_vt() == VT_DISPATCH_VALUE && slot.core().pointer().is_null()
+}
+
+/// A receiver read from a VT_DISPATCH array needs its own reference. The
+/// member can replace the element or erase the array before it returns.
+pub(crate) unsafe extern "C" fn rt_jit_object_element_get(
+    element: *const *mut calcvba_runtime::object_ref::RawRuntimeIUnknown,
+    out: *mut Variant,
+) -> i32 {
+    answered(|| {
+        // SAFETY: the compiled caller checked the element type and bounds.
+        // The array owns the interface until we have taken a reference.
+        if !can_receive(unsafe { &*out }) {
+            return None;
+        }
+        // SAFETY: an element is null (Nothing) or a live interface pointer.
+        let object = unsafe { ObjectRef::from_raw_iunknown_addref(*element) };
+        // SAFETY: the checked output owns no object or array.
+        unsafe { *out = object.map_or_else(Variant::nothing, Variant::from_object_ref) };
+        Some(())
+    })
 }
 
 /// Copy a String element of an array into a String or a Variant.
@@ -1036,7 +1061,7 @@ pub(crate) struct MemberArg {
 
 pub(crate) const NO_SLOT: u32 = u32::MAX;
 
-/// The member already ran: a method of a VBA Collection, with its result stored.
+/// The member already ran and stored its result.
 pub(crate) const DONE: i32 = 2;
 
 /// Run a Collection's own method on borrowed arguments, as VM3 does. `None`, with nothing
@@ -1176,6 +1201,22 @@ pub(crate) unsafe extern "C" fn rt_jit_enter_member(
             || (site.wants_result && func.return_local.is_none())
         {
             return None;
+        }
+        // Resolution above chose the actual procedure, including interface implementations
+        // and members of a referenced project. Replacing a live reference may
+        // disconnect a WithEvents owner, so leave that to the ordinary call.
+        if count == 0
+            // SAFETY: null or a live destination supplied by the compiled caller.
+            && let Some(slot) = unsafe { result.as_ref() }
+            && can_receive(slot)
+            // SAFETY: this borrow ends before the write or ordinary member entry.
+            && let Some(exec) = unsafe { helpers::jit_exec_state_mut(state) }
+            && let Some(value) = image.read_field_result(run, exec, proc, receiver)
+        {
+            // SAFETY: no input is borrowed any longer, and the destination is plain.
+            unsafe { *result = value };
+            done = true;
+            return Some(());
         }
         // The frame's stack check leaves room to make the code.
         let mut frame = run.new_frame(program_index, proc).ok()?;

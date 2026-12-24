@@ -1271,3 +1271,552 @@ fn jit_referenced_project_incompatible_assignment_diagnostic_matches_vm3_without
     let jit = run_project_closure(Executor::Jit, &[lib_project, app]);
     assert_completed_prefix_i32("JIT", jit, &[13, 0]);
 }
+
+#[test]
+fn getter_result_keeps_the_last_reference_and_its_events_alive() {
+    let modules = [
+        (
+            "Main",
+            Procedural,
+            r#"
+Public score As Long
+Public finished As Long
+Sub Main()
+    Dim box As Holder, child As Listener, sender As Bell, i As Long
+    Set box = New Holder
+    Set sender = New Bell
+    Set child = New Listener
+    child.Wire sender
+    box.Save child
+    Set child = Nothing
+    For i = 1 To 3
+        Set child = box.Item
+        If box.Title = "label" And box.Data() = 12 Then score = score + 1
+    Next
+    box.Save Nothing
+    Set box = Nothing
+    sender.Ring
+    score = score + 100 * finished
+    Set child = Nothing
+    sender.Ring
+    score = score + 10 * finished
+    On Error Resume Next
+    Set child = box.Item
+    score = score + Err.Number
+End Sub
+"#,
+        ),
+        (
+            "Holder",
+            Class,
+            r#"
+Private saved As Listener
+Private caption As String
+Private number As Variant
+Public Sub Save(ByVal value As Listener)
+    Set saved = value
+    caption = "label"
+    number = 12
+End Sub
+Public Property Get Item() As Listener
+    Set Item = saved
+End Property
+Public Property Get Title() As String
+    Title = caption
+End Property
+Public Function Data() As Variant
+    Data = number
+End Function
+"#,
+        ),
+        (
+            "Bell",
+            Class,
+            "Public Event Rang()\nPublic Sub Ring()\n RaiseEvent Rang\nEnd Sub\n",
+        ),
+        (
+            "Listener",
+            Class,
+            r#"
+Private WithEvents source As Bell
+Public Sub Wire(ByVal sender As Bell)
+    Set source = sender
+End Sub
+Private Sub source_Rang()
+    score = score + 1000
+End Sub
+Private Sub Class_Terminate()
+    finished = finished + 1
+End Sub
+"#,
+        ),
+    ];
+    for engine in [Executor::Vm3, Executor::Jit] {
+        assert_completed_prefix_i32(
+            "getter lifetime",
+            run_modules(engine, &modules, "VBAProject"),
+            &[1104, 1],
+        );
+    }
+}
+
+#[test]
+fn getter_calls_charge_the_same_blocks_across_a_budget_boundary() {
+    use calcvba_host::{Backend, Module, ProcedureKind};
+    let manifest = project(vec![
+        proc_module(
+            "Entry",
+            r#"
+Public Function Work() As Long
+    Dim x As New Label, i As Long
+    For i = 1 To 80
+        Work = Work + Len(x.Title)
+    Next
+End Function
+"#,
+        ),
+        module(
+            "Label",
+            Class,
+            r#"
+Private text As String
+Private Sub Class_Initialize()
+    text = "abc"
+End Sub
+Public Property Get Title() As String
+    Title = text
+End Property
+"#,
+        ),
+    ]);
+    let module = Module::load_project(&manifest, &calcvba_symbol::CatalogTypeLibResolver).unwrap();
+    let [vm3, jit] = [Backend::Interpreter, Backend::Jit].map(|backend| {
+        let session = module.prepare(backend).unwrap();
+        let work = session
+            .bind("Entry", "Work", ProcedureKind::Function)
+            .unwrap();
+        let (mut short, mut enough) = (0, 10000);
+        while enough - short > 1 {
+            let budget = (short + enough) / 2;
+            match session.call_bound(&work, &[], budget) {
+                Ok(answer) => {
+                    assert_eq!(answer.as_i32(), Some(240));
+                    enough = budget;
+                }
+                Err(_) => short = budget,
+            }
+        }
+        assert!(enough < 10000);
+        enough
+    });
+    assert_eq!(vm3, jit);
+}
+
+#[test]
+fn getter_dispatch_tracks_the_implementing_class() {
+    let modules = [
+        (
+            "Main",
+            Procedural,
+            r#"
+Public score As Long
+Public finished As Long
+Sub Main()
+    Dim i As Long, item As Named
+    For i = 1 To 4
+        If i Mod 2 = 1 Then Set item = New ShortName Else Set item = New LongName
+        score = score * 10 + Len(item.Title)
+    Next
+    Set item = Nothing
+End Sub
+"#,
+        ),
+        (
+            "Named",
+            Class,
+            "Public Property Get Title() As String\nEnd Property\n",
+        ),
+        (
+            "ShortName",
+            Class,
+            r#"
+Implements Named
+Private text As String
+Private Sub Class_Initialize()
+    text = "a"
+End Sub
+Private Property Get Named_Title() As String
+    Named_Title = text
+End Property
+Private Sub Class_Terminate()
+    finished = finished + 1
+End Sub
+"#,
+        ),
+        (
+            "LongName",
+            Class,
+            r#"
+Implements Named
+Private other As Long
+Private text As String
+Private Sub Class_Initialize()
+    text = "xyz"
+End Sub
+Private Property Get Named_Title() As String
+    Named_Title = text
+End Property
+Private Sub Class_Terminate()
+    finished = finished + 1
+End Sub
+"#,
+        ),
+    ];
+    for engine in [Executor::Vm3, Executor::Jit] {
+        assert_completed_prefix_i32(
+            "interface getter",
+            run_modules(engine, &modules, "VBAProject"),
+            &[1313, 4],
+        );
+    }
+}
+
+#[test]
+fn getter_in_a_library_returns_its_own_field() {
+    let library = referenced(
+        "Lib",
+        vec![
+            exposed_class_module(
+                "Widget",
+                r#"
+Private text As String
+Private Sub Class_Initialize()
+    text = "library"
+End Sub
+Public Property Get Title() As String
+    Title = text
+End Property
+Private Sub Class_Terminate()
+    Counts.finished = Counts.finished + 1
+End Sub
+"#,
+            ),
+            proc_module(
+                "Counts",
+                "Public finished As Long\nPublic Function Ends() As Long\n Ends = finished\nEnd Function\n",
+            ),
+        ],
+    );
+    let app = project_with_refs(
+        "App",
+        vec![proc_module(
+            "Main",
+            r#"
+Public score As Long
+Sub Main()
+    Dim w As Lib.Widget, i As Long
+    Set w = New Lib.Widget
+    For i = 1 To 3
+        score = score + Len(w.Title)
+    Next
+    Set w = Nothing
+    score = score + 100 * Lib.Counts.Ends()
+End Sub
+"#,
+        )],
+        vec![library.clone()],
+    );
+    let projects = [library_project(&library), app];
+    for engine in [Executor::Vm3, Executor::Jit] {
+        assert_completed_with_i32(
+            "library getter",
+            run_project_closure(engine, &projects),
+            121,
+        );
+    }
+}
+
+#[test]
+fn typed_set_checks_each_source_class_at_a_shared_site() {
+    let modules = [
+        (
+            "Main",
+            Procedural,
+            r#"
+Public score As Long
+Public finished As Long
+Private Sub TrySet(ByVal item As Object)
+    Dim cell As Widget
+    On Error Resume Next
+    Err.Clear
+    Set cell = item
+    If Err.Number = 13 Then score = score + 10
+    If Not cell Is Nothing Then score = score + 1
+End Sub
+Sub Main()
+    Dim i As Long
+    For i = 1 To 3
+        TrySet New Widget
+        TrySet New Other
+        TrySet Nothing
+    Next
+End Sub
+"#,
+        ),
+        (
+            "Widget",
+            Class,
+            "Private Sub Class_Terminate()\n finished = finished + 1\nEnd Sub\n",
+        ),
+        (
+            "Other",
+            Class,
+            "Private Sub Class_Terminate()\n finished = finished + 10\nEnd Sub\n",
+        ),
+    ];
+    for engine in [Executor::Vm3, Executor::Jit] {
+        assert_completed_prefix_i32(
+            "typed Set",
+            run_modules(engine, &modules, "VBAProject"),
+            &[33, 33],
+        );
+    }
+}
+
+#[test]
+fn frame_exit_counts_both_variant_and_typed_references_to_one_listener() {
+    let modules = [
+        (
+            "Main",
+            Procedural,
+            r#"
+Public score As Long
+Public finished As Long
+Private Sub Listen(ByVal sender As Bell)
+    Dim value As Listener, twice As Variant, caption As String, i As Long
+    Set value = New Listener
+    value.Wire sender
+    Set twice = value
+    For i = 1 To 3
+        caption = caption & i
+    Next
+    sender.Ring
+End Sub
+Sub Main()
+    Dim sender As New Bell
+    Listen sender
+    score = score + finished * 10
+    sender.Ring
+End Sub
+"#,
+        ),
+        (
+            "Bell",
+            Class,
+            "Public Event Rang()\nPublic Sub Ring()\n RaiseEvent Rang\nEnd Sub\n",
+        ),
+        (
+            "Listener",
+            Class,
+            r#"
+Private WithEvents source As Bell
+Public Sub Wire(ByVal sender As Bell)
+    Set source = sender
+End Sub
+Private Sub source_Rang()
+    score = score + 1
+End Sub
+Private Sub Class_Terminate()
+    finished = finished + 1
+End Sub
+"#,
+        ),
+    ];
+    for engine in [Executor::Vm3, Executor::Jit] {
+        assert_completed_prefix_i32(
+            "WithEvents frame exit",
+            run_modules(engine, &modules, "VBAProject"),
+            &[11, 1],
+        );
+    }
+}
+
+#[test]
+fn interface_getters_can_return_different_constants() {
+    let modules = [
+        (
+            "Main",
+            Procedural,
+            r#"
+Public score As Long
+Public finished As Long
+Sub Main()
+    Dim x As Flag, i As Long
+    For i = 1 To 4
+        If i Mod 2 = 1 Then Set x = New OnFlag Else Set x = New OffFlag
+        If x.Active Then score = score + x.Weight()
+    Next
+    Set x = Nothing
+End Sub
+"#,
+        ),
+        (
+            "Flag",
+            Class,
+            "Public Property Get Active() As Boolean\nEnd Property\nPublic Function Weight() As Long\nEnd Function\n",
+        ),
+        (
+            "OnFlag",
+            Class,
+            r#"
+Implements Flag
+Private Property Get Flag_Active() As Boolean
+    Flag_Active = True
+End Property
+Private Function Flag_Weight() As Long
+    Flag_Weight = 70000
+End Function
+Private Sub Class_Terminate()
+    finished = finished + 1
+End Sub
+"#,
+        ),
+        (
+            "OffFlag",
+            Class,
+            r#"
+Implements Flag
+Private Property Get Flag_Active() As Boolean
+    Flag_Active = False
+End Property
+Private Function Flag_Weight() As Long
+    Flag_Weight = 80000
+End Function
+Private Sub Class_Terminate()
+    finished = finished + 10
+End Sub
+"#,
+        ),
+    ];
+    for engine in [Executor::Vm3, Executor::Jit] {
+        assert_completed_prefix_i32(
+            "interface constants",
+            run_modules(engine, &modules, "VBAProject"),
+            &[140000, 22],
+        );
+    }
+}
+
+#[test]
+fn object_array_receiver_survives_replacement_during_a_call() {
+    let modules = [
+        (
+            "Main",
+            Procedural,
+            r#"
+Public score As Long
+Public finished As Long
+Public items(-2 To 0, 3 To 4) As Widget
+Sub Main()
+    Dim i As Long
+    On Error Resume Next
+    For i = -2 To 0
+        Set items(i, 4) = New Widget
+        score = score + items(i, 4).Remove(i)
+        score = score + finished
+        Err.Clear
+        score = score + items(i, 4).Remove(i)
+        score = score + Err.Number
+    Next
+    Err.Clear
+    score = score + items(1, 4).Remove(1)
+    score = score + Err.Number
+End Sub
+"#,
+        ),
+        (
+            "Widget",
+            Class,
+            r#"
+Public Function Remove(ByVal at As Long) As Long
+    Set items(at, 4) = Nothing
+    Remove = 100 * finished
+End Function
+Private Sub Class_Terminate()
+    finished = finished + 1
+End Sub
+"#,
+        ),
+    ];
+    for engine in [Executor::Vm3, Executor::Jit] {
+        assert_completed_prefix_i32(
+            "array receiver",
+            run_modules(engine, &modules, "VBAProject"),
+            &[588, 3],
+        );
+    }
+}
+
+/// The same getter can return different classes, or Nothing. A failed Set leaves
+/// the old destination alive until the next successful assignment.
+#[test]
+fn typed_set_from_a_getter_keeps_the_old_value_on_mismatch() {
+    let modules = [
+        (
+            "Main",
+            Procedural,
+            r#"
+Public score As Long
+Public finished As Long
+Sub Main()
+    Dim h As New Holder, item As Widget, i As Long, attempt As Long
+    On Error Resume Next
+    For i = 1 To 6
+        If i Mod 3 = 1 Then
+            Set h.saved = New Widget
+        ElseIf i Mod 3 = 2 Then
+            Set h.saved = New Other
+        Else
+            Set h.saved = Nothing
+        End If
+        For attempt = 1 To 2
+            Err.Clear
+            Set item = h.Child
+            If (Err.Number = 13) <> (i Mod 3 = 2) Then score = -10000
+        Next
+        If Err.Number = 13 Then score = score + 10
+        If Not item Is Nothing Then score = score + 1
+        score = score + 100 * finished
+    Next
+End Sub
+"#,
+        ),
+        (
+            "Holder",
+            Class,
+            r#"
+Public saved As Object
+Public Property Get Child() As Object
+    Set Child = saved
+End Property
+"#,
+        ),
+        (
+            "Widget",
+            Class,
+            "Private Sub Class_Terminate()\n finished = finished + 1\nEnd Sub\n",
+        ),
+        (
+            "Other",
+            Class,
+            "Private Sub Class_Terminate()\n finished = finished + 10\nEnd Sub\n",
+        ),
+    ];
+    for engine in [Executor::Vm3, Executor::Jit] {
+        assert_completed_prefix_i32(
+            "typed Set from getter",
+            run_modules(engine, &modules, "VBAProject"),
+            &[5524, 22],
+        );
+    }
+}

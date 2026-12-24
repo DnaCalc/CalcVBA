@@ -1795,7 +1795,7 @@ impl<'a> LowerFunc<'a> {
             .collect()
     }
 
-    /// Copy an element that is a String or a Variant into a variable that can hold it.
+    /// Copy an element that is a String, Object or Variant into a variable that can hold it.
     fn emit_owning_element_get<M: Module>(
         &self,
         builder: &mut FunctionBuilder<'_>,
@@ -1805,11 +1805,16 @@ impl<'a> LowerFunc<'a> {
         indices: &[CalcOperand],
         through_helper: impl Fn(&mut FunctionBuilder<'_>, &mut M) -> Result<(), JitError>,
     ) -> Result<bool, JitError> {
-        match (self.place_ty(dst)?, kind) {
-            (CalcTy::Variant, _) | (CalcTy::Str, ElementKind::Text) => {}
+        let out = match (self.place_ty(dst)?, kind) {
+            (CalcTy::Object(_), ElementKind::Object) => {
+                self.any_cell(builder, &CalcOperand::Use(dst))?
+            }
+            (CalcTy::Variant, _) | (CalcTy::Str, ElementKind::Text) => {
+                self.slot_cell(builder, dst)?
+            }
             _ => return Ok(false),
-        }
-        let Some(out) = self.slot_cell(builder, dst)? else {
+        };
+        let Some(out) = out else {
             return Ok(false);
         };
         let subscripts = self.lower_subscripts(builder, module, indices)?;
@@ -1818,8 +1823,12 @@ impl<'a> LowerFunc<'a> {
         let shape = owning_shape(kind);
         let element =
             self.emit_element_address(builder, module, array, shape, &subscripts, other)?;
-        if kind == ElementKind::Text {
-            let address = plain::rt_jit_plain_text_element_get as *const u8;
+        if matches!(kind, ElementKind::Text | ElementKind::Object) {
+            let address = if kind == ElementKind::Object {
+                plain::rt_jit_object_element_get as *const u8
+            } else {
+                plain::rt_jit_plain_text_element_get as *const u8
+            };
             self.emit_plain(builder, module, address, &[element, out], &through_helper)?;
         } else {
             let cells = (element, out);
@@ -1842,6 +1851,10 @@ impl<'a> LowerFunc<'a> {
         value: &CalcOperand,
         through_helper: impl Fn(&mut FunctionBuilder<'_>, &mut M) -> Result<(), JitError>,
     ) -> Result<bool, JitError> {
+        // Object stores still need the array's interface checks.
+        if kind == ElementKind::Object {
+            return Ok(false);
+        }
         // The helper also writes an element of a ParamArray to the caller's variable.
         if kind == ElementKind::Variant
             && let ArrayAt::Variable(CalcPlace::Local(id)) = array
@@ -4582,14 +4595,12 @@ fn collection_method(inputs: &ProjectMemberCallInputs<'_>) -> Option<CollectionM
 
 /// The `VARTYPE` and size of an element that may own what it holds.
 fn owning_shape(kind: ElementKind) -> (u16, u32) {
-    if kind == ElementKind::Text {
-        (
-            VarType::String as u16,
-            calcvba_automation::abi::POINTER_SLOT_SIZE as u32,
-        )
-    } else {
-        let vartype = calcvba_automation::safe_array::VT_VARIANT_VALUE;
-        (vartype, SLOT_SIZE as u32)
+    let pointer = calcvba_automation::abi::POINTER_SLOT_SIZE as u32;
+    match kind {
+        ElementKind::Text => (VT_BSTR_VALUE, pointer),
+        ElementKind::Object => (VT_DISPATCH_VALUE, pointer),
+        ElementKind::Variant => (VT_VARIANT_VALUE, SLOT_SIZE as u32),
+        ElementKind::Number(_) => unreachable!("number elements have their own lane"),
     }
 }
 

@@ -17,8 +17,7 @@ use calcvba_runtime::{
     RuntimeDispatchPlanCache, RuntimeEventSpec, RuntimeImplementedInterfaceSpec,
     RuntimeMemberBacking, RuntimeMemberDescriptor, RuntimeMemberInvokeKind, RuntimeMemberSpec,
     RuntimeParamSpec, RuntimeProjectRecordSpec, RuntimeRecordMemberSpec, RuntimeValueType, VarType,
-    Variant, build_runtime_class_descriptor, default_class_interface_iid, default_error_message,
-    default_record_type_guid,
+    Variant, default_class_interface_iid, default_error_message, default_record_type_guid,
 };
 
 const NATIVE_METADATA_MAGIC: [u8; 4] = *b"CVBD";
@@ -291,13 +290,18 @@ pub fn coerce_value_for_runtime_type(
 pub fn runtime_class_descriptors_for_program(
     program: &CalcProgram,
 ) -> Vec<&'static RuntimeClassDescriptor> {
-    program
-        .classes
-        .iter()
-        .enumerate()
-        .map(|(class_index, _)| {
-            let spec = runtime_class_spec_for_program(program, class_index);
-            build_runtime_class_descriptor(&spec)
+    // All classes of a unit expose the same project records. Qualified classes
+    // may name different units, which give the same record different GUIDs.
+    let mut records = std::collections::HashMap::new();
+    (0..program.classes.len())
+        .map(|index| {
+            class_spec(program, index, |unit| {
+                records
+                    .entry(unit)
+                    .or_insert_with(|| project_records(program, unit))
+                    .clone()
+            })
+            .into_descriptor()
         })
         .collect()
 }
@@ -307,11 +311,20 @@ pub fn runtime_class_spec_for_program(
     program: &CalcProgram,
     class_index: usize,
 ) -> RuntimeClassSpec {
+    class_spec(program, class_index, |unit| project_records(program, unit))
+}
+
+fn class_spec<'a>(
+    program: &'a CalcProgram,
+    class_index: usize,
+    records: impl FnOnce(&'a str) -> Vec<RuntimeProjectRecordSpec>,
+) -> RuntimeClassSpec {
     let class = &program.classes[class_index];
-    let (unit_name, display_name) = match class.name.rsplit_once('.') {
-        Some((unit, display)) if !unit.is_empty() => (unit.to_string(), display.to_string()),
-        _ => (program.unit_name.clone(), class.name.clone()),
+    let (unit, display_name) = match class.name.rsplit_once('.') {
+        Some((unit, display)) if !unit.is_empty() => (unit, display),
+        _ => (program.unit_name.as_str(), class.name.as_str()),
     };
+    let unit_name = unit.to_owned();
 
     let fields = class
         .fields
@@ -432,20 +445,6 @@ pub fn runtime_class_spec_for_program(
         }
     }
 
-    let mut project_records = Vec::new();
-    for (index, fields) in program.record_layouts.iter().enumerate() {
-        let id = calcvba_ir::RecordLayoutId(index);
-        if let Some(name) = program.record_name(id)
-            && let Ok(layout) = calcvba_bundle::vba_record_layout_for_fields(fields)
-        {
-            project_records.push(RuntimeProjectRecordSpec {
-                name: name.to_string(),
-                guid: Some(default_record_type_guid(&unit_name, name)),
-                schema: layout.boundary_schema()[1..].to_vec(),
-            });
-        }
-    }
-
     let hidden_vtable_slots = [class.initialize, class.terminate]
         .into_iter()
         .flatten()
@@ -456,7 +455,7 @@ pub fn runtime_class_spec_for_program(
     RuntimeClassSpec {
         unit_name,
         class_index,
-        name: display_name,
+        name: display_name.to_owned(),
         runtime_type_name: class.runtime_type_name.clone(),
         default_interface_iid: None,
         source_interface_iid: None,
@@ -467,7 +466,7 @@ pub fn runtime_class_spec_for_program(
             hidden_vtable_slots,
         },
         record_members,
-        project_records,
+        project_records: records(unit),
         fields,
         as_new_fields,
         implements: class.implements.clone(),
@@ -475,6 +474,23 @@ pub fn runtime_class_spec_for_program(
         implemented_interfaces,
         events,
     }
+}
+
+fn project_records(program: &CalcProgram, unit_name: &str) -> Vec<RuntimeProjectRecordSpec> {
+    let mut project_records = Vec::new();
+    for (index, fields) in program.record_layouts.iter().enumerate() {
+        let id = calcvba_ir::RecordLayoutId(index);
+        if let Some(name) = program.record_name(id)
+            && let Ok(layout) = calcvba_bundle::vba_record_layout_for_fields(fields)
+        {
+            project_records.push(RuntimeProjectRecordSpec {
+                name: name.to_string(),
+                guid: Some(default_record_type_guid(unit_name, name)),
+                schema: layout.boundary_schema()[1..].to_vec(),
+            });
+        }
+    }
+    project_records
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1553,6 +1569,42 @@ mod tests {
         BlockId, CalcBlock, CalcClass, CalcClassField, CalcFunc, CalcLocal, CalcParamInfo,
         CalcTerminator, FuncId, LocalId,
     };
+    use calcvba_runtime::build_runtime_class_descriptor;
+
+    #[test]
+    fn project_records_keep_the_declaring_unit_of_each_class() {
+        let class = |name: &str| CalcClass {
+            name: name.into(),
+            runtime_type_name: None,
+            predeclared: false,
+            initialize: None,
+            terminate: None,
+            fields: vec![],
+            methods: vec![],
+            events: vec![],
+            as_new_fields: vec![],
+            implements: vec![],
+        };
+        let program = CalcProgram {
+            unit_name: "Home".into(),
+            classes: vec![class("First"), class("Other.Second"), class("Home.Third")],
+            record_layouts: vec![vec![ArrayElementType::Long]],
+            record_names: vec!["Point".into()],
+            ..CalcProgram::empty()
+        };
+        let descriptors = runtime_class_descriptors_for_program(&program);
+        for (i, unit) in ["Home", "Other", "Home"].into_iter().enumerate() {
+            let spec = runtime_class_spec_for_program(&program, i);
+            assert!(std::ptr::eq(
+                descriptors[i],
+                build_runtime_class_descriptor(&spec)
+            ));
+            assert_eq!(
+                descriptors[i].project_records[0].type_guid(),
+                Some(default_record_type_guid(unit, "Point"))
+            );
+        }
+    }
 
     #[test]
     fn native_class_metadata_roundtrip_builds_identical_descriptor_as_vm3_and_jit() {

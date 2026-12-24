@@ -60,39 +60,15 @@ impl LowerFunc<'_> {
     fn admits_func(&self) -> Result<bool, JitError> {
         let func = self.func;
         validate_func_shape(func)?;
-        let slots = func.locals.len() < MAX_SLOTS
-            && func.temps.len() < MAX_SLOTS
-            && func
-                .locals
-                .iter()
-                .all(|local| is_jit_supported_slot_ty(&local.ty))
-            && func.temps.iter().all(is_jit_supported_slot_ty);
-        if !slots || !self.has_block(func.entry) {
+        if func.locals.len() >= MAX_SLOTS
+            || func.temps.len() >= MAX_SLOTS
+            || !self.has_block(func.entry)
+        {
             return Ok(false);
         }
-        let references: std::collections::HashSet<CalcPlace> = func
-            .blocks
-            .iter()
-            .flat_map(|block| &block.instrs)
-            .filter_map(|inst| match inst {
-                CalcInst::MakeRef { dst, .. } => Some(*dst),
-                _ => None,
-            })
-            .collect();
-        let mut instrs = func.blocks.iter().flat_map(|block| &block.instrs);
-        if !instrs.all(|inst| self.has_places(inst)) {
-            return Ok(false);
-        }
-        let narrowed: std::collections::HashSet<CalcPlace> = func
-            .blocks
-            .iter()
-            .flat_map(|block| &block.instrs)
-            .filter(|inst| !self.leaves_variant(inst))
-            .flat_map(calcvba_ir::analysis::written_places)
-            .filter(|place| {
-                matches!(place, CalcPlace::Temp(_)) && self.is_variant(*place).unwrap_or(true)
-            })
-            .collect();
+        // validate_func_shape checked the carriers. Check each operand and write once
+        // before asking the planner anything about a temporary.
+        let mut references = std::collections::HashSet::new();
         for block in &func.blocks {
             if !self.has_block(block.id)
                 || !block
@@ -102,12 +78,37 @@ impl LowerFunc<'_> {
             {
                 return Ok(false);
             }
+            for inst in &block.instrs {
+                if !self.has_operands(inst) {
+                    return Ok(false);
+                }
+                for place in calcvba_ir::analysis::written_places(inst) {
+                    self.ty(place)?;
+                }
+                if let CalcInst::MakeRef { dst, .. } = inst {
+                    references.insert(*dst);
+                }
+            }
+        }
+        // Most instructions work for every possible refinement. Only where the exact
+        // lane matters, ask the same analysis as begin_inline, once for the procedure.
+        let refined = std::cell::LazyCell::new(|| {
+            let mut plan = crate::plan::Plan::default();
+            plan.refine(self.program, func);
+            plan.refined
+        });
+        let narrowed = |place: CalcPlace| match place {
+            CalcPlace::Temp(id) if func.temps[id.0] == CalcTy::Variant => {
+                refined.ty(id.0).and_then(Lane::of)
+            }
+            _ => None,
+        };
+        for block in &func.blocks {
             for (index, inst) in block.instrs.iter().enumerate() {
-                if !has_plain_sizes(inst)
-                    || replaces_reference(inst, &references)
+                if replaces_reference(inst, &references)
                     || needs_declared_types(self.func, inst)
                         .iter()
-                        .any(|place| narrowed.contains(place) && !self.keeps_variant(inst, place))
+                        .any(|place| narrowed(*place).is_some())
                     || !self.admits(inst, &block.instrs[index + 1..], &narrowed)?
                 {
                     return Ok(false);
@@ -124,16 +125,14 @@ impl LowerFunc<'_> {
             .is_some_and(|block| block.id == id)
     }
 
-    /// Every place exists. Its type is then one a runtime descriptor can name, which is what
-    /// the general path of each instruction needs.
-    fn has_places(&self, inst: &CalcInst) -> bool {
-        let known = |place| place_ty(self.program, self.func, place).is_ok();
-        calcvba_ir::analysis::operands(inst)
-            .into_iter()
-            .all(|operand| !matches!(operand, CalcOperand::Use(place) if !known(*place)))
-            && calcvba_ir::analysis::written_places(inst)
-                .into_iter()
-                .all(known)
+    /// Every operand fits a runtime descriptor and names an existing slot or a short literal.
+    fn has_operands(&self, inst: &CalcInst) -> bool {
+        let operands = calcvba_ir::analysis::operands(inst);
+        has_plain_sizes(inst, operands.len())
+            && operands.into_iter().all(|operand| match operand {
+                CalcOperand::Use(place) => self.ty(*place).is_ok(),
+                CalcOperand::Const(_) => has_plain_text(operand),
+            })
     }
 
     fn admits_terminator(&self, terminator: &CalcTerminator) -> Result<bool, JitError> {
@@ -214,7 +213,11 @@ impl LowerFunc<'_> {
         let Some(place) = place else {
             return Ok(false);
         };
-        Ok(match lane {
+        Ok(Self::reads_lane(lane, place))
+    }
+
+    fn reads_lane(lane: Lane, place: Lane) -> bool {
+        match lane {
             Lane::Integer => matches!(place, Lane::Byte | Lane::Integer | Lane::Bool),
             Lane::Long => matches!(place, Lane::Long | Lane::Byte | Lane::Integer | Lane::Bool),
             Lane::LongLong => {
@@ -224,7 +227,23 @@ impl LowerFunc<'_> {
                 )
             }
             same => place == same,
-        })
+        }
+    }
+
+    /// A scalar call argument or checked negation may also go through a Variant
+    /// descriptor, but only when the operand is still a Variant after refinement.
+    fn reads_or_variant(
+        &self,
+        lane: Lane,
+        operand: &CalcOperand,
+        narrowed: &impl Fn(CalcPlace) -> Option<Lane>,
+    ) -> Result<bool, JitError> {
+        if let CalcOperand::Use(place) = operand
+            && self.is_variant(*place)?
+        {
+            return Ok(narrowed(*place).is_none_or(|given| Self::reads_lane(lane, given)));
+        }
+        self.reads(lane, operand)
     }
 
     fn all_read(&self, lane: Lane, operands: &[CalcOperand]) -> Result<bool, JitError> {
@@ -236,13 +255,13 @@ impl LowerFunc<'_> {
         Ok(true)
     }
 
-    /// `next`: the instructions after this one in its block. `narrowed`: the Variant temporaries
-    /// that compiled code may give a type of their own.
+    /// `next` holds the rest of this block. `narrowed` gives the scalar lane, if any,
+    /// that compiled code gives a Variant temporary.
     fn admits(
         &self,
         inst: &CalcInst,
         next: &[CalcInst],
-        narrowed: &std::collections::HashSet<CalcPlace>,
+        narrowed: &impl Fn(CalcPlace) -> Option<Lane>,
     ) -> Result<bool, JitError> {
         let both = |lane, lhs, rhs| Ok(self.reads(lane, lhs)? && self.reads(lane, rhs)?);
         Ok(match inst {
@@ -255,7 +274,15 @@ impl LowerFunc<'_> {
             | CalcInst::FieldSet { .. }
             | CalcInst::ErrFieldSet { .. }
             | CalcInst::ClearErr
-            | CalcInst::ClearErrOnExit => true,
+            | CalcInst::ClearErrOnExit
+            // Event arguments are Variant descriptors, aliases or omissions. Their
+            // places and the complete descriptor count were checked above.
+            | CalcInst::RaiseEvent { .. } => true,
+            CalcInst::WithEventsGet { dst, .. }
+            | CalcInst::WithEventsSet { dst, .. }
+            | CalcInst::WithEventsClearOwner { dst, .. }
+            | CalcInst::WithEventsFirstOwner { dst, .. }
+            | CalcInst::WithEventsNextOwner { dst } => self.is_carrier(*dst)?,
             CalcInst::SetErrorHandler(handler) => match handler {
                 ErrorHandler::GotoLabel(target) => self.has_block(*target),
                 ErrorHandler::ResumeNext | ErrorHandler::Goto0 | ErrorHandler::GotoMinus1 => true,
@@ -386,16 +413,20 @@ impl LowerFunc<'_> {
                     _ => return Ok(false),
                 };
                 let lane = Lane::of(ty).expect("a numeric type");
-                *mode == NumericMode::Checked(target) && self.reads(lane, src)?
+                *mode == NumericMode::Checked(target) && match lane {
+                    Lane::Double => self.reads(lane, src)?,
+                    _ => self.reads_or_variant(lane, src, narrowed)?,
+                }
             }
             CalcInst::Compare { dst, lhs, rhs, .. } => match self.ty(*dst)? {
                 CalcTy::Variant if !matches!(dst, CalcPlace::Temp(_)) => true,
                 // Compiled code may know that a Variant temporary gets a Boolean.
                 CalcTy::Bool | CalcTy::Variant => {
-                    let is_narrowed = |operand: &CalcOperand| matches!(operand, CalcOperand::Use(place) if narrowed.contains(place));
                     for (operand, other) in [(lhs, rhs), (rhs, lhs)] {
-                        if is_narrowed(operand) {
-                            return Ok(!is_narrowed(other) && self.compares_with_any(other)?);
+                        if let CalcOperand::Use(place @ CalcPlace::Temp(_)) = operand
+                            && self.is_variant(*place)?
+                        {
+                            return self.compares_with_temp(*place, other, narrowed);
                         }
                     }
                     for operand in [lhs, rhs] {
@@ -450,12 +481,13 @@ impl LowerFunc<'_> {
                 _ => false,
             },
 
-            CalcInst::CallProc { dst, proc, args } => self.admits_call(*dst, *proc, args)?,
+            CalcInst::CallProc { dst, proc, args } => self.admits_call(*dst, self.program, *proc, args, narrowed)?,
             CalcInst::CallExtern { dst, import, args } => {
-                if resolve_cross_project_proc_import(self.programs, self.program, *import)?
-                    .is_some()
-                {
-                    return Ok(false);
+                if let Some((program, proc)) = resolve_cross_project_proc_import(self.programs, self.program, *import)? {
+                    if !fits(program) || !fits(proc.0) {
+                        return Ok(false);
+                    }
+                    return self.admits_call(*dst, self.programs[program], proc, args, narrowed);
                 }
                 let (_, native, _) = resolve_vba_library_import(self.program, *import)?;
                 if native == NativeImplId::TypeName
@@ -679,10 +711,12 @@ impl LowerFunc<'_> {
     fn admits_call(
         &self,
         dst: Option<CalcPlace>,
+        program: &CalcProgram,
         proc: FuncId,
         args: &[CalcArg],
+        narrowed: &impl Fn(CalcPlace) -> Option<Lane>,
     ) -> Result<bool, JitError> {
-        let Some(callee) = self.program.funcs.get(proc.0) else {
+        let Some(callee) = program.funcs.get(proc.0) else {
             return Ok(false);
         };
         if let Some(dst) = dst {
@@ -710,7 +744,7 @@ impl LowerFunc<'_> {
                 CalcArg::ByVal(_) if info.variadic => false,
                 CalcArg::ByVal(_) if info.by_ref => true,
                 CalcArg::ByVal(operand) => match Lane::of(&param.ty) {
-                    Some(lane) => self.reads(lane, operand)?,
+                    Some(lane) => self.reads_or_variant(lane, operand, narrowed)?,
                     None => is_jit_variant_carrier_ty(&param.ty),
                 },
                 CalcArg::ByRef(place) => {
@@ -730,18 +764,27 @@ impl LowerFunc<'_> {
         Ok(true)
     }
 
-    /// Whether a comparison lowers with this operand on one side and a number of any type on the
-    /// other. A Boolean and a LongLong have no common form.
-    fn compares_with_any(&self, operand: &CalcOperand) -> Result<bool, JitError> {
-        Ok(match operand {
+    /// A Variant that stays one uses the general comparison. Of two numeric places
+    /// only Boolean and LongLong have no common form. Ask for refinements only
+    /// when the other operand could be one of those two.
+    fn compares_with_temp(
+        &self,
+        temp: CalcPlace,
+        other: &CalcOperand,
+        narrowed: &impl Fn(CalcPlace) -> Option<Lane>,
+    ) -> Result<bool, JitError> {
+        Ok(match other {
             CalcOperand::Use(place) => {
                 let ty = self.ty(*place)?;
-                !matches!(Lane::of(ty), Some(Lane::Bool | Lane::LongLong))
-                    && (Lane::of(ty).is_some()
-                        || matches!(
-                            ty,
-                            CalcTy::Variant | CalcTy::Str | CalcTy::FixedStr(_) | CalcTy::Object(_)
-                        ))
+                match Lane::of(ty).or_else(|| narrowed(*place)) {
+                    Some(Lane::Bool) => narrowed(temp) != Some(Lane::LongLong),
+                    Some(Lane::LongLong) => narrowed(temp) != Some(Lane::Bool),
+                    Some(_) => true,
+                    None => matches!(
+                        ty,
+                        CalcTy::Variant | CalcTy::Str | CalcTy::FixedStr(_) | CalcTy::Object(_)
+                    ),
+                }
             }
             CalcOperand::Const(value) => matches!(
                 value,
@@ -755,58 +798,6 @@ impl LowerFunc<'_> {
                     | CalcConst::NullStr
             ),
         })
-    }
-
-    /// Whether `refine` never gives a Variant temporary this instruction writes a type of its
-    /// own. What is not listed may.
-    fn leaves_variant(&self, inst: &CalcInst) -> bool {
-        let numbers =
-            |ty: &CalcTy| matches!(ty, CalcTy::Array(element, _) if Lane::of(element).is_some());
-        match inst {
-            CalcInst::RecordGet { .. }
-            | CalcInst::RecordSet { .. }
-            | CalcInst::RecordArrayGet { .. }
-            | CalcInst::RecordArraySet { .. }
-            | CalcInst::NewRecord { .. }
-            | CalcInst::ComCallEarly { .. }
-            | CalcInst::ComCallLate { .. }
-            | CalcInst::CallByName { .. }
-            | CalcInst::ArrayLiteral { .. }
-            | CalcInst::ArrayRedim { .. }
-            | CalcInst::ArraySet { .. }
-            | CalcInst::ArrayErase { .. }
-            | CalcInst::ForEachInit { .. }
-            | CalcInst::ForEachNext { .. }
-            | CalcInst::MakeRef { .. } => true,
-            CalcInst::ArrayGet {
-                array: CalcOperand::Use(array),
-                ..
-            } => self.ty(*array).is_ok_and(|ty| !numbers(ty)),
-            CalcInst::FieldGet { object, field, .. }
-            | CalcInst::FieldArrayGet { object, field, .. } => {
-                crate::refine::own_field(self.program, self.func, object, *field)
-                    .is_none_or(|own| Lane::of(&own.ty).is_none() && !numbers(&own.ty))
-            }
-            CalcInst::CallProc { proc, .. } => {
-                let returned = self
-                    .program
-                    .funcs
-                    .get(proc.0)
-                    .and_then(|callee| callee.locals.get(callee.return_local?.0));
-                returned.is_some_and(|local| Lane::of(&local.ty).is_none())
-            }
-            CalcInst::CallExtern { import, .. } => matches!(
-                resolve_vba_library_import(self.program, *import),
-                Ok((_, NativeImplId::Split | NativeImplId::Filter, _))
-            ),
-            _ => false,
-        }
-    }
-
-    /// Whether `inst` itself writes this Variant temporary, and in a way that keeps `refine` from
-    /// giving it another type. A block no path reaches is not lowered.
-    fn keeps_variant(&self, inst: &CalcInst, place: &CalcPlace) -> bool {
-        self.leaves_variant(inst) && calcvba_ir::analysis::written_places(inst).contains(place)
     }
 
     /// The lowering reads or writes a field of a record element in place, by its offset.
@@ -899,10 +890,11 @@ fn fits(index: usize) -> bool {
 }
 
 /// Every operand list and text of the instruction is of ordinary size.
-fn has_plain_sizes(inst: &CalcInst) -> bool {
-    let operands = calcvba_ir::analysis::operands(inst);
+fn has_plain_sizes(inst: &CalcInst, operands: usize) -> bool {
     let counts = match inst {
-        CalcInst::CallProc { args, .. } | CalcInst::CallExtern { args, .. } => args.len(),
+        CalcInst::CallProc { args, .. }
+        | CalcInst::CallExtern { args, .. }
+        | CalcInst::RaiseEvent { args, .. } => args.len(),
         CalcInst::CallNative { args, .. }
         | CalcInst::CallByName { args, .. }
         | CalcInst::ComCallEarly { args, .. }
@@ -927,9 +919,7 @@ fn has_plain_sizes(inst: &CalcInst) -> bool {
             .all(|arg| !matches!(arg, CalcCallArg::Named { name, .. } if name.len() >= MAX_SLOTS)),
         _ => true,
     };
-    operands.len().max(counts).max(text) < MAX_SLOTS
-        && names
-        && operands.into_iter().all(has_plain_text)
+    operands.max(counts).max(text) < MAX_SLOTS && names
 }
 
 fn has_plain_text(operand: &CalcOperand) -> bool {

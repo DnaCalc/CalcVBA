@@ -152,8 +152,14 @@ impl CalcImage {
         // serde_json refuses nesting deeper than its recursion limit, so a recursive or
         // malicious type/record graph fails here deterministically instead of on the stack.
         let image: Self = serde_json::from_slice(bytes).map_err(CalcImageError::Deserialize)?;
-        image.validate()?;
-        for (index, program) in image.programs.iter().enumerate() {
+        image.verify()?;
+        Ok(image)
+    }
+
+    /// [`Self::validate`], and the structure of every program.
+    pub fn verify(&self) -> Result<(), CalcImageError> {
+        self.validate()?;
+        for (index, program) in self.programs.iter().enumerate() {
             check_record_layout_refs(index, program)?;
             crate::verify::verify_program(program).map_err(|errors| {
                 CalcImageError::VerificationFailed {
@@ -162,7 +168,7 @@ impl CalcImage {
                 }
             })?;
         }
-        Ok(image)
+        Ok(())
     }
 
     /// Reject a stale/foreign blob, an empty image, or an out-of-range entry.

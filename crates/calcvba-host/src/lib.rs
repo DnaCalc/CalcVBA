@@ -24,6 +24,7 @@ mod browser_worker;
 mod cache;
 mod debug;
 mod events;
+mod image;
 mod invocation;
 mod typed_stack;
 use cache::PreparedCode;
@@ -56,7 +57,7 @@ pub enum Backend {
     Jit,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Parameter {
     pub name: String,
     pub ty: CalcTy,
@@ -67,7 +68,7 @@ pub struct Parameter {
     pub default: Option<CoreConst>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Procedure {
     pub project: String,
     pub module: String,
@@ -151,7 +152,7 @@ pub struct Module {
     /// ([`Module::load_project_graph_for_debugging`]).
     reference_debug: Vec<Option<(calcvba_ir::source_map::SourceMap, debug::DebugSource)>>,
 }
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 struct DocumentModule {
     name: String,
     host_type: String,
@@ -454,13 +455,17 @@ impl Module {
         root.reference_programs = modules.into_iter().map(|m| m.program).collect();
         Ok(root)
     }
-    /// This module and what it refers to as a compiled image (`.oxi`), which
-    /// [`Self::load_project_with_compiled_references`] takes in place of the sources. A build
-    /// makes it once; it holds for the CalcVBA revision that wrote it.
+    /// This module and what it refers to as a compiled image, which [`Self::from_image`] reads
+    /// and [`Self::load_project_with_compiled_references`] takes in place of the sources. A
+    /// build makes it once; it holds for the CalcVBA revision that wrote it.
     pub fn to_image(&self) -> Result<Vec<u8>, Error> {
-        let programs = self.programs().into_iter().cloned().collect();
-        serde_json::to_vec(&calcvba_ir::CalcImage::new(programs))
-            .map_err(|e| Error::Compile(e.to_string()))
+        image::write(self)
+    }
+
+    /// The module that [`Self::to_image`] wrote, ready to run: nothing is compiled. It has no
+    /// host yet, and nothing for the debugger.
+    pub fn from_image(bytes: &[u8]) -> Result<Self, Error> {
+        image::read(bytes)
     }
 
     /// Compile `manifest` alone and link it to projects compiled before: `references` holds what
@@ -473,10 +478,10 @@ impl Module {
         mode: portability::Mode,
     ) -> Result<Self, Error> {
         let mut programs = Vec::with_capacity(references.len());
-        for image in references {
-            let image = calcvba_ir::CalcImage::from_bytes(image)
-                .map_err(|e| Error::Compile(e.to_string()))?;
-            programs.extend(image.programs);
+        for bytes in references {
+            let reference = Self::from_image(bytes)?;
+            programs.extend(reference.reference_programs);
+            programs.push(reference.program);
         }
         let mut module = Self::load_project_with_portability(manifest, resolver, mode)?;
         module.reference_programs = programs;

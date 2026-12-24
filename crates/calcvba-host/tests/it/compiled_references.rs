@@ -94,20 +94,24 @@ fn a_project_runs_against_the_image_of_the_one_it_refers_to() {
     )
     .unwrap();
     assert!(from_sources.to_image().unwrap() == compiled.to_image().unwrap());
+    let read = Module::from_image(&compiled.to_image().unwrap()).unwrap();
+    assert!(read.procedures().eq(compiled.procedures()));
     let mut backends = vec![Backend::Interpreter];
     if calcvba_host::jit_available() {
         backends.push(Backend::Jit);
     }
     for backend in backends {
-        let session = compiled.clone().into_session(backend).unwrap();
-        let total = session.procedures().find(|p| p.name == "Total").unwrap();
-        let bound = session.bind_procedure(total).unwrap();
-        let value = session.call_bound(&bound, &[], u64::MAX).unwrap();
-        assert_eq!(
-            value,
-            calcvba_runtime::Variant::from_i32(207),
-            "{backend:?}"
-        );
+        for module in [&compiled, &read] {
+            let session = module.clone().into_session(backend).unwrap();
+            let total = session.procedures().find(|p| p.name == "Total").unwrap();
+            let bound = session.bind_procedure(total).unwrap();
+            let value = session.call_bound(&bound, &[], u64::MAX).unwrap();
+            assert_eq!(
+                value,
+                calcvba_runtime::Variant::from_i32(207),
+                "{backend:?}"
+            );
+        }
     }
 }
 
@@ -124,6 +128,17 @@ fn bytes_that_are_no_image_are_refused() {
     };
     assert!(load(b"{}").is_err());
     assert!(load(b"").is_err());
+    let library = project(
+        "Lib",
+        vec![module("Values", sym::ModuleKind::Procedural, VALUES)],
+    );
+    let mut image = Module::load_project(&library, &CatalogTypeLibResolver)
+        .unwrap()
+        .to_image()
+        .unwrap();
+    assert!(Module::from_image(&image[..image.len() - 1]).is_err());
+    image[0] ^= 1;
+    assert!(Module::from_image(&image).is_err());
 }
 
 /// The rest of the arguments travels to another project's procedure as one array of Variants.

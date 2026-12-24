@@ -20,6 +20,7 @@
 //! - [`inst`] — the typed instruction set, terminators, and basic blocks.
 //! - [`program`] — functions, classes, and the whole compilation unit
 //!   ([`OxProgram`]).
+//! - [`packed`] — the compact binary form of compiled code.
 //! - [`verify`] — a structural verifier.
 //! - [`elaborate`] — the `Core IR → CalcVBA IR` elaboration pass that produces these typed
 //!   structures from the binder's resolved tree (landing incrementally, starting with
@@ -32,6 +33,7 @@ pub mod elaborate;
 pub mod ids;
 pub mod image;
 pub mod inst;
+pub mod packed;
 pub mod passes;
 pub mod program;
 pub mod source_map;

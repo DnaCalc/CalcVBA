@@ -36,6 +36,7 @@ self_cell = "1.2"
 calcvba-rt-abi.workspace = true
 calcvba-lib.workspace = true
 calcvba-eval.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]

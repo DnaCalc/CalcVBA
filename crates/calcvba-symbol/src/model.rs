@@ -84,7 +84,7 @@ impl SymbolKind {
 /// not exported across a project boundary. VBA's default differs by declaration
 /// kind, so it is computed at scan time (see `scanner::decl_visibility`), not
 /// assumed here.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Visibility {
     Public,
     Private,

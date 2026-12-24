@@ -309,7 +309,7 @@ pub enum CorePlace {
 
 /// A typed literal. Floats/date/currency are stored as bit patterns to mirror
 /// the corresponding `Op::Load*` and keep the IR `PartialEq`.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum CoreConst {
     Empty,
     Null,

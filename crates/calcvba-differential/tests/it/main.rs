@@ -30,6 +30,7 @@ mod date_time_residuals_vm3;
 mod date_to_string_vm3;
 mod debug_print_jit;
 mod declare_words_as_names;
+mod default_chain;
 mod default_error_messages_vm3;
 mod default_member_index_vm3;
 mod dim_as_new_vm3;

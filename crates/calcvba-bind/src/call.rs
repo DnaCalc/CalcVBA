@@ -2124,6 +2124,30 @@ impl<'a> ProcLower<'a> {
         let Some(name) = base.ident_name_token().map(|t| t.text) else {
             return Ok(None);
         };
+        let own = matches!(
+            self.resolve(name).map(|binding| binding.route),
+            None | Some(DispatchRoute::Value)
+        );
+        if own && let Some((_, recv)) = self.indexed_object(base)? {
+            if let Some(writer) = self.resolve_default_member_kind(&recv.ty, Some(kind)) {
+                return self.bind_default_member_indexed_property_let_on(
+                    recv.value,
+                    name,
+                    &recv.ty,
+                    writer,
+                    target.index_arg_list(),
+                    kind,
+                    rhs,
+                );
+            }
+            let of_library = kind == ProjectMemberKind::PropertyLet
+                && self.resolve_default_member(&recv.ty).is_some_and(|getter| {
+                    matches!(getter.route, DispatchRoute::ExternMember { .. })
+                });
+            if of_library || self.has_get_only_object_default(&recv.ty, kind) {
+                return self.bind_call_result_default_let(target, kind, rhs);
+            }
+        }
         let Some(binding) = self.resolve(name) else {
             return Ok(None);
         };
@@ -2136,26 +2160,6 @@ impl<'a> ProcLower<'a> {
             )
         {
             return self.bind_project_call_result_let(target, &binding, rhs);
-        }
-        if let DispatchRoute::Value = binding.route
-            && let Some(sym) = binding.symbol
-            && let ty @ VarTypeRef::Object(_) = self.symbol_type(sym)
-            && let Some(default_binding) = self.resolve_default_member_kind(&ty, Some(kind))
-        {
-            return self.bind_default_member_indexed_property_let(
-                name,
-                &ty,
-                default_binding,
-                target.index_arg_list(),
-                kind,
-                rhs,
-            );
-        }
-        if let DispatchRoute::Value = binding.route
-            && let Some(sym) = binding.symbol
-            && self.has_get_only_object_default(&self.symbol_type(sym), kind)
-        {
-            return self.bind_call_result_default_let(target, kind, rhs);
         }
         if let DispatchRoute::Value = binding.route
             && let Some(sym) = binding.symbol
@@ -2612,27 +2616,6 @@ impl<'a> ProcLower<'a> {
             }],
             else_body: vec![array_branch],
         }]))
-    }
-
-    fn bind_default_member_indexed_property_let(
-        &mut self,
-        receiver_name: &str,
-        receiver_ty: &VarTypeRef,
-        default_binding: Binding,
-        arglist: Option<SyntaxNode<'_>>,
-        kind: ProjectMemberKind,
-        rhs: &CoreValue,
-    ) -> Result<Option<Vec<CoreStmt>>, BindError> {
-        let recv = CoreValue::Load(self.place_by_name(receiver_name)?);
-        self.bind_default_member_indexed_property_let_on(
-            recv,
-            receiver_name,
-            receiver_ty,
-            default_binding,
-            arglist,
-            kind,
-            rhs,
-        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -3317,6 +3300,7 @@ impl<'a> ProcLower<'a> {
         // `x!k` (and `!k` inside `With x`) is `x.DefaultMember("k")` (MS-VBAL §5.6.14).
         if node.member_is_bang() {
             let recv = self.member_receiver_bound(node)?;
+            let recv = self.through_plain_default(member, recv)?;
             return self.bind_bang_member(recv, crate::unbracket_identifier(member));
         }
         // `Err.Number` / `Err.Description` / `Err.Source` are error-state reads.
@@ -3406,6 +3390,50 @@ impl<'a> ProcLower<'a> {
         ))
     }
 
+    /// What `recv`'s default member returns, while that member is a project class's property
+    /// without parameters that returns an object: arguments given to `recv` go on to it.
+    pub(crate) fn through_plain_default(
+        &mut self,
+        source: &str,
+        mut recv: Bound,
+    ) -> Result<Bound, BindError> {
+        // A class whose default member returns the class itself never ends.
+        for _ in 0..8 {
+            let VarTypeRef::Object(_) = &recv.ty else {
+                break;
+            };
+            let Some(default) = self.resolve_default_member(&recv.ty) else {
+                break;
+            };
+            let (DispatchRoute::ProjectMember { kind }, Some(sym)) =
+                (&default.route, default.symbol)
+            else {
+                break;
+            };
+            let kind = match kind {
+                ProjectMemberKind::Method => ProjectMemberKind::Method,
+                _ => ProjectMemberKind::PropertyGet,
+            };
+            let Some(name) = self.symbol_display_name(sym) else {
+                break;
+            };
+            let Ok(signature) = self.project_property_accessor_signature(sym, kind, &name) else {
+                break;
+            };
+            let Some(ty @ VarTypeRef::Object(_)) = signature.return_type else {
+                break;
+            };
+            if !signature.params.is_empty() {
+                break;
+            }
+            let dispatch = self.interface_dispatch_name(&recv.ty, &name);
+            self.note_default_dispatch(source, kind, &default);
+            let value = self.late_member_call(&dispatch, kind, recv.value, Vec::new());
+            recv = value_bound(value, ty);
+        }
+        Ok(recv)
+    }
+
     /// `recv!key = rhs` and `Set recv!key = rhs`: an assignment to the receiver's default
     /// member with the name as its argument, as `recv("key") = rhs`. Where the default member
     /// only reads (DAO's `rs!Name = 1`), a Let goes to the default member of what it returns.
@@ -3422,6 +3450,7 @@ impl<'a> ProcLower<'a> {
                 .text,
         );
         let recv = self.member_receiver_bound(target)?;
+        let recv = self.through_plain_default(key, recv)?;
         let args = vec![
             CoreArg::ByVal(CoreValue::Const(CoreConst::Str(key.to_string()))),
             CoreArg::ByVal(rhs.clone()),

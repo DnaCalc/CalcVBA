@@ -1918,9 +1918,12 @@ pub(crate) unsafe extern "C" fn rt_jit_unwind(
     lands: i32,
 ) -> i32 {
     if status == ST_FAULT {
-        // SAFETY: compiled code supplies its live execution state.
-        if lands != 0 && unsafe { calcvba_rt_abi::rt_execution_step(state) } != ST_OK {
-            return calcvba_rt_abi::ST_ABORT;
+        if lands != 0 {
+            // SAFETY: compiled code supplies its live execution state.
+            let paid = unsafe { crate::slices::pay_for_block(state) };
+            if paid != ST_OK {
+                return paid;
+            }
         }
         // SAFETY: compiled code supplies its live execution state.
         let missing = unsafe { jit_exec_state_mut(state) }

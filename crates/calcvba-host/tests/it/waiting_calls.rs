@@ -713,8 +713,7 @@ fn a_handler_the_host_raised_waits_by_itself(backend: Backend) {
 }
 
 /// Long handlers park between two instructions as a run does (`wait::slices`).
-#[test]
-fn a_handler_takes_the_slices_of_its_host() {
+fn a_handler_takes_the_slices_of_its_host(backend: Backend) {
     let handler = r#"
 Private Sub SheetDoc_Changed(ByVal Target As AlphaLib.Item)
     Dim i As Long, sum As Long
@@ -725,7 +724,7 @@ Private Sub SheetDoc_Changed(ByVal Target As AlphaLib.Item)
     Debug.Print "sum " & sum & " got " & MsgBox("ask")
 End Sub
 "#;
-    let run = with_document(RAISES, handler, Backend::Interpreter);
+    let run = with_document(RAISES, handler, backend);
     let asked = |parks: &mut u32| {
         let sliced = wait::take_sliced();
         *parks += u32::from(sliced);
@@ -1298,66 +1297,46 @@ End Sub
     assert_eq!(returned(run.answer(4)), 4);
 }
 
-/// Every test here runs on each engine.
-macro_rules! on_each_engine {
-    ($($name:ident)*) => {
-        mod interpreter {
-            $(#[test] fn $name() { super::$name(calcvba_host::Backend::Interpreter); })*
-        }
-        /// Under WASI nothing can park a JIT run, so its host calls are told that they cannot wait.
-        #[cfg(all(feature = "jit", target_os = "wasi"))]
-        #[test]
-        fn a_jit_run_cannot_wait_under_wasi() {
-            let run = Run::new(TWO, Backend::Jit);
-            assert!(run.start("Two").is_err());
-            assert_eq!(run.log(), ["before a", "refused ap1"]);
-            a_call_that_cannot_wait_gets_the_hosts_error(Backend::Jit);
-        }
-        #[cfg(all(feature = "jit", not(target_os = "wasi")))]
-        mod jit {
-            $(#[test] fn $name() { super::$name(calcvba_host::Backend::Jit); })*
-        }
-        /// On a page, where a JIT run can park only if the program was entered for that.
-        #[cfg(all(target_family = "wasm", target_os = "unknown"))]
-        mod browser {
-            $(#[wasm_bindgen_test::wasm_bindgen_test]
-            async fn $name() {
-                let run = calcvba_wasm_code::coroutine::enter(|| {
-                    super::$name(calcvba_host::Backend::Jit);
-                });
-                wasm_bindgen_futures::JsFuture::from(run).await.unwrap();
-            })*
+/// Under WASI nothing can park a JIT run, so its host calls are told that they cannot wait.
+#[cfg(all(feature = "jit", target_os = "wasi"))]
+#[test]
+fn a_jit_run_cannot_wait_under_wasi() {
+    let run = Run::new(TWO, Backend::Jit);
+    assert!(run.start("Two").is_err());
+    assert_eq!(run.log(), ["before a", "refused ap1"]);
+    a_call_that_cannot_wait_gets_the_hosts_error(Backend::Jit);
+}
 
-            /// Outside `enter`, and inside one that a run's own host call makes, a run that waits
-            /// stays as it is.
-            #[wasm_bindgen_test::wasm_bindgen_test]
-            async fn a_run_goes_on_only_inside_enter() {
-                use calcvba_wasm_code::coroutine::{available, enter};
-                let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
-                let inside = slot.clone();
-                let run = enter(move || {
-                    let run = super::Run::new(super::TWO, calcvba_host::Backend::Jit);
-                    super::waits(run.start("Two"));
-                    let nested = std::rc::Rc::new(std::cell::Cell::new(None));
-                    let seen = nested.clone();
-                    let _ = enter(move || seen.set(Some(available())));
-                    assert_eq!(nested.get(), Some(false));
-                    assert!(available());
-                    super::waits(run.answer(6));
-                    *inside.borrow_mut() = Some(run);
-                });
-                wasm_bindgen_futures::JsFuture::from(run).await.unwrap();
-                let run = slot.take().unwrap();
-                assert!(matches!(run.answer(7), Err(super::Error::Backend(_))));
-                run.session.cancel_waiting();
-                assert!(matches!(run.call("Counted"), Err(super::Error::Reentry)));
-                let run = enter(move || {
-                    assert_eq!(super::returned(run.session.resume_waiting()), 1617);
-                });
-                wasm_bindgen_futures::JsFuture::from(run).await.unwrap();
-            }
-        }
-    };
+#[cfg(all(target_family = "wasm", target_os = "unknown"))]
+mod in_browser {
+    /// Outside `enter`, and inside one that a run's own host call makes, a run that waits
+    /// stays as it is.
+    #[wasm_bindgen_test::wasm_bindgen_test]
+    async fn a_run_goes_on_only_inside_enter() {
+        use calcvba_wasm_code::coroutine::{available, enter};
+        let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let inside = slot.clone();
+        let run = enter(move || {
+            let run = super::Run::new(super::TWO, calcvba_host::Backend::Jit);
+            super::waits(run.start("Two"));
+            let nested = std::rc::Rc::new(std::cell::Cell::new(None));
+            let seen = nested.clone();
+            let _ = enter(move || seen.set(Some(available())));
+            assert_eq!(nested.get(), Some(false));
+            assert!(available());
+            super::waits(run.answer(6));
+            *inside.borrow_mut() = Some(run);
+        });
+        wasm_bindgen_futures::JsFuture::from(run).await.unwrap();
+        let run = slot.take().unwrap();
+        assert!(matches!(run.answer(7), Err(super::Error::Backend(_))));
+        run.session.cancel_waiting();
+        assert!(matches!(run.call("Counted"), Err(super::Error::Reentry)));
+        let run = enter(move || {
+            assert_eq!(super::returned(run.session.resume_waiting()), 1617);
+        });
+        wasm_bindgen_futures::JsFuture::from(run).await.unwrap();
+    }
 }
 
 on_each_engine! {
@@ -1373,6 +1352,7 @@ on_each_engine! {
     a_handler_keeps_its_own_error_state_while_it_waits
     end_in_a_handler_that_waited_ends_the_run
     a_handler_the_host_raised_waits_by_itself
+    a_handler_takes_the_slices_of_its_host
     a_withevents_variable_set_by_a_waiting_run_hears_the_hosts_object
     a_handler_goes_on_though_its_variable_changed
     a_procedure_the_host_runs_for_the_run_waits_with_it

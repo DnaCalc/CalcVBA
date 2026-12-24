@@ -38,11 +38,11 @@ use std::sync::{Arc, Mutex};
 pub(crate) struct Frameless {
     /// Stand for the addresses a frameless body does not have.
     placeholders: Vec<Value>,
-    run: Value,
+    pub(crate) run: Value,
     /// What is left of VBA's stack after this activation.
     stack_left: Value,
     /// The calls of other frameless procedures.
-    calls: RefCell<HashSet<ir::Inst>>,
+    pub(crate) calls: RefCell<HashSet<ir::Inst>>,
     known: Known,
     changes: undo::Changes,
 }
@@ -895,6 +895,7 @@ impl<'a> LowerFunc<'a> {
         builder.ins().jump(next, &[]);
         if self.frameless().is_none() {
             self.enter_cold(builder, retry);
+            self.steps_after_giving_up(builder);
             if known.cut {
                 self.lose_patience(builder, pointer, slot);
             }

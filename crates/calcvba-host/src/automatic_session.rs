@@ -603,7 +603,14 @@ impl Session<'_> {
                         state.try_borrow_mut().ok()?.take_ended();
                         // SAFETY: as in `call_bound_waiting`.
                         unsafe {
-                            image.invoke_member_waiting(state, unit, procedure, me, values.to_vec())
+                            image.invoke_member_waiting(
+                                state,
+                                unit,
+                                procedure,
+                                me,
+                                values.to_vec(),
+                                calcvba_hal::wait::next_slice(),
+                            )
                         }
                     }
                     _ => {
@@ -611,7 +618,7 @@ impl Session<'_> {
                         state.take_ended();
                         let aliases = (0..values.len()).collect::<Vec<_>>();
                         let result = image.invoke_member_in_session(
-                            &mut state, unit, procedure, me, values, &aliases,
+                            &mut state, unit, procedure, me, values, &aliases, None,
                         );
                         return Some(jit_value(result).map(|_| state.take_ended()));
                     }

@@ -104,6 +104,7 @@ mod plain;
 mod plan;
 mod real;
 mod refine;
+mod slices;
 mod stack_guard;
 mod texts;
 mod typed;

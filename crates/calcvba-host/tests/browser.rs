@@ -9,9 +9,14 @@
 //! ```
 #![cfg(all(target_family = "wasm", target_os = "unknown"))]
 
+#[macro_use]
+#[path = "it/engines.rs"]
+mod engines;
 #[allow(dead_code)]
 #[path = "it/service_early_binding.rs"]
 mod service_early_binding;
+#[path = "it/slices.rs"]
+mod slices;
 #[path = "it/waiting_calls.rs"]
 mod waiting_calls;
 

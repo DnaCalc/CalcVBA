@@ -482,6 +482,7 @@ impl JitImageSession {
                     Variant::from_object_ref(object),
                     args,
                     aliases,
+                    None,
                 ))
             }
             RuntimeMemberBacking::Field(field_token) => match invoke_kind {

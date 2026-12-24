@@ -396,6 +396,11 @@ fn logical_type(lhs: ScalarType, rhs: ScalarType) -> Option<ScalarType> {
     }
 }
 
+/// The status of a typed body whose host gave the run up while it was parked.
+pub const TYPED_GIVEN_UP: i32 = -4;
+/// VBA's error number for a person's interrupt.
+pub const INTERRUPT: i32 = 18;
+
 /// Transfer the caller's budget into a stack-owned typed activation.
 /// # Safety
 /// State follows RawExecState's live unique same-thread contract; context is a
@@ -447,6 +452,10 @@ pub unsafe extern "C" fn typed_context_finish(
         match status {
             0 => crate::ST_OK,
             -1 => crate::ST_ABORT,
+            TYPED_GIVEN_UP => {
+                exec.events.pending_abort = Some(crate::RunAbort::GivenUp);
+                crate::ST_HALT
+            }
             number => {
                 let source = if source_len == 0 {
                     ""

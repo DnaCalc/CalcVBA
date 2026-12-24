@@ -737,8 +737,7 @@ pub fn marshal_ox_call_args<E>(
 }
 
 /// A host budget in OxIR basic-block entries, shared across calls. Compiled code charges
-/// `remaining` itself, one per block entry, and calls [`rt_execution_step`] only when it is
-/// zero: an unlimited budget starts again from `u64::MAX` there.
+/// `remaining` itself, one per block entry; an unlimited budget counts down from `u64::MAX`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StepBudget {
@@ -1088,25 +1087,6 @@ unsafe fn state_from_raw<'a>(state: *mut RawExecState) -> Option<&'a mut ExecSta
         // alignment, same-thread, and exclusivity obligations are imposed on the caller.
         Some(unsafe { &mut *(state as *mut ExecState<'a>) })
     }
-}
-
-/// Charge one OxIR block entry without raising VBA Err.
-///
-/// # Safety
-/// `state` must be null or satisfy the live same-thread unique handle contract
-/// of `exec_state_as_raw` for this synchronous call.
-pub unsafe extern "C" fn rt_execution_step(state: *mut RawExecState) -> i32 {
-    with_status(|| {
-        // SAFETY: the caller supplies the live unique execution-state handle.
-        let Some(exec) = (unsafe { state_from_raw(state) }) else {
-            return ST_FAULT;
-        };
-        if exec.consume_execution_step() || exec.go_on() {
-            ST_OK
-        } else {
-            ST_ABORT
-        }
-    })
 }
 
 /// Ends a run that the host gave up while it waited, and returns the status that unwinds it.

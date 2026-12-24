@@ -10,6 +10,9 @@ mod owned_excel;
 #[path = "../support/typed_host.rs"]
 mod typed_host;
 
+#[macro_use]
+mod engines;
+
 mod allocation;
 mod array_result;
 mod automatic_events;

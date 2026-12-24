@@ -1666,7 +1666,6 @@ impl<'a> Session<'a> {
                         .try_borrow_mut()
                         .map_err(|_| Error::Reentry)?
                         .take_ended();
-                    let max_steps = calcvba_hal::wait::unsliced(max_steps);
                     // SAFETY: the run is kept in this session, which drops it before the image,
                     // the state and what they borrow.
                     let progress =

@@ -160,8 +160,13 @@ fn current() -> Rc<Shared> {
         .expect("a parking scope is on a stack of its own")
 }
 
+/// Whether the run on this stack was given up, and only unwinds.
+pub(crate) fn given_up() -> bool {
+    CURRENT.with_borrow(|current| current.as_ref().is_some_and(|run| run.given_up.get()))
+}
+
 /// Leaves the stack. `false` when the run was given up.
-fn park() -> bool {
+pub(crate) fn park() -> bool {
     let shared = current();
     let policies: DetachedPolicies = shared.policies.get().detach();
     let executors = events::detach(shared.executors.get());

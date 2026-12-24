@@ -282,11 +282,3 @@ pub fn more_steps() -> Option<u64> {
 pub fn next_slice() -> Option<u64> {
     SLICES.get().map(|slices| slices.steps)
 }
-
-/// Engines that do not park between instructions: the budget of a whole run whose first slice is
-/// `steps`.
-pub fn unsliced(steps: u64) -> u64 {
-    SLICES
-        .get()
-        .map_or(steps, |slices| steps.saturating_add(slices.unparked))
-}

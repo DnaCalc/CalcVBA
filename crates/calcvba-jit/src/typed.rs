@@ -549,8 +549,24 @@ pub(crate) fn compile_scalar_entries(
                     let remaining = b
                         .ins()
                         .load(types::I64, ir::MemFlagsData::new(), runtime, 0);
-                    let exhausted = b.ins().icmp_imm(ir::condcodes::IntCC::Equal, remaining, 0);
-                    lower.fail_if(&mut b, exhausted, -1);
+                    let [used_up, run] = [b.create_block(), b.create_block()];
+                    b.append_block_param(run, types::I64);
+                    b.ins()
+                        .brif(remaining, run, &[remaining.into()], used_up, &[]);
+                    b.set_cold_block(used_up);
+                    b.switch_to_block(used_up);
+                    lower.helper(
+                        &mut b,
+                        crate::slices::typed_out_of_steps as *const u8,
+                        &[runtime],
+                        &[POINTER],
+                    );
+                    let more = b
+                        .ins()
+                        .load(types::I64, ir::MemFlagsData::new(), runtime, 0);
+                    b.ins().jump(run, &[more.into()]);
+                    b.switch_to_block(run);
+                    let remaining = b.block_params(run)[0];
                     let remaining = b.ins().iadd_imm(remaining, -1);
                     b.ins()
                         .store(ir::MemFlagsData::new(), remaining, runtime, 0);

@@ -955,7 +955,7 @@ impl<'a> LowerFunc<'a> {
                 .transpose()?;
             let clif_block = self.clif_block(block.id)?;
             builder.switch_to_block(clif_block);
-            self.begin_block(builder);
+            self.begin_block(builder, module, block)?;
             self.begin_changes(position);
             if let Some(func) = self.site
                 && block
@@ -1026,7 +1026,7 @@ impl<'a> LowerFunc<'a> {
                     at: refused_at(block.id, &block.terminator, &error),
                     error,
                 })?;
-            self.end_block(builder, module)?;
+            self.end_block(builder, module);
         }
         self.current_fault_target = None;
         if let Some(dispatch) = self.runtime_dispatch {

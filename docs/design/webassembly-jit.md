@@ -113,9 +113,15 @@ stack in memory changed along (`calcvba-wasm-code/src/coroutine.rs`).
 - **After a trap the page starts the program anew.** A Rust panic is one, because the program is
   built without unwinding. Nothing on any stack was dropped, so nothing in that memory can be
   relied on.
+- **A run in slices parks between two instructions** (`wait::slices`), so that the host can look for
+  a person who wants to stop it. Each block that finds its steps used up asks for more in a cold
+  block of its own (`calcvba-jit/src/slices.rs`), also in a frameless or a typed body, and goes on
+  with its variables in registers: until then nothing else runs in its session. On the desktop
+  that call keeps every register, so a loop pays nothing for it. The error of an interrupt comes
+  at the start of a statement, for which a frameless body gives up first.
 
 One pause with its answer takes about a microsecond. The tests are VM3's own, run on every engine:
-`waiting_calls.rs` in `calcvba-host`, and `browser.rs` for Chrome.
+`waiting_calls.rs` and `slices.rs` in `calcvba-host`, and `browser.rs` for Chrome.
 
 ## What was checked
 
@@ -170,6 +176,11 @@ a later run on the same thread.
   multiply-add in the inline form, which WebAssembly lacks (LoopDouble, Amort).
 - **Every helper call is an indirect call**, with a signature check, and calls between procedures
   pay for the memory stack.
+- **The call that parks a run in slices costs small loops something even when it never runs**:
+  against the version before it, a few percent on average in Node, up to 36% in a loop with little
+  else (SelectCases). V8 probably optimizes a loop without calls better. On the desktop loops did not
+  change, calls of small procedures take up to 10% longer. A loop that asks once for each pass, at a
+  place outside of it, should win that back. Compiling takes about 15% longer on both.
 - **Compiling takes longer than VM3's preparation**: Cranelift, the translation, then the engine's
   own compiler. In 23 of the 25 programs the first call, compiling included, is still faster than
   VM3's (2.2 times in the geometric mean), since that starts slowly too. Code that runs once and

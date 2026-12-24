@@ -8,10 +8,10 @@ use calcvba_symbol::manifest as sym;
 
 const SLICE: u64 = 7;
 
-fn load(source: &str) -> OwnedSession {
+fn load(source: &str, backend: Backend) -> OwnedSession {
     Module::load("Main", source)
         .unwrap()
-        .into_session(Backend::Interpreter)
+        .into_session(backend)
         .unwrap()
 }
 
@@ -38,8 +38,7 @@ fn run(session: &OwnedSession, name: &str, unparked: u64, at: &[u32]) -> (Result
     }
 }
 
-#[test]
-fn a_run_in_slices_has_the_result_of_a_whole_one() {
+fn a_run_in_slices_has_the_result_of_a_whole_one(backend: Backend) {
     let source = r#"
 Private Total As Long
 Private Function Twice(ByVal N As Long) As Long
@@ -74,7 +73,7 @@ Public Function Work() As Long
     Total = 0
 End Function
 "#;
-    let session = load(source);
+    let session = load(source, backend);
     let bound = session
         .bind("Main", "Work", ProcedureKind::Function)
         .unwrap();
@@ -84,8 +83,7 @@ End Function
     assert!(parks > 100, "{parks}");
 }
 
-#[test]
-fn a_method_in_slices_goes_on_with_the_statement_that_called_it() {
+fn a_method_in_slices_goes_on_with_the_statement_that_called_it(backend: Backend) {
     let source = r#"
 Private Calls As Long
 Private Function Deep(ByVal Level As Long) As Long
@@ -102,13 +100,12 @@ Public Function Work() As Long
     Work = Work * 100 + Calls
 End Function
 "#;
-    let (value, parks) = run(&load(source), "Work", 0, &[]);
+    let (value, parks) = run(&load(source, backend), "Work", 0, &[]);
     assert_eq!(value.unwrap(), 2025);
     assert!(parks > 20, "{parks}");
 }
 
-#[test]
-fn an_interrupt_is_error_18_at_a_statement() {
+fn an_interrupt_is_error_18_at_a_statement(backend: Backend) {
     let source = r#"
 Public Function Caught() As Long
     Dim I As Long, Odd As Long, Even As Long
@@ -132,7 +129,7 @@ Public Function Empty_() As Long
     Do: Loop
 End Function
 "#;
-    let session = load(source);
+    let session = load(source, backend);
     // `Resume` makes the statement that was stopped again, and no other.
     assert_eq!(
         run(&session, "Caught", 0, &[3, 20, 61]).0.unwrap(),
@@ -149,8 +146,83 @@ End Function
     }
 }
 
-#[test]
-fn a_run_given_up_between_two_slices_runs_nothing_more() {
+/// Numeric procedures, which the JIT runs without a frame: at every depth.
+fn a_recursion_in_slices_is_the_same_and_can_be_stopped(backend: Backend) {
+    let source = r#"
+Private Calls As Long
+Private Function Larger(ByVal A As Double, ByVal B As Double) As Double
+    If A > B Then Larger = A Else Larger = B
+End Function
+Private Function Fib(ByVal N As Long) As Double
+    Calls = Calls + 1
+    If N < 2 Then
+        Fib = N
+    Else
+        Fib = Fib(N - 1) + Fib(N - 2)
+        Fib = Larger(Fib, N - 100)
+    End If
+End Function
+Private Function Wave(ByVal N As Long) As Double
+    Dim I As Long, A As Double, B As Double, C As Double
+    A = 1
+    For I = 1 To N
+        B = A * 0.5 + I
+        C = B - A
+        A = C * 0.25 + 1
+    Next
+    Wave = A + B + C
+End Function
+Public Function Work() As Long
+    Calls = 0
+    Work = Fib(12) * 10000 + Calls
+End Function
+Public Function Waves() As Long
+    Waves = Wave(300) * 1000
+End Function
+Public Function Count() As Long
+    Count = Calls
+End Function
+Public Function Stopped() As Long
+    On Error Resume Next
+    Stopped = Fib(12)
+    Stopped = Err.Number
+End Function
+"#;
+    let session = load(source, backend);
+    let whole = |name: &str| {
+        let bound = session.bind("Main", name, ProcedureKind::Function).unwrap();
+        let value = session.call_bound(&bound, &[], 1_000_000).unwrap();
+        value.as_i32().unwrap()
+    };
+    assert_eq!(whole("Work"), 144 * 10_000 + 465);
+    for name in ["Work", "Waves"] {
+        let (value, parks) = run(&session, name, 0, &[]);
+        assert_eq!(value.unwrap(), whole(name));
+        assert!(parks > 100, "{parks}");
+    }
+    assert_eq!(run(&session, "Stopped", 0, &[50]).0.unwrap(), 18);
+    for name in ["Work", "Waves"] {
+        let (result, _) = run(&session, name, 0, &[50]);
+        assert!(
+            matches!(result, Err(Error::Runtime { number: 18, .. })),
+            "{name}: {result:?}"
+        );
+    }
+    // One that is given up while it is parked runs nothing more.
+    let bound = session
+        .bind("Main", "Work", ProcedureKind::Function)
+        .unwrap();
+    let _slices = wait::slices(SLICE, 0);
+    let mut progress = session.call_bound_waiting(&bound, &[], SLICE);
+    for _ in 0..20 {
+        assert!(matches!(progress, Ok(CallProgress::Waiting)));
+        progress = session.resume_waiting();
+    }
+    session.cancel_waiting();
+    assert!((1..100).contains(&whole("Count")), "{}", whole("Count"));
+}
+
+fn a_run_given_up_between_two_slices_runs_nothing_more(backend: Backend) {
     let source = r#"
 Private Count As Long
 Public Function Endless() As Long
@@ -162,7 +234,7 @@ Public Function Counted() As Long
     Counted = Count
 End Function
 "#;
-    let session = load(source);
+    let session = load(source, backend);
     let bound = session
         .bind("Main", "Endless", ProcedureKind::Function)
         .unwrap();
@@ -191,8 +263,7 @@ End Function
 }
 
 /// `Class_Terminate` cannot park. It goes on, for as many steps as the host allows for that.
-#[test]
-fn code_that_cannot_park_goes_on() {
+fn code_that_cannot_park_goes_on(backend: Backend) {
     let main = r#"
 Public Total As Long
 Public Function Work() As Long
@@ -236,9 +307,18 @@ End Sub
     };
     let session = Module::load_project(&manifest, &calcvba_symbol::CatalogTypeLibResolver)
         .unwrap()
-        .into_session(Backend::Interpreter)
+        .into_session(backend)
         .unwrap();
     let (value, parks) = run(&session, "Work", 10_000, &[]);
     assert_eq!(value.unwrap(), 500);
     assert!(parks > 0);
+}
+
+on_each_engine! {
+    a_run_in_slices_has_the_result_of_a_whole_one
+    a_method_in_slices_goes_on_with_the_statement_that_called_it
+    an_interrupt_is_error_18_at_a_statement
+    a_recursion_in_slices_is_the_same_and_can_be_stopped
+    a_run_given_up_between_two_slices_runs_nothing_more
+    code_that_cannot_park_goes_on
 }

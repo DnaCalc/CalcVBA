@@ -322,6 +322,7 @@ impl<'p> CompiledImage<'p> {
         func: FuncId,
         me: Variant,
         mut args: Vec<Variant>,
+        steps: Option<u64>,
     ) -> Option<Progress<(Result<JitOutcome, JitError>, Vec<Variant>)>>
     where
         'p: 'h,
@@ -338,6 +339,7 @@ impl<'p> CompiledImage<'p> {
                     me,
                     &mut args,
                     &aliases,
+                    steps,
                 );
                 (result, args)
             })
@@ -358,6 +360,7 @@ impl<'p> CompiledImage<'p> {
     /// cell, so ByRef writes come back in `args`, also when the member raises; arguments with
     /// the same `aliases` entry share one cell, as one variable passed twice does. The
     /// outcome's one value is the member's result.
+    #[allow(clippy::too_many_arguments)]
     pub fn invoke_member_in_session<'h>(
         &self,
         session: &mut JitSession<'h>,
@@ -366,6 +369,7 @@ impl<'p> CompiledImage<'p> {
         me: Variant,
         args: &mut [Variant],
         aliases: &[usize],
+        steps: Option<u64>,
     ) -> Result<JitOutcome, JitError>
     where
         'p: 'h,
@@ -458,7 +462,7 @@ impl<'p> CompiledImage<'p> {
             }
             result
         };
-        self.execute_session_mode(session, None, None, false, Some(&mut body))
+        self.execute_session_mode(session, None, steps, false, Some(&mut body))
     }
 
     /// `body`, when given, runs after initialization in place of the entry or `invocation`, on
@@ -538,8 +542,9 @@ impl<'p> CompiledImage<'p> {
             spare: Vec::new(),
             parked: Vec::new(),
         };
-        let run_root = &raw mut run;
         let state = exec_state_as_raw(exec);
+        run.current.state = state;
+        let run_root = &raw mut run;
         crate::waiting::note_run(run_root, state);
         let mut bridge_ctx = JitProcInvokeCtx {
             run: run_root,
@@ -916,6 +921,9 @@ pub(crate) struct CurrentSlots {
     /// The `stack_used` of the frame whose frameless call gave up and now runs in the ordinary
     /// form. The calls below it stay ordinary, so nothing is tried twice; the maximum otherwise.
     pub(crate) gave_up_at: u64,
+    /// The state of the run; null in a unit test that builds a run by hand.
+    pub(crate) state: *mut RawExecState,
+    pub(crate) answer: crate::slices::Answer,
 }
 
 /// A function and one of its blocks as [`CurrentSlots::site`] holds them.
@@ -935,6 +943,8 @@ impl Default for CurrentSlots {
             stack_used: 0,
             native_low: crate::stack_guard::native_stack_limit(),
             gave_up_at: u64::MAX,
+            state: std::ptr::null_mut(),
+            answer: crate::slices::Answer::default(),
         }
     }
 }

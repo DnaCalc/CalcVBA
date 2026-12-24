@@ -1706,3 +1706,53 @@ End Sub
         );
     }
 }
+
+#[test]
+fn object_array_receiver_survives_replacement_during_a_call() {
+    let modules = [
+        (
+            "Main",
+            Procedural,
+            r#"
+Public score As Long
+Public finished As Long
+Public items(-2 To 0, 3 To 4) As Widget
+Sub Main()
+    Dim i As Long
+    On Error Resume Next
+    For i = -2 To 0
+        Set items(i, 4) = New Widget
+        score = score + items(i, 4).Remove(i)
+        score = score + finished
+        Err.Clear
+        score = score + items(i, 4).Remove(i)
+        score = score + Err.Number
+    Next
+    Err.Clear
+    score = score + items(1, 4).Remove(1)
+    score = score + Err.Number
+End Sub
+"#,
+        ),
+        (
+            "Widget",
+            Class,
+            r#"
+Public Function Remove(ByVal at As Long) As Long
+    Set items(at, 4) = Nothing
+    Remove = 100 * finished
+End Function
+Private Sub Class_Terminate()
+    finished = finished + 1
+End Sub
+"#,
+        ),
+    ];
+    for engine in [Executor::Vm3, Executor::Jit] {
+        assert_completed_prefix_i32(
+            "array receiver",
+            run_modules(engine, &modules, "VBAProject"),
+            &[588, 3],
+        );
+    }
+}

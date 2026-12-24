@@ -31,6 +31,7 @@ pub(crate) enum Lane {
 pub(crate) enum ElementKind {
     Number(Lane),
     Text,
+    Object,
     Variant,
 }
 
@@ -38,6 +39,7 @@ impl ElementKind {
     pub(crate) fn of(element: &CalcTy) -> Option<Self> {
         match element {
             CalcTy::Str => Some(Self::Text),
+            CalcTy::Object(_) => Some(Self::Object),
             CalcTy::Variant => Some(Self::Variant),
             _ => Lane::of(element).map(Self::Number),
         }

@@ -2323,7 +2323,7 @@ pub(crate) unsafe fn order_project_member_call_args(
     com_class: bool,
     args: &[JitCallArgDesc],
     names: &[JitCallArgNameDesc],
-) -> Result<Vec<JitCallArgDesc>, i32> {
+) -> Result<(Vec<JitCallArgDesc>, Option<Vec<JitCallArgDesc>>), i32> {
     if args.len() != names.len() {
         return Err(ST_FAULT);
     }
@@ -2337,16 +2337,17 @@ pub(crate) unsafe fn order_project_member_call_args(
         .map(|name| unsafe { call_arg_name_preserved(*name) })
         .collect::<Result<Vec<_>, _>>()?;
     let actuals = args.iter().copied().zip(names.iter().map(Option::as_deref));
-    Ok(
+    let (ordered, rest) =
         calcvba_rt_abi::order_project_arguments(func, com_class, actuals, |arg| {
             arg.kind == JIT_CALL_ARG_OMITTED
         })
         // SAFETY: the enclosing call owns the live same-thread error state.
-        .map_err(|fault| unsafe { calcvba_rt_abi::seat_fault(state, fault) })?
+        .map_err(|fault| unsafe { calcvba_rt_abi::seat_fault(state, fault) })?;
+    let ordered = ordered
         .into_iter()
         .map(|arg| arg.unwrap_or_else(omitted_call_arg_desc))
-        .collect(),
-    )
+        .collect();
+    Ok((ordered, rest))
 }
 
 // SAFETY CONTRACT: `state` must be null or the exact live, uniquely borrowed,
@@ -2359,7 +2360,7 @@ pub(crate) unsafe fn seed_jit_member_frame_args(
     func: &CalcFunc,
     frame: &mut JitFrame,
     caller_frame: usize,
-    args: &[JitCallArgDesc],
+    (args, rest): (&[JitCallArgDesc], Option<&[JitCallArgDesc]>),
     pending_param_array_aliases: &mut Vec<(usize, Vec<Option<SlotAlias>>)>,
 ) -> i32 {
     let hidden = hidden_me_receiver_param_count(func);
@@ -2375,11 +2376,8 @@ pub(crate) unsafe fn seed_jit_member_frame_args(
             return ST_FAULT;
         };
         if param_info.variadic {
-            if !is_m4_4_supported_paramarray_param(&param.ty, param_info)
-                || arg.kind != JIT_CALL_ARG_BYVAL_VARIANT
-            {
-                return ST_FAULT;
-            }
+            // Its array follows below, from `rest`.
+            continue;
         } else if !is_jit_static_call_ty(&param.ty) {
             return ST_FAULT;
         }
@@ -2398,20 +2396,11 @@ pub(crate) unsafe fn seed_jit_member_frame_args(
             JIT_CALL_ARG_BYVAL_VARIANT | JIT_CALL_ARG_BYREF_ALIAS | JIT_CALL_ARG_BYREF_COPY
                 if !param_info.by_ref
                     && (is_jit_variant_carrier_ty(&param.ty)
-                        || numeric_call_target(&param.ty).is_some()
-                        || param_info.variadic) =>
+                        || numeric_call_target(&param.ty).is_some()) =>
             {
-                let param_array_aliases = if param_info.variadic {
-                    param_array_aliases_for_call_arg(run, arg)
-                } else {
-                    None
-                };
                 let Some(value) = call_arg_variant_value(run, arg) else {
                     return ST_FAULT;
                 };
-                if param_info.variadic && value.safearray_bounds_len().is_none() {
-                    return ST_FAULT;
-                }
                 frame.locals[param_index] =
                     match calcvba_rt_abi::coerce_project_argument(&value, param) {
                         Ok(value) => value,
@@ -2422,9 +2411,6 @@ pub(crate) unsafe fn seed_jit_member_frame_args(
                             };
                         }
                     };
-                if let Some(aliases) = param_array_aliases {
-                    pending_param_array_aliases.push((param_index, aliases));
-                }
             }
             JIT_CALL_ARG_OMITTED => {
                 // SAFETY: the current compiled-run boundary owns the live unique state handle.
@@ -2438,7 +2424,6 @@ pub(crate) unsafe fn seed_jit_member_frame_args(
             // `o.Bump n:=5` to `Bump(n As Long)` coerces the value and leaves the caller alone.
             JIT_CALL_ARG_BYVAL_VARIANT
                 if param_info.by_ref
-                    && !param_info.variadic
                     && (is_jit_variant_carrier_ty(&param.ty)
                         || numeric_call_target(&param.ty).is_some()
                         || matches!(param.ty, CalcTy::Str | CalcTy::FixedStr(_))) =>
@@ -2503,6 +2488,40 @@ pub(crate) unsafe fn seed_jit_member_frame_args(
                 }
             }
             _ => return ST_FAULT,
+        }
+    }
+    if let Some(rest) = rest
+        && let Some((index, param)) = func.locals[..func.param_count]
+            .iter()
+            .enumerate()
+            .find(|(_, local)| local.param.as_ref().is_some_and(|info| info.variadic))
+    {
+        if !param
+            .param
+            .as_ref()
+            .is_some_and(|info| is_m4_4_supported_paramarray_param(&param.ty, info))
+        {
+            return ST_FAULT;
+        }
+        let mut waiting = rest.iter();
+        let array = SafeArray::array_literal_of(0, rest.len(), || {
+            call_arg_variant_value(run, *waiting.next()?)
+        });
+        let Ok(Some(array)) = array else {
+            return ST_FAULT;
+        };
+        let aliases: Vec<_> = rest
+            .iter()
+            .map(|arg| {
+                (arg.kind == JIT_CALL_ARG_BYREF_ALIAS)
+                    .then(|| current_frame_slot(run, arg.area as u32, arg.index as u32))
+                    .flatten()
+                    .and_then(|alias| resolve_slot_alias(run, alias))
+            })
+            .collect();
+        frame.locals[index] = Variant::from_safearray(array);
+        if aliases.iter().any(Option::is_some) {
+            pending_param_array_aliases.push((index, aliases));
         }
     }
     // Trailing parameters the call left out (`o.Item` with no argument list, `CallByName`): an

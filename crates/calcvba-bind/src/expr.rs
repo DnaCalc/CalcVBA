@@ -817,7 +817,7 @@ impl<'a> ProcLower<'a> {
                         _ => ProjectMemberKind::PropertyGet,
                     };
                     let signature = self.project_property_accessor_signature(sym, kind, &member)?;
-                    let args = self.bind_proc_args(arglist, &signature, sym)?;
+                    let args = self.bind_member_args(arglist, &signature, sym)?;
                     let ret = signature.return_type.unwrap_or(VarTypeRef::Variant);
                     let dispatch = self.interface_dispatch_name(&recv.ty, &member);
                     self.note_default_dispatch(source, kind, &binding);

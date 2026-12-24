@@ -143,6 +143,13 @@ End Property
 Public Sub Double(ParamArray Values() As Variant)
     Values(0) = Values(0) * 2
 End Sub
+Public Sub Twice(ParamArray Values() As Variant)
+    Values(0) = Values(0) * 2
+    Values(1) = Values(1) * 2
+End Sub
+Public Function Count(ParamArray Values() As Variant) As Long
+    Count = UBound(Values) - LBound(Values) + 1
+End Function
 ";
     const PLAIN: &str =
         "Public Function Joined(ByVal Head As Long, ParamArray Rest() As Variant) As Double
@@ -170,12 +177,47 @@ End Function
         ("S.Double X\nTotal = X", 4.0),
         ("Total = Joined(1, X, 3)", 123.0),
         ("Total = Joined(7)", 7.0),
+        // Through an Object, by position, with a named argument, and through CallByName.
+        ("O.Polygon 1, X, X + 1, 4&\nTotal = S.Sum", 1234.0),
+        ("O.Polygon 5\nTotal = S.Sum", 5.0),
+        ("O.Polygon Fill:=6\nTotal = O.Sum", 6.0),
+        (
+            "CallByName O, \"Polygon\", VbMethod, 1, 2, 3\nTotal = O.Sum",
+            123.0,
+        ),
+        (
+            "Total = O.Count + 10 * O.Count(1) + 100 * O.Count(X, , 3)",
+            310.0,
+        ),
+        ("O.Double X\nTotal = X", 4.0),
+        ("S.Double A(1)\nTotal = A(1)", 6.0),
+        ("O.Double A(1)\nTotal = A(1)", 6.0),
+        ("O.Double V\nTotal = V", 10.0),
+        ("O.Double (X)\nTotal = X", 2.0),
+        ("Total = O.Count(A)", 1.0),
+        // A class of the same project.
+        (
+            "Set M = New Shape\nM.Polygon 1, X, X + 1, 4&\nTotal = M.Sum",
+            1234.0,
+        ),
+        (
+            "Set M = New Shape\nM.Twice X, A(1)\nTotal = 10 * X + A(1)",
+            46.0,
+        ),
+        (
+            "Set M = New Shape\nTotal = M.Count + 10 * M.Count(A, , 3)",
+            30.0,
+        ),
+        ("O.Twice X, X\nTotal = X", 8.0),
+        ("S.Twice X, X\nTotal = X", 8.0),
     ] {
         let mut main = using(modules.clone());
         main.modules[0].source = format!(
-            "Public Function Total() As Double\nDim S As Lib.Shape, X As Single\n\
-             Set S = New Lib.Shape\nX = 2\n{code}\nEnd Function\n"
+            "Public Function Total() As Double\nDim S As Lib.Shape, O As Object, X As Single\n\
+             Dim A(2) As Integer, V As Variant, M As Shape\n\
+             Set S = New Lib.Shape\nSet O = S\nX = 2\nA(1) = 3\nV = 5\n{code}\nEnd Function\n"
         );
+        main.modules.push(modules[0].clone());
         let compiled =
             Module::load_project_with_compiled_references(&main, &[&image], resolver, Mode::Native)
                 .unwrap();

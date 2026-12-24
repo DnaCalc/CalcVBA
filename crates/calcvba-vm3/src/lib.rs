@@ -6252,7 +6252,7 @@ impl<'h> Vm3<'h> {
                 targets.sort_by_key(|(order, ..)| *order);
                 for index in 0..targets.len() {
                     let (_, sink, handler, owner_bundle) = targets[index].clone();
-                    match self.run_method(owner_bundle, FuncId(handler), sink, args) {
+                    match self.run_method(owner_bundle, FuncId(handler), sink, args, None) {
                         Ok(_) => {}
                         Err(Vm3Error::Waiting) => {
                             targets.drain(..index);
@@ -7484,7 +7484,7 @@ impl<'h> Vm3<'h> {
         let Some(initialize) = self.cur_program().classes[class_idx].initialize else {
             return Ok(());
         };
-        match self.run_method(self.cur, initialize, instance.clone(), &[]) {
+        match self.run_method(self.cur, initialize, instance.clone(), &[], None) {
             Ok(_) => Ok(()),
             Err(Vm3Error::Waiting) => Err(Vm3Error::Waiting),
             Err(error) => {
@@ -7610,9 +7610,10 @@ impl<'h> Vm3<'h> {
         proc: FuncId,
         me: Variant,
         args: &[CalcArg],
+        rest: Option<&[CalcArg]>,
     ) -> Result<Variant, Vm3Error> {
         if !calcvba_hal::wait::allowed() {
-            return self.run_proc_with_me(target_prog, proc, me, args);
+            return self.run_proc_with_me(target_prog, proc, me, args, rest);
         }
         let base = self.frames.len();
         let enclosing = self.waiting_handler.replace(base);
@@ -7629,7 +7630,7 @@ impl<'h> Vm3<'h> {
                 self.repeat_host_call = true;
                 self.finish_proc_with_me(base, parked.cur)
             }
-            None => self.run_proc_with_me(target_prog, proc, me, args),
+            None => self.run_proc_with_me(target_prog, proc, me, args, rest),
         };
         self.waiting_handler = enclosing;
         result
@@ -7643,12 +7644,14 @@ impl<'h> Vm3<'h> {
     /// `frames.len() == base + 1` on a normal `Return` *without* popping, and leaves the
     /// faulting frame in place on an uncaught fault — so afterwards we restore the caller's
     /// error state (saved on the frame we pushed) and truncate back to `base` either way.
+    /// `rest` are the elements of the callee's ParamArray, which `args` leaves out.
     fn run_proc_with_me(
         &mut self,
         target_prog: usize,
         proc: FuncId,
         me: Variant,
         args: &[CalcArg],
+        rest: Option<&[CalcArg]>,
     ) -> Result<Variant, Vm3Error> {
         // Preserve the caller's program across the nested run_loop: it leaves `cur` at the
         // callee's program (run_loop re-derives cur per iteration), so the caller's post-call
@@ -7706,6 +7709,17 @@ impl<'h> Vm3<'h> {
                 pending_param_array_aliases.push((Loc::Local(base, li), aliases));
             }
         }
+        if let Some(rest) = rest
+            && let Some(li) = callee.locals[..callee.param_count]
+                .iter()
+                .position(|local| local.param.as_ref().is_some_and(|param| param.variadic))
+        {
+            let (array, aliases) = self.param_array(rest)?;
+            frame.slots[li] = array;
+            if aliases.iter().any(Option::is_some) {
+                pending_param_array_aliases.push((Loc::Local(base, li), aliases));
+            }
+        }
         let saved_err = self.exec.err_engine.enter_activation();
         frame.saved_error_mode = saved_err.error_mode;
         frame.saved_active_error = saved_err.active_error;
@@ -7714,6 +7728,31 @@ impl<'h> Vm3<'h> {
             self.param_array_aliases.insert(loc, aliases);
         }
         self.finish_proc_with_me(base, saved_cur)
+    }
+
+    /// The array of a ParamArray whose elements a late-bound call gives, and the caller's variables
+    /// that they stand for.
+    fn param_array(
+        &mut self,
+        elements: &[CalcArg],
+    ) -> Result<(Variant, Vec<Option<Loc>>), Vm3Error> {
+        let mut values = Vec::with_capacity(elements.len());
+        let mut aliases = Vec::with_capacity(elements.len());
+        for element in elements {
+            let (value, alias) = match element {
+                CalcArg::ByVal(op) => (self.operand(op)?, None),
+                CalcArg::ByRef(place) => (
+                    self.operand(&CalcOperand::Use(*place))?,
+                    Some(self.resolve(place)),
+                ),
+                CalcArg::Omitted => (Variant::from_error_code(MISSING_ARG), None),
+            };
+            values.push(value);
+            aliases.push(alias);
+        }
+        let array = SafeArray::array_literal(0, values)
+            .map_err(|error| Vm3Error::Fault(Fault::new(7, error)))?;
+        Ok((Variant::from_safearray(array), aliases))
     }
 
     /// Run the frame pushed at `base` to its end and give the caller its state back.
@@ -7915,7 +7954,7 @@ impl<'h> Vm3<'h> {
                 if vm.halting || vm.debug_drain_ended() {
                     return false;
                 }
-                match vm.run_proc_with_me(bundle, proc, me, &[]) {
+                match vm.run_proc_with_me(bundle, proc, me, &[], None) {
                     Ok(_) => false,
                     // A debugger ended the run at a stop inside this `Class_Terminate`.
                     Err(Vm3Error::Halted) => {
@@ -8050,7 +8089,7 @@ impl<'h> Vm3<'h> {
         proc: FuncId,
         com_class: bool,
         args: &[CalcCallArg],
-    ) -> Result<Vec<CalcArg>, Vm3Error> {
+    ) -> Result<(Vec<CalcArg>, Option<Vec<CalcArg>>), Vm3Error> {
         let callee = self
             .exec
             .programs
@@ -8081,11 +8120,12 @@ impl<'h> Vm3<'h> {
                 (lowered, name)
             })
             .collect::<Vec<_>>();
-        let ordered: Vec<CalcArg> =
+        let (ordered, rest) =
             calcvba_rt_abi::order_project_arguments(callee, com_class, actuals, |arg| {
                 matches!(arg, CalcArg::Omitted)
             })
-            .map_err(Vm3Error::Fault)?
+            .map_err(Vm3Error::Fault)?;
+        let ordered: Vec<CalcArg> = ordered
             .into_iter()
             .map(|arg| arg.unwrap_or(CalcArg::Omitted))
             .collect();
@@ -8095,7 +8135,7 @@ impl<'h> Vm3<'h> {
                 self.require_byref_type(place, formal)?;
             }
         }
-        Ok(ordered)
+        Ok((ordered, rest))
     }
 
     fn dispatch_project_default_member(
@@ -8345,9 +8385,10 @@ impl<'h> Vm3<'h> {
                 // ByRef args alias the caller's place (write-back); named arguments reorder by
                 // the callee parameter names before the frame is seeded.
                 let com_class = object.class_descriptor().is_com_class();
-                let proc_args = self.project_call_args(obj_bundle, proc, com_class, args)?;
+                let (proc_args, rest) =
+                    self.project_call_args(obj_bundle, proc, com_class, args)?;
                 // Run the method body in the object's program (target_prog = obj_bundle).
-                self.run_method(obj_bundle, proc, me, &proc_args)
+                self.run_method(obj_bundle, proc, me, &proc_args, rest.as_deref())
             }
             calcvba_runtime::RuntimeMemberBacking::Field(field_token) => self
                 .dispatch_project_field_member(&object, member, field_token, requested_kind, args),
@@ -8894,6 +8935,7 @@ impl<'h> Vm3<'h> {
                 FuncId(proc),
                 Variant::from_object_ref(object),
                 &[],
+                None,
             )?,
             calcvba_runtime::RuntimeMemberBacking::Field(field_token) => self
                 .dispatch_project_field_member_values(
@@ -11339,7 +11381,7 @@ mod tests {
         let host: &'static NullHostServices =
             Box::leak(Box::new(NullHostServices::new(HostPolicy::default())));
         let vm = Vm3::activate(oxp, host).expect("activate");
-        let args = vm
+        let (args, _) = vm
             .project_call_args(
                 0,
                 FuncId(1),

@@ -3000,10 +3000,13 @@ pub(crate) unsafe fn cleanup_jit_frame_withevents_owners(
     // SAFETY: this helper inherits the live unique state handle; the frame's
     // Variant storage remains initialized and immutably borrowed for the call.
     unsafe {
-        clear_jit_withevents_owners_before_releasing_values(
-            state,
-            frame.locals.iter().chain(frame.temps.iter()),
-        )
+        match frame.possible_event_owners() {
+            Some(values) => clear_jit_withevents_owners_before_releasing_values(state, values),
+            None => clear_jit_withevents_owners_before_releasing_values(
+                state,
+                frame.locals.iter().chain(frame.temps.iter()),
+            ),
+        }
     }
 }
 

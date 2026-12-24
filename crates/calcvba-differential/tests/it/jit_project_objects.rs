@@ -1582,3 +1582,61 @@ End Sub
         );
     }
 }
+
+#[test]
+fn frame_exit_counts_both_variant_and_typed_references_to_one_listener() {
+    let modules = [
+        (
+            "Main",
+            Procedural,
+            r#"
+Public score As Long
+Public finished As Long
+Private Sub Listen(ByVal sender As Bell)
+    Dim value As Listener, twice As Variant, caption As String, i As Long
+    Set value = New Listener
+    value.Wire sender
+    Set twice = value
+    For i = 1 To 3
+        caption = caption & i
+    Next
+    sender.Ring
+End Sub
+Sub Main()
+    Dim sender As New Bell
+    Listen sender
+    score = score + finished * 10
+    sender.Ring
+End Sub
+"#,
+        ),
+        (
+            "Bell",
+            Class,
+            "Public Event Rang()\nPublic Sub Ring()\n RaiseEvent Rang\nEnd Sub\n",
+        ),
+        (
+            "Listener",
+            Class,
+            r#"
+Private WithEvents source As Bell
+Public Sub Wire(ByVal sender As Bell)
+    Set source = sender
+End Sub
+Private Sub source_Rang()
+    score = score + 1
+End Sub
+Private Sub Class_Terminate()
+    finished = finished + 1
+End Sub
+"#,
+        ),
+    ];
+    for engine in [Executor::Vm3, Executor::Jit] {
+        assert_completed_prefix_i32(
+            "WithEvents frame exit",
+            run_modules(engine, &modules, "VBAProject"),
+            &[11, 1],
+        );
+    }
+}

@@ -427,24 +427,14 @@ struct InitialSlots {
     owned: Vec<u32>,
     /// The slots that may own something when the activation ends: not those of a number's type.
     owners: Vec<u32>,
-    /// Cells that can directly own an instance with WithEvents variables.
-    objects: Vec<u32>,
 }
 
 impl InitialSlots {
     fn new<'t>(cells: Vec<Variant>, types: impl Iterator<Item = &'t CalcTy>) -> Self {
-        let mut owners = Vec::new();
-        let mut objects = Vec::new();
-        let mut types = types;
-        for index in 0..cells.len() as u32 {
-            let ty = types.next();
-            if ty.and_then(crate::plan::Lane::of).is_none() {
-                owners.push(index);
-            }
-            if matches!(ty, Some(CalcTy::Object(_) | CalcTy::Variant)) {
-                objects.push(index);
-            }
-        }
+        let mut numbers = types.map(|ty| crate::plan::Lane::of(ty).is_some());
+        let owners = (0..cells.len() as u32)
+            .filter(|_| numbers.next() != Some(true))
+            .collect();
         let is_bits = |cell: &Variant| {
             Variant::raw_vt_is_trivial_copy(cell.raw_vt())
                 || (cell.raw_vt() == VarType::Object as u16 && cell.as_object_ref().is_none())
@@ -461,7 +451,6 @@ impl InitialSlots {
             cells,
             owned,
             owners,
-            objects,
         }
     }
 
@@ -606,23 +595,6 @@ const MAX_SPARE: usize = 64;
 const SEARCHED: usize = 4;
 
 impl JitFrame {
-    /// Synthetic argument frames have no template. Inspect every cell there.
-    pub(crate) fn possible_event_owners(&self) -> Option<impl Iterator<Item = &Variant>> {
-        // SAFETY: the image owns the template for the entire run.
-        let template = unsafe { self.template.as_ref() }?;
-        let locals = template
-            .locals
-            .objects
-            .iter()
-            .map(|i| &self.locals[*i as usize]);
-        let temps = template
-            .temps
-            .objects
-            .iter()
-            .map(|i| &self.temps[*i as usize]);
-        Some(locals.chain(temps))
-    }
-
     /// Make sure the frame's procedure has machine code: `compile` gives it once.
     #[inline]
     pub(crate) fn compiled(

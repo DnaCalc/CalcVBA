@@ -6293,8 +6293,24 @@ pub(crate) unsafe extern "C" fn rt_jit_validate_assignment(
         // SAFETY: null was rejected and the compiled caller writes one descriptor to
         // a stack slot that stays live for this helper call.
         let operand = unsafe { *operand };
-        // SAFETY: null was rejected and this helper clones the source only.
+        // SAFETY: null was rejected and this helper only reads the source.
         let run_ref = unsafe { &*run };
+        // On a hit the source slot keeps the object alive for the entire check.
+        // ByRef cells and host objects still need the full read below.
+        if intent & 0xff == JIT_ASSIGN_INTENT_SET
+            && operand.kind == JIT_VARIANT_OPERAND_PLACE
+            // SAFETY: null or a site retained by the live image.
+            && let Some(target) = unsafe { target.as_ref() }
+            && let Some(slot) = slot_ref(run_ref, operand.area as u32, operand.index as u32)
+            && let Some(mismatch) = target.cached(slot)
+        {
+            return if mismatch {
+                // SAFETY: the current compiled entry owns the execution state.
+                unsafe { rt_raise_type_mismatch(state) }
+            } else {
+                ST_OK
+            };
+        }
         let Some(value) = variant_operand_value_from_compiled_desc!(run_ref, operand) else {
             return ST_FAULT;
         };
@@ -6361,6 +6377,7 @@ pub(crate) unsafe extern "C" fn rt_jit_validate_assignment(
 /// require the host to decide on every assignment.
 pub(crate) struct SetTarget {
     name: Box<str>,
+    last: std::cell::Cell<Option<(usize, i32, bool)>>,
     classes: std::cell::RefCell<HashMap<(usize, i32), bool>>,
 }
 
@@ -6368,8 +6385,17 @@ impl SetTarget {
     pub(crate) fn new(name: &str) -> Self {
         Self {
             name: name.into(),
+            last: Default::default(),
             classes: Default::default(),
         }
+    }
+
+    /// Only the program and class matter for a project object at this site.
+    /// Most sites see the same pair on successive calls.
+    pub(crate) fn cached(&self, value: &Variant) -> Option<bool> {
+        let (program, route, mismatch) = self.last.get()?;
+        let (source, class, _) = calcvba_runtime::object_ref::borrow_project_instance_info(value)?;
+        (program == source && route == class).then_some(mismatch)
     }
 
     pub(crate) fn mismatch(&self, exec: &ExecState<'_>, object: &ObjectRef) -> Option<bool> {
@@ -6391,13 +6417,13 @@ impl SetTarget {
         let program = object.bundle_id() as usize;
         let source = exec.programs.get(program)?.program;
         let key = (program, object.route_key());
-        Some(
-            *self
-                .classes
-                .borrow_mut()
-                .entry(key)
-                .or_insert_with(|| check(Some(source))),
-        )
+        let mismatch = *self
+            .classes
+            .borrow_mut()
+            .entry(key)
+            .or_insert_with(|| check(Some(source)));
+        self.last.set(Some((program, key.1, mismatch)));
+        Some(mismatch)
     }
 }
 

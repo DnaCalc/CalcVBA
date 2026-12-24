@@ -207,10 +207,17 @@ impl Getter {
             ResultKind::Text if value.raw_vt() == VarType::String as u16 => {}
             ResultKind::Value if crate::plain::is_plain(&value) => {}
             ResultKind::Set(target) if value.raw_vt() == VarType::Object as u16 => {
-                if let Some(object) = value.as_object_ref()
-                    && (!object.is_project_instance() || target.mismatch(exec, &object)?)
-                {
-                    return None;
+                if !value.core().pointer().is_null() {
+                    match target.cached(&value) {
+                        Some(false) => {}
+                        Some(true) => return None,
+                        None => {
+                            let object = value.as_object_ref()?;
+                            if !object.is_project_instance() || target.mismatch(exec, &object)? {
+                                return None;
+                            }
+                        }
+                    }
                 }
             }
             _ => return None,

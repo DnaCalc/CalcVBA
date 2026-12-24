@@ -1756,3 +1756,67 @@ End Sub
         );
     }
 }
+
+/// The same getter can return different classes, or Nothing. A failed Set leaves
+/// the old destination alive until the next successful assignment.
+#[test]
+fn typed_set_from_a_getter_keeps_the_old_value_on_mismatch() {
+    let modules = [
+        (
+            "Main",
+            Procedural,
+            r#"
+Public score As Long
+Public finished As Long
+Sub Main()
+    Dim h As New Holder, item As Widget, i As Long, attempt As Long
+    On Error Resume Next
+    For i = 1 To 6
+        If i Mod 3 = 1 Then
+            Set h.saved = New Widget
+        ElseIf i Mod 3 = 2 Then
+            Set h.saved = New Other
+        Else
+            Set h.saved = Nothing
+        End If
+        For attempt = 1 To 2
+            Err.Clear
+            Set item = h.Child
+            If (Err.Number = 13) <> (i Mod 3 = 2) Then score = -10000
+        Next
+        If Err.Number = 13 Then score = score + 10
+        If Not item Is Nothing Then score = score + 1
+        score = score + 100 * finished
+    Next
+End Sub
+"#,
+        ),
+        (
+            "Holder",
+            Class,
+            r#"
+Public saved As Object
+Public Property Get Child() As Object
+    Set Child = saved
+End Property
+"#,
+        ),
+        (
+            "Widget",
+            Class,
+            "Private Sub Class_Terminate()\n finished = finished + 1\nEnd Sub\n",
+        ),
+        (
+            "Other",
+            Class,
+            "Private Sub Class_Terminate()\n finished = finished + 10\nEnd Sub\n",
+        ),
+    ];
+    for engine in [Executor::Vm3, Executor::Jit] {
+        assert_completed_prefix_i32(
+            "typed Set from getter",
+            run_modules(engine, &modules, "VBAProject"),
+            &[5524, 22],
+        );
+    }
+}

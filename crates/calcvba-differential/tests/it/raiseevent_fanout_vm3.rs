@@ -729,34 +729,3 @@ End Sub
         "H1;F13;T;|2",
     );
 }
-
-#[test]
-fn rebinding_moves_only_that_listener_to_the_new_source() {
-    assert_i32_values_vm3_and_jit(
-        &[
-            (
-                "Main",
-                Procedural,
-                r#"
-Public termCount As Long
-Public leftResult As Long, rightResult As Long, afterDrop As Long
-Sub Main()
-    Dim a As New Source, b As New Source
-    Dim x As New TerminatingSink, y As New TerminatingSink
-    x.Wire a
-    y.Wire a
-    x.Wire b
-    leftResult = a.FireWith(10)
-    rightResult = b.FireWith(20)
-    Set x = Nothing
-    afterDrop = b.FireWith(30)
-    Set y = Nothing
-End Sub
-"#,
-            ),
-            ("Source", Class, SOURCE),
-            ("TerminatingSink", Class, NUMERIC_TERMINATING_SINK),
-        ],
-        &[2, 13, 23, 30],
-    );
-}

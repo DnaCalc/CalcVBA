@@ -311,70 +311,6 @@ pub struct EventBinding {
     pub order: u64,
 }
 
-/// Keep one owning copy of each subscription. The reverse index holds only
-/// keys, so it neither prolongs object lifetime nor changes finalizer order.
-#[derive(Default)]
-pub struct EventBindings {
-    by_owner: std::collections::BTreeMap<i64, EventBinding>,
-    by_source: HashMap<i32, Vec<i64>>,
-}
-
-impl EventBindings {
-    pub fn is_empty(&self) -> bool {
-        self.by_owner.is_empty()
-    }
-
-    pub fn get(&self, key: &i64) -> Option<&EventBinding> {
-        self.by_owner.get(key)
-    }
-
-    fn source(binding: &EventBinding) -> i32 {
-        binding
-            .source
-            .as_object_ref()
-            .map_or(0, |object| object.raw())
-    }
-
-    pub fn insert(&mut self, key: i64, binding: EventBinding) {
-        self.remove(&key);
-        self.by_source
-            .entry(Self::source(&binding))
-            .or_default()
-            .push(key);
-        self.by_owner.insert(key, binding);
-    }
-
-    pub fn remove(&mut self, key: &i64) {
-        if let Some(old) = self.by_owner.remove(key) {
-            let source = Self::source(&old);
-            if let Some(keys) = self.by_source.get_mut(&source) {
-                keys.retain(|held| held != key);
-                if keys.is_empty() {
-                    self.by_source.remove(&source);
-                }
-            }
-        }
-    }
-
-    pub fn disconnect_owner(&mut self, owner: i32) {
-        let first = i64::from(owner) << 32;
-        let range = first..=first | 0xffff_ffff;
-        while let Some((&key, _)) = self.by_owner.range(range.clone()).next() {
-            self.remove(&key);
-        }
-    }
-
-    /// A raw ID can be shared by outside objects. Callers still apply their
-    /// identity test and snapshot the targets before entering the first handler.
-    pub fn for_source(&self, raw: i32) -> impl Iterator<Item = (&i64, &EventBinding)> {
-        self.by_source
-            .get(&raw)
-            .into_iter()
-            .flatten()
-            .map(|key| (key, &self.by_owner[key]))
-    }
-}
-
 /// A WithEvents variable's sink advised on a COM source (step 8c): the sink delivers its events
 /// synchronously to the running program for this subscription. Dropping it unadvises the sink.
 pub struct ComEventConnection {
@@ -441,7 +377,7 @@ pub fn deferred_compile_message(args: &[Variant]) -> String {
 pub struct EventFabric<'h> {
     pub automatic: Rc<std::cell::RefCell<automatic_events::AutomaticEventState>>,
     /// By owner and variable: the owner's number is the upper half of the key.
-    pub withevents: EventBindings,
+    pub withevents: std::collections::BTreeMap<i64, EventBinding>,
     pub next_withevents_order: u64,
     /// WithEvents sinks advised on COM sources, by WithEvents key.
     pub com_connections: HashMap<i64, ComEventConnection>,
@@ -456,10 +392,7 @@ impl EventFabric<'_> {
     /// How many WithEvents variables of an object are connected.
     pub fn connected_variables(&self, owner: i32) -> usize {
         let first = i64::from(owner) << 32;
-        self.withevents
-            .by_owner
-            .range(first..=first | 0xffff_ffff)
-            .count()
+        self.withevents.range(first..=first | 0xffff_ffff).count()
     }
 }
 

@@ -2080,7 +2080,8 @@ fn a_large_procedure_without_room_for_its_quick_code_is_optimized_at_once() {
             let compiled = JitEngine.compile_image(&[&program]).expect("compile");
             compiled.code.entry(0, 0).expect("quick code");
             assert_eq!(compiled.code.is_optimized(0, 0), Some(false));
-            compiled.code.set_quick_frame(0, 0, 1024 * 1024);
+            // The thread may get a larger stack than it asks for, one that another left.
+            compiled.code.set_quick_frame(0, 0, u32::MAX);
             let host = NullHostServices::new(HostPolicy::default());
             let outcome = compiled.run(&host).expect("run");
             assert!(!outcome.raised, "{:?}", outcome.err);
@@ -2454,6 +2455,7 @@ fn jit_call_helper_raises_error_28_at_stack_budget() {
         program_count: program_images.len(),
         current: Default::default(),
         spare: Vec::new(),
+        parked: Vec::new(),
     };
     let mut frame = new_jit_frame(&program, 0, &program.funcs[0]).expect("frame");
     frame.stack_used = calcvba_rt_abi::stack_budget::STACK_BUDGET;
@@ -2501,6 +2503,7 @@ fn jit_compiled_static_call_raises_error_28_at_stack_budget() {
         program_count: program_images.len(),
         current: Default::default(),
         spare: Vec::new(),
+        parked: Vec::new(),
     };
     let mut frame = new_jit_frame(&program, 0, &program.funcs[0]).expect("frame");
     frame.stack_used = calcvba_rt_abi::stack_budget::STACK_BUDGET;
@@ -15332,6 +15335,7 @@ fn jit_call_proc_ref_out_of_range_target_seats_error_490() {
         program_count: program_images.len(),
         current: Default::default(),
         spare: Vec::new(),
+        parked: Vec::new(),
     };
     let host = NullHostServices::new(HostPolicy::default());
     let mut exec = ExecState::new(&host);
@@ -15395,6 +15399,7 @@ fn jit_expect_proc_ref_helper_seats_error_490_for_out_of_range_target() {
         program_count: program_images.len(),
         current: Default::default(),
         spare: Vec::new(),
+        parked: Vec::new(),
     };
     let host = NullHostServices::new(HostPolicy::default());
     let mut exec = ExecState::new(&host);
@@ -15488,6 +15493,7 @@ fn jit_call_helper_installs_missing_for_omitted_variant_arg() {
         program_count: program_images.len(),
         current: Default::default(),
         spare: Vec::new(),
+        parked: Vec::new(),
     };
     let host = NullHostServices::new(HostPolicy::default());
     let mut exec = ExecState::new(&host);
@@ -15584,6 +15590,7 @@ fn jit_call_helper_copies_variant_return() {
         program_count: program_images.len(),
         current: Default::default(),
         spare: Vec::new(),
+        parked: Vec::new(),
     };
     let host = NullHostServices::new(HostPolicy::default());
     let mut exec = ExecState::new(&host);
@@ -15706,6 +15713,7 @@ fn jit_fake_entry_reenters_as_new_and_registration_clears_before_context_drop() 
         program_count: program_images.len(),
         current: Default::default(),
         spare: Vec::new(),
+        parked: Vec::new(),
     };
     let host = NullHostServices::new(HostPolicy::default());
     let mut exec = ExecState::new(&host);
@@ -15824,6 +15832,7 @@ fn failing_local_and_extern_calls_restore_err_frames_and_real_paramarray_aliases
         program_count: program_images.len(),
         current: Default::default(),
         spare: Vec::new(),
+        parked: Vec::new(),
     };
     let host = NullHostServices::new(HostPolicy::default());
     let mut exec = ExecState::new(&host);

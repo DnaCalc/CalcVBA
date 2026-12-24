@@ -352,6 +352,7 @@ fn adapt_module(m: &legacy::ModuleUnit, meta: &HashMap<String, &BasProjModule>) 
                 .or_else(|| m.attributes.instancing.map(adapt_manifest_instancing)),
             prog_id: bm.and_then(|b| b.prog_id.clone()),
             description: crate::load::source_string_attribute(&m.source, "VB_Description"),
+            com_class: false,
         },
         source: m.source.clone(),
     }

@@ -404,7 +404,8 @@ impl IdAllocator {
             // `Interface_Member` implementation in this class.
             let implements = collect_module_implements(module.syntax);
             for iface in &implements {
-                alloc.interfaces.insert(fold_identifier(iface));
+                let bare = iface.rsplit('.').next().unwrap_or(iface);
+                alloc.interfaces.insert(fold_identifier(bare));
                 validate_interface_members(
                     env,
                     &module_scope_by_name,
@@ -1048,9 +1049,7 @@ impl DefaultTypeRules {
         } else {
             (end, start)
         };
-        for idx in lo..=hi {
-            self.ascii[idx] = Some(ty.clone());
-        }
+        self.ascii[lo..=hi].fill(Some(ty.clone()));
         if lo == 0 && hi == 25 && self.extended_alpha.is_none() {
             self.extended_alpha = Some(ty.clone());
         }

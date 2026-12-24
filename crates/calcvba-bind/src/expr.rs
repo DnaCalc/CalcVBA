@@ -670,7 +670,9 @@ impl<'a> ProcLower<'a> {
                 .map(|b| self.left_exception(tok.text, b, node.index_arg_list()));
             match binding {
                 Some(binding) => {
-                    if self.binding_is_module(&binding) {
+                    if self.binding_is_module(&binding)
+                        && self.bind_predeclared_instance(tok.text)?.is_none()
+                    {
                         return Err(self.module_as_value_error(tok.text));
                     }
                     if !matches!(binding.route, DispatchRoute::Value) {
@@ -680,6 +682,7 @@ impl<'a> ProcLower<'a> {
                 // A name an earlier assignment declared implicitly (no Option Explicit) is a
                 // variable: `a = Array(1): x = a(1)` indexes it.
                 None if self.is_implicit_local(tok.text) => {}
+                None if tok.text.eq_ignore_ascii_case("Me") && self.me_value().is_some() => {}
                 // The evaluation of a foreign name takes only its text: `[A1:B2](2, 1)`.
                 None if self.bind_foreign_name(tok.text).is_some() => {
                     return Err(BindError::WrongNumberOfArgumentsOrInvalidPropertyAssignment);
@@ -702,102 +705,11 @@ impl<'a> ProcLower<'a> {
         //   * any other late-bound Object, or an extensible interface that declares no default
         //     member → late dispatch of the dispid-0 default member, named "Item"
         //     (Collection/Dictionary's default).
-        if base.kind() == SyntaxKind::IdentExpr
-            && let Some(tok) = base.ident_name_token()
-            && let Some(sym) = self.resolve(tok.text).and_then(|b| b.symbol)
-            && let ty @ VarTypeRef::Object(_) = self.symbol_type(sym)
+        if let Some((source, recv)) = self.indexed_object(base)?
+            && let Some(bound) =
+                self.bind_default_member_index(source, recv, node.index_arg_list())?
         {
-            if let Some(binding) = self.resolve_default_member(&ty) {
-                match &binding.route {
-                    DispatchRoute::ProjectMember { kind } => {
-                        let sym = binding
-                            .symbol
-                            .ok_or_else(|| self.unresolved(tok.text, "default member"))?;
-                        let member = self
-                            .symbol_display_name(sym)
-                            .unwrap_or_else(|| tok.text.to_string());
-                        let kind = match kind {
-                            ProjectMemberKind::Method => ProjectMemberKind::Method,
-                            _ => ProjectMemberKind::PropertyGet,
-                        };
-                        let signature =
-                            self.project_property_accessor_signature(sym, kind, &member)?;
-                        let args = self.bind_proc_args(node.index_arg_list(), &signature, sym)?;
-                        let ret = signature.return_type.unwrap_or(VarTypeRef::Variant);
-                        let dispatch = self.interface_dispatch_name(&ty, &member);
-                        let recv = CoreValue::Load(self.place_by_name(tok.text)?);
-                        self.note_default_dispatch(tok.text, kind, &binding);
-                        return Ok(value_bound(
-                            self.late_member_call(&dispatch, kind, recv, args),
-                            ret,
-                        ));
-                    }
-                    DispatchRoute::ComMember {
-                        member_name,
-                        member_kind,
-                        interface_name,
-                        member: com_member,
-                        ..
-                    } => {
-                        // `obj(i)` is a value-context read: dispatch the default member as a
-                        // Property Get (or Method), never its Let/Set variant (a default
-                        // member that shares its dispid across get/put/putref can resolve to
-                        // the writer by typelib order).
-                        let member_kind = match member_kind {
-                            ProjectMemberKind::Method => ProjectMemberKind::Method,
-                            _ => ProjectMemberKind::PropertyGet,
-                        };
-                        let recv = CoreValue::Load(self.place_by_name(tok.text)?);
-                        let args = self.bind_com_args(node.index_arg_list(), com_member)?;
-                        return Ok(value_bound(
-                            self.early_com_call(
-                                ComCallSelector::Default {
-                                    receiver: tok.text,
-                                    name: member_name,
-                                },
-                                member_kind,
-                                interface_name,
-                                com_member,
-                                recv,
-                                args,
-                            ),
-                            com_member_return_type(com_member),
-                        ));
-                    }
-                    DispatchRoute::ExternMember {
-                        member,
-                        kind,
-                        param_types,
-                        ..
-                    } => {
-                        let kind = match kind {
-                            ProjectMemberKind::Method => ProjectMemberKind::Method,
-                            _ => ProjectMemberKind::PropertyGet,
-                        };
-                        let recv = CoreValue::Load(self.place_by_name(tok.text)?);
-                        let args = self.bind_extern_args(node.index_arg_list(), param_types)?;
-                        self.note_default_dispatch(tok.text, kind, &binding);
-                        return Ok(value_bound(
-                            self.late_member_call(member, kind, recv, args),
-                            VarTypeRef::Variant,
-                        ));
-                    }
-                    _ => {}
-                }
-            }
-            if self.binds_unknown_member_late(&ty) {
-                let recv = CoreValue::Load(self.place_by_name(tok.text)?);
-                let args = self.bind_extern_args(node.index_arg_list(), &[])?;
-                return Ok(value_bound(
-                    self.late_default_member_call(
-                        tok.text,
-                        calcvba_bundle::ProjectMemberKind::PropertyGet,
-                        recv,
-                        args,
-                    ),
-                    VarTypeRef::Variant,
-                ));
-            }
+            return Ok(bound);
         }
         // `obj.Member(args)` — a method/property call, or an index into a member
         // array. The member binder decides by resolving the member.
@@ -846,6 +758,143 @@ impl<'a> ProcLower<'a> {
             ty,
             place: Some(place),
         })
+    }
+
+    /// The object that `base` holds when an argument list after it goes to a default member: an
+    /// object variable, `Me`, or a class with a default instance by its name. A default member
+    /// that takes no arguments has been read already (`Me("TextBox1")` is
+    /// `Me.Controls("TextBox1")`).
+    pub(crate) fn indexed_object<'n>(
+        &mut self,
+        base: SyntaxNode<'n>,
+    ) -> Result<Option<(&'n str, Bound)>, BindError> {
+        if base.kind() != SyntaxKind::IdentExpr {
+            return Ok(None);
+        }
+        let Some(name) = base.ident_name_token().map(|token| token.text) else {
+            return Ok(None);
+        };
+        let recv = match self.resolve(name) {
+            Some(binding) if self.binding_is_module(&binding) => {
+                self.bind_predeclared_instance(name)?
+            }
+            Some(binding) => match binding.symbol.map(|sym| self.symbol_type(sym)) {
+                Some(ty @ VarTypeRef::Object(_)) => {
+                    let place = self.place_by_name(name)?;
+                    Some(value_bound(CoreValue::Load(place), ty))
+                }
+                _ => None,
+            },
+            None if name.eq_ignore_ascii_case("Me") && self.me_value().is_some() => {
+                Some(self.bind_expr(base)?)
+            }
+            None => None,
+        };
+        match recv {
+            Some(recv) => Ok(Some((name, self.through_plain_default(name, recv)?))),
+            None => Ok(None),
+        }
+    }
+
+    /// `recv(args)` on an object: a call of its default member. `None` when it has none to call.
+    fn bind_default_member_index(
+        &mut self,
+        source: &str,
+        recv: Bound,
+        arglist: Option<SyntaxNode<'_>>,
+    ) -> Result<Option<Bound>, BindError> {
+        if let Some(binding) = self.resolve_default_member(&recv.ty) {
+            match &binding.route {
+                DispatchRoute::ProjectMember { kind } => {
+                    let sym = binding
+                        .symbol
+                        .ok_or_else(|| self.unresolved(source, "default member"))?;
+                    let member = self
+                        .symbol_display_name(sym)
+                        .unwrap_or_else(|| source.to_string());
+                    let kind = match kind {
+                        ProjectMemberKind::Method => ProjectMemberKind::Method,
+                        _ => ProjectMemberKind::PropertyGet,
+                    };
+                    let signature = self.project_property_accessor_signature(sym, kind, &member)?;
+                    let args = self.bind_member_args(arglist, &signature, sym)?;
+                    let ret = signature.return_type.unwrap_or(VarTypeRef::Variant);
+                    let dispatch = self.interface_dispatch_name(&recv.ty, &member);
+                    self.note_default_dispatch(source, kind, &binding);
+                    return Ok(Some(value_bound(
+                        self.late_member_call(&dispatch, kind, recv.value, args),
+                        ret,
+                    )));
+                }
+                DispatchRoute::ComMember {
+                    member_name,
+                    member_kind,
+                    interface_name,
+                    member: com_member,
+                    ..
+                } => {
+                    // `obj(i)` is a value-context read: dispatch the default member as a
+                    // Property Get (or Method), never its Let/Set variant (a default
+                    // member that shares its dispid across get/put/putref can resolve to
+                    // the writer by typelib order).
+                    let member_kind = match member_kind {
+                        ProjectMemberKind::Method => ProjectMemberKind::Method,
+                        _ => ProjectMemberKind::PropertyGet,
+                    };
+                    let args = self.bind_com_args(arglist, com_member)?;
+                    return Ok(Some(value_bound(
+                        self.early_com_call(
+                            ComCallSelector::Default {
+                                receiver: source,
+                                name: member_name,
+                            },
+                            member_kind,
+                            interface_name,
+                            com_member,
+                            recv.value,
+                            args,
+                        ),
+                        com_member_return_type(com_member),
+                    )));
+                }
+                DispatchRoute::ExternMember {
+                    member,
+                    kind,
+                    param_types,
+                    ..
+                } => {
+                    let kind = match kind {
+                        ProjectMemberKind::Method => ProjectMemberKind::Method,
+                        _ => ProjectMemberKind::PropertyGet,
+                    };
+                    let args = self.bind_extern_args(arglist, param_types)?;
+                    self.note_default_dispatch(source, kind, &binding);
+                    return Ok(Some(value_bound(
+                        self.late_member_call(
+                            &self.extern_dispatch_name(&recv.ty, member),
+                            kind,
+                            recv.value,
+                            args,
+                        ),
+                        VarTypeRef::Variant,
+                    )));
+                }
+                _ => {}
+            }
+        }
+        if self.binds_unknown_member_late(&recv.ty) {
+            let args = self.bind_extern_args(arglist, &[])?;
+            return Ok(Some(value_bound(
+                self.late_default_member_call(
+                    source,
+                    calcvba_bundle::ProjectMemberKind::PropertyGet,
+                    recv.value,
+                    args,
+                ),
+                VarTypeRef::Variant,
+            )));
+        }
+        Ok(None)
     }
 
     /// Is `member` (`Module.Name`) a module-qualified non-object variable, which an argument

@@ -949,9 +949,14 @@ fn bind_one_seeded(
     for class in &mut classes {
         class.runtime_type_name = manifest.modules.iter().find_map(|module| {
             (module.module_name == class.name)
-                .then(|| calcvba_symbol::scripting::runtime_type_name(module))
+                .then(|| {
+                    calcvba_symbol::scripting::runtime_type_name(module)
+                        .map(str::to_owned)
+                        .or_else(|| {
+                            (module.attributes.com_class).then(|| module.module_name.clone())
+                        })
+                })
                 .flatten()
-                .map(str::to_owned)
         });
     }
     // Hidden class initializers are wired only through class metadata; exports,
@@ -1936,6 +1941,15 @@ impl Lower<'_> {
                 .note_span(name.offset, name.offset + name.text.len() as u32, &error);
         }
         self.tolerate(error)
+    }
+
+    /// Whether `class` is a document module of the project.
+    fn is_document_class(&self, class: calcvba_bundle::coreir::ClassId) -> bool {
+        let name = &self.ids.classes[class.0].name;
+        self.env.modules().any(|module| {
+            module.module_kind == calcvba_symbol::manifest::ModuleKind::Document
+                && module.module_name.eq_ignore_ascii_case(name)
+        })
     }
 
     /// Register a cross-bundle import and return its index in `CoreProgram.imports`.

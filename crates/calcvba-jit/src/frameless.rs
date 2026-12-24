@@ -38,11 +38,11 @@ use std::sync::{Arc, Mutex};
 pub(crate) struct Frameless {
     /// Stand for the addresses a frameless body does not have.
     placeholders: Vec<Value>,
-    run: Value,
+    pub(crate) run: Value,
     /// What is left of VBA's stack after this activation.
     stack_left: Value,
     /// The calls of other frameless procedures.
-    calls: RefCell<HashSet<ir::Inst>>,
+    pub(crate) calls: RefCell<HashSet<ir::Inst>>,
     known: Known,
     changes: undo::Changes,
 }
@@ -193,11 +193,9 @@ impl<'p> Candidates<'p> {
                         }
                     }
                     // One that gives up often would take all the work of its caller with it.
-                    own.fits &= callee.fits
-                        && !callee.cut
-                        && !callee.writes
-                        && !callee.changes
-                        && !(own.writes && callee.reads);
+                    let undone = callee.cut || callee.writes || callee.changes;
+                    let stale = own.writes && callee.reads;
+                    own.fits &= callee.fits && !undone && !stale;
                     changed |= callee.reads && !own.reads;
                     own.reads |= callee.reads;
                 }
@@ -873,12 +871,8 @@ impl<'a> LowerFunc<'a> {
         let value = lane.map(|_| builder.inst_results(call)[1]);
         let changed = builder.inst_results(call)[1 + usize::from(lane.is_some())..].to_vec();
         let done = builder.create_block();
-        let gave_up = builder
-            .ins()
-            .icmp_imm(ir::condcodes::IntCC::Equal, steps, GAVE_UP);
-        builder.ins().brif(gave_up, retry, &[], done, &[]);
+        self.take_steps_back(builder, module, steps, retry, done)?;
         self.enter(builder, done);
-        self.set_steps_left(builder, steps);
         // An object comes first and is no operand.
         let me = callee.param_count - operands.len();
         let written = (me..callee.param_count).filter(|index| known.writes_param(*index));
@@ -897,6 +891,7 @@ impl<'a> LowerFunc<'a> {
         builder.ins().jump(next, &[]);
         if self.frameless().is_none() {
             self.enter_cold(builder, retry);
+            self.steps_after_giving_up(builder);
             if known.cut {
                 self.lose_patience(builder, pointer, slot);
             }

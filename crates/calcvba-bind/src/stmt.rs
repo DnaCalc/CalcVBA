@@ -401,6 +401,14 @@ impl<'a> ProcLower<'a> {
         if matches!(target_ty, VarTypeRef::FixedArray { .. }) {
             return Err(BindError::CantAssignToArray);
         }
+        // A document module's name is the host's object, no variable that can be set (Excel
+        // 16.0.20625: `Set ThisWorkbook = Nothing` and `Set Sheet1 = Nothing`, dc-hu4zt).
+        if intent == AssignmentIntent::Set
+            && let CorePlace::Predeclared { class } = &place
+            && self.g.is_document_class(*class)
+        {
+            return Err(BindError::InvalidUseOfProperty);
+        }
         if intent == AssignmentIntent::Let {
             self.reject_udt_variant_assignment(&target_ty, &val.ty)?;
         }
@@ -920,7 +928,7 @@ impl<'a> ProcLower<'a> {
                         ..
                     }) => {
                         let call = self.late_member_call(
-                            &m,
+                            &self.extern_dispatch_name(&recv.ty, &m),
                             kind,
                             recv.value,
                             vec![CoreArg::ByVal(rhs.clone())],

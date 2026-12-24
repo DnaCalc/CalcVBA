@@ -87,6 +87,43 @@ signature than it has. WebAssembly stops, saying only that some signature is wro
 each call to a constant address is compared with the function there when the module is made, and a
 test does the same for every declared helper.
 
+## Runs that wait
+
+A MsgBox or a form on a page has its answer only later, so the run parks at the call
+(`calcvba_hal::wait`). VM3 leaves its loop and keeps its frames. The JIT's frames are on the stack,
+so a run that may wait gets a stack of its own and leaves that (`calcvba-jit/src/waiting.rs`). On
+the desktop the `corosensei` crate changes stacks. In a browser that is what JSPI does
+(`WebAssembly.promising` and `WebAssembly.Suspending`; Chrome and Edge since version 137), with the
+stack in memory changed along (`calcvba-wasm-code/src/coroutine.rs`).
+
+- **The host's frames are never on a parked stack.** The host asks to wait and returns an error, as
+  on VM3; then the run parks, and makes the call again when it is resumed. A handler or a nested
+  procedure that the host delivers runs on another stack, for the same reason.
+- **What a run entered on its thread goes with it**: its policies, its event executor and what its
+  calls may do. While it is parked the thread is as it was before the run.
+- **Giving a run up resumes it with an end**, so that its frames let go of what they hold. No
+  handler and no `Class_Terminate` runs, as on VM3. The same happens to a handler that the host
+  leaves parked when it answers the call that raised the event.
+- **A page enters the program with `coroutine::enter`** where macros start or go on, for example in
+  its message handler. No JavaScript may be on the stack between that and the run. The program
+  is linked with `-Clink-arg=--export=__stack_pointer` as well. While a run is on its own stack the
+  entry waits for it; only microtasks can come in between. Outside `enter`, and in one inside
+  another, a run cannot wait, go on or be given up: it stays parked, and one that is dropped
+  there leaks its stack.
+- **After a trap the page starts the program anew.** A Rust panic is one, because the program is
+  built without unwinding. Nothing on any stack was dropped, so nothing in that memory can be
+  relied on.
+- **A run in slices parks between two instructions** (`wait::slices`), so that the host can look for
+  a person who wants to stop it. Compiled code asks for more at the start and the end of a procedure
+  and before each pass of a loop, when it has fewer steps left than the blocks up to the next such
+  place can use (`calcvba-jit/src/slices.rs`). The call is in a cold block outside of the loop:
+  engines make better code for a loop without calls. The code goes on with its variables in
+  registers: until then nothing else runs in its session. The error of an interrupt comes at the
+  start of a statement, for which a frameless body gives up first.
+
+One pause with its answer takes about a microsecond. The tests are VM3's own, run on every engine:
+`waiting_calls.rs` and `slices.rs` in `calcvba-host`, and `browser.rs` for Chrome.
+
 ## What was checked
 
 The commit of this note, Node 22 and Chrome, both V8:
@@ -160,6 +197,10 @@ still has one shared exit for undoing writes, which needs the complete list of w
   multiply-add in the inline form, which WebAssembly lacks (LoopDouble, Amort).
 - **Every helper call is an indirect call**, with a signature check, and calls between procedures
   pay for the memory stack.
+- **Asking for steps costs compile time, not speed.** Against the version that could not park, the
+  benchmark programs run as fast, on the desktop and in Node, and their first calls take a few
+  percent longer. With a call for more steps in each block, tight loops took up to 36% longer in
+  Node.
 - **Compiling takes longer than VM3's preparation**: Cranelift, the translation, then the engine's
   own compiler. In 23 of the 25 programs the first call, compiling included, is still faster than
   VM3's (2.2 times in the geometric mean), since that starts slowly too. Code that runs once and
@@ -174,4 +215,6 @@ still has one shared exit for undoing writes, which needs the complete list of w
 - One thread only: compiled code belongs to the thread that made it.
 - Only V8 was tried. Firefox and Safari have the features used.
 - VM3 gives `CLngLng("&HFFFFFFFF")` as -1 on WebAssembly and 4294967295 elsewhere.
-- UserForm calls that wait for a page's answer still need VM3 (dc-3uddm), as on the desktop.
+- A run can park for a page's answer only in a program built with wasm-bindgen, in a browser with
+  JSPI, and entered as described above. Elsewhere `waiting::available()` is false, a JIT run
+  finishes its call and none of its host calls may wait. A host that needs them to selects VM3.

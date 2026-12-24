@@ -157,6 +157,17 @@ struct ParkedHandler {
     cur: usize,
 }
 
+impl ParkedHandler {
+    /// Whether it is the procedure `func` of `unit`, called from the frame below `base`.
+    fn goes_on(&self, base: usize, unit: usize, func: FuncId) -> bool {
+        self.base == base
+            && self
+                .frames
+                .first()
+                .is_some_and(|frame| (frame.prog, frame.func) == (unit, func))
+    }
+}
+
 /// A resumable call: its first frame and the error state it interrupted.
 struct ResumableCall {
     base: usize,
@@ -250,6 +261,8 @@ struct Frame {
     block: BlockId,
     pc: usize,
     at_block_start: bool,
+    /// The run is parked before the instruction at `pc`, and not at a host call to make again.
+    between: bool,
     /// Unified frame slot storage: `[0..num_locals]` are locals (parameters first, then
     /// declared locals) and `[num_locals..]` are temporaries. Sized once from the function's
     /// local + temp tables so a live cell never moves (`VarPtr` / `VT_BYREF` pointer stability).
@@ -470,6 +483,8 @@ pub struct Vm3<'h> {
     resumable: Option<ResumableCall>,
     /// The resumable call is parked at a host call, which it makes again first.
     repeat_host_call: bool,
+    /// Blocks run since a person's interrupt, which raises its error at a statement.
+    interrupt_waited: u32,
     /// The first frame of the innermost running handler that may park.
     waiting_handler: Option<usize>,
     /// The parked handlers, innermost first.
@@ -500,6 +515,7 @@ impl<'h> Vm3<'h> {
             halting: false,
             resumable: None,
             repeat_host_call: false,
+            interrupt_waited: 0,
             waiting_handler: None,
             parked_handlers: Vec::new(),
         }
@@ -752,6 +768,7 @@ impl<'h> Vm3<'h> {
             halting: false,
             resumable: None,
             repeat_host_call: false,
+            interrupt_waited: 0,
             waiting_handler: None,
             parked_handlers: Vec::new(),
         };
@@ -1149,6 +1166,7 @@ impl<'h> Vm3<'h> {
             return Ok(CallProgress::Waiting);
         }
         let call = self.resumable.take().expect("the call outlives its run");
+        self.give_up_parked_handlers();
         self.finish_function(call.base, call.saved, outcome)
             .map(CallProgress::Finished)
     }
@@ -1159,6 +1177,7 @@ impl<'h> Vm3<'h> {
         let handler = self.parked_handlers.last().map(|parked| parked.base);
         while let Some(parked) = self.parked_handlers.pop() {
             debug_assert_eq!(parked.base, self.frames.len());
+            self.forget_initializing(&parked);
             self.frames.extend(parked.frames);
         }
         let call = self.resumable.take();
@@ -1172,6 +1191,49 @@ impl<'h> Vm3<'h> {
         self.repeat_host_call = false;
         self.cur = self.frames[base].prog;
         let _ = self.finish_function(base, saved, Ok(()));
+    }
+
+    /// Handlers still parked when the run that they are part of ends: the host answered the call
+    /// that raised their event without going on with them.
+    fn give_up_parked_handlers(&mut self) {
+        if self.parked_handlers.is_empty() {
+            return;
+        }
+        let halting = std::mem::replace(&mut self.halting, true);
+        let base = self.frames.len();
+        while let Some(parked) = self.parked_handlers.pop() {
+            self.forget_initializing(&parked);
+            self.frames.extend(parked.frames);
+        }
+        self.truncate_frames_with_withevents_cleanup(base);
+        self.prune_param_array_aliases_from_depth(base);
+        self.maybe_drain();
+        self.halting = halting;
+    }
+
+    /// A default instance whose `Class_Initialize` never ends is none: the next use makes another.
+    fn forget_initializing(&mut self, parked: &ParkedHandler) {
+        let Some(frame) = parked.frames.first() else {
+            return;
+        };
+        let program = &mut self.exec.programs[frame.prog];
+        let initializes = |class: usize| program.program.classes[class].initialize;
+        let is_parked = |instance: &Variant| {
+            frame.local(0).and_then(Variant::as_object_ref) == instance.as_object_ref()
+        };
+        let class = program
+            .predeclared_singletons
+            .iter()
+            .find(|(class, instance)| {
+                initializes(**class) == Some(frame.func) && is_parked(instance)
+            })
+            .map(|(class, _)| *class);
+        if let Some(instance) =
+            class.and_then(|class| program.predeclared_singletons.remove(&class))
+            && let Some(object) = instance.as_object_ref()
+        {
+            object.mark_initialization_failed();
+        }
     }
 
     fn enter_function(
@@ -1243,7 +1305,7 @@ impl<'h> Vm3<'h> {
         let result = if delivery == Some(calcvba_hal::wait::Delivery::Resume) {
             let Some(parked) = self
                 .parked_handlers
-                .pop_if(|parked| parked.base == self.frames.len())
+                .pop_if(|parked| parked.goes_on(self.frames.len(), program, proc))
             else {
                 return Err(Vm3Error::Malformed("no handler is waiting".into()));
             };
@@ -1266,6 +1328,9 @@ impl<'h> Vm3<'h> {
         };
         self.waiting_handler = enclosing;
         self.cur = saved_cur;
+        if self.run_depth == 0 && !matches!(result, Err(Vm3Error::Waiting)) {
+            self.give_up_parked_handlers();
+        }
         result.map(|_| ())
     }
 
@@ -1296,7 +1361,7 @@ impl<'h> Vm3<'h> {
         if delivery == Some(calcvba_hal::wait::Delivery::Resume) {
             let parked = self
                 .parked_handlers
-                .pop_if(|parked| parked.base == base)
+                .pop_if(|parked| parked.goes_on(base, unit, func))
                 .ok_or_else(|| Vm3Error::Malformed("no procedure is waiting".into()))?;
             self.frames.extend(parked.frames);
             self.repeat_host_call = true;
@@ -1525,6 +1590,7 @@ impl<'h> Vm3<'h> {
             pooled.block = f.entry;
             pooled.pc = pc;
             pooled.at_block_start = true;
+            pooled.between = false;
             pooled.num_locals = num_locals;
             pooled.temp_hwm = num_locals;
             pooled.dst = dst;
@@ -1543,6 +1609,7 @@ impl<'h> Vm3<'h> {
                 block: f.entry,
                 pc,
                 at_block_start: true,
+                between: false,
                 slots: vec![Variant::empty(); num_slots],
                 num_locals,
                 temp_hwm: num_locals,
@@ -1622,7 +1689,12 @@ impl<'h> Vm3<'h> {
         let result = {
             let _wait = calcvba_hal::wait::scope(waits);
             if waits && std::mem::take(&mut self.repeat_host_call) {
-                calcvba_hal::wait::repeat();
+                let between = |frame: &mut Frame| std::mem::take(&mut frame.between);
+                if !self.frames.last_mut().is_some_and(between) {
+                    calcvba_hal::wait::repeat();
+                } else if calcvba_hal::wait::interrupted() {
+                    self.exec.steps = calcvba_rt_abi::StepBudget::new(Some(0));
+                }
             }
             self.run_loop_body(base)
         };
@@ -1669,6 +1741,49 @@ impl<'h> Vm3<'h> {
         }
     }
 
+    /// The budget is used up before the instruction at `pc` of the top frame: the run parks there
+    /// or ends, unless a person interrupts it, whose error it raises.
+    #[cold]
+    #[inline(never)]
+    fn out_of_steps(
+        &mut self,
+        base: usize,
+        code: &bytecode::CompiledFunc,
+        block: u32,
+        pc: usize,
+    ) -> Result<(), Vm3Error> {
+        /// After so many blocks without a statement (an empty loop) the error comes anyway.
+        const LONGEST_WAIT: u32 = 1000;
+        let frame = self.frames.last_mut().expect("a running frame");
+        frame.block = BlockId(block as usize);
+        frame.pc = pc;
+        frame.at_block_start = false;
+        let (prog, func) = (frame.prog, frame.func);
+        if calcvba_hal::wait::interrupted() {
+            let pad = self.exec.programs[prog].program.funcs[func.0].blocks[block as usize]
+                .fault_target
+                .is_some();
+            let statement = matches!(code.ops.get(pc), Some(VmOp::StmtBoundary { .. }));
+            if !(pad && statement) && self.interrupt_waited < LONGEST_WAIT {
+                self.interrupt_waited += 1;
+                self.exec.steps = calcvba_rt_abi::StepBudget::new(Some(1));
+                return Ok(());
+            }
+            self.interrupt_waited = 0;
+            let _ = calcvba_hal::wait::take_interrupted();
+            let fault = Fault::new(18, calcvba_rt_abi::default_error_message(18));
+            return if pad {
+                self.route_fault(fault)
+            } else {
+                self.propagate_fault(fault, base)
+            };
+        }
+        let steps = calcvba_hal::wait::end_slice().ok_or(Vm3Error::BudgetExceeded)?;
+        self.exec.steps = calcvba_rt_abi::StepBudget::new(Some(steps));
+        self.frames.last_mut().expect("a running frame").between = true;
+        Err(Vm3Error::Waiting)
+    }
+
     fn run_loop_body(&mut self, base: usize) -> Result<(), Vm3Error> {
         let _policy = self.exec.host.enter_policy();
         'dispatch: while self.frames.len() > base {
@@ -1682,7 +1797,8 @@ impl<'h> Vm3<'h> {
             if self.frames[top].at_block_start {
                 self.frames[top].at_block_start = false;
                 if !self.exec.consume_execution_step() {
-                    return Err(Vm3Error::BudgetExceeded);
+                    self.out_of_steps(base, &code, cur_block, pc)?;
+                    continue 'dispatch;
                 }
             }
             if (cur_block as usize) >= code.block_start_pc.len() {
@@ -1726,6 +1842,16 @@ impl<'h> Vm3<'h> {
                             return Err(Vm3Error::Waiting);
                         }
                         Err(other) => return Err(other),
+                    }
+                };
+            }
+
+            // Pay for the blocks that a jump enters, once `cur_block` and `pc` are where it goes.
+            macro_rules! charge {
+                ($steps:expr) => {
+                    if !self.exec.consume_execution_steps($steps) {
+                        self.out_of_steps(base, &code, cur_block, pc)?;
+                        continue 'dispatch;
                     }
                 };
             }
@@ -2305,9 +2431,7 @@ impl<'h> Vm3<'h> {
                             pc = data.else_pc as usize;
                             u64::from(data.else_steps)
                         };
-                        if !self.exec.consume_execution_steps(steps) {
-                            return Err(Vm3Error::BudgetExceeded);
-                        }
+                        charge!(steps);
                         back_edge!(from);
                     }
                     VmOp::ForCheck(idx) => {
@@ -2398,15 +2522,9 @@ impl<'h> Vm3<'h> {
                                     back_edge!(from);
                                     continue;
                                 }
-                                if data.to_step_steps > 0
-                                    && !self
-                                        .exec
-                                        .consume_execution_steps(u64::from(data.to_step_steps))
-                                {
-                                    return Err(Vm3Error::BudgetExceeded);
-                                }
                                 cur_block = data.step_block;
                                 pc = data.slow_pc as usize;
+                                charge!(u64::from(data.to_step_steps));
                                 try_vm!(Err(arith_fault(ArithError::overflow())));
                             }
                         }
@@ -2450,27 +2568,16 @@ impl<'h> Vm3<'h> {
                                     continue;
                                 }
                             } else {
-                                if data.to_step_steps > 0
-                                    && !self
-                                        .exec
-                                        .consume_execution_steps(u64::from(data.to_step_steps))
-                                {
-                                    return Err(Vm3Error::BudgetExceeded);
-                                }
                                 cur_block = data.step_block;
                                 pc = data.slow_pc as usize;
+                                charge!(u64::from(data.to_step_steps));
                                 try_vm!(Err(arith_fault(ArithError::overflow())));
                             }
                         }
                         if data.to_step_steps > 0 {
-                            if !self
-                                .exec
-                                .consume_execution_steps(u64::from(data.to_step_steps))
-                            {
-                                return Err(Vm3Error::BudgetExceeded);
-                            }
                             cur_block = data.step_block;
                             pc = data.slow_pc as usize;
+                            charge!(u64::from(data.to_step_steps));
                         }
                     }
                     VmOp::Truthy { dst, src } => {
@@ -3101,9 +3208,7 @@ impl<'h> Vm3<'h> {
                         let from = cur_block;
                         cur_block = target_block;
                         pc = target_pc as usize;
-                        if !self.exec.consume_execution_steps(u64::from(steps)) {
-                            return Err(Vm3Error::BudgetExceeded);
-                        }
+                        charge!(u64::from(steps));
                         back_edge!(from);
                     }
                     VmOp::Branch(idx) => {
@@ -3133,9 +3238,7 @@ impl<'h> Vm3<'h> {
                             pc = data.else_pc as usize;
                             u64::from(data.else_steps)
                         };
-                        if !self.exec.consume_execution_steps(steps) {
-                            return Err(Vm3Error::BudgetExceeded);
-                        }
+                        charge!(steps);
                         back_edge!(from);
                     }
                     VmOp::Return => {
@@ -4419,7 +4522,7 @@ impl<'h> Vm3<'h> {
                         &meta.name,
                         runtime_kind,
                         pargs.is_empty(),
-                        obj_bundle != cur_prog,
+                        calcvba_rt_abi::MemberAccess::of_call(true, obj_bundle == cur_prog),
                     )
                     .map_err(Vm3Error::Fault)?;
                     call.ic_descriptor.set(desc_ptr);
@@ -4499,7 +4602,10 @@ impl<'h> Vm3<'h> {
                             obj_bundle != cur_prog,
                         )
                     } else {
-                        let effective_public_only = call.public_only || obj_bundle != cur_prog;
+                        let access = calcvba_rt_abi::MemberAccess::of_call(
+                            !call.public_only,
+                            obj_bundle == cur_prog,
+                        );
                         calcvba_rt_abi::resolve_project_member_for_call(
                             &mut self.exec.dispatch_plan_cache,
                             descriptor,
@@ -4507,21 +4613,31 @@ impl<'h> Vm3<'h> {
                             &call.name,
                             runtime_kind,
                             pargs.is_empty(),
-                            effective_public_only,
+                            access,
                         )
                     };
                     let m = match resolved {
                         Ok(member) => member,
                         Err(fault) => {
-                            calcvba_rt_abi::late_write_reads_getter(
-                                descriptor,
-                                if call.default_member { "" } else { &call.name },
-                                runtime_kind,
-                                pargs.len(),
-                                call.public_only || obj_bundle != cur_prog,
-                                fault,
-                            )
-                            .map_err(Vm3Error::Fault)?;
+                            let name = if call.default_member { "" } else { &call.name };
+                            // The general path asks a document's host object for the member.
+                            let host = self
+                                .eval_packed_op(top, cur_prog, code, call.recv)?
+                                .as_object_ref()
+                                .and_then(|object| {
+                                    calcvba_rt_abi::document_member_object(&object, name)
+                                });
+                            if host.is_none() {
+                                calcvba_rt_abi::late_write_reads_getter(
+                                    descriptor,
+                                    name,
+                                    runtime_kind,
+                                    pargs.len(),
+                                    call.public_only || obj_bundle != cur_prog,
+                                    fault,
+                                )
+                                .map_err(Vm3Error::Fault)?;
+                            }
                             let inst = &self.exec.programs[cur_prog].program.funcs[cur_func.0]
                                 .blocks[call.inst.block as usize]
                                 .instrs[call.inst.inst as usize];
@@ -4780,7 +4896,10 @@ impl<'h> Vm3<'h> {
                 FastCallArg::ByRef(place) => {
                     let loc = self.resolve_packed(top, cur_prog, place);
                     let ox_place = place.to_ox(code.num_locals);
-                    match self.byref_reference(&ox_place, Some(&formal.ty)) {
+                    let reference = self
+                        .require_byref_type(&ox_place, formal)
+                        .and_then(|()| self.byref_reference(&ox_place, Some(&formal.ty)));
+                    match reference {
                         Ok(Some(reference)) => {
                             frame.slots[li] = reference;
                             Ok(())
@@ -6133,7 +6252,7 @@ impl<'h> Vm3<'h> {
                 targets.sort_by_key(|(order, ..)| *order);
                 for index in 0..targets.len() {
                     let (_, sink, handler, owner_bundle) = targets[index].clone();
-                    match self.run_method(owner_bundle, FuncId(handler), sink, args) {
+                    match self.run_method(owner_bundle, FuncId(handler), sink, args, None) {
                         Ok(_) => {}
                         Err(Vm3Error::Waiting) => {
                             targets.drain(..index);
@@ -6288,8 +6407,9 @@ impl<'h> Vm3<'h> {
                     )));
                 }
                 let err_object = recv_v.as_object_ref();
+                let args = CalcCallArg::of_call_by_name(args, matches!(ct, 4 | 8));
                 let ret = self
-                    .dispatch_member_by_name(recv_v, &member_name, invoke_kind, args, true)
+                    .dispatch_member_by_name(recv_v, &member_name, invoke_kind, &args, true)
                     .map_err(|err| match (err, err_object.as_ref()) {
                         (Vm3Error::Fault(fault), Some(obj)) => {
                             Vm3Error::Fault(calcvba_rt_abi::normalize_call_by_name_err_fault(
@@ -7330,6 +7450,10 @@ impl<'h> Vm3<'h> {
             .ok_or_else(|| Vm3Error::Malformed(format!("unknown class {class_idx}")))?;
         let has_terminate = class.terminate.is_some();
         let initialize = class.initialize;
+        if let Some(value) = self.initializing(initialize) {
+            self.initialize(class_idx, &value)?;
+            return Ok(value);
+        }
         let instance_id = self.exec.next_instance_id;
         self.exec.next_instance_id += 1;
         let object = ObjectRef::from_project_instance(
@@ -7339,20 +7463,37 @@ impl<'h> Vm3<'h> {
             has_terminate,
             descriptor,
         );
-        let value = Variant::from_object_ref(object.clone());
-        if let Some(init) = initialize {
-            let result = self.run_proc_with_me(
-                self.cur,
-                init,
-                Variant::from_object_ref(object.clone()),
-                &[],
-            );
-            if result.is_err() {
-                object.mark_initialization_failed();
-            }
-            result?;
-        }
+        let value = Variant::from_object_ref(object);
+        self.initialize(class_idx, &value)?;
         Ok(value)
+    }
+
+    /// The instance whose `Class_Initialize` is parked at the instruction being made again.
+    fn initializing(&self, initialize: Option<FuncId>) -> Option<Variant> {
+        let parked = self.parked_handlers.last()?;
+        let frame = parked.frames.first()?;
+        (calcvba_hal::wait::allowed()
+            && parked.base == self.frames.len()
+            && frame.prog == self.cur
+            && Some(frame.func) == initialize)
+            .then(|| frame.local(0).cloned())?
+    }
+
+    /// Runs `Class_Initialize`, if the class has one, or goes on with it where it waited.
+    fn initialize(&mut self, class_idx: usize, instance: &Variant) -> Result<(), Vm3Error> {
+        let Some(initialize) = self.cur_program().classes[class_idx].initialize else {
+            return Ok(());
+        };
+        match self.run_method(self.cur, initialize, instance.clone(), &[], None) {
+            Ok(_) => Ok(()),
+            Err(Vm3Error::Waiting) => Err(Vm3Error::Waiting),
+            Err(error) => {
+                if let Some(object) = instance.as_object_ref() {
+                    object.mark_initialization_failed();
+                }
+                Err(error)
+            }
+        }
     }
 
     /// A `VB_PredeclaredId` auto-instance (`Class1.Foo` with no explicit `New`): allocate the
@@ -7363,7 +7504,19 @@ impl<'h> Vm3<'h> {
             .predeclared_singletons
             .get(&class_idx)
         {
-            return Ok(existing.clone());
+            let existing = existing.clone();
+            let initialize = self.cur_program().classes[class_idx].initialize;
+            let waited = self.initializing(initialize).is_some_and(|parked| {
+                match (parked.as_object_ref(), existing.as_object_ref()) {
+                    (Some(parked), Some(existing)) => parked == existing,
+                    _ => false,
+                }
+            });
+            return if waited {
+                self.initialize_predeclared(class_idx, existing)
+            } else {
+                Ok(existing)
+            };
         }
         if self
             .exec
@@ -7385,7 +7538,6 @@ impl<'h> Vm3<'h> {
             .get(class_idx)
             .ok_or_else(|| Vm3Error::Malformed(format!("unknown class {class_idx}")))?;
         let has_terminate = class.terminate.is_some();
-        let initialize = class.initialize;
         let instance_id = self.exec.next_instance_id;
         self.exec.next_instance_id += 1;
         let object = ObjectRef::from_project_instance(
@@ -7401,18 +7553,25 @@ impl<'h> Vm3<'h> {
         self.exec.programs[self.cur]
             .predeclared_singletons
             .insert(class_idx, value.clone());
-        if let Some(init) = initialize
-            && let Err(err) = self.run_proc_with_me(self.cur, init, value.clone(), &[])
+        self.initialize_predeclared(class_idx, value)
+    }
+
+    /// [`Self::initialize`] for the default instance, which a failure takes away again.
+    fn initialize_predeclared(
+        &mut self,
+        class_idx: usize,
+        instance: Variant,
+    ) -> Result<Variant, Vm3Error> {
+        let result = self.initialize(class_idx, &instance);
+        if result
+            .as_ref()
+            .is_err_and(|error| !matches!(error, Vm3Error::Waiting))
         {
-            if let Some(object) = value.as_object_ref() {
-                object.mark_initialization_failed();
-            }
             self.exec.programs[self.cur]
                 .predeclared_singletons
                 .remove(&class_idx);
-            return Err(err);
         }
-        Ok(value)
+        result.map(|()| instance)
     }
 
     /// Assign the storage slot behind a `VB_PredeclaredId` class name. Real VBA treats
@@ -7451,9 +7610,10 @@ impl<'h> Vm3<'h> {
         proc: FuncId,
         me: Variant,
         args: &[CalcArg],
+        rest: Option<&[CalcArg]>,
     ) -> Result<Variant, Vm3Error> {
         if !calcvba_hal::wait::allowed() {
-            return self.run_proc_with_me(target_prog, proc, me, args);
+            return self.run_proc_with_me(target_prog, proc, me, args, rest);
         }
         let base = self.frames.len();
         let enclosing = self.waiting_handler.replace(base);
@@ -7470,7 +7630,7 @@ impl<'h> Vm3<'h> {
                 self.repeat_host_call = true;
                 self.finish_proc_with_me(base, parked.cur)
             }
-            None => self.run_proc_with_me(target_prog, proc, me, args),
+            None => self.run_proc_with_me(target_prog, proc, me, args, rest),
         };
         self.waiting_handler = enclosing;
         result
@@ -7484,12 +7644,14 @@ impl<'h> Vm3<'h> {
     /// `frames.len() == base + 1` on a normal `Return` *without* popping, and leaves the
     /// faulting frame in place on an uncaught fault — so afterwards we restore the caller's
     /// error state (saved on the frame we pushed) and truncate back to `base` either way.
+    /// `rest` are the elements of the callee's ParamArray, which `args` leaves out.
     fn run_proc_with_me(
         &mut self,
         target_prog: usize,
         proc: FuncId,
         me: Variant,
         args: &[CalcArg],
+        rest: Option<&[CalcArg]>,
     ) -> Result<Variant, Vm3Error> {
         // Preserve the caller's program across the nested run_loop: it leaves `cur` at the
         // callee's program (run_loop re-derives cur per iteration), so the caller's post-call
@@ -7547,6 +7709,17 @@ impl<'h> Vm3<'h> {
                 pending_param_array_aliases.push((Loc::Local(base, li), aliases));
             }
         }
+        if let Some(rest) = rest
+            && let Some(li) = callee.locals[..callee.param_count]
+                .iter()
+                .position(|local| local.param.as_ref().is_some_and(|param| param.variadic))
+        {
+            let (array, aliases) = self.param_array(rest)?;
+            frame.slots[li] = array;
+            if aliases.iter().any(Option::is_some) {
+                pending_param_array_aliases.push((Loc::Local(base, li), aliases));
+            }
+        }
         let saved_err = self.exec.err_engine.enter_activation();
         frame.saved_error_mode = saved_err.error_mode;
         frame.saved_active_error = saved_err.active_error;
@@ -7555,6 +7728,31 @@ impl<'h> Vm3<'h> {
             self.param_array_aliases.insert(loc, aliases);
         }
         self.finish_proc_with_me(base, saved_cur)
+    }
+
+    /// The array of a ParamArray whose elements a late-bound call gives, and the caller's variables
+    /// that they stand for.
+    fn param_array(
+        &mut self,
+        elements: &[CalcArg],
+    ) -> Result<(Variant, Vec<Option<Loc>>), Vm3Error> {
+        let mut values = Vec::with_capacity(elements.len());
+        let mut aliases = Vec::with_capacity(elements.len());
+        for element in elements {
+            let (value, alias) = match element {
+                CalcArg::ByVal(op) => (self.operand(op)?, None),
+                CalcArg::ByRef(place) => (
+                    self.operand(&CalcOperand::Use(*place))?,
+                    Some(self.resolve(place)),
+                ),
+                CalcArg::Omitted => (Variant::from_error_code(MISSING_ARG), None),
+            };
+            values.push(value);
+            aliases.push(alias);
+        }
+        let array = SafeArray::array_literal(0, values)
+            .map_err(|error| Vm3Error::Fault(Fault::new(7, error)))?;
+        Ok((Variant::from_safearray(array), aliases))
     }
 
     /// Run the frame pushed at `base` to its end and give the caller its state back.
@@ -7756,7 +7954,7 @@ impl<'h> Vm3<'h> {
                 if vm.halting || vm.debug_drain_ended() {
                     return false;
                 }
-                match vm.run_proc_with_me(bundle, proc, me, &[]) {
+                match vm.run_proc_with_me(bundle, proc, me, &[], None) {
                     Ok(_) => false,
                     // A debugger ended the run at a stop inside this `Class_Terminate`.
                     Err(Vm3Error::Halted) => {
@@ -7863,13 +8061,35 @@ impl<'h> Vm3<'h> {
         None
     }
 
+    /// [`calcvba_rt_abi::require_byref_type`] for the variable `place` names. A temporary is a
+    /// variable only as the reference to an element or a field.
+    fn require_byref_type(
+        &self,
+        place: &CalcPlace,
+        formal: &calcvba_ir::CalcLocal,
+    ) -> Result<(), Vm3Error> {
+        let frame = self.frames.last().expect("executing frame");
+        let program = self.exec.programs[frame.prog].program;
+        let function = &program.funcs[frame.func.0];
+        let cell = self.read_loc_ref(self.resolve(place))?;
+        let declared = match place {
+            CalcPlace::Local(id) => &function.locals[id.0].ty,
+            CalcPlace::Global(id) => &program.globals[id.0].ty,
+            CalcPlace::Temp(_) if cell.is_none_or(|cell| cell.byref_target().is_none()) => {
+                return Ok(());
+            }
+            CalcPlace::Temp(id) => &function.temps[id.0],
+        };
+        calcvba_rt_abi::require_byref_type(formal, declared, cell).map_err(arith_fault)
+    }
+
     fn project_call_args(
         &self,
         target_prog: usize,
         proc: FuncId,
         com_class: bool,
         args: &[CalcCallArg],
-    ) -> Result<Vec<CalcArg>, Vm3Error> {
+    ) -> Result<(Vec<CalcArg>, Option<Vec<CalcArg>>), Vm3Error> {
         let callee = self
             .exec
             .programs
@@ -7900,15 +8120,22 @@ impl<'h> Vm3<'h> {
                 (lowered, name)
             })
             .collect::<Vec<_>>();
-        Ok(
+        let (ordered, rest) =
             calcvba_rt_abi::order_project_arguments(callee, com_class, actuals, |arg| {
                 matches!(arg, CalcArg::Omitted)
             })
-            .map_err(Vm3Error::Fault)?
+            .map_err(Vm3Error::Fault)?;
+        let ordered: Vec<CalcArg> = ordered
             .into_iter()
             .map(|arg| arg.unwrap_or(CalcArg::Omitted))
-            .collect(),
-        )
+            .collect();
+        let hidden = calcvba_rt_abi::hidden_me_receiver_param_count(callee);
+        for (arg, formal) in ordered.iter().zip(callee.locals.iter().skip(hidden)) {
+            if let CalcArg::ByRef(place) = arg {
+                self.require_byref_type(place, formal)?;
+            }
+        }
+        Ok((ordered, rest))
     }
 
     fn dispatch_project_default_member(
@@ -8050,8 +8277,10 @@ impl<'h> Vm3<'h> {
         }
         let runtime_kind = calcvba_rt_abi::runtime_invoke_kind_from_typelib(invoke_kind);
         let obj_bundle = object.bundle_id() as usize;
-        let effective_public_only =
-            (public_only && early_member.is_none()) || obj_bundle != self.cur;
+        let access = calcvba_rt_abi::MemberAccess::of_call(
+            !public_only || early_member.is_some(),
+            obj_bundle == self.cur,
+        );
         let member = match calcvba_rt_abi::resolve_project_member_for_call(
             &mut self.exec.dispatch_plan_cache,
             object.class_descriptor(),
@@ -8059,10 +8288,16 @@ impl<'h> Vm3<'h> {
             name,
             runtime_kind,
             args.is_empty(),
-            effective_public_only,
+            access,
         ) {
             Ok(member) => member,
             Err(fault) => {
+                if early_member.is_none()
+                    && let Some(host) = calcvba_rt_abi::document_member_object(&object, name)
+                {
+                    let member = calcvba_com::call::ComMember::Name(name);
+                    return self.dispatch_com_method(host, member, invoke_kind, args);
+                }
                 return self.let_through_getter(me, name, runtime_kind, args, public_only, fault);
             }
         };
@@ -8150,9 +8385,10 @@ impl<'h> Vm3<'h> {
                 // ByRef args alias the caller's place (write-back); named arguments reorder by
                 // the callee parameter names before the frame is seeded.
                 let com_class = object.class_descriptor().is_com_class();
-                let proc_args = self.project_call_args(obj_bundle, proc, com_class, args)?;
+                let (proc_args, rest) =
+                    self.project_call_args(obj_bundle, proc, com_class, args)?;
                 // Run the method body in the object's program (target_prog = obj_bundle).
-                self.run_method(obj_bundle, proc, me, &proc_args)
+                self.run_method(obj_bundle, proc, me, &proc_args, rest.as_deref())
             }
             calcvba_runtime::RuntimeMemberBacking::Field(field_token) => self
                 .dispatch_project_field_member(&object, member, field_token, requested_kind, args),
@@ -8699,6 +8935,7 @@ impl<'h> Vm3<'h> {
                 FuncId(proc),
                 Variant::from_object_ref(object),
                 &[],
+                None,
             )?,
             calcvba_runtime::RuntimeMemberBacking::Field(field_token) => self
                 .dispatch_project_field_member_values(
@@ -9020,7 +9257,9 @@ impl<'h> Vm3<'h> {
         match self.exec.events.pending_abort.take() {
             Some(calcvba_rt_abi::RunAbort::Fault(fault)) => Err(Vm3Error::EventAbort(fault)),
             Some(calcvba_rt_abi::RunAbort::Compile(message)) => Err(Vm3Error::VbaCompile(message)),
-            Some(calcvba_rt_abi::RunAbort::End) => Err(Vm3Error::Halted),
+            Some(calcvba_rt_abi::RunAbort::End | calcvba_rt_abi::RunAbort::GivenUp) => {
+                Err(Vm3Error::Halted)
+            }
             None => Ok(()),
         }
     }
@@ -11144,7 +11383,7 @@ mod tests {
         let host: &'static NullHostServices =
             Box::leak(Box::new(NullHostServices::new(HostPolicy::default())));
         let vm = Vm3::activate(oxp, host).expect("activate");
-        let args = vm
+        let (args, _) = vm
             .project_call_args(
                 0,
                 FuncId(1),

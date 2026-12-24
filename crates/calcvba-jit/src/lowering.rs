@@ -956,7 +956,7 @@ impl<'a> LowerFunc<'a> {
                 .transpose()?;
             let clif_block = self.clif_block(block.id)?;
             builder.switch_to_block(clif_block);
-            self.begin_block(builder);
+            self.begin_block(builder, module, position)?;
             self.begin_changes(position);
             if let Some(func) = self.site
                 && block
@@ -1128,6 +1128,20 @@ impl<'a> LowerFunc<'a> {
             .get(&id)
             .copied()
             .ok_or_else(|| JitError::Compile(format!("block {} was not created", id.0)))
+    }
+
+    /// Where a jump of the current block to `id` goes.
+    fn next_block(
+        &self,
+        builder: &mut FunctionBuilder<'_>,
+        id: BlockId,
+    ) -> Result<ir::Block, JitError> {
+        match &self.inline {
+            Some(inline) if inline.plan.checks.is_pass(inline.position.get(), id) => {
+                Ok(self.next_pass(builder, id))
+            }
+            _ => self.clif_block(id),
+        }
     }
 
     /// Where a fault goes to continue at `id`.
@@ -8313,7 +8327,8 @@ impl<'a> LowerFunc<'a> {
         match term {
             CalcTerminator::Jump(target) => {
                 self.steps_to_register(builder);
-                builder.ins().jump(self.clif_block(*target)?, &[]);
+                let target = self.next_block(builder, *target)?;
+                builder.ins().jump(target, &[]);
                 Ok(())
             }
             CalcTerminator::Return => self.leave(builder, module, ST_OK),
@@ -8331,7 +8346,8 @@ impl<'a> LowerFunc<'a> {
                 if let Some(known) = self.known(cond) {
                     let target = if known != 0 { then_blk } else { else_blk };
                     self.steps_to_register(builder);
-                    builder.ins().jump(self.clif_block(*target)?, &[]);
+                    let target = self.next_block(builder, *target)?;
+                    builder.ins().jump(target, &[]);
                     return Ok(());
                 }
                 if self.is_dead(*then_blk) || self.is_dead(*else_blk) {
@@ -8341,19 +8357,16 @@ impl<'a> LowerFunc<'a> {
                         then_blk
                     };
                     self.steps_to_register(builder);
-                    builder.ins().jump(self.clif_block(*target)?, &[]);
+                    let target = self.next_block(builder, *target)?;
+                    builder.ins().jump(target, &[]);
                     return Ok(());
                 }
                 let cond = self.lower_operand_bool_i32(builder, module, cond)?;
                 let taken = flag_of(builder, cond);
                 self.steps_to_register(builder);
-                builder.ins().brif(
-                    taken,
-                    self.clif_block(*then_blk)?,
-                    &[],
-                    self.clif_block(*else_blk)?,
-                    &[],
-                );
+                let then_blk = self.next_block(builder, *then_blk)?;
+                let else_blk = self.next_block(builder, *else_blk)?;
+                builder.ins().brif(taken, then_blk, &[], else_blk, &[]);
                 Ok(())
             }
             CalcTerminator::FaultDispatch {

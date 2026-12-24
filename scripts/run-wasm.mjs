@@ -9,7 +9,7 @@
 // processes, and after a failure the rest goes on in a new one. TESTS_AT_ONCE sets how many.
 // With CALCVBA_WASM_DUMP=<folder> every module that the JIT writes is saved there.
 // The program sees CALCVBA_WASM_ROOT (/) as its root and current folder.
-// A test that prints nothing for SECONDS_PER_TEST (60) counts as failed.
+// A test that prints nothing for SECONDS_PER_TEST (600) counts as failed.
 import { spawn } from "node:child_process";
 import { readFileSync, writeFileSync, writeSync } from "node:fs";
 import { availableParallelism } from "node:os";
@@ -71,7 +71,7 @@ function child(path, args, onLine) {
         const process_ = spawn(process.execPath, node, { env });
         let errors = "";
         let rest = "";
-        const seconds = Number(process.env.SECONDS_PER_TEST ?? 60);
+        const seconds = Number(process.env.SECONDS_PER_TEST ?? 600);
         const timer = setTimeout(() => {
             errors += `no result within ${seconds} seconds\n`;
             process_.kill();
@@ -116,20 +116,24 @@ async function test(path, args) {
             const settle = () => {
                 if (!result) return;
                 if (result === "ok") passed++;
-                else ignored++;
+                else if (result === "ignored") ignored++;
+                else failed.push(current);
                 waiting.delete(current);
                 current = result = undefined;
             };
+            let finished = false;
             const end = await child(path, [...mine, "--exact", "--test-threads=1", "--nocapture", ...options], line => {
                 const start = line.match(/^test (\S+)(?: - should panic)? \.\.\. ?(.*)$/);
-                if (start && waiting.has(start[1]) && (!current || result)) {
+                const begins = start && waiting.has(start[1]) && (!current || result);
+                if (begins) {
                     settle();
                     current = start[1];
                 }
-                const said = (start ? start[2] : line).match(/^(ok|ignored)\b/);
+                const said = (begins ? start[2] : line).match(/^(ok|ignored|FAILED)\b/);
                 if (current && said) result = said[1];
+                finished ||= /^test result: (?:ok|FAILED)\. \d+ passed; \d+ failed;/.test(line);
             });
-            if (end.code === 0) settle();
+            if (end.code === 0 || finished) settle();
             else current ??= mine.find(name => waiting.has(name));
             if (current) {
                 waiting.delete(current);

@@ -7,6 +7,7 @@ use calcvba_symbol::manifest::ModuleKind::{Class, Procedural};
 
 const K: &str = "Option Explicit\n\
 Public Sub Bump(n As Long)\n    n = n + 1\nEnd Sub\n\
+Public Sub Small(ByRef n As Integer)\n    n = n + 1\nEnd Sub\n\
 Public Property Get Number() As Variant\n    Number = 41\nEnd Property\n\
 Public Sub Bump2(a As Long, b As Variant)\n    a = a + 10\n    b = b & \"!\"\nEnd Sub\n";
 const COUNTS: &str = "Public Function Two(ByVal a As Variant, ByVal b As Variant) As String\n\
@@ -153,6 +154,218 @@ fn property_value_to_static_byref_long_parameter_is_a_private_copy() {
     );
 }
 
+/// Excel 16.0.20625 (dc-titv0, DnaCalc's event-answers): a late call that passes a Long or a
+/// Variant variable to a `ByRef ... As Integer` parameter is error 13 and leaves the variable
+/// alone. An Integer variable is the parameter itself, and a value is a private copy.
+#[test]
+fn a_late_byref_argument_has_the_parameters_type() {
+    both(
+        "Private g As Long\n\
+         Private Function N(ByVal v As Variant) As String\n    \
+         N = Err.Number & \" \" & v & \"|\": Err.Clear\nEnd Function\n\
+         Sub Main()\n    Dim o As Object, i As Integer, k As Long, v As Variant, r As String\n    \
+         Set o = New K\n    On Error Resume Next\n    \
+         i = 1: o.Small i: r = r & N(i)\n    k = 1: o.Small k: r = r & N(k)\n    \
+         v = 1: o.Small v: r = r & N(v)\n    g = 1: o.Small g: r = r & N(g)\n    \
+         k = 1: o.Small n:=k: r = r & N(k)\n    k = 1: o.Small (k): r = r & N(k)\n    \
+         o.Small 7&: r = r & N(0)\n    result = r\nEnd Sub\n",
+        "0 2|13 1|13 1|13 1|13 1|0 1|0 0|",
+    );
+}
+
+/// Excel 16.0.20625 (dc-titv0): the error of a late call that passes a variable (its declared
+/// type, what it holds) to a ByRef parameter of each type of [`BYREF_TYPES`]. The callee writes 9
+/// to its parameter, so an object in a Variant parameter is 438.
+const BYREF_ANSWERS: &[(&str, &str, &str)] = &[
+    ("Integer", "v = 7", "0 13 13 13 13 13 13 13 13 13 13 13 0"),
+    ("Long", "v = 7", "13 0 13 13 13 13 13 13 13 13 13 13 0"),
+    (
+        "LongLong",
+        "v = 7",
+        "13 13 0 13 13 13 13 13 13 13 13 13 458",
+    ),
+    ("Byte", "v = 7", "13 13 13 0 13 13 13 13 13 13 13 13 0"),
+    ("Single", "v = 7", "13 13 13 13 0 13 13 13 13 13 13 13 0"),
+    ("Double", "v = 7", "13 13 13 13 13 0 13 13 13 13 13 13 0"),
+    ("Currency", "v = 7", "13 13 13 13 13 13 0 13 13 13 13 13 0"),
+    ("Date", "v = 7", "13 13 13 13 13 13 13 0 13 13 13 13 0"),
+    ("Boolean", "v = 7", "13 13 13 13 13 13 13 13 0 13 13 13 0"),
+    (
+        "String",
+        "v = \"7\"",
+        "13 13 13 13 13 13 13 13 13 0 13 13 0",
+    ),
+    (
+        "Object",
+        "Set v = o",
+        "13 13 13 13 13 13 13 13 13 13 0 0 438",
+    ),
+    (
+        "Taker",
+        "Set v = o",
+        "13 13 13 13 13 13 13 13 13 13 0 0 438",
+    ),
+    ("Variant", "v = 7", "13 13 13 13 13 13 13 13 13 13 13 13 0"),
+    ("Variant", "v = 7&", "13 13 13 13 13 13 13 13 13 13 13 13 0"),
+    ("Variant", "v = 7#", "13 13 13 13 13 13 13 13 13 13 13 13 0"),
+    (
+        "Variant",
+        "v = \"7\"",
+        "13 13 13 13 13 13 13 13 13 13 13 13 0",
+    ),
+    (
+        "Variant",
+        "Set v = o",
+        "13 13 13 13 13 13 13 13 13 13 13 13 0",
+    ),
+    (
+        "Variant",
+        "v = Empty",
+        "13 13 13 13 13 13 13 13 13 13 13 13 0",
+    ),
+];
+const BYREF_TYPES: [(&str, &str); 13] = [
+    ("Integer", "a = 9"),
+    ("Long", "a = 9"),
+    ("LongLong", "a = 9"),
+    ("Byte", "a = 9"),
+    ("Single", "a = 9"),
+    ("Double", "a = 9"),
+    ("Currency", "a = 9"),
+    ("Date", "a = 9"),
+    ("Boolean", "a = False"),
+    ("String", "a = \"9\""),
+    ("Object", "Set a = Nothing"),
+    ("Taker", "Set a = Nothing"),
+    ("Variant", "a = 9"),
+];
+
+/// The class `Taker`: a Sub `P<type>` with one ByRef parameter for each type.
+fn taker() -> String {
+    let mut class = String::from("Option Explicit\nPublic Number As Long\n");
+    for (ty, write) in BYREF_TYPES {
+        class += &format!("Public Sub P{ty}(ByRef a As {ty})\n    {write}\nEnd Sub\n");
+    }
+    class
+}
+
+fn both_with_taker(body: &str, expected: &str) {
+    let main = format!("Option Explicit\nPublic result As String\n{body}");
+    let taker = taker();
+    both_with_class(&main, ("Taker", &taker), expected);
+}
+
+/// `main` with one class module beside it leaves `expected` in its public `result`.
+fn both_with_class(main: &str, (name, class): (&str, &str), expected: &str) {
+    for executor in [Executor::Vm3, Executor::Jit] {
+        let outcome = run_modules(
+            executor,
+            &[("Main", Procedural, main), (name, Class, class)],
+            "VBAProject",
+        );
+        assert!(outcome.unsupported.is_none(), "{:?}", outcome.unsupported);
+        let values = outcome.result.unwrap();
+        assert!(
+            values.contains(&Canon::Str(expected.to_owned())),
+            "{executor:?}\n{main}\nexpected {expected}\n{values:?}"
+        );
+    }
+}
+
+#[test]
+fn every_late_byref_argument_answers_as_excel() {
+    for (declared, set, answers) in BYREF_ANSWERS {
+        let mut calls = String::new();
+        for (ty, _) in BYREF_TYPES {
+            calls += &format!("    {set}: o.P{ty} v: r = r & \" \" & Err.Number: Err.Clear\n");
+        }
+        let body = format!(
+            "Sub Main()\n    Dim o As Object, v As {declared}, r As String\n    \
+             Set o = New Taker\n    On Error Resume Next\n{calls}    result = r\nEnd Sub\n"
+        );
+        // Not yet as Excel: the callee's `a = 9` to a Variant that refers to a LongLong is 458
+        // (reading it is no error) and here it runs; to one that refers to an object it is the
+        // default member, 438, and here 13.
+        let answers = answers.replace("458", "0").replace("438", "13");
+        both_with_taker(&body, &format!(" {answers}"));
+    }
+}
+
+/// The same for what is not a plain variable: elements and fields have a declared type, the value
+/// of a property or an expression has none, and a named argument and `CallByName` follow the rule.
+#[test]
+fn late_byref_elements_fields_and_values_answer_as_excel() {
+    both_with_taker(
+        "Private Type Pair\n    L As Long\n    D As Double\nEnd Type\n\
+         Private r As String\n\
+         Private Sub Note(ByVal v As Variant)\n    \
+         r = r & Err.Number & \" \" & TypeName(v) & \" \" & v & \"|\": Err.Clear\nEnd Sub\n\
+         Sub Main()\n    Dim o As Object, k As New Taker, a(1 To 2) As Long, p As Pair\n    \
+         Dim v(1 To 2) As Variant, d As Double, n As Long\n    \
+         Set o = New Taker\n    On Error Resume Next\n    \
+         a(1) = 7: o.PLong a(1): Note a(1)\n    a(1) = 7: o.PInteger a(1): Note a(1)\n    \
+         v(1) = 7&: o.PLong v(1): Note v(1)\n    p.L = 7: o.PLong p.L: Note p.L\n    \
+         p.D = 7: o.PLong p.D: Note p.D\n    \
+         k.Number = 7: o.PInteger k.Number: Note k.Number\n    \
+         n = 7: o.PInteger (n): Note n\n    n = 7: o.PInteger n + 0: Note n\n    \
+         o.PInteger 7&: Note 0\n    o.PInteger 7.5: Note 0\n    o.PInteger \"7\": Note 0\n    \
+         n = 7: o.PInteger a:=n: Note n\n    \
+         n = 7: CallByName o, \"PInteger\", VbMethod, n: Note n\n    \
+         d = 7: CallByName o, \"PLong\", VbMethod, d: Note d\n    result = r\nEnd Sub\n",
+        "0 Long 9|13 Long 7|13 Long 7|0 Long 9|13 Double 7|0 Long 7|0 Long 7|0 Long 7|\
+         0 Integer 0|0 Integer 0|0 Integer 0|13 Long 7|13 Long 7|13 Double 7|",
+    );
+}
+
+/// Excel's second set of rows (16.0.20625, dc-titv0): a parameter handed on, a fixed-length
+/// string, an enumeration, a LongPtr, classes, arrays and `CallByName`. The last two are early
+/// calls: a fixed-length string keeps its length.
+#[test]
+fn late_byref_parameters_classes_and_arrays_answer_as_excel() {
+    let class = "Option Explicit\n\
+         Public Function Holds(ByRef a As Variant) As String\n    Holds = TypeName(a)\nEnd Function\n\
+         Public Sub PLong(ByRef a As Long)\n    a = 9\nEnd Sub\n\
+         Public Sub PLongLong(ByRef a As LongLong)\n    a = 9\nEnd Sub\n\
+         Public Sub PString(ByRef a As String)\n    a = \"9\"\nEnd Sub\n\
+         Public Sub POwn(ByRef a As AskMore)\n    Set a = Nothing\nEnd Sub\n\
+         Public Sub PCollection(ByRef a As Collection)\n    Set a = Nothing\nEnd Sub\n\
+         Public Sub PLongs(ByRef a() As Long)\n    a(1) = 9\nEnd Sub\n\
+         Public Sub PVariants(ByRef a() As Variant)\n    a(1) = 9\nEnd Sub\n";
+    let main = "Option Explicit\nPublic result As String\n\
+         Public Enum Side\n    sideLeft = 7\nEnd Enum\n\
+         Private r As String, fixed As String * 4\n\
+         Private Sub Note(ByVal value As String)\n    \
+         r = r & Err.Number & \" \" & value & \"|\": Err.Clear\nEnd Sub\n\
+         Private Sub Hand(ByRef inner As Variant, ByVal o As Object)\n    \
+         On Error Resume Next\n    o.PLong inner: Note TypeName(inner) & \" \" & inner\nEnd Sub\n\
+         Sub Main()\n    \
+         Dim o As Object, big As LongLong, p As LongPtr, n As Long, v As Variant, s As String * 3\n    \
+         Dim e As Side, c As Collection, k As AskMore, answer As String\n    \
+         Dim longs(1 To 2) As Long, ints(1 To 2) As Integer, vs(1 To 2) As Variant\n    \
+         Set o = New AskMore\n    On Error Resume Next\n    \
+         big = 7: answer = o.Holds(big): Note answer\n    \
+         n = 7: Hand n, o\n    v = 7&: Hand v, o\n    \
+         s = \"7\": o.PString s: Note \"[\" & s & \"]\"\n    \
+         e = sideLeft: o.PLong e: Note e\n    p = 7: o.PLongLong p: Note p\n    \
+         Set c = New Collection: o.POwn c: Note TypeName(c)\n    \
+         Set k = New AskMore: o.PCollection k: Note TypeName(k)\n    \
+         longs(1) = 7: o.PLongs longs: Note longs(1)\n    \
+         ints(1) = 7: o.PLongs ints: Note ints(1)\n    \
+         vs(1) = 7: o.PLongs vs: Note vs(1)\n    vs(1) = 7: o.PVariants vs: Note vs(1)\n    \
+         v = Array(7, 8): o.PVariants v: Note v(1)\n    n = 7: o.PLongs n: Note n\n    \
+         n = 7: CallByName o, \"PLong\", VbMethod, n: Note n\n    \
+         n = 7: CallByName o, \"PLong\", VbMethod, (n): Note n\n    \
+         longs(1) = 7: CallByName o, \"PLong\", VbMethod, longs(1): Note longs(1)\n    \
+         v = 7&: CallByName o, \"PLong\", VbMethod, v: Note v\n    \
+         Set k = New AskMore: s = \"7\": k.PString s: Note \"[\" & s & \"]\"\n    \
+         fixed = \"777\": k.PString fixed: Note \"[\" & fixed & \"]\"\n    result = r\nEnd Sub\n";
+    let expected = "0 LongLong|0 Long 9|13 Long 7|0 [9  ]|0 9|0 9|13 Collection|13 AskMore|0 9|13 7|\
+         13 7|0 9|13 8|13 7|0 9|0 7|0 9|13 7|0 [9  ]|0 [9   ]|";
+    // Not yet as Excel: a parameter's class is not known at run time, so another one is taken.
+    let expected = expected.replace("13 Collection|13 AskMore", "0 Nothing|0 Nothing");
+    both_with_class(main, ("AskMore", class), &expected);
+}
+
 /// Excel 16.0.20625 (dc-jp0gj): a required Variant argument left empty is an Error value, one
 /// that is not there at all is 449, one too many is 450, and an index on a member that takes no
 /// argument is 451.
@@ -252,4 +465,32 @@ fn a_let_on_a_public_object_variable_writes_its_default_member() {
             "{executor:?}: {values:?}"
         );
     }
+}
+
+/// The value a property is given is never by reference, `CallByName` with `VbLet` and `VbSet`
+/// included: the property's own type converts it and the caller's variable stays as it is. Each
+/// `CallByName` here answers as the statement before it.
+#[test]
+fn call_by_name_hands_a_property_its_new_value_as_a_value() {
+    let class = "Private held As String\n\
+         Public Property Let Size(ByRef a As Integer)\n    held = held & TypeName(a) & a: a = 9\nEnd Property\n\
+         Public Property Let Cell(ByRef i As Long, ByRef a As Integer)\n    \
+         held = held & i & TypeName(a) & a: i = 8: a = 9\nEnd Property\n\
+         Public Property Set Part(ByRef a As Object)\n    \
+         held = held & TypeName(a): Set a = Nothing\nEnd Property\n\
+         Public Property Get Seen() As String\n    Seen = held & \"|\": held = \"\"\nEnd Property\n";
+    let main = "Public result As String\n\
+         Sub Main()\n    Dim o As Object, n As Long, i As Long, c As Collection\n    \
+         Set o = New Held: Set c = New Collection: n = 7: i = 1\n    \
+         o.Size = n: result = o.Seen & n & \" \"\n    \
+         CallByName o, \"Size\", VbLet, n: result = result & o.Seen & n & \" \"\n    \
+         o.Cell(i) = n: result = result & o.Seen & i & n & \" \": i = 1\n    \
+         CallByName o, \"Cell\", VbLet, i, n: result = result & o.Seen & i & n & \" \"\n    \
+         Set o.Part = c: result = result & o.Seen & TypeName(c) & \" \"\n    \
+         CallByName o, \"Part\", VbSet, c: result = result & o.Seen & TypeName(c)\nEnd Sub\n";
+    both_with_class(
+        main,
+        ("Held", class),
+        "Integer7|7 Integer7|7 1Integer7|87 1Integer7|87 Collection|Collection Collection|Collection",
+    );
 }

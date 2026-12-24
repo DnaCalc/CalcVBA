@@ -87,6 +87,8 @@ mod admission;
 mod callbacks;
 mod code;
 mod consts;
+#[cfg(not(target_family = "wasm"))]
+mod coroutine;
 mod error;
 mod events;
 #[macro_use]
@@ -102,10 +104,12 @@ mod plain;
 mod plan;
 mod real;
 mod refine;
+mod slices;
 mod stack_guard;
 mod texts;
 mod typed;
 mod views;
+pub mod waiting;
 pub use typed::TypedEntry;
 
 pub use crate::consts::JIT_NOT_IMPLEMENTED_MESSAGE;

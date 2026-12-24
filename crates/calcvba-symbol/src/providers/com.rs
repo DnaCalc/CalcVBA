@@ -104,27 +104,9 @@ impl ComTypeLibProvider {
         Self::with_interface_iid(blob, iid)
     }
     pub fn with_interface_iid(
-        mut blob: TypeLibMetadataBlob,
+        blob: TypeLibMetadataBlob,
         interface_iid: Option<calcvba_com::ComInterfaceIid>,
     ) -> Self {
-        // An application object's instance is the host's (Excel hands its `Application` in for
-        // `Global`), and only the members' DISPIDs are its contract: its interface need not
-        // answer `QueryInterface`. Its members are therefore called through `IDispatch` by
-        // DISPID, never through a vtable.
-        let app_object = blob
-            .identity
-            .requested_coclass
-            .as_deref()
-            .is_some_and(|coclass| {
-                blob.app_objects
-                    .iter()
-                    .any(|object| object.coclass.eq_ignore_ascii_case(coclass))
-            });
-        if app_object {
-            for member in &mut blob.members {
-                member.is_dual = false;
-            }
-        }
         let reference = fold_identifier(&blob.identity.reference_name);
         let mut type_names = vec![reference.clone()];
         let mut member_type_names = vec![reference.clone()];
@@ -252,6 +234,21 @@ impl ComTypeLibProvider {
             })
     }
 
+    /// `name` as the class of this blob's application object: VBA has one instance of it under
+    /// that name (`DBEngine.OpenDatabase`), the one its unqualified members use.
+    fn resolve_app_object_class(&self, name: &str) -> Option<Binding> {
+        let object = self
+            .app_object()
+            .filter(|object| object.coclass.eq_ignore_ascii_case(name))?;
+        Some(Binding::new(
+            None,
+            DispatchRoute::ComObjectRoot {
+                type_name: format!("{}.{}", self.blob.identity.reference_name, object.coclass),
+                prog_id: Some(object.clsid.clone()),
+            },
+        ))
+    }
+
     pub fn resolve_object_root(&self, name: &str) -> Option<Binding> {
         if let Some(binding) = self.resolve_app_object_member(name) {
             return Some(binding);
@@ -354,17 +351,23 @@ impl Provider for ComTypeLibProvider {
     fn resolve(&self, name: &str) -> Option<Binding> {
         self.resolve_constant(&[name])
             .or_else(|| self.resolve_app_object_member(name))
+            .or_else(|| self.resolve_app_object_class(name))
     }
     fn resolve_qualified(&self, parts: &[&str]) -> Option<Binding> {
         self.resolve_constant(parts).or_else(|| match parts {
-            // `Excel.Range`: the library name qualifies its application object's members.
+            // `Excel.Range`, `DAO.DBEngine`: the library name qualifies its application object
+            // and that object's members.
             [library, member]
                 if library.eq_ignore_ascii_case(&self.blob.identity.reference_name) =>
             {
                 self.resolve_app_object_member(member)
+                    .or_else(|| self.resolve_app_object_class(member))
             }
             _ => None,
         })
+    }
+    fn is_app_object_type(&self, type_name: &str) -> bool {
+        self.app_object().is_some() && self.owns_members(type_name)
     }
     fn is_extensible_object_type(&self, type_name: &str) -> bool {
         self.blob.extensible && self.owns_members(type_name)

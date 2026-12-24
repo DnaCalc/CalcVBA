@@ -350,8 +350,9 @@ pub struct RuntimeRecordMemberLayout {
 }
 
 impl RuntimeClassDescriptor {
-    /// Whether the class is the engine's own implementation of a COM class
-    /// (`Scripting.Dictionary`): its calls fail with the numbers the COM server gives.
+    /// Whether the class stands for a COM class (`Scripting.Dictionary`, a control of
+    /// MSForms): its calls fail with the numbers the COM server gives, and operators treat
+    /// its objects as COM objects.
     pub fn is_com_class(&self) -> bool {
         self.runtime_type_name.is_some()
     }

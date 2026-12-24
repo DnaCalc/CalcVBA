@@ -1,6 +1,7 @@
 //! JIT engine, compiled image, frames, and run-state helpers.
 
 use super::*;
+use crate::waiting::Progress;
 use calcvba_runtime::ObjectRefExt;
 
 #[derive(Debug, Default)]
@@ -283,6 +284,68 @@ impl<'p> CompiledImage<'p> {
         self.execute_session_mode(session, None, None, false, Some(&mut body))
     }
 
+    /// [`Self::invoke_in_session`] where a host call may park the run
+    /// ([`crate::waiting::available`]). `None` when there is no stack for it.
+    ///
+    /// # Safety
+    /// As the image and the session do, what they borrow outlives the [`Parked`], or that is
+    /// leaked.
+    pub unsafe fn invoke_waiting<'h>(
+        self: &std::rc::Rc<Self>,
+        session: &std::rc::Rc<std::cell::RefCell<JitSession<'h>>>,
+        func: FuncId,
+        args: Vec<Variant>,
+        steps: u64,
+    ) -> Option<Progress<Result<JitOutcome, JitError>>>
+    where
+        'p: 'h,
+    {
+        let (image, session) = (self.clone(), session.clone());
+        // SAFETY: the run owns the rest, and the caller's contract covers what that borrows.
+        unsafe {
+            crate::waiting::start(move || {
+                image.invoke_in_session(&mut session.borrow_mut(), func, &args, steps)
+            })
+        }
+    }
+
+    /// [`Self::invoke_member_in_session`] where a host call may park the run. The arguments come
+    /// back with the outcome.
+    ///
+    /// # Safety
+    /// As [`Self::invoke_waiting`].
+    #[allow(clippy::type_complexity)]
+    pub unsafe fn invoke_member_waiting<'h>(
+        self: &std::rc::Rc<Self>,
+        session: &std::rc::Rc<std::cell::RefCell<JitSession<'h>>>,
+        program_index: usize,
+        func: FuncId,
+        me: Variant,
+        mut args: Vec<Variant>,
+        steps: Option<u64>,
+    ) -> Option<Progress<(Result<JitOutcome, JitError>, Vec<Variant>)>>
+    where
+        'p: 'h,
+    {
+        let (image, session) = (self.clone(), session.clone());
+        // SAFETY: as in `invoke_waiting`.
+        unsafe {
+            crate::waiting::start(move || {
+                let aliases = (0..args.len()).collect::<Vec<_>>();
+                let result = image.invoke_member_in_session(
+                    &mut session.borrow_mut(),
+                    program_index,
+                    func,
+                    me,
+                    &mut args,
+                    &aliases,
+                    steps,
+                );
+                (result, args)
+            })
+        }
+    }
+
     /// Run queued `Class_Terminate` work for objects a host released between calls.
     pub fn drain_in_session<'h>(&self, session: &mut JitSession<'h>) -> Result<JitOutcome, JitError>
     where
@@ -297,6 +360,7 @@ impl<'p> CompiledImage<'p> {
     /// cell, so ByRef writes come back in `args`, also when the member raises; arguments with
     /// the same `aliases` entry share one cell, as one variable passed twice does. The
     /// outcome's one value is the member's result.
+    #[allow(clippy::too_many_arguments)]
     pub fn invoke_member_in_session<'h>(
         &self,
         session: &mut JitSession<'h>,
@@ -305,6 +369,7 @@ impl<'p> CompiledImage<'p> {
         me: Variant,
         args: &mut [Variant],
         aliases: &[usize],
+        steps: Option<u64>,
     ) -> Result<JitOutcome, JitError>
     where
         'p: 'h,
@@ -331,7 +396,7 @@ impl<'p> CompiledImage<'p> {
                         .is_some_and(|param| param.variadic);
                     JitCallArgDesc {
                         kind: if is_variadic {
-                            JIT_CALL_ARG_BYVAL_VARIANT
+                            JIT_CALL_ARG_PACKED
                         } else {
                             JIT_CALL_ARG_BYREF_ALIAS
                         },
@@ -367,6 +432,7 @@ impl<'p> CompiledImage<'p> {
                 saved_err: RtSavedErrState::default(),
                 current_line: 0,
                 site: 0,
+                native_low: 0,
             };
             // SAFETY: the run is live; this push borrow ends before the member is entered.
             unsafe { &mut *run }.push_frame(frame);
@@ -396,7 +462,7 @@ impl<'p> CompiledImage<'p> {
             }
             result
         };
-        self.execute_session_mode(session, None, None, false, Some(&mut body))
+        self.execute_session_mode(session, None, steps, false, Some(&mut body))
     }
 
     /// `body`, when given, runs after initialization in place of the entry or `invocation`, on
@@ -432,7 +498,7 @@ impl<'p> CompiledImage<'p> {
         let entry_program_index = self.programs.len() - 1;
         let entry_program = self.programs[entry_program_index];
         let exec = &mut session.exec;
-        exec.steps = calcvba_rt_abi::StepBudget::new(steps);
+        exec.steps = crate::slices::budget(steps);
         // What ended an earlier run does not end this one.
         exec.events.pending_abort = None;
         let mut globals = exec
@@ -474,9 +540,12 @@ impl<'p> CompiledImage<'p> {
                 ..CurrentSlots::default()
             },
             spare: Vec::new(),
+            parked: Vec::new(),
         };
-        let run_root = &raw mut run;
         let state = exec_state_as_raw(exec);
+        run.current.state = state;
+        let run_root = &raw mut run;
+        crate::waiting::note_run(run_root, state);
         let mut bridge_ctx = JitProcInvokeCtx {
             run: run_root,
             state,
@@ -526,10 +595,14 @@ impl<'p> CompiledImage<'p> {
                 }
                 if status == ST_HALT {
                     // `End`, here or in a WithEvents handler during a host call.
-                    exec.events.pending_abort = None;
-                    ended = true;
+                    ended = halted(exec);
                     return Ok(JitOutcome {
-                        values: snapshot_values(exec, &run),
+                        // The values of a run that was given up must not outlive it.
+                        values: if ended {
+                            snapshot_values(exec, &run)
+                        } else {
+                            Vec::new()
+                        },
                         err: err_from_exec(exec),
                         raised: false,
                     });
@@ -549,8 +622,7 @@ impl<'p> CompiledImage<'p> {
                         });
                     }
                     Err(ST_HALT) => {
-                        exec.events.pending_abort = None;
-                        ended = true;
+                        ended = halted(exec);
                         Variant::empty()
                     }
                     Err(_) => {
@@ -591,10 +663,14 @@ impl<'p> CompiledImage<'p> {
                 }
                 if status == ST_HALT {
                     // `End`, here or in a WithEvents handler during a host call.
-                    exec.events.pending_abort = None;
-                    ended = true;
+                    ended = halted(exec);
                     return Ok(JitOutcome {
-                        values: snapshot_values(exec, &run),
+                        // The values of a run that was given up must not outlive it.
+                        values: if ended {
+                            snapshot_values(exec, &run)
+                        } else {
+                            Vec::new()
+                        },
                         err: err_from_exec(exec),
                         raised: false,
                     });
@@ -648,6 +724,7 @@ impl<'p> CompiledImage<'p> {
                 });
             }
         }
+        exec.events.pending_abort = None;
         prune_as_new_slots_from_depth(&mut run, 0);
         session.as_new_slots = std::mem::take(&mut run.as_new_slots);
         session.next_collection_instance_id = run.next_collection_instance_id;
@@ -819,6 +896,9 @@ pub(crate) struct JitRun {
     pub(crate) current: CurrentSlots,
     #[allow(clippy::vec_box)]
     pub(crate) spare: Vec<Box<JitFrame>>,
+    /// Handlers and nested procedures the host delivered to this run that wait for an answer,
+    /// innermost first.
+    pub(crate) parked: Vec<crate::waiting::Parked>,
 }
 
 /// Addresses compiled procedures read as they start.
@@ -841,6 +921,9 @@ pub(crate) struct CurrentSlots {
     /// The `stack_used` of the frame whose frameless call gave up and now runs in the ordinary
     /// form. The calls below it stay ordinary, so nothing is tried twice; the maximum otherwise.
     pub(crate) gave_up_at: u64,
+    /// The state of the run; null in a unit test that builds a run by hand.
+    pub(crate) state: *mut RawExecState,
+    pub(crate) answer: crate::slices::Answer,
 }
 
 /// A function and one of its blocks as [`CurrentSlots::site`] holds them.
@@ -860,6 +943,8 @@ impl Default for CurrentSlots {
             stack_used: 0,
             native_low: crate::stack_guard::native_stack_limit(),
             gave_up_at: u64::MAX,
+            state: std::ptr::null_mut(),
+            answer: crate::slices::Answer::default(),
         }
     }
 }
@@ -870,11 +955,7 @@ impl JitRun {
     }
 
     /// Whether a frame of this logical cost would exceed VBA's stack, or the native one.
-    pub(crate) fn stack_limit_reached(&mut self, cost: u64) -> bool {
-        if cfg!(target_family = "wasm") {
-            // What Rust takes of the engine's stack is not in the stack that compiled code reads.
-            self.current.native_low = crate::stack_guard::native_stack_limit();
-        }
+    pub(crate) fn stack_limit_reached(&self, cost: u64) -> bool {
         crate::stack_guard::native_stack_nearly_exhausted()
             || self.stack_used().saturating_add(cost) > calcvba_rt_abi::stack_budget::STACK_BUDGET
     }
@@ -892,12 +973,20 @@ impl JitRun {
             std::ptr::null_mut()
         };
         frame.site = std::mem::replace(&mut self.current.site, 0);
+        if cfg!(target_family = "wasm") {
+            // What Rust takes of the engine's stack is not in the stack that compiled code reads.
+            let low = crate::stack_guard::native_stack_limit();
+            frame.native_low = std::mem::replace(&mut self.current.native_low, low);
+        }
         self.frames.push(frame);
     }
 
     pub(crate) fn pop_frame(&mut self) -> Option<Box<JitFrame>> {
         let frame = self.frames.pop()?;
         self.current.site = frame.site;
+        if cfg!(target_family = "wasm") {
+            self.current.native_low = frame.native_low;
+        }
         self.current.stack_used = self.stack_used();
         Some(frame)
     }
@@ -1106,6 +1195,8 @@ pub(crate) struct JitFrame {
     pub(crate) current_line: i32,
     /// The caller's [`CurrentSlots::site`] while this frame is on top.
     pub(crate) site: u64,
+    /// The caller's [`CurrentSlots::native_low`], in WebAssembly.
+    pub(crate) native_low: usize,
 }
 
 impl Default for JitFrame {
@@ -1126,6 +1217,7 @@ impl Default for JitFrame {
             saved_err: RtSavedErrState::default(),
             current_line: 0,
             site: 0,
+            native_low: 0,
         }
     }
 }
@@ -1211,6 +1303,7 @@ pub(crate) fn new_jit_frame(
         saved_err: RtSavedErrState::default(),
         current_line: 0,
         site: 0,
+        native_low: 0,
     })
 }
 
@@ -1238,6 +1331,15 @@ pub(crate) fn build_loaded<'p>(program: &'p CalcProgram) -> Result<LoadedProgram
         predeclared_singletons: HashMap::new(),
         event_routes,
     })
+}
+
+/// After [`ST_HALT`]: whether `End` ended the run, here or in what it called. The abort of a run
+/// that the host gave up stays until its objects are gone.
+fn halted(exec: &mut ExecState<'_>) -> bool {
+    exec.events
+        .pending_abort
+        .take_if(|abort| !matches!(abort, calcvba_rt_abi::RunAbort::GivenUp));
+    exec.events.pending_abort.is_none()
 }
 
 /// An uncaught event fault or a deferred workbook compile error ends the run.
@@ -1517,24 +1619,29 @@ pub(crate) fn byref_variant_reference(
     if *param_ty != CalcTy::Variant {
         return None;
     }
-    let owner = alias.frame?;
-    let index = alias.index as usize;
-    let declared: &CalcTy = match alias.area {
-        AREA_LOCAL => run.frames.get(owner)?.local_types.get(index)?,
-        AREA_TEMP => run.frames.get(owner)?.temp_types.get(index)?,
-        AREA_GLOBAL if owner < run.program_count && !run.programs.is_null() => {
-            // SAFETY: `programs` holds `program_count` images of programs the run borrows.
-            let program = unsafe { &*(*run.programs.add(owner)).program };
-            &program.globals.get(index)?.ty
-        }
-        _ => return None,
-    };
+    let declared = std::ptr::from_ref(alias_declared_type(run, alias)?);
     // SAFETY: the types belong to a frame's template or a program, which outlive this call and
     // which nothing writes.
-    let declared = unsafe { &*std::ptr::from_ref(declared) };
+    let declared = unsafe { &*declared };
     let cell = slot_alias_mut(run, alias)?;
     // SAFETY: the caller's slot outlives the callee and keeps its declared type.
     unsafe { calcvba_rt_abi::byref_variant_payload(param_ty, declared, cell) }
+}
+
+/// The declared type of the slot `alias` names, before any alias of its own is followed.
+fn alias_declared_type(run: &JitRun, alias: SlotAlias) -> Option<&CalcTy> {
+    let owner = alias.frame?;
+    let index = alias.index as usize;
+    match alias.area {
+        AREA_LOCAL => run.frames.get(owner)?.local_types.get(index),
+        AREA_TEMP => run.frames.get(owner)?.temp_types.get(index),
+        AREA_GLOBAL if owner < run.program_count && !run.programs.is_null() => {
+            // SAFETY: `programs` holds `program_count` images of programs the run borrows.
+            let program = unsafe { &*(*run.programs.add(owner)).program };
+            program.globals.get(index).map(|global| &global.ty)
+        }
+        _ => None,
+    }
 }
 
 pub(crate) fn slot_mut(run: &mut JitRun, area: u32, index: u32) -> Option<&mut Variant> {
@@ -2084,7 +2191,10 @@ pub(crate) fn scalar_arg_variant(ty: &CalcTy, value: i64) -> Option<Variant> {
 
 pub(crate) fn call_arg_variant_value(run: &JitRun, arg: JitCallArgDesc) -> Option<Variant> {
     match arg.kind {
-        JIT_CALL_ARG_BYVAL_VARIANT | JIT_CALL_ARG_BYREF_COPY | JIT_CALL_ARG_BYVAL_OVERRIDE => {
+        JIT_CALL_ARG_BYVAL_VARIANT
+        | JIT_CALL_ARG_BYREF_COPY
+        | JIT_CALL_ARG_BYVAL_OVERRIDE
+        | JIT_CALL_ARG_PACKED => {
             variant_operand_value_from_compiled_desc!(
                 run,
                 JitVariantOperandDesc {
@@ -2216,7 +2326,7 @@ pub(crate) unsafe fn order_project_member_call_args(
     com_class: bool,
     args: &[JitCallArgDesc],
     names: &[JitCallArgNameDesc],
-) -> Result<Vec<JitCallArgDesc>, i32> {
+) -> Result<(Vec<JitCallArgDesc>, Option<Vec<JitCallArgDesc>>), i32> {
     if args.len() != names.len() {
         return Err(ST_FAULT);
     }
@@ -2230,16 +2340,17 @@ pub(crate) unsafe fn order_project_member_call_args(
         .map(|name| unsafe { call_arg_name_preserved(*name) })
         .collect::<Result<Vec<_>, _>>()?;
     let actuals = args.iter().copied().zip(names.iter().map(Option::as_deref));
-    Ok(
+    let (ordered, rest) =
         calcvba_rt_abi::order_project_arguments(func, com_class, actuals, |arg| {
             arg.kind == JIT_CALL_ARG_OMITTED
         })
         // SAFETY: the enclosing call owns the live same-thread error state.
-        .map_err(|fault| unsafe { calcvba_rt_abi::seat_fault(state, fault) })?
+        .map_err(|fault| unsafe { calcvba_rt_abi::seat_fault(state, fault) })?;
+    let ordered = ordered
         .into_iter()
         .map(|arg| arg.unwrap_or_else(omitted_call_arg_desc))
-        .collect(),
-    )
+        .collect();
+    Ok((ordered, rest))
 }
 
 // SAFETY CONTRACT: `state` must be null or the exact live, uniquely borrowed,
@@ -2252,7 +2363,7 @@ pub(crate) unsafe fn seed_jit_member_frame_args(
     func: &CalcFunc,
     frame: &mut JitFrame,
     caller_frame: usize,
-    args: &[JitCallArgDesc],
+    (args, rest): (&[JitCallArgDesc], Option<&[JitCallArgDesc]>),
     pending_param_array_aliases: &mut Vec<(usize, Vec<Option<SlotAlias>>)>,
 ) -> i32 {
     let hidden = hidden_me_receiver_param_count(func);
@@ -2268,11 +2379,8 @@ pub(crate) unsafe fn seed_jit_member_frame_args(
             return ST_FAULT;
         };
         if param_info.variadic {
-            if !is_m4_4_supported_paramarray_param(&param.ty, param_info)
-                || arg.kind != JIT_CALL_ARG_BYVAL_VARIANT
-            {
-                return ST_FAULT;
-            }
+            // Its array follows below, from `rest`.
+            continue;
         } else if !is_jit_static_call_ty(&param.ty) {
             return ST_FAULT;
         }
@@ -2291,20 +2399,11 @@ pub(crate) unsafe fn seed_jit_member_frame_args(
             JIT_CALL_ARG_BYVAL_VARIANT | JIT_CALL_ARG_BYREF_ALIAS | JIT_CALL_ARG_BYREF_COPY
                 if !param_info.by_ref
                     && (is_jit_variant_carrier_ty(&param.ty)
-                        || numeric_call_target(&param.ty).is_some()
-                        || param_info.variadic) =>
+                        || numeric_call_target(&param.ty).is_some()) =>
             {
-                let param_array_aliases = if param_info.variadic {
-                    param_array_aliases_for_call_arg(run, arg)
-                } else {
-                    None
-                };
                 let Some(value) = call_arg_variant_value(run, arg) else {
                     return ST_FAULT;
                 };
-                if param_info.variadic && value.safearray_bounds_len().is_none() {
-                    return ST_FAULT;
-                }
                 frame.locals[param_index] =
                     match calcvba_rt_abi::coerce_project_argument(&value, param) {
                         Ok(value) => value,
@@ -2315,9 +2414,6 @@ pub(crate) unsafe fn seed_jit_member_frame_args(
                             };
                         }
                     };
-                if let Some(aliases) = param_array_aliases {
-                    pending_param_array_aliases.push((param_index, aliases));
-                }
             }
             JIT_CALL_ARG_OMITTED => {
                 // SAFETY: the current compiled-run boundary owns the live unique state handle.
@@ -2331,7 +2427,6 @@ pub(crate) unsafe fn seed_jit_member_frame_args(
             // `o.Bump n:=5` to `Bump(n As Long)` coerces the value and leaves the caller alone.
             JIT_CALL_ARG_BYVAL_VARIANT
                 if param_info.by_ref
-                    && !param_info.variadic
                     && (is_jit_variant_carrier_ty(&param.ty)
                         || numeric_call_target(&param.ty).is_some()
                         || matches!(param.ty, CalcTy::Str | CalcTy::FixedStr(_))) =>
@@ -2376,8 +2471,17 @@ pub(crate) unsafe fn seed_jit_member_frame_args(
                     area: arg.area as u32,
                     index: arg.index as u32,
                 };
-                if slot_alias_ref(run, alias).is_none() {
+                let Some(cell) = slot_alias_ref(run, alias) else {
                     return ST_FAULT;
+                };
+                // A temporary is a variable only as the reference to an element or a field.
+                if (alias.area != AREA_TEMP || cell.byref_target().is_some())
+                    && let Some(declared) = alias_declared_type(run, alias)
+                    && let Err(error) =
+                        calcvba_rt_abi::require_byref_type(param, declared, Some(cell))
+                {
+                    // SAFETY: the enclosing call owns the live same-thread error state.
+                    return unsafe { calcvba_rt_abi::seat_fault(state, Fault::from_arith(error)) };
                 }
                 // A typed variable bound to a ByRef Variant parameter is referred to by a
                 // `VT_BYREF` cell, as VBA binds it; a Variant is the caller's own cell.
@@ -2387,6 +2491,50 @@ pub(crate) unsafe fn seed_jit_member_frame_args(
                 }
             }
             _ => return ST_FAULT,
+        }
+    }
+    if let Some(rest) = rest
+        && let Some((index, param)) = func.locals[..func.param_count]
+            .iter()
+            .enumerate()
+            .find(|(_, local)| local.param.as_ref().is_some_and(|info| info.variadic))
+    {
+        if !param
+            .param
+            .as_ref()
+            .is_some_and(|info| is_m4_4_supported_paramarray_param(&param.ty, info))
+        {
+            return ST_FAULT;
+        }
+        let array = if let [packed] = rest
+            && packed.kind == JIT_CALL_ARG_PACKED
+        {
+            call_arg_variant_value(run, *packed)
+                .filter(|array| array.safearray_bounds_len().is_some())
+        } else {
+            let mut waiting = rest.iter();
+            SafeArray::array_literal_of(0, rest.len(), || {
+                call_arg_variant_value(run, *waiting.next()?)
+            })
+            .ok()
+            .flatten()
+            .map(Variant::from_safearray)
+        };
+        let Some(array) = array else {
+            return ST_FAULT;
+        };
+        let aliases: Vec<_> = rest
+            .iter()
+            .map(|arg| {
+                (arg.kind == JIT_CALL_ARG_BYREF_ALIAS)
+                    .then(|| current_frame_slot(run, arg.area as u32, arg.index as u32))
+                    .flatten()
+                    .and_then(|alias| resolve_slot_alias(run, alias))
+            })
+            .collect();
+        frame.locals[index] = array;
+        if aliases.iter().any(Option::is_some) {
+            pending_param_array_aliases.push((index, aliases));
         }
     }
     // Trailing parameters the call left out (`o.Item` with no argument list, `CallByName`): an

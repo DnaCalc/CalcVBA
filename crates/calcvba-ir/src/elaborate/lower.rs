@@ -715,12 +715,14 @@ impl NameResolver for ProgramResolver {
 /// `Excel.Range`); a member is identified within its interface by its dispid + accessor,
 /// so a get and a put that share a dispid are distinct entries. (Grouping by the
 /// per-member `interface_iid` and reconciling alias names is a later refinement; the
-/// per-member IID is preserved on each descriptor regardless.)
+/// per-member IID is preserved on each descriptor regardless.) Whether it is called as a dual
+/// member also counts: the binder calls an application object's own instance by DISPID and a
+/// variable of the same class through the vtable.
 #[derive(Default)]
 struct ComInterner {
     interfaces: Vec<ComInterface>,
     iface_of: HashMap<String, usize>,
-    method_of: HashMap<(String, i32, TypeLibMemberInvokeKind), ComMethodRef>,
+    method_of: HashMap<(String, i32, TypeLibMemberInvokeKind, bool), ComMethodRef>,
 }
 
 impl ComInterner {
@@ -751,7 +753,12 @@ impl ComInterner {
             let name = meta.name.to_ascii_lowercase();
             for (member, descriptor) in meta.members.iter().enumerate() {
                 self.method_of.insert(
-                    (name.clone(), descriptor.token, descriptor.invoke_kind),
+                    (
+                        name.clone(),
+                        descriptor.token,
+                        descriptor.invoke_kind,
+                        descriptor.is_dual,
+                    ),
                     ComMethodRef {
                         iface: IfaceId(index),
                         member,
@@ -776,7 +783,12 @@ impl ComInterner {
     }
     fn intern(&mut self, interface_name: &str, member: &TypeLibMemberMetadata) -> ComMethodRef {
         let folded = interface_name.to_ascii_lowercase();
-        let key = (folded.clone(), member.token, member.invoke_kind);
+        let key = (
+            folded.clone(),
+            member.token,
+            member.invoke_kind,
+            member.is_dual,
+        );
         if let Some(&existing) = self.method_of.get(&key) {
             return existing;
         }
@@ -1822,7 +1834,7 @@ impl<'a> Lowerer<'a> {
                 // through a reference to it, as VBA resizes it in place: the array's own lock
                 // (an element of it passed ByRef) then raises error 10.
                 // A class's own array too, so `ReDim Preserve` need not copy it out and back.
-                let reference = self.array_reference(array, true)?;
+                let reference = self.array_reference(array, true, false)?;
                 let compound = reference.is_none() && !Self::is_simple_place(array);
                 let dst = if let Some(reference) = reference {
                     reference
@@ -1867,7 +1879,7 @@ impl<'a> Lowerer<'a> {
                 // erases that, then writes it back into the nested base — the same
                 // materialize-and-write-back the ReDim arm uses, preserving the
                 // element-type-aware erase for both dynamic and fixed member arrays.
-                let reference = self.array_reference(array, true)?;
+                let reference = self.array_reference(array, true, false)?;
                 let compound = reference.is_none() && !Self::is_simple_place(array);
                 let arr = if let Some(reference) = reference {
                     reference
@@ -1936,9 +1948,9 @@ impl<'a> Lowerer<'a> {
                 // A dynamic-array field is iterated through a reference to it, so the loop
                 // walks and locks the field's own array (VBA's loop over the live array).
                 let src = match source {
-                    CoreValue::Load(place) => {
-                        self.array_reference(place, false)?.map(CalcOperand::Use)
-                    }
+                    CoreValue::Load(place) => self
+                        .array_reference(place, false, false)?
+                        .map(CalcOperand::Use),
                     _ => None,
                 };
                 let src = match src {
@@ -3150,7 +3162,7 @@ impl<'a> Lowerer<'a> {
                                 .as_ref()
                                 .is_some_and(|value| real::has_call(value)) =>
                     {
-                        self.array_reference(place, true)?
+                        self.array_reference(place, true, true)?
                     }
                     _ => None,
                 };
@@ -3766,10 +3778,16 @@ impl<'a> Lowerer<'a> {
         place: &coreir::CorePlace,
     ) -> Result<(CalcPlace, Option<ArgWriteback>)> {
         if Self::is_simple_place(place) {
+            if let Some(PlaceShape::Ty(CalcTy::FixedStr(_))) = self.place_shape(place, false) {
+                // The callee writes a String of any length: it gets one, and what it leaves is
+                // stored at the variable's length (Excel 16.0.20625, dc-titv0).
+                let (temp, writeback) = self.copy_in_place_as(place, Some(CalcTy::Str))?;
+                return Ok((temp, Some(writeback)));
+            }
             Ok((self.simple_place(place)?, None))
         } else if matches!(place, coreir::CorePlace::Field { .. })
             && !real::place_has_call(place)
-            && let Some(own) = self.array_reference(place, true)?
+            && let Some(own) = self.array_reference(place, true, false)?
         {
             // A class's own array: only its own procedures can name it (an array is never a
             // Public member), so it is passed as any array variable is.
@@ -3800,8 +3818,18 @@ impl<'a> Lowerer<'a> {
     /// SECOND `original` snapshot temp captured at copy-in, so the post-call write-back can be
     /// change-gated (vm2's `Op::Copy` of `tmp` into `original`).
     fn copy_in_place(&mut self, place: &coreir::CorePlace) -> Result<(CalcPlace, ArgWriteback)> {
+        self.copy_in_place_as(place, None)
+    }
+
+    /// [`Self::copy_in_place`] into temporaries of the type `ty`, by default the place's own.
+    fn copy_in_place_as(
+        &mut self,
+        place: &coreir::CorePlace,
+        ty: Option<CalcTy>,
+    ) -> Result<(CalcPlace, ArgWriteback)> {
         self.hold_place(place)?;
         let (value, value_ty) = self.lower_place_load(place)?;
+        let value_ty = ty.unwrap_or(value_ty);
         let t = self.new_temp(value_ty.clone());
         self.emit(CalcInst::Assign {
             dst: CalcPlace::Temp(t),
@@ -4600,11 +4628,13 @@ impl<'a> Lowerer<'a> {
     /// For a compound `ReDim`/`Erase` target that is an array a reference can reach (a
     /// dynamic-array UDT field, an element holding an array or, with `class_fields`, a class's
     /// own dynamic array), a statement temporary holding that reference; `None` for a simple
-    /// place or anything that keeps copy and write-back.
+    /// place or anything that keeps copy and write-back. With `records` a class's own array of
+    /// records or of fixed-length strings counts too: enough to read its bounds.
     fn array_reference(
         &mut self,
         place: &coreir::CorePlace,
         class_fields: bool,
+        records: bool,
     ) -> Result<Option<CalcPlace>> {
         if Self::is_simple_place(place) || !self.resolver.byref_references {
             return Ok(None);
@@ -4612,7 +4642,8 @@ impl<'a> Lowerer<'a> {
         let own_array = || match self.place_shape(place, class_fields)? {
             PlaceShape::Ty(CalcTy::Array(element, ArrayShape::Dynamic))
                 if matches!(place, coreir::CorePlace::Field { .. })
-                    && !matches!(*element, CalcTy::Record(_) | CalcTy::FixedStr(_)) =>
+                    && (records
+                        || !matches!(*element, CalcTy::Record(_) | CalcTy::FixedStr(_))) =>
             {
                 Some(CalcTy::Array(element, ArrayShape::Dynamic))
             }

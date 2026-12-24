@@ -27,6 +27,18 @@ pub fn object_member_route(object: &ObjectRef) -> ObjectMemberRoute {
     }
 }
 
+/// The host's object that a document module's instance stands for, asked for the member `name` that
+/// the module itself does not have: `o.Name` where `o As Object` holds `ThisWorkbook` or a form.
+pub fn document_member_object(document: &ObjectRef, name: &str) -> Option<ObjectRef> {
+    if name.is_empty() {
+        return None;
+    }
+    document
+        .project_field_get(calcvba_bundle::HOST_DOCUMENT_FIELD)?
+        .as_object_ref()
+        .filter(|object| !object.is_nothing_placeholder())
+}
+
 pub fn object_receiver(value: &Variant) -> Result<ObjectRef, Fault> {
     value.as_object_ref().ok_or_else(|| {
         Fault::standard(if value.vtype() == VarType::Object {
@@ -186,9 +198,11 @@ pub enum ClassOperandPick {
 
 fn holds_project_class_object(value: &Variant) -> bool {
     value.vtype() == VarType::Object
-        && value
-            .as_object_ref()
-            .is_some_and(|o| !o.is_nothing_placeholder() && o.is_project_instance())
+        && value.as_object_ref().is_some_and(|o| {
+            !o.is_nothing_placeholder()
+                && o.is_project_instance()
+                && !o.class_descriptor().is_com_class()
+        })
 }
 
 /// VBE7's rule for a binary operator (`+ - * / \ Mod ^ & Like And Or Xor Eqv Imp`) over a VBA

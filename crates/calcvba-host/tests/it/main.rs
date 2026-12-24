@@ -10,13 +10,18 @@ mod owned_excel;
 #[path = "../support/typed_host.rs"]
 mod typed_host;
 
+#[macro_use]
+mod engines;
+
 mod allocation;
 mod array_result;
 mod automatic_events;
 mod com_matrix;
+mod compiled_references;
 mod debugging;
 mod excel_probes;
 mod hosting;
+mod interfaces_across_projects;
 mod library_qualified;
 mod module_level_enum;
 mod native_host;
@@ -27,6 +32,7 @@ mod portability_report;
 mod portability_schema;
 mod provider_api;
 mod service_early_binding;
+mod slices;
 mod survey_files;
 mod suspended_invocation;
 mod typed_aggregates;

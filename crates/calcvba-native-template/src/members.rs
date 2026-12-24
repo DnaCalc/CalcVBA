@@ -811,6 +811,14 @@ unsafe fn invoke(
                 for specification in &mut specs {
                     specification.alias = specification.alias.saturating_sub(base);
                 }
+                // `CallByName` with `VbLet` or `VbSet`: the last argument is the property's new
+                // value (`CalcCallArg::of_call_by_name`).
+                if matches!(binding, NativeMemberBinding::CallByName)
+                    && matches!(kind, DynamicMemberKind::Let | DynamicMemberKind::Set)
+                    && let Some(value) = specs.last_mut()
+                {
+                    value.by_ref = false;
+                }
                 let dynamic = DynamicMemberCall {
                     name,
                     kind,
@@ -860,6 +868,7 @@ unsafe fn invoke(
                 let mut copyback = None;
                 for (index, argument) in call.arguments[base..].iter().enumerate() {
                     if argument.by_ref
+                        && dynamic.arguments[index].by_ref
                         && dynamic.arguments[index].alias == index
                         && let Err(number) = super::services::write(
                             context,

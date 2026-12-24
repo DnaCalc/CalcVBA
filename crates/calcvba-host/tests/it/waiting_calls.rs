@@ -92,6 +92,31 @@ impl UiInteractionHal for PromptHost {
             title if title.is_empty() => text(&call.prompt),
             title => format!("{title}: {}", text(&call.prompt)),
         };
+        match prompt.as_str() {
+            "leave" => {
+                // Answers without going on with the handler that waits.
+                let _start = wait::deliver(wait::Delivery::Start);
+                let _ = deliver();
+                assert!(wait::take_paused());
+                return Ok(Variant::from_i32(0));
+            }
+            "stray" => {
+                // Goes on with what waits as if it were another kind of call.
+                if wait::take_repeated() {
+                    let _resume = wait::deliver(wait::Delivery::Resume);
+                    return Ok(Variant::from_i32(run()));
+                }
+                let _start = wait::deliver(wait::Delivery::Start);
+                let _ = deliver();
+                assert!(wait::take_paused() && wait::request());
+                return Err(self.unanswered());
+            }
+            "nobody" => {
+                let _resume = wait::deliver(wait::Delivery::Resume);
+                return Ok(Variant::from_i32(raise()));
+            }
+            _ => {}
+        }
         if prompt == "raise" || prompt == "run" {
             return nested(if prompt == "run" { run } else { raise })
                 .map(Variant::from_i32)
@@ -266,9 +291,8 @@ Public Function Counted() As Long
 End Function
 "#;
 
-#[test]
-fn each_statement_runs_once_around_two_prompts() {
-    let run = Run::new(TWO, Backend::Interpreter);
+fn each_statement_runs_once_around_two_prompts(backend: Backend) {
+    let run = Run::new(TWO, backend);
     waits(run.start("Two"));
     // Nothing else of the project runs while it waits.
     assert!(matches!(run.call("Counted"), Err(Error::Reentry)));
@@ -290,8 +314,7 @@ fn each_statement_runs_once_around_two_prompts() {
     assert!(matches!(run.session.resume_waiting(), Err(Error::Reentry)));
 }
 
-#[test]
-fn an_error_handler_never_sees_the_wait() {
+fn an_error_handler_never_sees_the_wait(backend: Backend) {
     let run = Run::new(
         r#"
 Public Function Guarded() As Long
@@ -305,7 +328,7 @@ Failed:
     Guarded = Guarded * 10 + Err.Number
 End Function
 "#,
-        Backend::Interpreter,
+        backend,
     );
     waits(run.start("Guarded"));
     waits(run.answer(1));
@@ -313,9 +336,8 @@ End Function
     assert_eq!(run.log(), ["asked one", "asked Title: two"]);
 }
 
-#[test]
-fn a_cancelled_run_runs_nothing_more() {
-    let run = Run::new(TWO, Backend::Interpreter);
+fn a_cancelled_run_runs_nothing_more(backend: Backend) {
+    let run = Run::new(TWO, backend);
     waits(run.start("Two"));
     run.session.cancel_waiting();
     run.session.cancel_waiting();
@@ -328,8 +350,7 @@ fn a_cancelled_run_runs_nothing_more() {
     assert_eq!(returned(run.answer(6)), 1616);
 }
 
-#[test]
-fn the_budget_covers_the_whole_run() {
+fn the_budget_covers_the_whole_run(backend: Backend) {
     let source = r#"
 Public Function Spin() As Long
     Dim i As Long, answer As Long
@@ -339,7 +360,7 @@ Public Function Spin() As Long
     Spin = answer
 End Function
 "#;
-    let run = Run::new(source, Backend::Interpreter);
+    let run = Run::new(source, backend);
     let half = (0..20)
         .map(|n| 200 << n)
         .find(|&steps| matches!(run.start_with("Spin", steps), Ok(CallProgress::Waiting)))
@@ -360,23 +381,15 @@ End Function
     assert_eq!(returned(run.answer(3)), 3);
 }
 
-/// A plain call has nobody to resume it, so its prompt is refused as before; nor can a JIT run
-/// park.
-#[test]
-fn a_call_that_cannot_wait_gets_the_hosts_error() {
-    let run = Run::new(TWO, Backend::Interpreter);
+/// A plain call has nobody to resume it, so its prompt is refused as before.
+fn a_call_that_cannot_wait_gets_the_hosts_error(backend: Backend) {
+    let run = Run::new(TWO, backend);
     assert!(run.call("Two").is_err());
     assert_eq!(run.log(), ["before a", "refused ap1"]);
-    if cfg!(feature = "jit") {
-        let run = Run::new(TWO, Backend::Jit);
-        assert!(run.start("Two").is_err());
-        assert_eq!(run.log(), ["before a", "refused ap1"]);
-        assert_eq!(run.call("Counted").unwrap().as_i32(), Some(1));
-    }
+    assert_eq!(run.call("Counted").unwrap().as_i32(), Some(1));
 }
 
-#[test]
-fn end_after_a_prompt_resets_the_project() {
+fn end_after_a_prompt_resets_the_project(backend: Backend) {
     let run = Run::new(
         r#"
 Private kept As Long
@@ -389,7 +402,7 @@ Public Function Kept_() As Long
     Kept_ = kept
 End Function
 "#,
-        Backend::Interpreter,
+        backend,
     );
     waits(run.start("Ender"));
     assert_eq!(returned(run.answer(7)), 5);
@@ -481,14 +494,13 @@ fn a_run_waits_under_the_debugger_after_continue() {
 }
 
 /// The policy records the dialog once, however often the run comes back to it.
-#[test]
-fn the_audit_has_one_record_for_each_prompt() {
-    let run = Run::new(TWO, Backend::Interpreter);
+fn the_audit_has_one_record_for_each_prompt(backend: Backend) {
+    let run = Run::new(TWO, backend);
     let policy = Arc::new(calcvba_hal::PolicyHost::safe(run.host.clone()));
     let session = Module::load("Main", TWO)
         .unwrap()
         .with_host(policy.clone())
-        .into_session(Backend::Interpreter)
+        .into_session(backend)
         .unwrap();
     let bound = session
         .bind("Main", "Two", ProcedureKind::Function)
@@ -598,9 +610,8 @@ Private Sub SheetDoc_Changed(ByVal Target As AlphaLib.Item)
 End Sub
 "#;
 
-#[test]
-fn a_handler_a_statement_raised_waits_with_its_run() {
-    let run = with_document(RAISES, NESTS, Backend::Interpreter);
+fn a_handler_a_statement_raised_waits_with_its_run(backend: Backend) {
+    let run = with_document(RAISES, NESTS, backend);
     waits(run.start("Write"));
     assert_eq!(run.log(), ["write 1", "in 1", "in 2", "asked handler 2"]);
     assert!(matches!(run.call("Levels"), Err(Error::Reentry)));
@@ -616,9 +627,8 @@ fn a_handler_a_statement_raised_waits_with_its_run() {
     assert_eq!(run.call("Levels").unwrap().as_i32(), Some(3));
 }
 
-#[test]
-fn a_run_given_up_in_a_handler_runs_nothing_more() {
-    let run = with_document(RAISES, NESTS, Backend::Interpreter);
+fn a_run_given_up_in_a_handler_runs_nothing_more(backend: Backend) {
+    let run = with_document(RAISES, NESTS, backend);
     waits(run.start("Write"));
     run.session.cancel_waiting();
     PARKED.set(0);
@@ -628,8 +638,7 @@ fn a_run_given_up_in_a_handler_runs_nothing_more() {
     assert_eq!(run.log(), ["write 1", "in 3", "asked handler 3"]);
 }
 
-#[test]
-fn a_handler_keeps_its_own_error_state_while_it_waits() {
+fn a_handler_keeps_its_own_error_state_while_it_waits(backend: Backend) {
     let run = with_document(
         RAISES,
         r#"
@@ -641,7 +650,7 @@ Private Sub SheetDoc_Changed(ByVal Target As AlphaLib.Item)
     Debug.Print "error " & Err.Number
 End Sub
 "#,
-        Backend::Interpreter,
+        backend,
     );
     waits(run.start("Write"));
     waits(run.answer(3));
@@ -661,12 +670,11 @@ End Sub
     );
 }
 
-#[test]
-fn end_in_a_handler_that_waited_ends_the_run() {
+fn end_in_a_handler_that_waited_ends_the_run(backend: Backend) {
     let run = with_document(
         RAISES,
         "Private Sub SheetDoc_Changed(ByVal Target As AlphaLib.Item)\n    MsgBox \"ask\"\n    End\nEnd Sub\n",
-        Backend::Interpreter,
+        backend,
     );
     waits(run.start("Write"));
     assert!(matches!(run.answer(1), Err(Error::Ended)));
@@ -674,9 +682,8 @@ fn end_in_a_handler_that_waited_ends_the_run() {
 }
 
 /// A person's edit raises the event: no procedure encloses the handler.
-#[test]
-fn a_handler_the_host_raised_waits_by_itself() {
-    let run = with_document(RAISES, NESTS, Backend::Interpreter);
+fn a_handler_the_host_raised_waits_by_itself(backend: Backend) {
+    let run = with_document(RAISES, NESTS, backend);
     let raise = |delivery| {
         let _delivery = wait::deliver(delivery);
         let result = deliver();
@@ -705,9 +712,67 @@ fn a_handler_the_host_raised_waits_by_itself() {
     assert_eq!(run.log(), ["in 3", "asked handler 3"]);
 }
 
+/// Long handlers park between two instructions as a run does (`wait::slices`).
+fn a_handler_takes_the_slices_of_its_host(backend: Backend) {
+    let handler = r#"
+Private Sub SheetDoc_Changed(ByVal Target As AlphaLib.Item)
+    Dim i As Long, sum As Long
+    For i = 1 To 100
+        If i Mod 2 = 0 Then sum = sum + i
+    Next
+    Level = Level + 1
+    Debug.Print "sum " & sum & " got " & MsgBox("ask")
+End Sub
+"#;
+    let run = with_document(RAISES, handler, backend);
+    let asked = |parks: &mut u32| {
+        let sliced = wait::take_sliced();
+        *parks += u32::from(sliced);
+        !sliced
+    };
+
+    // An event the host raises by itself.
+    let _slices = wait::slices(20, 1_000_000);
+    let mut parks = 0;
+    let mut how = wait::Delivery::Start;
+    loop {
+        let delivery = wait::deliver(how);
+        let result = deliver();
+        drop(delivery);
+        if !wait::take_paused() {
+            assert_eq!(result, Ok(()));
+            break;
+        }
+        how = wait::Delivery::Resume;
+        if asked(&mut parks) {
+            run.host.answers.lock().unwrap().push_back(6);
+        }
+    }
+    assert!(parks > 5, "{parks}");
+    assert_eq!(run.log(), ["asked ask", "sum 2550 got 6"]);
+
+    // Two events that a run raises, which parks with them.
+    parks = 0;
+    let mut progress = run.start_with("Write", 20);
+    while let Ok(CallProgress::Waiting) = progress {
+        progress = if asked(&mut parks) {
+            run.answer(7)
+        } else {
+            run.session.resume_waiting()
+        };
+    }
+    assert_eq!(returned(progress), 117);
+    assert!(parks > 10, "{parks}");
+    let once = ["asked ask", "sum 2550 got 7"];
+    assert_eq!(
+        run.log(),
+        [&["write 1"][..], &once, &["write 2"], &once, &["asked own"]].concat()
+    );
+    assert_eq!(run.call("Levels").unwrap().as_i32(), Some(3));
+}
+
 /// A run that may wait sets its WithEvents variables in frames; their handlers wait as a document's do.
-#[test]
-fn a_withevents_variable_set_by_a_waiting_run_hears_the_hosts_object() {
+fn a_withevents_variable_set_by_a_waiting_run_hears_the_hosts_object(backend: Backend) {
     let main = r#"
 Private held As Watcher
 Public Function Watch() As Long
@@ -732,7 +797,7 @@ Private Sub Class_Terminate()
     Debug.Print "gone"
 End Sub
 "#;
-    let (run, world) = with_modules(main, "", class, Backend::Interpreter);
+    let (run, world) = with_modules(main, "", class, backend);
     let watch = || {
         waits(run.start("Watch"));
         assert_eq!(returned(run.answer(4)), 5);
@@ -764,8 +829,7 @@ End Sub
 }
 
 /// A handler goes on after its answer though it cleared or set its own variable before it asked.
-#[test]
-fn a_handler_goes_on_though_its_variable_changed() {
+fn a_handler_goes_on_though_its_variable_changed(backend: Backend) {
     let main = r#"
 Private held As Watcher
 Public Function Watch(ByVal again As Boolean) As Long
@@ -795,7 +859,7 @@ End Sub
         (wait::take_paused(), result)
     };
     for again in [false, true] {
-        let (run, world) = with_modules(main, "", class, Backend::Interpreter);
+        let (run, world) = with_modules(main, "", class, backend);
         let watch = run
             .session
             .bind("Main", "Watch", ProcedureKind::Function)
@@ -820,18 +884,8 @@ End Sub
     }
 }
 
-#[test]
-#[cfg(feature = "jit")]
-fn a_handler_in_a_jit_run_does_not_wait() {
-    let _run = with_document(RAISES, NESTS, Backend::Jit);
-    let _delivery = wait::deliver(wait::Delivery::Start);
-    assert!(deliver().is_err());
-    assert!(!wait::take_paused());
-}
-
 /// `Application.Run` of a procedure that asks, which runs itself again and raises an event.
-#[test]
-fn a_procedure_the_host_runs_for_the_run_waits_with_it() {
+fn a_procedure_the_host_runs_for_the_run_waits_with_it(backend: Backend) {
     let main = r#"
 Private depth As Long
 Public Function Outer() As Long
@@ -860,7 +914,7 @@ Private Sub SheetDoc_Changed(ByVal Target As AlphaLib.Item)
     Debug.Print "handler " & MsgBox("in handler")
 End Sub
 "#;
-    let run = with_document(main, handler, Backend::Interpreter);
+    let run = with_document(main, handler, backend);
     waits(run.start("Outer"));
     assert_eq!(
         run.log(),
@@ -883,15 +937,14 @@ End Sub
     assert_eq!(run.call("Depth_").unwrap().as_i32(), Some(3));
 }
 
-#[test]
-fn a_nested_procedure_that_waited_fails_or_ends_as_one_that_did_not() {
+fn a_nested_procedure_that_waited_fails_or_ends_as_one_that_did_not(backend: Backend) {
     let nested = |body: &str| {
         Run::new(
             &format!(
                 "Public Function Outer() As Long\n Outer = MsgBox(\"run\")\nEnd Function\n\
                  Public Function Nested() As Long\n MsgBox \"ask\"\n {body}\nEnd Function\n"
             ),
-            Backend::Interpreter,
+            backend,
         )
     };
     let run = nested("Err.Raise 13");
@@ -911,8 +964,7 @@ fn a_nested_procedure_that_waited_fails_or_ends_as_one_that_did_not() {
 
 /// The project's own events, and methods called through `As Object`, wait with the run that makes
 /// them. Each handler of a raise runs once, and later ones after the answer.
-#[test]
-fn the_projects_own_events_and_late_calls_wait_with_the_run() {
+fn the_projects_own_events_and_late_calls_wait_with_the_run(backend: Backend) {
     let class = |name: &str, source: &str| sym::ModuleUnit {
         module_name: name.into(),
         module_kind: sym::ModuleKind::Class,
@@ -983,7 +1035,7 @@ End Function
     };
     let module =
         Module::load_project_graph(&[manifest], &calcvba_symbol::CatalogTypeLibResolver).unwrap();
-    let run = Run::load(module, Backend::Interpreter);
+    let run = Run::load(module, backend);
     waits(run.start("Ring"));
     waits(run.answer(1));
     waits(run.answer(2));
@@ -1017,4 +1069,298 @@ End Function
     waits(run.start("Failing"));
     waits(run.answer(1));
     assert_eq!(returned(run.answer(1)), 1234);
+}
+
+/// The end of the stack is an error 28 on the stack of a run that may wait too, before and after
+/// the wait, and in a handler.
+fn a_run_that_waits_can_use_up_its_stack(backend: Backend) {
+    let main = r#"
+Private depth As Long
+Public Sub Deeper(ByVal text As String)
+    depth = depth + 1
+    Deeper text & "x"
+End Sub
+Public Function Fill() As Long
+    On Error Resume Next
+    depth = 0
+    Deeper ""
+    Debug.Print Err.Number & " " & (depth > 500)
+    Err.Clear
+End Function
+Public Function Outer() As Long
+    Fill
+    Outer = MsgBox("raise")
+    Fill
+End Function
+"#;
+    let handler = r#"
+Private Sub SheetDoc_Changed(ByVal Target As AlphaLib.Item)
+    Fill
+    MsgBox "ask"
+    Fill
+End Sub
+"#;
+    let run = with_document(main, handler, backend);
+    waits(run.start_with("Outer", u64::MAX));
+    assert_eq!(run.log(), ["28 True", "28 True", "asked ask"]);
+    assert_eq!(returned(run.answer(1)), 1);
+    assert_eq!(run.log(), ["28 True", "28 True"]);
+}
+
+/// Dropped with its session or given up, a run lets go of its objects without `Class_Terminate`.
+fn a_run_given_up_lets_go_of_its_objects(backend: Backend) {
+    let main = r#"
+Public Function Hold() As Long
+    Dim mine As Watcher
+    Set mine = New Watcher
+    Set mine.Held = Doc1
+    Hold = MsgBox("ask")
+End Function
+"#;
+    let class = r#"
+Public Held As AlphaLib.SheetDoc
+Private Sub Class_Terminate()
+    Debug.Print "gone"
+End Sub
+"#;
+    let (run, world) = with_modules(main, "", class, backend);
+    waits(run.start("Hold"));
+    run.session.cancel_waiting();
+    assert_eq!(run.log(), ["asked ask"]);
+    waits(run.start("Hold"));
+    assert_eq!(returned(run.answer(1)), 1);
+    assert_eq!(run.log(), ["asked ask", "gone"]);
+    waits(run.start("Hold"));
+    let host = run.host.clone();
+    let held = Rc::downgrade(&world);
+    PROJECT.set(None);
+    HANDLER.set(None);
+    drop((run, world));
+    assert_eq!(*host.log.lock().unwrap(), ["asked ask"]);
+    assert!(held.upgrade().is_none());
+}
+
+/// `Class_Initialize` waits with the statement that makes the object: `New`, the first use of an
+/// `As New` variable, and the first use of a default instance. Each object is made once.
+fn class_initialize_waits_with_the_statement_that_makes_the_object(backend: Backend) {
+    let class = r#"
+Public Answer As Long
+Private Sub Class_Initialize()
+    Made = Made + 1
+    Debug.Print "making " & Made
+    Answer = MsgBox("first")
+    Answer = Answer * 10 + MsgBox("second")
+    If Answer = 99 Then Err.Raise 1234
+End Sub
+"#;
+    let main = r#"
+Public Made As Long
+Public Function Makes() As Long
+    Dim plain As Asker, lazy As New Asker
+    Set plain = New Asker
+    Debug.Print "made"
+    Makes = plain.Answer * 100 + lazy.Answer
+End Function
+Public Function Default() As Long
+    On Error GoTo Failed
+    Default = Asker.Answer + Asker.Answer
+    Exit Function
+Failed:
+    Default = -Err.Number
+End Function
+Public Function Count() As Long
+    Count = Made
+End Function
+"#;
+    let mut attributes = sym::ModuleAttributes::named("Asker");
+    attributes.vb_predeclared_id = true;
+    let unit = |name: &str, module_kind, attributes, source: &str| sym::ModuleUnit {
+        module_name: name.into(),
+        module_kind,
+        attributes,
+        source: source.into(),
+    };
+    let manifest = sym::SymbolProjectManifest {
+        project_name: "Askers".into(),
+        project_kind: sym::ProjectKind::Library,
+        modules: vec![
+            unit(
+                "Main",
+                sym::ModuleKind::Procedural,
+                sym::ModuleAttributes::named("Main"),
+                main,
+            ),
+            unit("Asker", sym::ModuleKind::Class, attributes, class),
+        ],
+        references: vec![],
+        reference_projects: vec![],
+        conditional_constants: Default::default(),
+        conditional_compilation_target: Default::default(),
+        codepage: None,
+    };
+    let module =
+        Module::load_project_graph(&[manifest], &calcvba_symbol::CatalogTypeLibResolver).unwrap();
+    let run = Run::load(module, backend);
+    waits(run.start("Makes"));
+    waits(run.answer(1));
+    waits(run.answer(2));
+    waits(run.answer(3));
+    assert_eq!(returned(run.answer(4)), 1234);
+    assert_eq!(
+        run.log(),
+        [
+            "making 1",
+            "asked first",
+            "asked second",
+            "made",
+            "making 2",
+            "asked first",
+            "asked second"
+        ]
+    );
+    // A default instance that a cancelled run was making is made anew, and so is one that failed.
+    waits(run.start("Default"));
+    run.session.cancel_waiting();
+    waits(run.start("Default"));
+    waits(run.answer(9));
+    assert_eq!(returned(run.answer(9)), -1234);
+    waits(run.start("Default"));
+    waits(run.answer(1));
+    assert_eq!(returned(run.answer(2)), 24);
+    assert_eq!(returned(run.start("Default")), 24);
+    assert_eq!(run.call("Count").unwrap().as_i32(), Some(5));
+}
+
+/// A host that answers without going on with the handler that waits, or goes on with another one,
+/// has given that handler up: the run goes on, and nothing of the handler runs any more.
+fn a_handler_that_its_host_forgets_is_given_up(backend: Backend) {
+    let main = r#"
+Private Function Both(ByVal how As String) As Long
+    Both = 5
+    Debug.Print "answer " & (MsgBox(how) < 1)
+    Debug.Print "raised " & MsgBox("raise")
+End Function
+Public Function Leaves() As Long
+    Leaves = Both("leave")
+End Function
+Public Function Strays() As Long
+    Strays = Both("stray")
+End Function
+Public Function Nobody() As Long
+    Nobody = MsgBox("nobody")
+End Function
+Public Function Nested() As Long
+    Debug.Print "nested"
+End Function
+"#;
+    let handler = r#"
+Private Sub SheetDoc_Changed(ByVal Target As AlphaLib.Item)
+    Debug.Print "got " & MsgBox("ask")
+End Sub
+"#;
+    let run = with_document(main, handler, backend);
+    waits(run.start("Leaves"));
+    assert_eq!(run.log(), ["asked ask", "answer True", "asked ask"]);
+    assert_eq!(returned(run.answer(1)), 5);
+    assert_eq!(run.log(), ["got 1", "raised 1"]);
+    waits(run.start("Strays"));
+    waits(run.session.resume_waiting());
+    assert_eq!(run.log(), ["asked ask", "answer True", "asked ask"]);
+    assert_eq!(returned(run.answer(2)), 5);
+    assert_eq!(run.log(), ["got 2", "raised 1"]);
+    // Nothing waits, and nothing starts.
+    assert_eq!(returned(run.start("Nobody")), 2);
+    assert_eq!(run.log(), [""; 0]);
+}
+
+/// `Class_Terminate` runs where the last reference goes away, also between statements.
+fn class_terminate_cannot_wait(backend: Backend) {
+    let main = r#"
+Public Function Outer() As Long
+    Dim mine As New Watcher
+    mine.Name = "a"
+    Set mine = Nothing
+    Debug.Print "after"
+    Outer = MsgBox("own")
+End Function
+"#;
+    let class = r#"
+Public Name As String
+Private Sub Class_Terminate()
+    MsgBox "end " & Name
+    Debug.Print "never"
+End Sub
+"#;
+    let run = with_modules(main, "", class, backend).0;
+    waits(run.start("Outer"));
+    assert_eq!(run.log(), ["refused end a", "after", "asked own"]);
+    assert_eq!(returned(run.answer(4)), 4);
+}
+
+/// Under WASI nothing can park a JIT run, so its host calls are told that they cannot wait.
+#[cfg(all(feature = "jit", target_os = "wasi"))]
+#[test]
+fn a_jit_run_cannot_wait_under_wasi() {
+    let run = Run::new(TWO, Backend::Jit);
+    assert!(run.start("Two").is_err());
+    assert_eq!(run.log(), ["before a", "refused ap1"]);
+    a_call_that_cannot_wait_gets_the_hosts_error(Backend::Jit);
+}
+
+#[cfg(all(target_family = "wasm", target_os = "unknown"))]
+mod in_browser {
+    /// Outside `enter`, and inside one that a run's own host call makes, a run that waits
+    /// stays as it is.
+    #[wasm_bindgen_test::wasm_bindgen_test]
+    async fn a_run_goes_on_only_inside_enter() {
+        use calcvba_wasm_code::coroutine::{available, enter};
+        let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let inside = slot.clone();
+        let run = enter(move || {
+            let run = super::Run::new(super::TWO, calcvba_host::Backend::Jit);
+            super::waits(run.start("Two"));
+            let nested = std::rc::Rc::new(std::cell::Cell::new(None));
+            let seen = nested.clone();
+            let _ = enter(move || seen.set(Some(available())));
+            assert_eq!(nested.get(), Some(false));
+            assert!(available());
+            super::waits(run.answer(6));
+            *inside.borrow_mut() = Some(run);
+        });
+        wasm_bindgen_futures::JsFuture::from(run).await.unwrap();
+        let run = slot.take().unwrap();
+        assert!(matches!(run.answer(7), Err(super::Error::Backend(_))));
+        run.session.cancel_waiting();
+        assert!(matches!(run.call("Counted"), Err(super::Error::Reentry)));
+        let run = enter(move || {
+            assert_eq!(super::returned(run.session.resume_waiting()), 1617);
+        });
+        wasm_bindgen_futures::JsFuture::from(run).await.unwrap();
+    }
+}
+
+on_each_engine! {
+    each_statement_runs_once_around_two_prompts
+    an_error_handler_never_sees_the_wait
+    a_cancelled_run_runs_nothing_more
+    the_budget_covers_the_whole_run
+    a_call_that_cannot_wait_gets_the_hosts_error
+    end_after_a_prompt_resets_the_project
+    the_audit_has_one_record_for_each_prompt
+    a_handler_a_statement_raised_waits_with_its_run
+    a_run_given_up_in_a_handler_runs_nothing_more
+    a_handler_keeps_its_own_error_state_while_it_waits
+    end_in_a_handler_that_waited_ends_the_run
+    a_handler_the_host_raised_waits_by_itself
+    a_handler_takes_the_slices_of_its_host
+    a_withevents_variable_set_by_a_waiting_run_hears_the_hosts_object
+    a_handler_goes_on_though_its_variable_changed
+    a_procedure_the_host_runs_for_the_run_waits_with_it
+    a_nested_procedure_that_waited_fails_or_ends_as_one_that_did_not
+    the_projects_own_events_and_late_calls_wait_with_the_run
+    a_run_that_waits_can_use_up_its_stack
+    a_run_given_up_lets_go_of_its_objects
+    class_initialize_waits_with_the_statement_that_makes_the_object
+    a_handler_that_its_host_forgets_is_given_up
+    class_terminate_cannot_wait
 }

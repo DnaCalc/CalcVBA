@@ -230,3 +230,28 @@ fn random_numbers_come_in_one_sequence() {
         "Single Single True True True ",
     );
 }
+
+/// The bounds of a class's own array of records or fixed-length strings are read where it is. A copy of
+/// the rows at each of the 5,000 questions would take a minute here.
+#[test]
+fn a_class_asks_for_the_bounds_of_its_records() {
+    let rows = "Private Type Row\n    Name As String\n    Below() As Long\n    Owner As Object\nEnd Type\n\
+        Private mRows() As Row\nPrivate mCodes() As String * 3\nPrivate mCount As Long\n\
+        Public Sub Add(ByVal name As String)\n\
+        \x20   If mCount = 0 Then ReDim mRows(0 To 3)\n\
+        \x20   If mCount > UBound(mRows) Then ReDim Preserve mRows(0 To mCount * 2 - 1)\n\
+        \x20   mRows(mCount).Name = name\n    Set mRows(mCount).Owner = Me\n    mCount = mCount + 1\nEnd Sub\n\
+        Public Function Ask() As String\n\
+        \x20   Ask = LBound(mRows) & UBound(mRows) & mRows(mCount - 1).Name & \" \"\n\
+        \x20   ReDim mCodes(2 To 5, 1 To 7): mCodes(5, 7) = \"abcd\"\n\
+        \x20   Ask = Ask & LBound(mCodes) & UBound(mCodes) & UBound(mCodes, 2) & mCodes(5, 7) & \" \"\n\
+        \x20   On Error Resume Next\n    Ask = Ask & UBound(mCodes, 3)\n    Ask = Ask & Err.Number: Err.Clear\n\
+        \x20   Erase mRows\n    Ask = Ask & UBound(mRows)\n    Ask = Ask & Err.Number\nEnd Function\n\
+        Public Sub Clear()\n    Erase mRows\nEnd Sub\n";
+    check(
+        &[("Rows", rows)],
+        "Sub Main()\n    Dim t As New Rows, i As Long\n    r = \"\"\n\
+         \x20   For i = 1 To 5000: t.Add \"n\" & i: Next i\n    r = t.Ask\n    t.Clear\nEnd Sub\n",
+        "08191n5000 257abc 99",
+    );
+}

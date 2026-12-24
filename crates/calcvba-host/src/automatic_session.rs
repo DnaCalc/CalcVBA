@@ -376,9 +376,6 @@ impl Session<'_> {
         context: &mut api::TypedContext,
     ) -> Result<(), i32> {
         let owner_id = self.object_owner.borrow().id();
-        if !matches!(self.executable, Executable::Interpreter(_)) {
-            let _ = calcvba_hal::wait::take_delivery();
-        }
         // A typed stack cannot park.
         if calcvba_hal::wait::delivery().is_some()
             || self.handlers_on_run()
@@ -573,7 +570,9 @@ impl Session<'_> {
         match &self.executable {
             Executable::Interpreter(state) => {
                 let mut vm = state.try_borrow_mut().ok()?;
-                vm.set_execution_budget(u64::MAX);
+                // One that may park takes the slices of its host.
+                let slice = calcvba_hal::wait::delivery().and(calcvba_hal::wait::next_slice());
+                vm.set_execution_budget(slice.unwrap_or(u64::MAX));
                 // An earlier run the debugger or `End` ended is not this handler's.
                 vm.debug_take_terminated();
                 vm.take_ended();
@@ -592,23 +591,57 @@ impl Session<'_> {
             }
             #[cfg(feature = "jit")]
             Executable::Jit(image, state) => {
-                let mut state = state.try_borrow_mut().ok()?;
-                state.take_ended();
-                let aliases = (0..values.len()).collect::<Vec<_>>();
-                let result = image
-                    .invoke_member_in_session(&mut state, unit, procedure, me, values, &aliases)
-                    .map_err(jit_error)
-                    .and_then(|outcome| {
-                        if outcome.raised {
-                            return Err(Error::Runtime {
-                                number: outcome.err.number,
-                                description: outcome.err.description,
-                                vba_source: outcome.err.source,
-                            });
+                use calcvba_jit::waiting::Progress;
+                let progress = match calcvba_hal::wait::take_delivery() {
+                    Some(calcvba_hal::wait::Delivery::Resume) => {
+                        if !calcvba_jit::waiting::available() {
+                            return Some(Err(crate::cannot_go_on()));
                         }
-                        Ok(())
-                    });
-                Some(result.map(|()| state.take_ended()))
+                        Some(self.parked.take()?.resume())
+                    }
+                    Some(_) if calcvba_jit::waiting::available() => {
+                        state.try_borrow_mut().ok()?.take_ended();
+                        // SAFETY: as in `call_bound_waiting`.
+                        unsafe {
+                            image.invoke_member_waiting(
+                                state,
+                                unit,
+                                procedure,
+                                me,
+                                values.to_vec(),
+                                calcvba_hal::wait::next_slice(),
+                            )
+                        }
+                    }
+                    _ => {
+                        let mut state = state.try_borrow_mut().ok()?;
+                        state.take_ended();
+                        let aliases = (0..values.len()).collect::<Vec<_>>();
+                        let result = image.invoke_member_in_session(
+                            &mut state, unit, procedure, me, values, &aliases, None,
+                        );
+                        return Some(jit_value(result).map(|_| state.take_ended()));
+                    }
+                };
+                let waits = matches!(progress, Some(Progress::Parked(_)));
+                self.waiting.set(waits);
+                self.waiting_handler.set(waits);
+                self.suspended.set(u32::from(waits));
+                match progress {
+                    None => Some(Err(crate::no_stack())),
+                    Some(Progress::Parked(parked)) => {
+                        *self.parked.borrow_mut() = Some(parked);
+                        calcvba_hal::wait::pause();
+                        Some(Err(Error::Reentry))
+                    }
+                    Some(Progress::Finished((result, written))) => {
+                        for (value, written) in values.iter_mut().zip(written) {
+                            *value = written;
+                        }
+                        let ended = state.try_borrow_mut().ok()?.take_ended();
+                        Some(jit_value(result).map(|_| ended))
+                    }
+                }
             }
         }
     }

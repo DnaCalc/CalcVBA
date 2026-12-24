@@ -454,6 +454,35 @@ impl Module {
         root.reference_programs = modules.into_iter().map(|m| m.program).collect();
         Ok(root)
     }
+    /// This module and what it refers to as a compiled image (`.oxi`), which
+    /// [`Self::load_project_with_compiled_references`] takes in place of the sources. A build
+    /// makes it once; it holds for the CalcVBA revision that wrote it.
+    pub fn to_image(&self) -> Result<Vec<u8>, Error> {
+        let programs = self.programs().into_iter().cloned().collect();
+        serde_json::to_vec(&calcvba_ir::CalcImage::new(programs))
+            .map_err(|e| Error::Compile(e.to_string()))
+    }
+
+    /// Compile `manifest` alone and link it to projects compiled before: `references` holds what
+    /// [`Self::to_image`] wrote for each, leaf first. `manifest.reference_projects` still
+    /// describes them, and only declarations are read there: procedures may have no body.
+    pub fn load_project_with_compiled_references(
+        manifest: &sym::SymbolProjectManifest,
+        references: &[&[u8]],
+        resolver: &dyn TypeLibResolver,
+        mode: portability::Mode,
+    ) -> Result<Self, Error> {
+        let mut programs = Vec::with_capacity(references.len());
+        for image in references {
+            let image = calcvba_ir::CalcImage::from_bytes(image)
+                .map_err(|e| Error::Compile(e.to_string()))?;
+            programs.extend(image.programs);
+        }
+        let mut module = Self::load_project_with_portability(manifest, resolver, mode)?;
+        module.reference_programs = programs;
+        Ok(module)
+    }
+
     /// The capabilities this module's code can request, read from its bound OxIR (and its
     /// reference programs). A static over-approximation; see `calcvba_lib::triage`.
     pub fn predicted_capabilities(&self) -> calcvba_lib::Prediction {
@@ -549,7 +578,8 @@ enum Executable<'a> {
     #[cfg(feature = "jit")]
     Jit(
         Rc<calcvba_jit::CompiledImage<'a>>,
-        RefCell<calcvba_jit::JitSession<'a>>,
+        // Shared with the run while it is parked on a stack of its own.
+        Rc<RefCell<calcvba_jit::JitSession<'a>>>,
     ),
 }
 
@@ -572,6 +602,9 @@ fn typed_code<'a>(
 }
 
 pub struct Session<'a> {
+    /// The JIT's run while it waits. First, so that it ends before what it borrows.
+    #[cfg(feature = "jit")]
+    parked: RefCell<Option<calcvba_jit::waiting::Parked>>,
     module: &'a Module,
     programs: Vec<&'a CalcProgram>,
     host: &'a dyn HostServices,
@@ -687,7 +720,7 @@ impl<'a> Session<'a> {
                         vba_source: result.err.source,
                     });
                 }
-                Executable::Jit(image, RefCell::new(state))
+                Executable::Jit(image, Rc::new(RefCell::new(state)))
             }
         };
         let debug = module.debuggable();
@@ -779,6 +812,8 @@ impl<'a> Session<'a> {
             suspended: Cell::new(0),
             waiting: Cell::new(false),
             waiting_handler: Cell::new(false),
+            #[cfg(feature = "jit")]
+            parked: RefCell::new(None),
             debugger: RefCell::new(None),
             general_only,
         })
@@ -1075,9 +1110,18 @@ impl<'a> Session<'a> {
             return Error::BudgetExceeded;
         }
         match &self.executable {
-            Executable::Interpreter(state) => state.borrow_mut().record_typed_entry_error(number),
+            Executable::Interpreter(state) => {
+                if let Ok(mut state) = state.try_borrow_mut() {
+                    state.record_typed_entry_error(number);
+                }
+            }
             #[cfg(feature = "jit")]
-            Executable::Jit(_, state) => state.borrow_mut().record_typed_entry_error(number),
+            Executable::Jit(_, state) => {
+                // A run that waits keeps its state, and its own `Err`.
+                if let Ok(mut state) = state.try_borrow_mut() {
+                    state.record_typed_entry_error(number);
+                }
+            }
         }
         Error::Runtime {
             number,
@@ -1485,9 +1529,6 @@ impl<'a> Session<'a> {
         self.validate(handle)?;
         let args = self.dynamic_arguments(handle, args)?;
         let unit = self.module.programs().len() - 1;
-        if !matches!(self.executable, Executable::Interpreter(_)) {
-            let _ = calcvba_hal::wait::take_delivery();
-        }
         match calcvba_runtime::events::call_project_procedure_for(
             self.object_owner.borrow().id(),
             unit,
@@ -1579,20 +1620,8 @@ impl<'a> Session<'a> {
             Executable::Jit(image, state) => {
                 let mut state = state.try_borrow_mut().map_err(|_| Error::Reentry)?;
                 state.take_ended();
-                let value = image
-                    .invoke_in_session(&mut state, handle.id, &args, max_steps)
-                    .map_err(jit_error)
-                    .and_then(|mut result| {
-                        if result.raised {
-                            return Err(Error::Runtime {
-                                number: result.err.number,
-                                description: result.err.description,
-                                vba_source: result.err.source,
-                            });
-                        }
-                        Ok(result.values.pop().unwrap_or_else(Variant::empty))
-                    });
-                (value, state.take_ended())
+                let value = image.invoke_in_session(&mut state, handle.id, &args, max_steps);
+                (jit_value(value), state.take_ended())
             }
         };
         if !ended {
@@ -1602,61 +1631,111 @@ impl<'a> Session<'a> {
         self.end_run()?;
         Err(Error::Ended)
     }
-    /// [`Self::call_bound`] where a host call may park the run (`calcvba_hal::wait`). On VM3 only:
-    /// a JIT session finishes the call, and none of its host calls may wait (dc-3uddm).
+    /// [`Self::call_bound`] where a host call may park the run (`calcvba_hal::wait`). A JIT run
+    /// needs a stack of its own for that; where there is none ([`calcvba_jit::waiting::available`])
+    /// it is a plain call, and none of its host calls may wait.
     pub fn call_bound_waiting(
         &self,
         handle: &BoundProcedure,
         args: &[Variant],
         max_steps: u64,
     ) -> Result<calcvba_host_api::CallProgress, Error> {
-        let Executable::Interpreter(state) = &self.executable else {
+        #[cfg(feature = "jit")]
+        if matches!(self.executable, Executable::Jit(..)) && !calcvba_jit::waiting::available() {
             return self
                 .call_bound(handle, args, max_steps)
                 .map(calcvba_host_api::CallProgress::Returned);
-        };
+        }
         self.run_waiting(|| {
             self.validate(handle)?;
             if self.suspended.get() != 0 {
                 return Err(Error::Reentry);
             }
-            let args = self.dynamic_arguments(handle, args)?;
-            let mut state = state.try_borrow_mut().map_err(|_| Error::Reentry)?;
-            state.set_execution_budget(max_steps);
-            state.debug_take_terminated();
-            state.take_ended();
-            Ok(state.begin_function_values(handle.id, args.into_owned()))
+            let args = self.dynamic_arguments(handle, args)?.into_owned();
+            match &self.executable {
+                Executable::Interpreter(state) => {
+                    let mut state = state.try_borrow_mut().map_err(|_| Error::Reentry)?;
+                    state.set_execution_budget(max_steps);
+                    state.debug_take_terminated();
+                    state.take_ended();
+                    Ok(vm_progress(state.begin_function_values(handle.id, args)))
+                }
+                #[cfg(feature = "jit")]
+                Executable::Jit(image, state) => {
+                    state
+                        .try_borrow_mut()
+                        .map_err(|_| Error::Reentry)?
+                        .take_ended();
+                    // SAFETY: the run is kept in this session, which drops it before the image,
+                    // the state and what they borrow.
+                    let progress =
+                        unsafe { image.invoke_waiting(state, handle.id, args, max_steps) };
+                    Ok(self.jit_progress(progress.ok_or_else(no_stack)?))
+                }
+            }
         })
     }
     /// Go on with the parked run: the host call it waits on is made again.
     pub fn resume_waiting(&self) -> Result<calcvba_host_api::CallProgress, Error> {
-        let Executable::Interpreter(state) = &self.executable else {
-            return Err(Error::Reentry);
-        };
         if !self.waiting.get() || self.waiting_handler.get() {
             return Err(Error::Reentry);
         }
-        self.run_waiting(|| {
-            let mut state = state.try_borrow_mut().map_err(|_| Error::Reentry)?;
-            Ok(state.resume_function_values())
+        self.run_waiting(|| match &self.executable {
+            Executable::Interpreter(state) => {
+                let mut state = state.try_borrow_mut().map_err(|_| Error::Reentry)?;
+                Ok(vm_progress(state.resume_function_values()))
+            }
+            #[cfg(feature = "jit")]
+            Executable::Jit(..) => {
+                if !calcvba_jit::waiting::available() {
+                    return Err(cannot_go_on());
+                }
+                let parked = self.parked.take().ok_or(Error::Reentry)?;
+                Ok(self.jit_progress(parked.resume()))
+            }
         })
     }
-    /// Give up the parked run, if any.
+    /// The value of a run that returned; `None`, with the run kept, when it waits.
+    #[cfg(feature = "jit")]
+    fn jit_progress(
+        &self,
+        progress: calcvba_jit::waiting::Progress<
+            Result<calcvba_jit::JitOutcome, calcvba_jit::JitError>,
+        >,
+    ) -> Result<Option<Variant>, Error> {
+        match progress {
+            calcvba_jit::waiting::Progress::Finished(outcome) => jit_value(outcome).map(Some),
+            calcvba_jit::waiting::Progress::Parked(parked) => {
+                *self.parked.borrow_mut() = Some(parked);
+                Ok(None)
+            }
+        }
+    }
+    /// Give up the parked run, if any. On a page a JIT run ends on its own stack, so from outside
+    /// `calcvba_wasm_code::coroutine::enter` it stays parked.
     pub fn cancel_waiting(&self) {
-        let Executable::Interpreter(state) = &self.executable else {
-            return;
-        };
         if !self.waiting.get() {
+            return;
+        }
+        #[cfg(feature = "jit")]
+        if matches!(self.executable, Executable::Jit(..)) && !calcvba_jit::waiting::available() {
             return;
         }
         let _codepage =
             calcvba_runtime::ansi::enter_codepage(effective_codepage(self.host, self.module));
         let _object_scope = self.object_owner.borrow().enter();
         let _wait = calcvba_hal::wait::scope(false);
-        if let Ok(_executing) = self.executing.try_borrow_mut()
-            && let Ok(mut state) = state.try_borrow_mut()
-        {
-            state.cancel_function_values();
+        if let Ok(_executing) = self.executing.try_borrow_mut() {
+            match &self.executable {
+                Executable::Interpreter(state) => {
+                    let Ok(mut state) = state.try_borrow_mut() else {
+                        return;
+                    };
+                    state.cancel_function_values();
+                }
+                #[cfg(feature = "jit")]
+                Executable::Jit(..) => drop(self.parked.take()),
+            }
             self.waiting.set(false);
             self.waiting_handler.set(false);
             self.suspended.set(0);
@@ -1665,9 +1744,11 @@ impl<'a> Session<'a> {
             self.automatic.forget_parked();
         }
     }
+    /// `run` gives the value of a run that returned, or `None` when it waits; its outer error is
+    /// that nothing ran.
     fn run_waiting(
         &self,
-        run: impl FnOnce() -> Result<Result<calcvba_vm3::CallProgress, calcvba_vm3::Vm3Error>, Error>,
+        run: impl FnOnce() -> Result<Result<Option<Variant>, Error>, Error>,
     ) -> Result<calcvba_host_api::CallProgress, Error> {
         use calcvba_host_api::CallProgress;
         let _codepage =
@@ -1678,18 +1759,24 @@ impl<'a> Session<'a> {
             .try_borrow_mut()
             .map_err(|_| Error::Reentry)?;
         let progress = run()?;
-        let waiting = matches!(progress, Ok(calcvba_vm3::CallProgress::Waiting));
+        let waiting = matches!(progress, Ok(None));
         self.waiting.set(waiting);
         self.suspended.set(u32::from(waiting));
         if waiting {
             return Ok(CallProgress::Waiting);
         }
-        let Executable::Interpreter(state) = &self.executable else {
-            unreachable!("a resumable run is VM3's")
-        };
-        let (ended, terminated) = {
-            let mut state = state.try_borrow_mut().map_err(|_| Error::Reentry)?;
-            (state.take_ended(), state.debug_take_terminated())
+        // Handlers that the host left waiting ended with the run.
+        self.automatic.forget_parked();
+        let (ended, terminated) = match &self.executable {
+            Executable::Interpreter(state) => {
+                let mut state = state.try_borrow_mut().map_err(|_| Error::Reentry)?;
+                (state.take_ended(), state.debug_take_terminated())
+            }
+            #[cfg(feature = "jit")]
+            Executable::Jit(_, state) => {
+                let mut state = state.try_borrow_mut().map_err(|_| Error::Reentry)?;
+                (state.take_ended(), false)
+            }
         };
         if terminated {
             return Err(Error::Ended);
@@ -1699,10 +1786,9 @@ impl<'a> Session<'a> {
             self.end_run()?;
             return Err(Error::Ended);
         }
-        match progress.map_err(vm_error)? {
-            calcvba_vm3::CallProgress::Finished(value) => Ok(CallProgress::Returned(value)),
-            calcvba_vm3::CallProgress::Waiting => unreachable!("returned above"),
-        }
+        Ok(CallProgress::Returned(
+            progress?.unwrap_or_else(Variant::empty),
+        ))
     }
     /// After a run that `End` ended, with the VM released: reset the project's module-level and
     /// Static variables and close the files `Open` opened (the End statement page; Excel ww23).
@@ -1761,6 +1847,37 @@ fn vm_error(error: calcvba_vm3::Vm3Error) -> Error {
         calcvba_vm3::Vm3Error::Fault(f) | calcvba_vm3::Vm3Error::EventAbort(f) => runtime_error(f),
         other => Error::Backend(other.to_string()),
     }
+}
+fn vm_progress(
+    progress: Result<calcvba_vm3::CallProgress, calcvba_vm3::Vm3Error>,
+) -> Result<Option<Variant>, Error> {
+    match progress.map_err(vm_error)? {
+        calcvba_vm3::CallProgress::Finished(value) => Ok(Some(value)),
+        calcvba_vm3::CallProgress::Waiting => Ok(None),
+    }
+}
+/// The value of a call that ran, or the error it left unhandled.
+#[cfg(feature = "jit")]
+fn jit_value(
+    outcome: Result<calcvba_jit::JitOutcome, calcvba_jit::JitError>,
+) -> Result<Variant, Error> {
+    let mut outcome = outcome.map_err(jit_error)?;
+    if outcome.raised {
+        return Err(Error::Runtime {
+            number: outcome.err.number,
+            description: outcome.err.description,
+            vba_source: outcome.err.source,
+        });
+    }
+    Ok(outcome.values.pop().unwrap_or_else(Variant::empty))
+}
+#[cfg(feature = "jit")]
+fn no_stack() -> Error {
+    Error::Backend("no memory for the stack of a run that may wait".into())
+}
+#[cfg(feature = "jit")]
+fn cannot_go_on() -> Error {
+    Error::Backend("a run that waits goes on only inside `coroutine::enter`".into())
 }
 #[cfg(feature = "jit")]
 fn jit_error(error: calcvba_jit::JitError) -> Error {

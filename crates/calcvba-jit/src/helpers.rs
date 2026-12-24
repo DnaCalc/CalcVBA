@@ -1918,9 +1918,12 @@ pub(crate) unsafe extern "C" fn rt_jit_unwind(
     lands: i32,
 ) -> i32 {
     if status == ST_FAULT {
-        // SAFETY: compiled code supplies its live execution state.
-        if lands != 0 && unsafe { calcvba_rt_abi::rt_execution_step(state) } != ST_OK {
-            return calcvba_rt_abi::ST_ABORT;
+        if lands != 0 {
+            // SAFETY: compiled code supplies its live execution state.
+            let paid = unsafe { crate::slices::pay_for_block(state) };
+            if paid != ST_OK {
+                return paid;
+            }
         }
         // SAFETY: compiled code supplies its live execution state.
         let missing = unsafe { jit_exec_state_mut(state) }
@@ -3720,7 +3723,7 @@ pub(crate) unsafe fn invoke_project_member_with_me(
             .as_object_ref()
             .is_some_and(|object| object.class_descriptor().is_com_class());
         // SAFETY: descriptors and function metadata remain live for preparation.
-        let ordered_args =
+        let (ordered_args, rest) =
             unsafe { order_project_member_call_args(state, func, com_class, args, names) }?;
         let Some(caller_frame) = run_ref.frames.len().checked_sub(1) else {
             return Err(ST_FAULT);
@@ -3739,7 +3742,7 @@ pub(crate) unsafe fn invoke_project_member_with_me(
                 func,
                 &mut frame,
                 caller_frame,
-                &ordered_args,
+                (&ordered_args, rest.as_deref()),
                 &mut pending_param_array_aliases,
             )
         };
@@ -4007,6 +4010,7 @@ unsafe fn invoke_member_values(
         saved_err: RtSavedErrState::default(),
         current_line: 0,
         site: 0,
+        native_low: 0,
     };
     // SAFETY: the push borrow ends before entering compiled VBA or host code.
     unsafe { &mut *run }.push_frame(frame);
@@ -4316,7 +4320,8 @@ pub(crate) unsafe fn invoke_project_member_to_slot_for_jit(
             .last()
             .is_some_and(|frame| frame.program_index == program_index)
     };
-    let effective_public_only = (public_only && early_member.is_none()) || !same_project;
+    let access =
+        calcvba_rt_abi::MemberAccess::of_call(!public_only || early_member.is_some(), same_project);
     let member = {
         // SAFETY: bounded mutable borrow of ExecState for plan cache lookup; ends before entry.
         let Some(exec) = (unsafe { jit_exec_state_mut(state) }) else {
@@ -4329,19 +4334,42 @@ pub(crate) unsafe fn invoke_project_member_to_slot_for_jit(
             name,
             runtime_kind,
             args.is_empty(),
-            effective_public_only,
+            access,
         )
     };
     let member = match member {
         Ok(member) => member,
         Err(fault) => {
+            if early_member.is_none()
+                && let Some(host) = calcvba_rt_abi::document_member_object(&object, name)
+            {
+                // SAFETY: this helper inherits the live unique state handle; all other inputs
+                // are owned values or live typed references for this call.
+                return unsafe {
+                    invoke_foreign_member_to_slot_for_jit(
+                        state,
+                        run,
+                        host,
+                        ProjectMemberInvocation {
+                            public_only,
+                            from_call_by_name,
+                            name,
+                            early_member,
+                            kind,
+                            args,
+                            names,
+                            dst,
+                        },
+                    )
+                };
+            }
             // The object the getter returns takes the value, as on VM3.
             if let Err(fault) = calcvba_rt_abi::late_write_reads_getter(
                 object.class_descriptor(),
                 name,
                 runtime_kind,
                 args.len(),
-                effective_public_only,
+                access != calcvba_rt_abi::MemberAccess::Any,
                 fault,
             ) {
                 // SAFETY: the active JIT entry owns the live same-thread error state.
@@ -4759,26 +4787,45 @@ pub(crate) unsafe fn invoke_foreign_member_to_slot_for_jit(
 /// # Safety
 /// The active state is unborrowed across the synchronous host call, which
 /// may reenter this run or call a typed procedure in a different session.
-unsafe fn call_host_member<T>(
+unsafe fn call_host_member<T, E>(
     state: *mut RawExecState,
-    call: impl FnOnce(&dyn calcvba_hal::HostServices) -> T,
-) -> Result<T, i32> {
-    let (steps, host) = {
-        // SAFETY: the live state borrow ends before calling the host.
-        let exec = unsafe { jit_exec_state_mut(state) }.ok_or(ST_FAULT)?;
-        (exec.steps, exec.host)
+    mut call: impl FnMut(&dyn calcvba_hal::HostServices) -> Result<T, E>,
+) -> Result<Result<T, E>, i32> {
+    if state.is_null() {
+        return Err(ST_FAULT);
+    }
+    let mut paid = true;
+    let mut status = ST_OK;
+    let answered = calcvba_hal::wait::until_answered(|| {
+        let (steps, host) = {
+            // SAFETY: the live state borrow ends before calling the host.
+            let exec = unsafe { jit_exec_state_mut(state) }.expect("not null");
+            (crate::slices::for_callbacks(exec.steps), exec.host)
+        };
+        let (result, end) = steps.with_callbacks(|| call(host));
+        // SAFETY: the call returned and the state is no longer borrowed.
+        paid = unsafe { jit_exec_state_mut(state) }
+            .expect("not null")
+            .settle_callbacks(end);
+        if paid {
+            // SAFETY: as above.
+            status = unsafe { crate::slices::keep_enough(state) };
+        }
+        result
+    });
+    let Ok(result) = answered else {
+        // SAFETY: as above.
+        return Err(unsafe { calcvba_rt_abi::give_up(state) });
     };
-    let (result, end) = steps.with_callbacks(|| call(host));
-    // SAFETY: the call returned and the state is no longer borrowed.
-    let paid = unsafe { jit_exec_state_mut(state) }
-        .ok_or(ST_FAULT)?
-        .settle_callbacks(end);
     // SAFETY: the state borrow above has ended.
     if let Some(status) = unsafe { crate::events::event_abort_status(state) } {
         return Err(status);
     }
     if !paid {
         return Err(calcvba_rt_abi::ST_ABORT);
+    }
+    if status != ST_OK {
+        return Err(status);
     }
     Ok(result)
 }
@@ -5071,7 +5118,11 @@ pub(crate) unsafe extern "C" fn rt_jit_declare_call_to_slot(
             param_by_ref: &descriptor.param_by_ref,
             return_type,
         };
-        let invoke = host.dynlink().invoke_declare(&view, &call_args);
+        let invoke = {
+            // The library's own frames are below a callback, and cannot be parked.
+            let _wait = calcvba_hal::wait::scope(false);
+            host.dynlink().invoke_declare(&view, &call_args)
+        };
         let callback_failure = callbacks
             .as_mut()
             .and_then(|callbacks| callbacks.executor_mut().take_failure());
@@ -5532,6 +5583,19 @@ pub(crate) unsafe extern "C" fn rt_jit_call_by_name_to_slot(
             // SAFETY: the active JIT entry owns this same-thread error state.
             return unsafe { rt_raise_runtime_error_number(state, 438) };
         }
+        // The last argument of `VbLet` and `VbSet` is the property's new value, as
+        // `CalcCallArg::of_call_by_name` has it.
+        let mut args = args.to_vec();
+        if matches!(
+            kind,
+            ProjectMemberKind::PropertyLet | ProjectMemberKind::PropertySet
+        ) && let Some(last) = args.last_mut()
+            && last.kind == JIT_CALL_ARG_BYREF_ALIAS
+        {
+            last.kind = JIT_CALL_ARG_BYVAL_VARIANT;
+            last.aux = JIT_VARIANT_OPERAND_PLACE;
+        }
+        let args = args.as_slice();
         // SAFETY: the checked JIT entry owns the live unique state and run;
         // descriptors, member name, and destination metadata remain live.
         unsafe {

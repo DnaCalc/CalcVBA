@@ -141,9 +141,7 @@ thread_local! {
 
 /// The registration of an executor for the duration of one host call; dropping it ends it.
 #[must_use = "the executor is registered only while the scope lives"]
-pub struct ExecutorScope {
-    depth: usize,
-}
+pub struct ExecutorScope(());
 
 impl ExecutorScope {
     /// Registers `executor` as the thread's innermost event and member executor.
@@ -162,26 +160,22 @@ impl ExecutorScope {
                 executor,
                 crate::object_owner::RuntimeObjectOwner::current().id(),
             ));
-            Self { depth: stack.len() }
+            Self(())
         })
     }
 }
 
 impl Drop for ExecutorScope {
     fn drop(&mut self) {
-        EXECUTORS.with(|stack| {
-            let mut stack = stack.borrow_mut();
-            stack.truncate(self.depth.saturating_sub(1));
-        });
+        // Scopes end in the reverse order, also those of a parked run ([`Detached`]).
+        EXECUTORS.with_borrow_mut(Vec::pop);
     }
 }
 
 /// Registers a between-runs [`MemberInvoker`] (such as a COM session holder) for incoming
 /// `IDispatch::Invoke` calls on this thread; dropping it ends the registration.
 #[must_use = "the member invoker is registered only while the scope lives"]
-pub struct MemberInvokerScope {
-    depth: usize,
-}
+pub struct MemberInvokerScope(());
 
 impl MemberInvokerScope {
     /// Registers `invoker` as the thread's innermost member invoker.
@@ -195,17 +189,40 @@ impl MemberInvokerScope {
         EXECUTORS.with(|stack| {
             let mut stack = stack.borrow_mut();
             stack.push(ActiveExecutor::Member(invoker));
-            Self { depth: stack.len() }
+            Self(())
         })
     }
 }
 
 impl Drop for MemberInvokerScope {
     fn drop(&mut self) {
-        EXECUTORS.with(|stack| {
-            let mut stack = stack.borrow_mut();
-            stack.truncate(self.depth.saturating_sub(1));
-        });
+        // Scopes end in the reverse order, also those of a parked run ([`Detached`]).
+        EXECUTORS.with_borrow_mut(Vec::pop);
+    }
+}
+
+/// How many executors and invokers are registered on this thread.
+pub fn registered() -> usize {
+    EXECUTORS.with_borrow(Vec::len)
+}
+
+/// `false` while the thread ends, when its registrations and object owner may be gone already.
+pub fn thread_lives() -> bool {
+    EXECUTORS.try_with(|_| ()).is_ok() && crate::object_owner::thread_lives()
+}
+
+/// The registrations of a run that is parked on a stack of its own ([`detach`]).
+pub struct Detached(Vec<ActiveExecutor>);
+
+/// Takes away the registrations made since there were `depth`: their run is about to park.
+pub fn detach(depth: usize) -> Detached {
+    Detached(EXECUTORS.with_borrow_mut(|stack| stack.split_off(depth)))
+}
+
+impl Detached {
+    /// The run goes on: its registrations are the innermost ones again.
+    pub fn attach(self) {
+        EXECUTORS.with_borrow_mut(|stack| stack.extend(self.0));
     }
 }
 

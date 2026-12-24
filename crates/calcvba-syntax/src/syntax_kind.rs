@@ -298,6 +298,8 @@ impl SyntaxKind {
                 // (e.g. a project named `Lib` in `Lib.Member` / `TypeOf x Is Lib.IFoo`)
                 // it is an ordinary identifier.
                 | SyntaxKind::KwLib
+                // `Alias` likewise belongs to `Declare` alone (Excel 16.0.20625, dc-ji7oo).
+                | SyntaxKind::KwAlias
         )
     }
 

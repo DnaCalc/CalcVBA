@@ -1,8 +1,8 @@
 //! What the report says before a run about early-bound requests of a type library's objects.
 use calcvba_com::{
-    ComInterfaceIid, OptionalParamDefault, SourceTypeKind, TypeLibMemberInvokeKind,
-    TypeLibMemberMetadata, TypeLibMetadataBlob, TypeLibParamType, TypeLibResolveRequest,
-    TypeLibResolvedIdentity, TypeLibWireType,
+    ComInterfaceIid, OptionalParamDefault, SourceTypeKind, TypeLibAppObject,
+    TypeLibMemberInvokeKind, TypeLibMemberMetadata, TypeLibMetadataBlob, TypeLibParamType,
+    TypeLibResolveRequest, TypeLibResolvedIdentity, TypeLibWireType,
 };
 use calcvba_symbol::portability::{
     BrowserServices, Host, OutsideArgument, OutsideRequest, OutsideRoute, OutsideUse, Support,
@@ -44,7 +44,38 @@ impl TypeLibResolver for Library {
         by_id.vtable_slot = None;
         by_id.is_dual = false;
         by_id.source_typekind = Some(SourceTypeKind::Dispatch);
-        let members = vec![member("BySlot", 7), by_id, member("PastTheEnd", 12)];
+        // `List` takes no argument and returns an array; `Itself` returns an object; `Put` takes
+        // two required Variants, as `Dictionary.Add` does.
+        let mut list = member("List", 8);
+        let mut itself = member("Itself", 10);
+        for (read, ty) in [
+            (&mut list, TypeLibParamType::Variant),
+            (&mut itself, TypeLibParamType::Object),
+        ] {
+            read.parameter_names.clear();
+            read.parameter_optional.clear();
+            read.parameter_optional_defaults.clear();
+            read.parameter_wire_types.clear();
+            read.parameter_iids.clear();
+            read.parameter_types.clear();
+            read.return_type = Some(ty);
+            read.return_wire_type = Some(TypeLibWireType::Automation(ty));
+        }
+        let mut put = member("Put", 11);
+        put.parameter_names = vec!["first".into(), "second".into()];
+        put.parameter_optional = vec![false; 2];
+        put.parameter_optional_defaults = vec![OptionalParamDefault::Required; 2];
+        put.parameter_wire_types = vec![TypeLibWireType::Automation(TypeLibParamType::Variant); 2];
+        put.parameter_iids = vec![None; 2];
+        put.parameter_types = vec![TypeLibParamType::Variant; 2];
+        let members = vec![
+            member("BySlot", 7),
+            by_id,
+            member("PastTheEnd", 12),
+            list,
+            itself,
+            put,
+        ];
         Some(TypeLibMetadataBlob {
             constants: Vec::new(),
             identity: TypeLibResolvedIdentity {
@@ -64,18 +95,28 @@ impl TypeLibResolver for Library {
             coclass_names: vec!["Thing".into()],
             enum_type_names: Vec::new(),
             coclass_prog_ids: Vec::new(),
-            app_objects: Vec::new(),
+            // `Thing` is also the library's application object, as DAO's `DBEngine` is.
+            app_objects: vec![TypeLibAppObject {
+                coclass: "Thing".into(),
+                clsid: "{A1B2C3D4-0009-0002-0003-040506070809}".into(),
+                creatable: true,
+            }],
             extensible: false,
         })
     }
 }
 
 fn outside(host: Host) -> Vec<OutsideUse> {
-    let mut manifest = source_manifest(
-        "Main",
+    outside_of(
+        host,
         "Sub Main()\n    Dim t As Outside.Thing, n As Long\n    Set t = New Outside.Thing\n    \
          n = t.BySlot(1)\n    n = t.ById(n)\n    n = t.PastTheEnd(3)\n    n = t.BySlot(2)\nEnd Sub\n",
-    );
+    )
+    .expect("the project binds")
+}
+
+fn outside_of(host: Host, source: &str) -> Result<Vec<OutsideUse>, String> {
+    let mut manifest = source_manifest("Main", source);
     manifest.references.push(ProjectReference::TypeLibrary {
         name: "Outside".into(),
         guid: None,
@@ -85,17 +126,17 @@ fn outside(host: Host) -> Vec<OutsideUse> {
         import_lib: None,
     });
     let units = calcvba_bind::bind_projects_with_source_procedures(&[manifest], &Library)
-        .expect("the project binds");
+        .map_err(|error| error.to_string())?;
     let programs: Vec<_> = units
         .iter()
         .map(|unit| calcvba_ir::elaborate::elaborate(&unit.core).expect("the project elaborates"))
         .collect();
-    calcvba_bind::portability::check_programs(
+    Ok(calcvba_bind::portability::check_programs(
         &programs.iter().collect::<Vec<_>>(),
         host,
         BrowserServices::default(),
     )
-    .outside
+    .outside)
 }
 
 fn call<'a>(uses: &'a [OutsideUse], member: &str) -> &'a OutsideUse {
@@ -121,6 +162,84 @@ fn an_early_call_says_whether_it_goes_through_the_vtable() {
 
     let refused = call(&uses, "PastTheEnd");
     assert_eq!((refused.route, refused.error), (None, Some(430)));
+}
+
+/// Only the instance a host may put in an application object's place is called by DISPID; what a
+/// variable declared as that class holds answered `QueryInterface`, so its calls use the vtable
+/// (dc-tkrb2). The class's name is that same instance, as in `DBEngine.OpenDatabase`.
+#[test]
+fn a_variable_of_an_application_objects_class_is_called_through_the_vtable() {
+    let route = |body: &str| {
+        let source = format!("Sub Main()\n    Dim n As Long\n{body}\nEnd Sub\n");
+        let uses = outside_of(Host::Windows, &source).unwrap_or_else(|why| panic!("{body}: {why}"));
+        call(&uses, "BySlot").route
+    };
+    let typed = "    Dim t As Outside.Thing\n    Set t = New Outside.Thing\n    n = t.BySlot(1)";
+    assert_eq!(route(typed), Some(OutsideRoute::Vtable));
+    // A `With` block holds its object as a variable does.
+    let with = "    With Thing\n        n = .BySlot(1)\n    End With";
+    assert_eq!(route(with), Some(OutsideRoute::Vtable));
+    for instance in [
+        "    n = BySlot(1)",
+        "    n = Outside.BySlot(1)",
+        "    n = Thing.BySlot(1)",
+        "    n = Outside.Thing.BySlot(1)",
+        "    Dim o As Outside.Thing\n    Set o = Thing\n    n = BySlot(1)",
+    ] {
+        assert_eq!(route(instance), Some(OutsideRoute::Dispatch), "{instance}");
+    }
+    // The project's own names come first.
+    let own = "Private Thing As Long\nSub Main()\n    Thing = 3\nEnd Sub\n";
+    let uses = outside_of(Host::Windows, own).expect("the project binds");
+    assert!(uses.is_empty(), "{uses:?}");
+}
+
+/// Excel's compiler on a typed `Scripting.Dictionary` (16.0.20625, dc-z44a0): an index after a
+/// member without parameters indexes what the member returns, and a required argument left empty
+/// does not compile.
+#[test]
+fn arguments_of_an_early_call_follow_the_type_library() {
+    let bind = |statement: &str| {
+        outside_of(
+            Host::Windows,
+            &format!(
+                "Sub Main()\n    Dim t As Outside.Thing, v As Variant\n    \
+                 Set t = New Outside.Thing\n    {statement}\nEnd Sub\n"
+            ),
+        )
+    };
+    for statement in [
+        "v = t.List(0)",
+        "v = t.List()(0)",
+        "v = t.Itself(\"a\")",
+        "t.Put 1, 2",
+    ] {
+        let member = if statement.contains("List") {
+            "List"
+        } else if statement.contains("Itself") {
+            "Itself"
+        } else {
+            "Put"
+        };
+        let uses = bind(statement).unwrap_or_else(|why| panic!("{statement}: {why}"));
+        let arguments = if member == "Put" { 2 } else { 0 };
+        assert_eq!(
+            call(&uses, member).arguments.len(),
+            arguments,
+            "{statement}"
+        );
+    }
+    for (statement, why) in [
+        ("t.Put , 1", "Argument not optional: first"),
+        ("t.Put 1", "Argument not optional: second"),
+        ("v = t.BySlot(1, 2)", "Wrong number of arguments"),
+    ] {
+        let error = bind(statement).expect_err(statement);
+        assert!(
+            error.to_lowercase().contains(&why.to_lowercase()),
+            "{statement}: {error}"
+        );
+    }
 }
 
 #[test]

@@ -59,6 +59,11 @@ pub trait Provider: Send + Sync {
     ) -> Option<Vec<calcvba_com::TypeLibEventMetadata>> {
         None
     }
+    /// Whether `type_name` is the class of an application object this provider owns.
+    fn is_app_object_type(&self, type_name: &str) -> bool {
+        let _ = type_name;
+        false
+    }
     /// Whether `type_name` is an extensible interface this provider owns: a member it does
     /// not declare binds late, by name.
     fn is_extensible_object_type(&self, type_name: &str) -> bool {
@@ -559,6 +564,12 @@ impl ResolutionEnvironment {
             .iter()
             .find_map(|provider| provider.foreign_evaluator())
     }
+    /// Whether `type_name` is the class of a library's application object.
+    pub fn is_app_object_type(&self, type_name: &str) -> bool {
+        self.providers
+            .iter()
+            .any(|provider| provider.is_app_object_type(type_name))
+    }
     /// Whether `type_name` is an extensible COM interface (`Excel.Application`): a member
     /// it does not declare binds late, by name, as VBA does.
     pub fn is_extensible_object_type(&self, type_name: &str) -> bool {
@@ -992,7 +1003,12 @@ fn request_from(reference: &ProjectReference) -> Option<calcvba_com::TypeLibReso
             reference_name: name.clone(),
             requested_coclass: None,
             importlib_hint: import_lib.clone(),
-            libid_hint: guid.clone(),
+            // A reference given by name alone (`Scripting`) is the library of that name.
+            libid_hint: guid.clone().or_else(|| {
+                import_lib
+                    .is_none()
+                    .then(|| portable_library::find(name, None, *version_major)?.first_id())?
+            }),
             major_version_hint: *version_major,
             minor_version_hint: *version_minor,
             lcid_hint: *lcid,

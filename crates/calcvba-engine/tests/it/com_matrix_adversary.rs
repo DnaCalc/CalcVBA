@@ -131,9 +131,9 @@ fn a5_dao_login_timeout_propput_ordering() {
     let late = run_clean(&dao_late(body));
     let early = run_clean_with_references_prefer_vtable(&dao_early(body), dao_ref());
     let do_run = run_clean_with_references_dispatch_only(&dao_early(body), dao_ref());
-    // DBEngine is DAO's application object, whose members are called by DISPID
-    // (f5480cc17), also through a variable declared As DAO.DBEngine: no vtable call.
-    assert_differential("A5", late, early, Some(do_run), find_verdict, 33, Some(0));
+    // DBEngine is DAO's application object. Only the instance behind an unqualified member is
+    // called by DISPID; a variable declared As DAO.DBEngine uses the vtable (dc-tkrb2).
+    assert_differential("A5", late, early, Some(do_run), find_verdict, 33, Some(4));
 }
 
 // ── A5b: unqualified application-object members (DAO DBEngine) ───────────────

@@ -25,6 +25,7 @@ foldhash = "0.2"
 thiserror.workspace = true
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
+corosensei = "0.3.4"
 cranelift-jit.workspace = true
 cranelift-native.workspace = true
 
@@ -43,7 +44,7 @@ test-decline = []
 [lints]
 workspace = true
 
-[target.'cfg(target_family = "wasm")'.dev-dependencies]
+[target.'cfg(target_os = "wasi")'.dev-dependencies]
 calcvba-wasm-code = { workspace = true, features = ["imported-host"] }
 
 [target.'cfg(not(target_family = "wasm"))'.dev-dependencies]

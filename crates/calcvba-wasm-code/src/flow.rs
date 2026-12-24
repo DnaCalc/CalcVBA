@@ -65,8 +65,9 @@ struct Order {
 }
 
 impl Order {
-    fn new(root: usize, graph: &[Vec<usize>]) -> Self {
-        let order = reverse_postorder(root, graph);
+    /// `cold` tells of a node whether it is rarely used.
+    fn new(root: usize, graph: &[Vec<usize>], cold: impl Fn(usize) -> bool) -> Self {
+        let order = reverse_postorder(root, graph, cold);
         let mut position = vec![usize::MAX; graph.len()];
         for (at, node) in order.iter().enumerate() {
             position[*node] = at;
@@ -148,7 +149,7 @@ pub(crate) struct Blocks {
 impl Flow {
     /// The first block is block 0.
     pub(crate) fn new(blocks: &Blocks) -> Self {
-        let order = Order::new(0, &blocks.successors);
+        let order = Order::new(0, &blocks.successors, |block| blocks.cold[block]);
         if order.entered_inside().is_empty() {
             let mut flow = Self {
                 block: (0..blocks.successors.len()).collect(),
@@ -206,7 +207,8 @@ impl Flow {
         }
         graph.push(leads.clone());
         keep_reachable(hub, &mut graph, &mut rare);
-        let order = Order::new(hub, &graph);
+        let cold = |block: usize| blocks.cold.get(block) == Some(&true);
+        let order = Order::new(hub, &graph, cold);
         let mut around = order.loops();
         for headers in &mut around {
             headers.retain(|header| *header != hub);
@@ -296,7 +298,7 @@ impl Flow {
             }
         }
 
-        let order = Order::new(hub, &graph);
+        let order = Order::new(hub, &graph, |node| cold(flow.block[node]));
         let entered = order.entered_inside();
         if entered.is_empty() {
             flow.finish(order, &graph, blocks);
@@ -443,18 +445,25 @@ fn keep_reachable(root: usize, graph: &mut [Vec<usize>], jumps: &mut Vec<(usize,
     }
 }
 
-fn reverse_postorder(root: usize, graph: &[Vec<usize>]) -> Vec<usize> {
+/// The first target of a jump comes right after it, except that rarely used ones come before the
+/// others: their code is short, and a value they use then ends there and not after all the rest.
+fn reverse_postorder(
+    root: usize,
+    graph: &[Vec<usize>],
+    cold: impl Fn(usize) -> bool,
+) -> Vec<usize> {
     let mut seen = vec![false; graph.len()];
     let mut order = Vec::new();
     let mut stack = vec![(root, 0)];
     seen[root] = true;
     while let Some((node, next)) = stack.last_mut() {
-        // The last target first, so that the first one comes right after its jump.
+        // What is visited last comes first.
         let targets = &graph[*node];
-        if *next < targets.len() {
-            let target = targets[targets.len() - 1 - *next];
+        if *next < 2 * targets.len() {
+            let target = targets[targets.len() - 1 - *next % targets.len()];
+            let now = cold(target) == (*next >= targets.len());
             *next += 1;
-            if !seen[target] {
+            if now && !seen[target] {
                 seen[target] = true;
                 stack.push((target, 0));
             }

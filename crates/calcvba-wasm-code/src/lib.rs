@@ -10,9 +10,15 @@
 // `cranelift_module::Module` sets the error type.
 #![allow(clippy::result_large_err)]
 
-#[cfg(all(feature = "bindgen-host", target_family = "wasm"))]
+#[cfg(all(
+    feature = "bindgen-host",
+    not(feature = "imported-host"),
+    target_family = "wasm"
+))]
 mod bindgen;
 mod body;
+#[cfg(target_family = "wasm")]
+pub mod coroutine;
 mod flow;
 mod stack;
 
@@ -31,8 +37,8 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use wasm_encoder::{
-    BranchHints, CodeSection, ConstExpr, ElementSection, Elements, EntityType, FunctionSection,
-    HeapType, ImportSection, MemoryType, RefType, TableType, TypeSection, ValType,
+    BlockType, BranchHints, CodeSection, ConstExpr, ElementSection, Elements, EntityType,
+    FunctionSection, HeapType, ImportSection, MemoryType, RefType, TableType, TypeSection, ValType,
 };
 
 /// What only the program around the WebAssembly instance can do.
@@ -424,8 +430,15 @@ fn have_signatures(calls: &[(u32, Signature)]) -> ModuleResult<Vec<bool>> {
         code.instructions()
             .local_get(0)
             .i32_const(*address as i32)
+            .table_size(0)
+            .i32_lt_u()
+            .if_(BlockType::Result(ValType::I32))
+            .i32_const(*address as i32)
             .table_get(0)
             .ref_test_non_null(HeapType::Concrete(index as u32 + 1))
+            .else_()
+            .i32_const(0)
+            .end()
             .i32_store8(body::memory(index as u64));
     }
     code.instructions().end();

@@ -554,6 +554,43 @@ impl HostPolicyScope {
 
 struct ProjectedPolicyScope(Rc<ActivePolicy>);
 
+/// How many policies a run entered on this thread, for projected classes and for COM.
+#[derive(Clone, Copy)]
+pub struct PolicyDepth(usize, usize);
+
+/// The policies of a run that is parked on a stack of its own.
+pub struct DetachedPolicies(Vec<Rc<ActivePolicy>>, calcvba_com::access_policy::Detached);
+
+impl PolicyDepth {
+    pub fn here() -> Self {
+        Self(
+            ACTIVE_POLICIES.with_borrow(Vec::len),
+            calcvba_com::access_policy::entered(),
+        )
+    }
+
+    /// `false` while the thread ends, when its policies may be gone already.
+    pub fn thread_lives() -> bool {
+        ACTIVE_POLICIES.try_with(|_| ()).is_ok() && calcvba_com::access_policy::thread_lives()
+    }
+
+    /// Takes away the policies entered since: their run is about to park.
+    pub fn detach(self) -> DetachedPolicies {
+        DetachedPolicies(
+            ACTIVE_POLICIES.with_borrow_mut(|policies| policies.split_off(self.0)),
+            calcvba_com::access_policy::detach(self.1),
+        )
+    }
+}
+
+impl DetachedPolicies {
+    /// The run goes on under its policies.
+    pub fn attach(self) {
+        ACTIVE_POLICIES.with_borrow_mut(|policies| policies.extend(self.0));
+        self.1.attach();
+    }
+}
+
 impl Drop for ProjectedPolicyScope {
     fn drop(&mut self) {
         ACTIVE_POLICIES.with_borrow_mut(|policies| {
@@ -570,14 +607,24 @@ pub(crate) fn authorize_host_operation(
     detail: &str,
 ) -> HalResult<()> {
     ACTIVE_POLICIES.with_borrow(|policies| {
-        for policy in policies {
-            policy.check(capability, op, detail.into())?;
+        for (index, policy) in policies.iter().enumerate() {
+            // One that several nested runs entered checks and records once. Each run enters its
+            // own, because it may park without the others.
+            if !policies[..index].iter().any(|outer| outer.is(policy)) {
+                policy.check(capability, op, detail.into())?;
+            }
         }
         Ok(())
     })
 }
 
 impl ActivePolicy {
+    fn is(&self, other: &Self) -> bool {
+        self.profile == other.profile
+            && self.deny == other.deny
+            && Rc::ptr_eq(&self.audit.0, &other.audit.0)
+    }
+
     fn check(&self, capability: Capability, op: &'static str, detail: String) -> HalResult<()> {
         let detail = truncate(detail);
         if self.deny.contains(capability) {
@@ -747,20 +794,10 @@ impl HostServices for PolicyHost {
     fn enter_policy(&self) -> HostPolicyScope {
         let parent = self.inner.enter_policy();
         let policy = Rc::new(self.active_policy());
-        let projected = ACTIVE_POLICIES.with_borrow_mut(|policies| {
-            if policies.iter().any(|entry| {
-                entry.profile == policy.profile
-                    && entry.deny == policy.deny
-                    && Rc::ptr_eq(&entry.audit.0, &policy.audit.0)
-            }) {
-                return None;
-            }
-            policies.push(policy.clone());
-            Some(ProjectedPolicyScope(policy))
-        });
+        ACTIVE_POLICIES.with_borrow_mut(|policies| policies.push(policy.clone()));
         HostPolicyScope {
             _com: self.native_com_policy(),
-            _projected: projected,
+            _projected: Some(ProjectedPolicyScope(policy)),
             _parent: Some(Box::new(parent)),
         }
     }
@@ -1063,34 +1100,39 @@ impl ProcessEnvHal for PolicyHost {
 
 impl PolicyHost {
     /// A dialog whose answer came later is asked for again; its first call was the one checked
-    /// and recorded.
-    fn check_dialog(&self, op: &'static str) -> HalResult<()> {
-        if crate::wait::repeated() {
-            return Ok(());
+    /// and recorded. The next dialog is a new one, also after a host that didn't look whether
+    /// this one was repeated.
+    fn dialog<T>(
+        &self,
+        op: &'static str,
+        show: impl FnOnce(&dyn UiInteractionHal) -> HalResult<T>,
+    ) -> HalResult<T> {
+        if !crate::wait::repeated() {
+            self.check(Capability::UiDialog, op, String::new())?;
         }
-        self.check(Capability::UiDialog, op, String::new())
+        let answer = show(self.inner.ui());
+        crate::wait::take_repeated();
+        answer
     }
 }
 
 impl UiInteractionHal for PolicyHost {
     fn msg_box(&self, call: MsgBoxCall) -> HalResult<Variant> {
-        self.check_dialog("msg_box")?;
-        self.inner.ui().msg_box(call)
+        self.dialog("msg_box", |ui| ui.msg_box(call))
     }
 
     fn input_box(&self, call: InputBoxCall) -> HalResult<Variant> {
-        self.check_dialog("input_box")?;
-        self.inner.ui().input_box(call)
+        self.dialog("input_box", |ui| ui.input_box(call))
     }
 
     fn msg_box_variant(&self, prompt: Variant, style: Variant) -> HalResult<Variant> {
-        self.check_dialog("msg_box")?;
-        self.inner.ui().msg_box_variant(prompt, style)
+        self.dialog("msg_box", |ui| ui.msg_box_variant(prompt, style))
     }
 
     fn input_box_variant(&self, prompt: Variant, default_value: Variant) -> HalResult<Variant> {
-        self.check_dialog("input_box")?;
-        self.inner.ui().input_box_variant(prompt, default_value)
+        self.dialog("input_box", |ui| {
+            ui.input_box_variant(prompt, default_value)
+        })
     }
 
     fn send_keys_variant(&self, keys: Variant, wait: Variant) -> HalResult<Variant> {
@@ -2117,6 +2159,45 @@ mod tests {
                 "{op}: {target}"
             );
         }
+    }
+
+    /// The first dialog is the parked one made again, which was recorded before it parked. The
+    /// host doesn't look at that, and the second dialog is recorded.
+    #[test]
+    fn only_the_repeated_dialog_is_not_recorded_again() {
+        let host = PolicyHost::safe(crate::adapters::null::NullHostServices::boxed(
+            HostPolicy::default(),
+        ));
+        let _scope = crate::wait::scope(true);
+        crate::wait::repeat();
+        for _ in 0..2 {
+            let _ = host
+                .ui()
+                .msg_box_variant(Variant::from_i32(1), Variant::from_i32(0));
+        }
+        assert_eq!(host.audit().drain().total, 1);
+    }
+
+    #[test]
+    fn a_parked_run_keeps_the_policy_that_an_outer_run_entered_too() {
+        let host = PolicyHost::safe(crate::adapters::null::NullHostServices::boxed(
+            HostPolicy::default(),
+        ));
+        let record = || {
+            let denied = authorize_host_operation(Capability::FsRead, "open", "x").is_err();
+            (denied, host.audit().drain().total)
+        };
+        let outer = host.enter_policy();
+        let depth = PolicyDepth::here();
+        let inner = host.enter_policy();
+        assert_eq!(record(), (true, 1));
+        let parked = depth.detach();
+        drop(outer);
+        assert_eq!(record(), (false, 0));
+        parked.attach();
+        assert_eq!(record(), (true, 1));
+        drop(inner);
+        assert_eq!(record(), (false, 0));
     }
 
     #[test]

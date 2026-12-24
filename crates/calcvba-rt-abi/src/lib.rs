@@ -11,20 +11,21 @@ mod library_object;
 mod termination;
 pub use call_policy::{
     byref_variant_payload, coerce_project_argument, order_project_arguments,
-    param_array_write_values, require_object, validate_project_argument, write_param_array_aliases,
+    param_array_write_values, require_byref_type, require_object, validate_project_argument,
+    write_param_array_aliases,
 };
 pub use class_descriptor::{
-    coerce_value_for_runtime_type, decode_native_class_metadata, encode_native_class_metadata,
-    hidden_me_receiver_param_count, resolve_project_member_for_call,
+    MemberAccess, coerce_value_for_runtime_type, decode_native_class_metadata,
+    encode_native_class_metadata, hidden_me_receiver_param_count, resolve_project_member_for_call,
     runtime_class_descriptors_for_program, runtime_class_spec_for_program, runtime_invoke_kind,
     runtime_invoke_kind_from_typelib, runtime_member_params, runtime_value_type,
     vba_record_layout_for_program_record,
 };
 pub use default_member::{
     ClassOperandPick, ObjectMemberRoute, VBA_COLLECTION_ROUTE_KEY, class_operand_pick,
-    collection_member_name, has_no_default_value, indexed_object, indexes_result,
-    late_write_reads_getter, may_have_default_value, object_member_route, object_receiver,
-    project_has_default_get, read_default_value, resolve_project_default_member,
+    collection_member_name, document_member_object, has_no_default_value, indexed_object,
+    indexes_result, late_write_reads_getter, may_have_default_value, object_member_route,
+    object_receiver, project_has_default_get, read_default_value, resolve_project_default_member,
 };
 pub use library_object::{invoke_library_object, normalize_call_by_name_err_fault};
 pub use termination::drain_terminations;
@@ -348,6 +349,9 @@ pub enum RunAbort {
     /// `End` in the handler: the rest of the handler, the code after the call that fired the
     /// event and the callers all stop at once.
     End,
+    /// The host gave the run up while it waited: as `End`, and no `Class_Terminate` runs. The
+    /// project keeps its variables.
+    GivenUp,
 }
 
 impl RunAbort {
@@ -355,7 +359,7 @@ impl RunAbort {
     pub fn status(&self) -> i32 {
         match self {
             Self::Fault(_) | Self::Compile(_) => ST_ABORT,
-            Self::End => ST_HALT,
+            Self::End | Self::GivenUp => ST_HALT,
         }
     }
 }
@@ -733,8 +737,7 @@ pub fn marshal_ox_call_args<E>(
 }
 
 /// A host budget in OxIR basic-block entries, shared across calls. Compiled code charges
-/// `remaining` itself, one per block entry, and calls [`rt_execution_step`] only when it is
-/// zero: an unlimited budget starts again from `u64::MAX` there.
+/// `remaining` itself, one per block entry; an unlimited budget counts down from `u64::MAX`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StepBudget {
@@ -908,14 +911,24 @@ impl<'h> ExecState<'h> {
     /// never a catchable VBA error, so On Error cannot defeat a host budget.
     #[inline]
     pub fn consume_execution_step(&mut self) -> bool {
-        self.steps.consume(1)
+        self.consume_execution_steps(1)
     }
 
     /// Charge `steps` bounded execution checkpoints in one check (used when fused
     /// bytecode hops over empty jump blocks or a loop header chain).
     #[inline]
     pub fn consume_execution_steps(&mut self, steps: u64) -> bool {
-        self.steps.consume(steps)
+        self.steps.consume(steps) || !calcvba_hal::wait::allowed() && self.go_on()
+    }
+
+    /// Where a run cannot park, it goes on when its host lets it (`calcvba_hal::wait::slices`).
+    #[cold]
+    fn go_on(&mut self) -> bool {
+        let more = calcvba_hal::wait::more_steps();
+        if more.is_some() {
+            self.steps = StepBudget::new(more);
+        }
+        more.is_some()
     }
 
     /// Charges a host call for its callbacks. An error a handler left unhandled ends the run
@@ -945,7 +958,7 @@ impl<'h> ExecState<'h> {
                     UnhandledEventFailure::Compile(message) => RunAbort::Compile(message),
                 });
         }
-        self.steps.consume(end.spent)
+        self.steps.consume(end.spent) || self.go_on()
     }
 }
 
@@ -1076,23 +1089,16 @@ unsafe fn state_from_raw<'a>(state: *mut RawExecState) -> Option<&'a mut ExecSta
     }
 }
 
-/// Charge one OxIR block entry without raising VBA Err.
+/// Ends a run that the host gave up while it waited, and returns the status that unwinds it.
 ///
 /// # Safety
-/// `state` must be null or satisfy the live same-thread unique handle contract
-/// of `exec_state_as_raw` for this synchronous call.
-pub unsafe extern "C" fn rt_execution_step(state: *mut RawExecState) -> i32 {
-    with_status(|| {
-        // SAFETY: the caller supplies the live unique execution-state handle.
-        let Some(exec) = (unsafe { state_from_raw(state) }) else {
-            return ST_FAULT;
-        };
-        if exec.consume_execution_step() {
-            ST_OK
-        } else {
-            ST_ABORT
-        }
-    })
+/// As for [`seat_fault`].
+pub unsafe fn give_up(state: *mut RawExecState) -> i32 {
+    // SAFETY: the caller's contract.
+    if let Some(exec) = unsafe { state_from_raw(state) } {
+        exec.events.pending_abort = Some(RunAbort::GivenUp);
+    }
+    ST_HALT
 }
 
 /// Records `fault` in an ABI execution state and returns `ST_FAULT`.
@@ -2311,25 +2317,34 @@ pub unsafe extern "C" fn rt_lib_invoke_with_policy(
         let mut context = host_entry::TypedContext {
             remaining_blocks: u64::MAX,
         };
-        let lifecycle = if matches!(id, NativeImplId::Load | NativeImplId::Unload) {
+        let forms = if matches!(id, NativeImplId::Load | NativeImplId::Unload) {
             // SAFETY: clone the event state before dispatch so no borrow spans the host call.
-            let Some(events) =
-                (unsafe { state_from_raw(state) }).map(|exec| exec.events.automatic.clone())
-            else {
+            let events =
+                (unsafe { state_from_raw(state) }).map(|exec| exec.events.automatic.clone());
+            if events.is_none() {
                 return ST_FAULT;
-            };
-            host_entry::form_statement(&events, id, argv, &mut context)
+            }
+            events
         } else {
             None
         };
-        let result = match lifecycle {
-            Some(result) => result.map_err(|fault| {
-                calcvba_lib::ContextFreeInvokeError::Library(calcvba_lib::LibError::new(
-                    fault.number,
-                    fault.description,
-                ))
-            }),
-            None => calcvba_lib::invoke_context_free(id, argv, host),
+        let answered = calcvba_hal::wait::until_answered(|| {
+            let lifecycle = forms
+                .as_ref()
+                .and_then(|events| host_entry::form_statement(events, id, argv, &mut context));
+            match lifecycle {
+                Some(result) => result.map_err(|fault| {
+                    calcvba_lib::ContextFreeInvokeError::Library(calcvba_lib::LibError::new(
+                        fault.number,
+                        fault.description,
+                    ))
+                }),
+                None => calcvba_lib::invoke_context_free(id, argv, host),
+            }
+        });
+        let Ok(result) = answered else {
+            // SAFETY: the run goes on only to unwind; the state is not borrowed.
+            return unsafe { give_up(state) };
         };
         // A WithEvents handler that left an error unhandled during the call (DoEvents, MsgBox)
         // ends the run past every `On Error` (design doc, step 8c).

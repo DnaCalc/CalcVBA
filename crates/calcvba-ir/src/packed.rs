@@ -7,7 +7,8 @@
 //!
 //! - Whole numbers have seven bits in a byte, the low ones first; signed ones put their sign in
 //!   the lowest bit. Real numbers are little-endian.
-//! - A text, a list or a map starts with its length, an enum with the number of its variant.
+//! - A text, a list or a map starts with its length, an enum with the number of its variant. An
+//!   item of a list takes a byte or more, so that a false length is refused before any is read.
 //! - A struct starts with 0 when it has all its fields. Otherwise that byte is one more than the
 //!   number of the first field left out, and after the fields before it comes the count of the
 //!   others.
@@ -376,6 +377,9 @@ impl<'de> Reader<'de> {
         let mut number = u64::from(first & 0x7f);
         for shift in (7..64).step_by(7) {
             let byte = self.byte()?;
+            if shift == 63 && byte > 1 {
+                break;
+            }
             number |= u64::from(byte & 0x7f) << shift;
             if byte < 0x80 {
                 return Ok(number);
@@ -389,12 +393,11 @@ impl<'de> Reader<'de> {
         Ok((number >> 1) as i64 ^ -((number & 1) as i64))
     }
 
-    /// The length of a list or text. Each item of a list may take no bytes at all, so only a
-    /// text's length says more than a guess.
+    /// The length of a text, a list or a map.
     fn length(&mut self) -> Result<usize> {
         match usize::try_from(self.number()?) {
-            Ok(length) => Ok(length),
-            Err(_) => fault("a length that is too great"),
+            Ok(length) if length <= self.rest.len() => Ok(length),
+            _ => fault("a length beyond the last byte"),
         }
     }
 
@@ -614,9 +617,8 @@ impl<'de> de::SeqAccess<'de> for &mut Items<'_, 'de> {
         seed.deserialize(&mut *self.reader).map(Some)
     }
 
-    /// No more than there are bytes, so that a false length takes no memory.
     fn size_hint(&self) -> Option<usize> {
-        Some(self.left.min(self.reader.rest.len()))
+        Some(self.left)
     }
 }
 
@@ -636,7 +638,7 @@ impl<'de> de::MapAccess<'de> for Items<'_, 'de> {
     }
 
     fn size_hint(&self) -> Option<usize> {
-        Some(self.left.min(self.reader.rest.len()))
+        Some(self.left)
     }
 }
 
@@ -803,6 +805,19 @@ mod tests {
         let mut longer = bytes;
         longer.push(0);
         assert!(from_bytes::<Vec<Drawing>>(&longer).is_err());
+    }
+
+    #[test]
+    fn numbers_and_lengths_that_no_writer_gives_are_refused() {
+        let greatest = to_bytes(&u64::MAX).unwrap();
+        assert_eq!(from_bytes::<u64>(&greatest).unwrap(), u64::MAX);
+        for last in [2, 0x7f, 0x81] {
+            let mut greater = greatest.clone();
+            greater[9] = last;
+            assert!(from_bytes::<u64>(&greater).is_err(), "{last}");
+        }
+        assert!(from_bytes::<Vec<()>>(&greatest).is_err());
+        assert!(from_bytes::<BTreeMap<u8, u8>>(&[2, 1]).is_err());
     }
 
     #[test]

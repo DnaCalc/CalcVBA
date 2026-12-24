@@ -2,7 +2,7 @@
 
 use super::{DocumentModule, Error, Module, Procedure};
 use calcvba_hal::adapters::builder::HostBuilder;
-use calcvba_ir::{CalcImage, packed};
+use calcvba_ir::{CalcImage, image::MAX_OX_IMAGE_BYTES, packed};
 use serde::{Deserialize, Serialize};
 
 /// What the bytes start with: this file's form, and its version.
@@ -33,6 +33,9 @@ pub(crate) fn write(module: &Module) -> Result<Vec<u8>, Error> {
 
 pub(crate) fn read(bytes: &[u8]) -> Result<Module, Error> {
     let unreadable = |reason: String| Error::Compile(format!("not a compiled module: {reason}"));
+    if bytes.len() > MAX_OX_IMAGE_BYTES {
+        return Err(unreadable("it is too large".into()));
+    }
     let packed = bytes
         .strip_prefix(START)
         .ok_or_else(|| unreadable("another form or version".into()))?;
@@ -45,15 +48,14 @@ pub(crate) fn read(bytes: &[u8]) -> Result<Module, Error> {
     let mut programs = image.code.programs;
     let program = programs.pop().expect("a verified image has a program");
     let class = |class: usize| class < program.classes.len();
-    let sound = image.standard_procedure_count <= image.procedures.len()
+    let sound = image.code.entry == programs.len()
+        && image.standard_procedure_count <= image.procedures.len()
         && image.documents.iter().all(|document| class(document.class))
         && image.procedures.iter().all(|procedure| {
             procedure.id.0 < program.funcs.len() && procedure.document_class.is_none_or(class)
         });
     if !sound {
-        return Err(unreadable(
-            "it names a procedure or class that it lacks".into(),
-        ));
+        return Err(unreadable("its parts don't belong together".into()));
     }
     Ok(Module {
         program,

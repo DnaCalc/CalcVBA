@@ -1,7 +1,6 @@
 # Tests that cannot pass as WebAssembly in Node (threads, a temporary folder, a caught panic).
 # DNA Calc's nightly build reads this list: a failure that is not here is reported, and so is a
 # name here that passes. One test a line, as run-wasm.mjs prints it.
-numeric_mode_matrix_excel::numeric_mode_matrix_jit_matches_excel
 oracle_conformance::vm3_is_oracle_compliant
 review_medium_bugs::put_writes_array_data
 review_medium_bugs::row22_get_into_a_fixed_size_byte_array

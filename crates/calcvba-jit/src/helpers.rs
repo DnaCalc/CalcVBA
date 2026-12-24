@@ -3723,7 +3723,7 @@ pub(crate) unsafe fn invoke_project_member_with_me(
             .as_object_ref()
             .is_some_and(|object| object.class_descriptor().is_com_class());
         // SAFETY: descriptors and function metadata remain live for preparation.
-        let ordered_args =
+        let (ordered_args, rest) =
             unsafe { order_project_member_call_args(state, func, com_class, args, names) }?;
         let Some(caller_frame) = run_ref.frames.len().checked_sub(1) else {
             return Err(ST_FAULT);
@@ -3742,7 +3742,7 @@ pub(crate) unsafe fn invoke_project_member_with_me(
                 func,
                 &mut frame,
                 caller_frame,
-                &ordered_args,
+                (&ordered_args, rest.as_deref()),
                 &mut pending_param_array_aliases,
             )
         };

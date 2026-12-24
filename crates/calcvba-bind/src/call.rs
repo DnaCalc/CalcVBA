@@ -363,7 +363,7 @@ impl<'a> ProcLower<'a> {
                         param_names,
                         param_optional,
                         param_optional_defaults,
-                        *variadic,
+                        RestArgs::of(*variadic, RestArgs::OneArray),
                     )?,
                 };
                 if source_reference {
@@ -1865,8 +1865,7 @@ impl<'a> ProcLower<'a> {
     /// same-bundle `VbaProc` calls. Required gaps remain `Omitted` for the caller's
     /// signature check or the callee's runtime argument check.
     /// Without this, an out-of-order named call (`Lib.F(b:=2, a:=1)`) would pass
-    /// arguments in source order. `param_array` boxes the arguments from the last
-    /// parameter on into its one array, as [`Self::bind_proc_args`] does.
+    /// arguments in source order. `rest` says how the arguments of a ParamArray travel.
     fn bind_extern_proc_args(
         &mut self,
         arglist: Option<SyntaxNode<'_>>,
@@ -1874,15 +1873,15 @@ impl<'a> ProcLower<'a> {
         param_names: &[String],
         param_optional: &[bool],
         param_optional_defaults: &[Option<CoreConst>],
-        param_array: bool,
+        rest: RestArgs,
     ) -> Result<Vec<CoreArg>, BindError> {
         let items = match arglist {
             Some(a) => a.arg_items(),
             None => Vec::new(),
         };
-        let n = param_names.len() - usize::from(param_array);
+        let n = param_names.len() - usize::from(rest != RestArgs::None);
         let mut slots: Vec<Option<CoreArg>> = (0..n).map(|_| None).collect();
-        let (mut elems, mut aliases) = (Vec::new(), Vec::new());
+        let (mut elems, mut aliases, mut each) = (Vec::new(), Vec::new(), Vec::new());
         let mut pos = 0usize;
         let mut seen_named = false;
         for item in items {
@@ -1896,7 +1895,12 @@ impl<'a> ProcLower<'a> {
                     if pos < n {
                         let arg = self.bind_extern_one(expr, param_types.get(pos), passing)?;
                         slots[pos] = Some(arg)
-                    } else if param_array {
+                    } else if rest == RestArgs::Each {
+                        each.push(match self.paramarray_alias_place(expr, passing) {
+                            Some(place) => CoreArg::ByRef(place),
+                            None => self.bind_extern_one(expr, None, passing)?,
+                        });
+                    } else if rest == RestArgs::OneArray {
                         aliases.push(self.paramarray_alias_place(expr, passing));
                         elems.push(paramarray_element(
                             self.bind_extern_one(expr, None, passing)?,
@@ -1914,7 +1918,9 @@ impl<'a> ProcLower<'a> {
                     }
                     if pos < n {
                         slots[pos] = Some(CoreArg::Omitted)
-                    } else if param_array {
+                    } else if rest == RestArgs::Each {
+                        each.push(CoreArg::Omitted);
+                    } else if rest == RestArgs::OneArray {
                         aliases.push(None);
                         elems.push(paramarray_element(CoreArg::Omitted));
                     } else {
@@ -1971,16 +1977,19 @@ impl<'a> ProcLower<'a> {
                 Some(arg) => arg,
             })
             .collect();
-        if param_array {
+        if rest == RestArgs::OneArray {
             args.push(CoreArg::ByVal(CoreValue::ArrayLiteral {
                 elems,
                 lower_bound: 0,
                 aliases,
             }));
         }
-        while matches!(args.last(), Some(CoreArg::Omitted)) {
-            args.pop();
+        if each.is_empty() {
+            while matches!(args.last(), Some(CoreArg::Omitted)) {
+                args.pop();
+            }
         }
+        args.extend(each);
         Ok(args)
     }
 
@@ -2947,6 +2956,27 @@ impl<'a> ProcLower<'a> {
         proc_sym: SymbolId,
     ) -> Result<Vec<CoreArg>, BindError> {
         self.bind_proc_args_inner(arglist, signature, proc_sym, None)
+    }
+
+    /// [`Self::bind_proc_args`] for a member that the call finds at run time: the arguments of its
+    /// ParamArray stay apart, and the call makes the array.
+    pub(crate) fn bind_member_args(
+        &mut self,
+        arglist: Option<SyntaxNode<'_>>,
+        signature: &Signature,
+        proc_sym: SymbolId,
+    ) -> Result<Vec<CoreArg>, BindError> {
+        let mut args = self.bind_proc_args(arglist, signature, proc_sym)?;
+        if signature.params.iter().any(|param| param.param_array)
+            && let Some(CoreArg::ByVal(CoreValue::ArrayLiteral { elems, aliases, .. })) = args.pop()
+        {
+            args.extend(
+                elems.into_iter().zip(aliases).map(|(value, alias)| {
+                    alias.map_or_else(|| CoreArg::ByVal(value), CoreArg::ByRef)
+                }),
+            );
+        }
+        Ok(args)
     }
 
     pub(crate) fn bind_property_put_proc_args(
@@ -4020,7 +4050,7 @@ impl<'a> ProcLower<'a> {
                         (Some(sig), Some(sym))
                             if sig.params.iter().all(|p| p.optional || p.param_array) =>
                         {
-                            self.bind_proc_args(None, sig, sym)?
+                            self.bind_member_args(None, sig, sym)?
                         }
                         _ => Vec::new(),
                     };
@@ -4281,7 +4311,7 @@ impl<'a> ProcLower<'a> {
                         );
                     }
                     let method_args = match (&signature, member_sym) {
-                        (Some(sig), Some(s)) => self.bind_proc_args(arglist, sig, s)?,
+                        (Some(sig), Some(s)) => self.bind_member_args(arglist, sig, s)?,
                         _ => self.bind_args(arglist, None)?,
                     };
                     if !allow_statement_only_sub
@@ -4331,7 +4361,7 @@ impl<'a> ProcLower<'a> {
                             .unwrap_or_else(|| member.to_string());
                         let signature =
                             self.project_property_accessor_signature(default_sym, kind, &name)?;
-                        let args = self.bind_proc_args(Some(arglist), &signature, default_sym)?;
+                        let args = self.bind_member_args(Some(arglist), &signature, default_sym)?;
                         let ret = self
                             .g
                             .resolve_udt_type(signature.return_type.unwrap_or(VarTypeRef::Variant));
@@ -4456,7 +4486,7 @@ impl<'a> ProcLower<'a> {
                             param_names,
                             param_optional,
                             param_optional_defaults,
-                            *variadic,
+                            RestArgs::of(*variadic, RestArgs::Each),
                         )?
                     } else {
                         self.bind_extern_args(arglist, param_types)?
@@ -5029,6 +5059,23 @@ fn zero_param_index<'t>(
     let arglist = arglist?;
     (sig.params.is_empty() && sig.return_type.is_some() && !arglist.arg_items().is_empty())
         .then_some(arglist)
+}
+
+/// How the arguments from a ParamArray on go to a procedure of another project.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RestArgs {
+    /// The procedure has no ParamArray.
+    None,
+    /// As one array, which a call that names the procedure makes, as [`ProcLower::bind_proc_args`].
+    OneArray,
+    /// One by one: the call finds the member at run time and makes the array then.
+    Each,
+}
+
+impl RestArgs {
+    fn of(param_array: bool, how: Self) -> Self {
+        if param_array { how } else { Self::None }
+    }
 }
 
 /// Convert one variadic-tail argument to its array-element value for a ParamArray

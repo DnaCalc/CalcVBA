@@ -4,6 +4,9 @@ use calcvba_eval::arith::{self, ArithError};
 use calcvba_ir::{CalcFunc, CalcLocal, CalcTy};
 use calcvba_runtime::{VarType, Variant};
 
+/// One entry for each parameter, and the elements of the ParamArray where the callee has one.
+pub type OrderedArguments<A> = (Vec<Option<A>>, Option<Vec<A>>);
+
 /// Bind late-bound actuals by name or position while preserving the engine's argument modes.
 /// Empty slots become omitted arguments at the engine's call boundary. `omitted` tells an
 /// actual that the call itself left empty: a required Variant parameter then receives Missing.
@@ -13,12 +16,23 @@ use calcvba_runtime::{VarType, Variant};
 /// implementation of one).
 /// The value of a Property Let or Set comes last in the call and goes to the last parameter, also
 /// where the call leaves out optional parameters before it.
+/// A callee with a ParamArray gets the arguments from there on, which may be none, as the second
+/// result: they become the elements of one array.
 pub fn order_project_arguments<'a, A>(
     callee: &CalcFunc,
     com_class: bool,
     actuals: impl IntoIterator<Item = (A, Option<&'a str>)>,
     omitted: impl Fn(&A) -> bool,
-) -> Result<Vec<Option<A>>, Fault> {
+) -> Result<OrderedArguments<A>, Fault> {
+    let parameters = &callee.locals[hidden_me_receiver_param_count(callee)..callee.param_count];
+    let info = |local: &CalcLocal| {
+        local
+            .param
+            .as_ref()
+            .map_or((false, false), |param| (param.optional, param.variadic))
+    };
+    let variadic = parameters.iter().position(|local| info(local).1);
+    let mut rest = variadic.map(|_| Vec::new());
     let mut ordered = Vec::new();
     let mut next_positional = 0;
     let mut actuals = actuals.into_iter().collect::<Vec<_>>();
@@ -45,6 +59,14 @@ pub fn order_project_arguments<'a, A>(
                 next_positional
             }
         };
+        if let Some(rest) = rest.as_mut().filter(|_| Some(index) == variadic) {
+            // A ParamArray has no name for a call to use.
+            if name.is_some() {
+                return Err(Fault::standard(448));
+            }
+            rest.push(arg);
+            continue;
+        }
         if ordered.len() <= index {
             ordered.resize_with(index + 1, || None);
         }
@@ -53,7 +75,6 @@ pub fn order_project_arguments<'a, A>(
         }
         ordered[index] = Some(arg);
     }
-    let parameters = &callee.locals[hidden_me_receiver_param_count(callee)..callee.param_count];
     if let Some(value) = value {
         ordered.resize_with(
             ordered.len().max(parameters.len().saturating_sub(1)),
@@ -61,13 +82,7 @@ pub fn order_project_arguments<'a, A>(
         );
         ordered.push(Some(value));
     }
-    let info = |local: &CalcLocal| {
-        local
-            .param
-            .as_ref()
-            .map_or((false, false), |param| (param.optional, param.variadic))
-    };
-    if ordered.len() > parameters.len() && !parameters.iter().any(|local| info(local).1) {
+    if ordered.len() > parameters.len() {
         return Err(Fault::standard(450));
     }
     for (index, parameter) in parameters.iter().enumerate() {
@@ -80,7 +95,7 @@ pub fn order_project_arguments<'a, A>(
             return Err(Fault::standard(if com_class { 450 } else { 449 }));
         }
     }
-    Ok(ordered)
+    Ok((ordered, rest))
 }
 
 /// A late-bound call hands a variable, an element or a field over as its own storage, so one

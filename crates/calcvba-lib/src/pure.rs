@@ -3646,11 +3646,10 @@ fn cashflows(v: &Variant) -> LibResult<Vec<f64>> {
     }
 }
 
-/// Growth, its increase over one, and the begin/end factor. Only the increase
+/// Growth, its increase over one, and the base (1 + rate). Only the increase
 /// stays in extended precision. Adding one to a Double cannot raise a fault.
-fn annuity_terms(rate: f64, nper: f64, due: bool) -> (Term, Term, Term) {
+fn annuity_terms(rate: f64, nper: f64) -> (Term, Term, f64) {
     let base = add_stored(ONE, rate);
-    let factor = if due { base } else { ONE };
     // A fractional power of a negative base is the processor's invalid result, whose sign is
     // set; the sign of the answer it leads to shows it (fin-edges.343 to .348).
     let growth = pow(base, nper);
@@ -3661,7 +3660,7 @@ fn annuity_terms(rate: f64, nper: f64, due: bool) -> (Term, Term, Term) {
     } else {
         x(growth) - x(ONE)
     };
-    (x(growth), increase, x(factor))
+    (x(growth), increase, base)
 }
 
 /// Future value of `pv` and `nper` payments `pmt` at `rate` a period.
@@ -3669,9 +3668,9 @@ fn fv_value(rate: f64, nper: f64, pmt: f64, pv: f64, due: bool) -> LibResult<f64
     if rate == 0.0 {
         return (-x(pv) - x(pmt) * x(nper)).store();
     }
-    let (growth, increase, factor) = annuity_terms(rate, nper, due);
+    let (growth, increase, base) = annuity_terms(rate, nper);
     // For payments in arrears the factor is one, including in IPmt's balance.
-    let payment = if due { x(pmt) * factor } else { x(pmt) };
+    let payment = if due { x(pmt) * x(base) } else { x(pmt) };
     (-x(pv) * growth - payment * increase / x(rate)).store()
 }
 
@@ -3686,6 +3685,8 @@ fn pmt_value(rate: f64, nper: f64, pv: f64, fv: f64, due: bool) -> LibResult<f64
         due: bool,
         value: f64,
     }
+    // Extended uses fixed-precision software arithmetic. Neither it, add_stored
+    // nor pow reads a host setting or has a selectable numeric mode.
     thread_local! {
         static LAST: std::cell::Cell<Option<Payment>> = const { std::cell::Cell::new(None) };
     }
@@ -3702,8 +3703,8 @@ fn pmt_value(rate: f64, nper: f64, pv: f64, fv: f64, due: bool) -> LibResult<f64
     let value = if rate == 0.0 {
         (-x(fv) - x(pv)) / x(nper)
     } else {
-        let (growth, increase, factor) = annuity_terms(rate, nper, due);
-        let divisor = if due { factor * increase } else { increase };
+        let (growth, increase, base) = annuity_terms(rate, nper);
+        let divisor = if due { x(base) * increase } else { increase };
         (-x(fv) - x(pv) * growth) / divisor * x(rate)
     }
     .store()?;
@@ -3762,8 +3763,9 @@ pub fn pv(args: &[Variant]) -> LibResult<Variant> {
     if rate == 0.0 {
         return (-x(fv) - x(pmt) * x(nper)).store().map(vf64);
     }
-    let (growth, increase, factor) = annuity_terms(rate, nper, due);
-    (-(x(fv) + x(pmt) * factor * increase / x(rate)) / growth)
+    let (growth, increase, base) = annuity_terms(rate, nper);
+    let payment = if due { x(pmt) * x(base) } else { x(pmt) };
+    (-(x(fv) + payment * increase / x(rate)) / growth)
         .store()
         .map(vf64)
 }
@@ -5565,10 +5567,29 @@ mod tests {
             .map(f64::to_bits);
             let actual = fv_value(rate, nper, pmt, pv, due).map(f64::to_bits);
             assert_eq!(actual, expected, "FV {rate} {nper} {pmt} {pv} {due}");
+
+            let pmt = pv;
+            let expected = if rate == 0.0 {
+                (-x(fv) - x(pmt) * x(nper)).store()
+            } else {
+                (-(x(fv) + x(pmt) * factor * (growth - x(ONE)) / x(rate)) / growth).store()
+            }
+            .map(f64::to_bits);
+            let args = [vf64(rate), vf64(nper), vf64(pmt), vf64(fv), vbool(due)];
+            let actual = super::pv(&args).map(|value| value.as_f64().unwrap().to_bits());
+            assert_eq!(actual, expected, "PV {rate} {nper} {pmt} {fv} {due}");
         };
         // A change of sign alone can change the stored zero.
         check([0.0, 1.0, 0.0, 0.0], false);
         check([0.0, 1.0, -0.0, 0.0], false);
+        // At zero rate, the present value's NaN payload survives in the payment.
+        let a = f64::from_bits(0x7ff8_0000_0000_0001);
+        let b = f64::from_bits(0x7ff8_0000_0000_0002);
+        for present in [a, a, b, a, b, b] {
+            let expected = ((-x(0.0) - x(present)) / x(1.0)).store();
+            let actual = pmt_value(0.0, 1.0, present, 0.0, false);
+            assert_eq!(actual.map(f64::to_bits), expected.map(f64::to_bits));
+        }
         // Change one argument at a time, including transitions into errors.
         for _ in 0..10_000 {
             let args = [

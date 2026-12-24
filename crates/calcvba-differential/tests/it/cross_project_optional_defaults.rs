@@ -357,3 +357,47 @@ fn packaged_member_integer_constants_stay_long_on_both_engines() {
         "packaged member calls: {runs:?}"
     );
 }
+
+#[test]
+fn texts_written_in_a_call_reach_another_project() {
+    let texts: Vec<String> = (0..60)
+        .map(|at| format!("text {at} {}", "x".repeat(at)))
+        .collect();
+    let calls: String = texts
+        .iter()
+        .map(|text| format!("    Lib.Tools.Take Result, \"{text}\"\n"))
+        .collect();
+    let lib = vec![module(
+        "Tools",
+        ModuleKind::Procedural,
+        "Public Sub Take(ByRef All As String, ByVal Text As String, Optional ByVal More As Long)\n\
+             All = All & Text & vbLf\n\
+         End Sub\n",
+    )];
+    let app = manifest(
+        "App",
+        vec![module(
+            "Main",
+            ModuleKind::Procedural,
+            &format!("Public Result As String\nSub Main()\n{calls}End Sub\n"),
+        )],
+        lib_reference(),
+        vec![ReferencedProjectManifest {
+            conditional_constants: Default::default(),
+            project_name: "Lib".to_string(),
+            conditional_compilation_target: None,
+            project_kind: ProjectKind::Source,
+            modules: lib.clone(),
+        }],
+    );
+    let expected = Canon::Str(texts.join("\n") + "\n");
+    for executor in [Executor::Vm3, Executor::Jit] {
+        let lib = manifest("Lib", lib.clone(), Vec::new(), Vec::new());
+        let run = run_project_closure(executor, &[lib, app.clone()]);
+        assert_eq!(
+            run.result.as_deref(),
+            Ok(std::slice::from_ref(&expected)),
+            "{executor:?}"
+        );
+    }
+}

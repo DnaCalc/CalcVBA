@@ -24,6 +24,7 @@ pub(crate) struct Literals {
     #[allow(clippy::vec_box)]
     sites: RefCell<Vec<Box<crate::plain::MemberSite>>>,
     lists: RefCell<std::collections::HashSet<Box<[u32]>>>,
+    texts: RefCell<std::collections::HashSet<Box<str>>>,
     /// Records that calls take ByRef out of arrays and other records.
     layouts: RefCell<Vec<std::sync::Arc<VbaRecordLayout>>>,
 }
@@ -62,6 +63,16 @@ impl Literals {
         }
         // The box, not the set's entry, holds the numbers: they stay where they are.
         lists.get(&list).expect("the list just added").as_ptr()
+    }
+
+    /// The bytes of a literal that a helper makes a string of. A copy, since an instruction can
+    /// be rewritten for its lowering and is gone afterwards; equal texts share one.
+    pub(crate) fn text(&self, text: &str) -> *const u8 {
+        let mut texts = self.texts.borrow_mut();
+        if !texts.contains(text) {
+            texts.insert(text.into());
+        }
+        texts.get(text).expect("the text just added").as_ptr()
     }
 
     /// An address of the layout that is good as long as the machine code.

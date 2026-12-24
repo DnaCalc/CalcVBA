@@ -3149,9 +3149,7 @@ impl<'a> LowerFunc<'a> {
                 let len = i32::try_from(value.len()).map_err(|_| {
                     JitError::unsupported("M4-4 string literal operand length exceeds i32")
                 })?;
-                let ptr = i64::try_from(value.as_ptr() as usize).map_err(|_| {
-                    JitError::unsupported("M4-4 string literal operand pointer exceeds i64")
-                })?;
+                let ptr = self.literals.text(value) as i64;
                 Ok(LoweredVariantOperand {
                     kind: builder
                         .ins()

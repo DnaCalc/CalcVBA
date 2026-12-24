@@ -24,7 +24,7 @@ pub(super) struct DirSearchState {
 
 #[derive(Debug, Clone)]
 #[cfg_attr(
-    any(target_os = "linux", target_family = "wasm"),
+    any(target_os = "linux", target_os = "macos", target_family = "wasm"),
     derive(serde::Serialize, serde::Deserialize)
 )]
 pub(super) struct SettingEntry {
@@ -40,7 +40,7 @@ type SectionValues = BTreeMap<String, SettingEntry>;
 
 #[derive(Debug, Clone, Default)]
 #[cfg_attr(
-    any(target_os = "linux", target_family = "wasm"),
+    any(target_os = "linux", target_os = "macos", target_family = "wasm"),
     derive(serde::Serialize, serde::Deserialize)
 )]
 pub(super) struct SettingsState {
@@ -66,7 +66,7 @@ impl SettingsState {
     /// A store written before names folded beyond ASCII holds some names in the older form.
     /// Fold each again; names the registry holds as one share an entry, with the first
     /// spelling and position and the last value.
-    #[cfg(any(target_os = "linux", target_family = "wasm"))]
+    #[cfg(any(target_os = "linux", target_os = "macos", target_family = "wasm"))]
     pub(super) fn refolded(self) -> Self {
         use std::collections::btree_map::Entry;
         let mut state = SettingsState {

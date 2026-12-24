@@ -20,6 +20,8 @@ mod body;
 #[cfg(target_family = "wasm")]
 pub mod coroutine;
 mod flow;
+#[cfg(test)]
+mod instructions_test;
 mod stack;
 
 pub use body::Body;

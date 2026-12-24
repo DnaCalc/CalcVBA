@@ -193,8 +193,11 @@ still has one shared exit for undoing writes, which needs the complete list of w
 
 ## Limits
 
-- **Doubles go through a helper.** Excel's 64-bit intermediate precision needs a fused
-  multiply-add in the inline form, which WebAssembly lacks (LoopDouble, Amort).
+- **Some Double expressions need a helper.** WebAssembly uses Dekker's product with
+  Veltkamp splitting to recover the rounding error of a multiplication or the remainder
+  of a division inline. If a factor is too large to split, a product is outside the safe
+  range, or the final rounding is uncertain, the shared helper evaluates the expression
+  with 64 significant bits.
 - **Every helper call is an indirect call**, with a signature check, and calls between procedures
   pay for the memory stack.
 - **Asking for steps costs compile time, not speed.** Against the version that could not park, the

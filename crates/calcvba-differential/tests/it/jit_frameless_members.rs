@@ -289,3 +289,44 @@ fn a_failed_result_is_stored_before_its_error_as_on_vm3() {
         }
     }
 }
+
+/// Frameless code reads through the table of field cells. A large class can
+/// have both inputs in that table, or one beyond it in the sparse store.
+#[test]
+fn a_member_can_read_distant_fields_of_a_large_class() {
+    for count in [80, 300] {
+        let fields: String = (0..count)
+            .map(|i| format!("Private f{i} As Single\n"))
+            .collect();
+        let source = format!(
+            r#"
+{fields}
+Private offset As Single
+Public Sub Move(ByVal delta As Single)
+    offset = delta
+    f0 = 1.5
+End Sub
+Public Property Get Position() As Single
+    Position = f0 + offset
+End Property
+Private Sub Class_Terminate()
+    trace = trace & Position
+End Sub
+"#
+        );
+        assert_jit_matches_vm3(
+            &[("Large", &source)],
+            r#"
+Public trace As String
+Sub Main()
+    Dim item As New Large, i As Long
+    For i = 1 To 4
+        item.Move i
+        trace = trace & item.Position
+    Next
+    Set item = Nothing
+End Sub
+"#,
+        );
+    }
+}

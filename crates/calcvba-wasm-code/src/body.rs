@@ -73,6 +73,91 @@ fn is_narrow(ty: Type) -> bool {
     matches!(ty, types::I8 | types::I16)
 }
 
+type Wasm = wasm_encoder::Instruction<'static>;
+
+fn by_width(ty: Type, (small, large): (Wasm, Wasm)) -> Wasm {
+    match ty {
+        types::I64 | types::F64 => large,
+        _ => small,
+    }
+}
+
+fn operation(op: Opcode, ty: Type) -> Result<Wasm, String> {
+    use Opcode::*;
+    use wasm_encoder::Instruction::*;
+    let pair = match op {
+        Iadd => (I32Add, I64Add),
+        Isub => (I32Sub, I64Sub),
+        Imul => (I32Mul, I64Mul),
+        Band | BandNot => (I32And, I64And),
+        Bor | BorNot => (I32Or, I64Or),
+        Bxor | BxorNot => (I32Xor, I64Xor),
+        Sdiv => (I32DivS, I64DivS),
+        Srem => (I32RemS, I64RemS),
+        Udiv => (I32DivU, I64DivU),
+        Urem => (I32RemU, I64RemU),
+        Ishl => (I32Shl, I64Shl),
+        Ushr => (I32ShrU, I64ShrU),
+        Sshr => (I32ShrS, I64ShrS),
+        Rotl => (I32Rotl, I64Rotl),
+        Rotr => (I32Rotr, I64Rotr),
+        Clz if !is_narrow(ty) => (I32Clz, I64Clz),
+        Ctz if !is_narrow(ty) => (I32Ctz, I64Ctz),
+        Popcnt if !is_narrow(ty) => (I32Popcnt, I64Popcnt),
+        Fadd => (F32Add, F64Add),
+        Fsub => (F32Sub, F64Sub),
+        Fmul => (F32Mul, F64Mul),
+        Fdiv => (F32Div, F64Div),
+        Fmin => (F32Min, F64Min),
+        Fmax => (F32Max, F64Max),
+        Fcopysign => (F32Copysign, F64Copysign),
+        Fpromote => return Ok(F64PromoteF32),
+        Fdemote => return Ok(F32DemoteF64),
+        Fneg => (F32Neg, F64Neg),
+        Fabs => (F32Abs, F64Abs),
+        Sqrt => (F32Sqrt, F64Sqrt),
+        Ceil => (F32Ceil, F64Ceil),
+        Floor => (F32Floor, F64Floor),
+        Trunc => (F32Trunc, F64Trunc),
+        Nearest => (F32Nearest, F64Nearest),
+        _ => return Err(format!("no WebAssembly for {op} of {ty}")),
+    };
+    Ok(by_width(ty, pair))
+}
+
+fn int_cc(cond: IntCC, ty: Type) -> Wasm {
+    use IntCC::*;
+    use wasm_encoder::Instruction::*;
+    let pair = match cond {
+        Equal => (I32Eq, I64Eq),
+        NotEqual => (I32Ne, I64Ne),
+        SignedLessThan => (I32LtS, I64LtS),
+        SignedLessThanOrEqual => (I32LeS, I64LeS),
+        SignedGreaterThan => (I32GtS, I64GtS),
+        SignedGreaterThanOrEqual => (I32GeS, I64GeS),
+        UnsignedLessThan => (I32LtU, I64LtU),
+        UnsignedLessThanOrEqual => (I32LeU, I64LeU),
+        UnsignedGreaterThan => (I32GtU, I64GtU),
+        UnsignedGreaterThanOrEqual => (I32GeU, I64GeU),
+    };
+    by_width(ty, pair)
+}
+
+fn float_cc(cond: FloatCC, ty: Type) -> Option<Wasm> {
+    use FloatCC::*;
+    use wasm_encoder::Instruction::*;
+    let pair = match cond {
+        Equal => (F32Eq, F64Eq),
+        NotEqual => (F32Ne, F64Ne),
+        LessThan => (F32Lt, F64Lt),
+        LessThanOrEqual => (F32Le, F64Le),
+        GreaterThan => (F32Gt, F64Gt),
+        GreaterThanOrEqual => (F32Ge, F64Ge),
+        _ => return None,
+    };
+    Some(by_width(ty, pair))
+}
+
 /// A number in exactly five bytes, to be written over later.
 pub(crate) fn padded(value: u32) -> [u8; 5] {
     let part = |shift: u32| (value >> shift) as u8 & 0x7f;
@@ -208,6 +293,11 @@ fn leads_to_cold(successors: &[Vec<usize>], mut cold: Vec<bool>) -> Vec<bool> {
 impl Writer<'_> {
     fn sink(&mut self) -> InstructionSink<'_> {
         InstructionSink::new(&mut self.body.code)
+    }
+
+    // InstructionSink has only the individual methods. Encode table entries into the same bytes.
+    fn instruction(&mut self, instruction: Wasm) {
+        instruction.encode(&mut self.body.code);
     }
 
     fn resolve(&self, value: Value) -> Value {
@@ -494,34 +584,33 @@ impl Writer<'_> {
         })
     }
 
-    /// Push a value with its upper bits made zero.
-    fn push_unsigned(&mut self, value: Value) -> Result<(), String> {
+    /// Extend a narrow operand to the full width of its WebAssembly value.
+    fn push_extended(&mut self, value: Value, signed: bool) -> Result<(), String> {
         self.push(value)?;
         let ty = self.ty(value);
-        if is_narrow(ty) && !self.is_clean(value) {
+        if is_narrow(ty) && (signed || !self.is_clean(value)) {
+            self.extend(ty, signed);
+        }
+        Ok(())
+    }
+
+    fn extend(&mut self, ty: Type, signed: bool) {
+        use wasm_encoder::Instruction::*;
+        if signed {
+            self.instruction(if ty == types::I8 {
+                I32Extend8S
+            } else {
+                I32Extend16S
+            });
+        } else {
             let mask = if ty == types::I8 { 0xff } else { 0xffff };
             self.sink().i32_const(mask).i32_and();
         }
-        Ok(())
     }
 
-    /// Push a value with its upper bits made equal to its sign.
-    fn push_signed(&mut self, value: Value) -> Result<(), String> {
-        self.push(value)?;
-        self.sign_extend(self.ty(value));
-        Ok(())
-    }
-
-    fn sign_extend(&mut self, ty: Type) {
-        match ty {
-            types::I8 => {
-                self.sink().i32_extend8_s();
-            }
-            types::I16 => {
-                self.sink().i32_extend16_s();
-            }
-            _ => {}
-        }
+    fn extend_to_i64(&mut self, signed: bool) {
+        use wasm_encoder::Instruction::*;
+        self.instruction(if signed { I64ExtendI32S } else { I64ExtendI32U });
     }
 
     /// Push 0 for zero and something else for any other integer, or with `zero` the opposite.
@@ -534,11 +623,11 @@ impl Writer<'_> {
         {
             let cond = if zero { cond.complement() } else { cond };
             if cond == IntCC::NotEqual && self.is_zero(args[1]) && self.ty(args[0]) != types::I64 {
-                return self.push_unsigned(args[0]);
+                return self.push_extended(args[0], false);
             }
             return self.compare(cond, &args);
         }
-        self.push_unsigned(value)?;
+        self.push_extended(value, false)?;
         match (zero, self.ty(value) == types::I64) {
             (true, true) => self.sink().i64_eqz(),
             (true, false) => self.sink().i32_eqz(),
@@ -554,7 +643,7 @@ impl Writer<'_> {
         matches!(data, Some(InstructionData::UnaryImm { opcode: Opcode::Iconst, imm }) if imm.bits() == 0)
     }
 
-    fn push_address(&mut self, value: Value) -> Result<(), String> {
+    fn push_i32(&mut self, value: Value) -> Result<(), String> {
         self.push(value)?;
         if self.ty(value) == types::I64 {
             self.sink().i32_wrap_i64();
@@ -564,18 +653,11 @@ impl Writer<'_> {
 
     /// Push an address and give the offset the access itself adds.
     fn push_place(&mut self, value: Value, offset: i32) -> Result<MemArg, String> {
-        self.push_address(value)?;
+        self.push_i32(value)?;
         if offset < 0 {
             self.sink().i32_const(offset).i32_add();
         }
         Ok(memory(offset.max(0) as u64))
-    }
-
-    fn push_abi(&mut self, value: Value, extension: ArgumentExtension) -> Result<(), String> {
-        match extension {
-            ArgumentExtension::Sext => self.push_signed(value),
-            _ => self.push_unsigned(value),
-        }
     }
 
     fn write(&mut self, number: &SecondaryMap<Block, usize>) -> Result<(), String> {
@@ -899,7 +981,7 @@ impl Writer<'_> {
                         Err(stub) => stub as u32,
                     })
                     .collect();
-                self.push_unsigned(arg)?;
+                self.push_extended(arg, false)?;
                 self.sink().br_table(labels[1..].iter().copied(), labels[0]);
                 for stub in stubs {
                     self.scopes.pop();
@@ -918,7 +1000,7 @@ impl Writer<'_> {
             } => {
                 let returns = &func.signature.returns;
                 for (value, param) in func.dfg.inst_args(inst).iter().zip(returns) {
-                    self.push_abi(*value, param.extension)?;
+                    self.push_extended(*value, param.extension == ArgumentExtension::Sext)?;
                 }
                 if let Some(frame) = self.frame {
                     let cell = crate::stack::pointer_cell() as i32;
@@ -952,23 +1034,20 @@ impl Writer<'_> {
                 let ty = self.ty(args[0]);
                 let place = self.push_place(args[1], offset.into())?;
                 self.push(args[0])?;
-                let mut sink = self.sink();
-                match (opcode, ty) {
-                    (Opcode::Store, types::I8) | (Opcode::Istore8, types::I16 | types::I32) => {
-                        sink.i32_store8(place)
-                    }
-                    (Opcode::Store, types::I16) | (Opcode::Istore16, types::I32) => {
-                        sink.i32_store16(place)
-                    }
-                    (Opcode::Store, types::I32) => sink.i32_store(place),
-                    (Opcode::Store, types::I64) => sink.i64_store(place),
-                    (Opcode::Store, types::F32) => sink.f32_store(place),
-                    (Opcode::Store, types::F64) => sink.f64_store(place),
-                    (Opcode::Istore8, types::I64) => sink.i64_store8(place),
-                    (Opcode::Istore16, types::I64) => sink.i64_store16(place),
-                    (Opcode::Istore32, types::I64) => sink.i64_store32(place),
+                use types::*;
+                use wasm_encoder::Instruction::*;
+                self.instruction(match (opcode, ty) {
+                    (Opcode::Store, I8) | (Opcode::Istore8, I16 | I32) => I32Store8(place),
+                    (Opcode::Store, I16) | (Opcode::Istore16, I32) => I32Store16(place),
+                    (Opcode::Store, I32) => I32Store(place),
+                    (Opcode::Store, I64) => I64Store(place),
+                    (Opcode::Store, F32) => F32Store(place),
+                    (Opcode::Store, F64) => F64Store(place),
+                    (Opcode::Istore8, I64) => I64Store8(place),
+                    (Opcode::Istore16, I64) => I64Store16(place),
+                    (Opcode::Istore32, I64) => I64Store32(place),
                     _ => return Err(format!("no WebAssembly for {opcode} of {ty}")),
-                };
+                });
                 return Ok(());
             }
             InstructionData::Call { func_ref, .. } => {
@@ -982,7 +1061,7 @@ impl Writer<'_> {
             }
             InstructionData::CallIndirect { sig_ref, .. } => {
                 self.push_arguments(sig_ref, &args[1..])?;
-                self.push_address(args[0])?;
+                self.push_i32(args[0])?;
                 let kind = self.type_index(sig_ref)?;
                 let callee = self.func.dfg.resolve_aliases(args[0]);
                 if let Some(callee) = self.func.dfg.value_def(callee).inst()
@@ -1019,7 +1098,7 @@ impl Writer<'_> {
         let func = self.func;
         let params = &func.dfg.signatures[signature].params;
         for (arg, param) in args.iter().zip(params) {
-            self.push_abi(*arg, param.extension)?;
+            self.push_extended(*arg, param.extension == ArgumentExtension::Sext)?;
         }
         Ok(())
     }
@@ -1051,55 +1130,34 @@ impl Writer<'_> {
         let results = func.dfg.inst_results(inst);
         let ty = self.ty(args[0]);
         let kind = val_type(ty)?;
-        let signed = matches!(
-            op,
-            Opcode::SaddOverflow | Opcode::SsubOverflow | Opcode::SmulOverflow
-        );
-        let [a, b, r] = [0; 3].map(|_: i32| self.borrow(kind));
-        for (value, local) in args.iter().zip([a, b]) {
-            if signed {
-                self.push_signed(*value)?;
-            } else {
-                self.push_unsigned(*value)?;
-            }
-            self.sink().local_set(local);
-        }
-        let wide = ty == types::I64;
-        let multiplies = matches!(op, Opcode::SmulOverflow | Opcode::UmulOverflow);
-        let mut sink = self.sink();
-        sink.local_get(a).local_get(b);
-        match op {
-            Opcode::SaddOverflow | Opcode::UaddOverflow if wide => sink.i64_add(),
-            Opcode::SaddOverflow | Opcode::UaddOverflow => sink.i32_add(),
-            Opcode::SsubOverflow | Opcode::UsubOverflow if wide => sink.i64_sub(),
-            Opcode::SsubOverflow | Opcode::UsubOverflow => sink.i32_sub(),
-            Opcode::SmulOverflow | Opcode::UmulOverflow if wide => sink.i64_mul(),
-            Opcode::SmulOverflow | Opcode::UmulOverflow => sink.i32_mul(),
+        use Opcode::*;
+        let (arithmetic, signed) = match op {
+            SaddOverflow => (Iadd, true),
+            UaddOverflow => (Iadd, false),
+            SsubOverflow => (Isub, true),
+            UsubOverflow => (Isub, false),
+            SmulOverflow => (Imul, true),
+            UmulOverflow => (Imul, false),
             _ => return Err(format!("no WebAssembly for {op}")),
-        }
-        .local_set(r);
+        };
+        let [a, b, r] = self.operands(args, signed)?;
+        self.sink().local_get(a).local_get(b);
+        self.instruction(operation(arithmetic, ty)?);
+        self.sink().local_set(r);
         if is_narrow(ty) {
             // Narrow numbers have room for the whole result.
             self.sink().local_get(r).local_get(r);
-            if signed {
-                self.sign_extend(ty);
-            } else {
-                let mask = if ty == types::I8 { 0xff } else { 0xffff };
-                self.sink().i32_const(mask).i32_and();
-            }
+            self.extend(ty, signed);
             self.sink().i32_ne();
-        } else if multiplies && !wide {
-            let mut sink = self.sink();
-            sink.local_get(a);
-            if signed {
-                sink.i64_extend_i32_s().local_get(b).i64_extend_i32_s();
-                sink.i64_mul().local_get(r).i64_extend_i32_s();
-            } else {
-                sink.i64_extend_i32_u().local_get(b).i64_extend_i32_u();
-                sink.i64_mul().local_get(r).i64_extend_i32_u();
+        } else if arithmetic == Imul && ty == types::I32 {
+            for local in [a, b] {
+                self.sink().local_get(local);
+                self.extend_to_i64(signed);
             }
-            sink.i64_ne();
-        } else if multiplies {
+            self.sink().i64_mul().local_get(r);
+            self.extend_to_i64(signed);
+            self.sink().i64_ne();
+        } else if arithmetic == Imul {
             self.high_product(a, b, signed);
             if signed {
                 self.sink().local_get(r).i64_const(63).i64_shr_s();
@@ -1107,54 +1165,24 @@ impl Writer<'_> {
                 self.sink().i64_const(0);
             }
             self.sink().i64_ne();
-        } else {
-            let mut sink = self.sink();
-            match (op, wide) {
-                (Opcode::SaddOverflow, true) => sink
-                    .local_get(a)
-                    .local_get(r)
-                    .i64_xor()
-                    .local_get(b)
-                    .local_get(r)
-                    .i64_xor()
-                    .i64_and()
-                    .i64_const(0)
-                    .i64_lt_s(),
-                (Opcode::SaddOverflow, false) => sink
-                    .local_get(a)
-                    .local_get(r)
-                    .i32_xor()
-                    .local_get(b)
-                    .local_get(r)
-                    .i32_xor()
-                    .i32_and()
-                    .i32_const(0)
-                    .i32_lt_s(),
-                (Opcode::SsubOverflow, true) => sink
-                    .local_get(a)
-                    .local_get(b)
-                    .i64_xor()
-                    .local_get(a)
-                    .local_get(r)
-                    .i64_xor()
-                    .i64_and()
-                    .i64_const(0)
-                    .i64_lt_s(),
-                (Opcode::SsubOverflow, false) => sink
-                    .local_get(a)
-                    .local_get(b)
-                    .i32_xor()
-                    .local_get(a)
-                    .local_get(r)
-                    .i32_xor()
-                    .i32_and()
-                    .i32_const(0)
-                    .i32_lt_s(),
-                (Opcode::UaddOverflow, true) => sink.local_get(r).local_get(a).i64_lt_u(),
-                (Opcode::UaddOverflow, false) => sink.local_get(r).local_get(a).i32_lt_u(),
-                (_, true) => sink.local_get(a).local_get(b).i64_lt_u(),
-                (_, false) => sink.local_get(a).local_get(b).i32_lt_u(),
+        } else if signed {
+            // Addition overflows if both signs differ from the result's. Subtraction
+            // overflows if a differs in sign from both b and the result.
+            let pairs = match arithmetic {
+                Iadd => [(a, r), (b, r)],
+                _ => [(a, b), (a, r)],
             };
+            for (x, y) in pairs {
+                self.sink().local_get(x).local_get(y);
+                self.instruction(operation(Bxor, ty)?);
+            }
+            self.instruction(operation(Band, ty)?);
+            self.instruction(by_width(ty, (Wasm::I32Const(0), Wasm::I64Const(0))));
+            self.instruction(int_cc(IntCC::SignedLessThan, ty));
+        } else {
+            let (x, y) = if arithmetic == Iadd { (r, a) } else { (a, b) };
+            self.sink().local_get(x).local_get(y);
+            self.instruction(int_cc(IntCC::UnsignedLessThan, ty));
         }
         self.define(results[1])?;
         self.sink().local_get(r);
@@ -1202,56 +1230,55 @@ impl Writer<'_> {
         let op = data.opcode();
         let args = func.dfg.inst_args(inst);
         let ty = self.ty(func.dfg.first_result(inst));
-        let wide = ty == types::I64;
-        let single = ty == types::F32;
+        use Opcode::*;
+        use types::*;
         match data {
-            InstructionData::UnaryImm { imm, .. } => {
-                let bits = imm.bits();
-                match ty {
-                    types::I8 => self.sink().i32_const(bits as i32 & 0xff),
-                    types::I16 => self.sink().i32_const(bits as i32 & 0xffff),
-                    types::I32 => self.sink().i32_const(bits as i32),
-                    types::I64 => self.sink().i64_const(bits),
-                    _ => return Err(format!("no WebAssembly constant of {ty}")),
-                };
-                return Ok(());
-            }
+            InstructionData::UnaryImm { imm, .. } => self.instruction(match ty {
+                I8 => Wasm::I32Const(imm.bits() as i32 & 0xff),
+                I16 => Wasm::I32Const(imm.bits() as i32 & 0xffff),
+                I32 => Wasm::I32Const(imm.bits() as i32),
+                I64 => Wasm::I64Const(imm.bits()),
+                _ => return Err(format!("no WebAssembly constant of {ty}")),
+            }),
             InstructionData::UnaryIeee32 { imm, .. } => {
-                self.sink().f32_const(Ieee32::new(imm.bits()));
-                return Ok(());
+                self.instruction(Wasm::F32Const(Ieee32::new(imm.bits())))
             }
             InstructionData::UnaryIeee64 { imm, .. } => {
-                self.sink().f64_const(Ieee64::new(imm.bits()));
-                return Ok(());
+                self.instruction(Wasm::F64Const(Ieee64::new(imm.bits())))
             }
             InstructionData::StackLoad {
-                opcode: Opcode::StackAddr,
+                opcode: StackAddr,
                 stack_slot,
                 offset,
-            } => return self.stack_address(stack_slot, offset.into(), wide),
+            } => {
+                let frame = self.frame.ok_or("no stack frame")?;
+                let offset = self.slots[stack_slot] as i32 + i32::from(offset);
+                self.sink().local_get(frame);
+                if offset != 0 {
+                    self.sink().i32_const(offset).i32_add();
+                }
+                self.finish_address(ty);
+            }
             InstructionData::Load { offset, .. } => {
                 let place = self.push_place(args[0], offset.into())?;
-                let mut sink = self.sink();
-                match (op, ty) {
-                    (Opcode::Load, types::I8) => sink.i32_load8_u(place),
-                    (Opcode::Load, types::I16) => sink.i32_load16_u(place),
-                    (Opcode::Load, types::I32) => sink.i32_load(place),
-                    (Opcode::Load, types::I64) => sink.i64_load(place),
-                    (Opcode::Load, types::F32) => sink.f32_load(place),
-                    (Opcode::Load, types::F64) => sink.f64_load(place),
-                    (Opcode::Uload8, types::I64) => sink.i64_load8_u(place),
-                    (Opcode::Uload8, _) => sink.i32_load8_u(place),
-                    (Opcode::Sload8, types::I64) => sink.i64_load8_s(place),
-                    (Opcode::Sload8, _) => sink.i32_load8_s(place),
-                    (Opcode::Uload16, types::I64) => sink.i64_load16_u(place),
-                    (Opcode::Uload16, _) => sink.i32_load16_u(place),
-                    (Opcode::Sload16, types::I64) => sink.i64_load16_s(place),
-                    (Opcode::Sload16, _) => sink.i32_load16_s(place),
-                    (Opcode::Uload32, _) => sink.i64_load32_u(place),
-                    (Opcode::Sload32, _) => sink.i64_load32_s(place),
+                use wasm_encoder::Instruction::*;
+                self.instruction(match (op, ty) {
+                    (Opcode::Load, I8) | (Uload8, I16 | I32) => I32Load8U(place),
+                    (Opcode::Load, I16) | (Uload16, I32) => I32Load16U(place),
+                    (Opcode::Load, I32) => I32Load(place),
+                    (Opcode::Load, I64) => I64Load(place),
+                    (Opcode::Load, F32) => F32Load(place),
+                    (Opcode::Load, F64) => F64Load(place),
+                    (Uload8, I64) => I64Load8U(place),
+                    (Sload8, I64) => I64Load8S(place),
+                    (Sload8, I16 | I32) => I32Load8S(place),
+                    (Uload16, I64) => I64Load16U(place),
+                    (Sload16, I64) => I64Load16S(place),
+                    (Sload16, I32) => I32Load16S(place),
+                    (Uload32, I64) => I64Load32U(place),
+                    (Sload32, I64) => I64Load32S(place),
                     _ => return Err(format!("no WebAssembly for {op} of {ty}")),
-                };
-                return Ok(());
+                });
             }
             InstructionData::IntCompare { cond, .. } => return self.compare(cond, args),
             InstructionData::FloatCompare { cond, .. } => return self.compare_floats(cond, args),
@@ -1261,228 +1288,101 @@ impl Writer<'_> {
                 let at = self.body.code.len();
                 self.body.patches.push((at, Patch::Address(id)));
                 self.body.code.extend([0; 5]);
-                if wide {
-                    self.sink().i64_extend_i32_u();
-                }
-                return Ok(());
+                self.finish_address(ty);
             }
-            _ => {}
+            _ => return self.calculate_op(op, ty, args),
         }
+        Ok(())
+    }
+
+    fn calculate_op(&mut self, op: Opcode, ty: Type, args: &[Value]) -> Result<(), String> {
+        use Opcode::*;
+        use types::*;
+        let wide = ty == I64;
         match op {
-            Opcode::GetStackPointer => {
+            GetStackPointer => {
                 let frame = self.frame.ok_or("no stack frame")?;
                 self.sink().local_get(frame);
-                if wide {
-                    self.sink().i64_extend_i32_u();
-                }
+                self.finish_address(ty);
             }
-            Opcode::Iadd
-            | Opcode::Isub
-            | Opcode::Imul
-            | Opcode::Band
-            | Opcode::Bor
-            | Opcode::Bxor => {
+            Bnot => {
                 self.push(args[0])?;
-                self.push(args[1])?;
-                let mut sink = self.sink();
-                match (op, wide) {
-                    (Opcode::Iadd, false) => sink.i32_add(),
-                    (Opcode::Iadd, true) => sink.i64_add(),
-                    (Opcode::Isub, false) => sink.i32_sub(),
-                    (Opcode::Isub, true) => sink.i64_sub(),
-                    (Opcode::Imul, false) => sink.i32_mul(),
-                    (Opcode::Imul, true) => sink.i64_mul(),
-                    (Opcode::Band, false) => sink.i32_and(),
-                    (Opcode::Band, true) => sink.i64_and(),
-                    (Opcode::Bor, false) => sink.i32_or(),
-                    (Opcode::Bor, true) => sink.i64_or(),
-                    (_, false) => sink.i32_xor(),
-                    (_, true) => sink.i64_xor(),
-                };
+                self.not(ty)?;
             }
-            Opcode::BandNot | Opcode::BorNot | Opcode::BxorNot => {
+            Ineg => {
+                self.instruction(by_width(ty, (Wasm::I32Const(0), Wasm::I64Const(0))));
                 self.push(args[0])?;
-                self.push(args[1])?;
-                self.not(wide);
-                let mut sink = self.sink();
-                match (op, wide) {
-                    (Opcode::BandNot, false) => sink.i32_and(),
-                    (Opcode::BandNot, true) => sink.i64_and(),
-                    (Opcode::BorNot, false) => sink.i32_or(),
-                    (Opcode::BorNot, true) => sink.i64_or(),
-                    (_, false) => sink.i32_xor(),
-                    (_, true) => sink.i64_xor(),
-                };
+                self.instruction(operation(Isub, ty)?);
             }
-            Opcode::Bnot => {
-                self.push(args[0])?;
-                self.not(wide);
-            }
-            Opcode::Ineg if wide => {
-                self.sink().i64_const(0);
-                self.push(args[0])?;
-                self.sink().i64_sub();
-            }
-            Opcode::Ineg => {
-                self.sink().i32_const(0);
-                self.push(args[0])?;
-                self.sink().i32_sub();
-            }
-            Opcode::Iabs => {
+            Iabs => {
                 let kind = val_type(ty)?;
                 let local = self.borrow(kind);
-                self.push_signed(args[0])?;
-                let mut sink = self.sink();
-                sink.local_set(local);
-                if wide {
-                    sink.i64_const(0)
-                        .local_get(local)
-                        .i64_sub()
-                        .local_get(local);
-                    sink.local_get(local).i64_const(0).i64_lt_s().select();
-                } else {
-                    sink.i32_const(0)
-                        .local_get(local)
-                        .i32_sub()
-                        .local_get(local);
-                    sink.local_get(local).i32_const(0).i32_lt_s().select();
-                }
+                self.push_extended(args[0], true)?;
+                self.sink().local_set(local);
+                self.instruction(by_width(ty, (Wasm::I32Const(0), Wasm::I64Const(0))));
+                self.sink().local_get(local);
+                self.instruction(operation(Isub, ty)?);
+                self.sink().local_get(local).local_get(local);
+                self.instruction(by_width(ty, (Wasm::I32Const(0), Wasm::I64Const(0))));
+                self.instruction(int_cc(IntCC::SignedLessThan, ty));
+                self.sink().select();
                 self.give_back(kind, local);
             }
-            Opcode::Smin | Opcode::Smax | Opcode::Umin | Opcode::Umax => {
-                let kind = val_type(ty)?;
-                let [a, b] = [0; 2].map(|_: i32| self.borrow(kind));
-                for (arg, local) in args.iter().zip([a, b]) {
-                    if matches!(op, Opcode::Smin | Opcode::Smax) {
-                        self.push_signed(*arg)?;
-                    } else {
-                        self.push_unsigned(*arg)?;
-                    }
-                    self.sink().local_set(local);
+            Smin => self.min_max(args, IntCC::SignedLessThan)?,
+            Smax => self.min_max(args, IntCC::SignedGreaterThan)?,
+            Umin => self.min_max(args, IntCC::UnsignedLessThan)?,
+            Umax => self.min_max(args, IntCC::UnsignedGreaterThan)?,
+            Sdiv | Srem | Udiv | Urem => {
+                for &arg in args {
+                    self.push_extended(arg, matches!(op, Sdiv | Srem))?;
                 }
-                let mut sink = self.sink();
-                sink.local_get(a).local_get(b).local_get(a).local_get(b);
-                match (op, wide) {
-                    (Opcode::Smin, false) => sink.i32_lt_s(),
-                    (Opcode::Smin, true) => sink.i64_lt_s(),
-                    (Opcode::Smax, false) => sink.i32_gt_s(),
-                    (Opcode::Smax, true) => sink.i64_gt_s(),
-                    (Opcode::Umin, false) => sink.i32_lt_u(),
-                    (Opcode::Umin, true) => sink.i64_lt_u(),
-                    (_, false) => sink.i32_gt_u(),
-                    (_, true) => sink.i64_gt_u(),
-                }
-                .select();
-                self.give_back(kind, a);
-                self.give_back(kind, b);
-            }
-            Opcode::Sdiv | Opcode::Srem | Opcode::Udiv | Opcode::Urem => {
-                let signed = matches!(op, Opcode::Sdiv | Opcode::Srem);
-                for arg in args {
-                    if signed {
-                        self.push_signed(*arg)?;
-                    } else {
-                        self.push_unsigned(*arg)?;
-                    }
-                }
-                let mut sink = self.sink();
-                match (op, wide) {
-                    (Opcode::Sdiv, false) => sink.i32_div_s(),
-                    (Opcode::Sdiv, true) => sink.i64_div_s(),
-                    (Opcode::Srem, false) => sink.i32_rem_s(),
-                    (Opcode::Srem, true) => sink.i64_rem_s(),
-                    (Opcode::Udiv, false) => sink.i32_div_u(),
-                    (Opcode::Udiv, true) => sink.i64_div_u(),
-                    (_, false) => sink.i32_rem_u(),
-                    (_, true) => sink.i64_rem_u(),
-                };
-                if op == Opcode::Sdiv && is_narrow(ty) {
+                if op == Sdiv && is_narrow(ty) {
                     return Err("a division of narrow integers".into());
                 }
+                self.instruction(operation(op, ty)?);
             }
-            Opcode::Umulhi | Opcode::Smulhi if wide => {
-                let [a, b] = [0; 2].map(|_: i32| self.borrow(ValType::I64));
-                self.push(args[0])?;
-                self.sink().local_set(a);
-                self.push(args[1])?;
-                self.sink().local_set(b);
-                self.high_product(a, b, op == Opcode::Smulhi);
+            Umulhi | Smulhi if wide => {
+                let [a, b] = self.operands(args, false)?;
+                self.high_product(a, b, op == Smulhi);
                 self.give_back(ValType::I64, a);
                 self.give_back(ValType::I64, b);
             }
-            Opcode::Umulhi | Opcode::Smulhi => {
-                let signed = op == Opcode::Smulhi;
-                for arg in args {
-                    if signed {
-                        self.push_signed(*arg)?;
-                        self.sink().i64_extend_i32_s();
-                    } else {
-                        self.push_unsigned(*arg)?;
-                        self.sink().i64_extend_i32_u();
-                    }
+            Umulhi | Smulhi => {
+                for &arg in args {
+                    self.push_extended(arg, op == Smulhi)?;
+                    self.extend_to_i64(op == Smulhi);
                 }
                 let bits = i64::from(ty.bits());
-                self.sink()
-                    .i64_mul()
-                    .i64_const(bits)
-                    .i64_shr_u()
-                    .i32_wrap_i64();
+                self.sink().i64_mul().i64_const(bits);
+                self.sink().i64_shr_u().i32_wrap_i64();
             }
-            Opcode::Ishl | Opcode::Ushr | Opcode::Sshr | Opcode::Rotl | Opcode::Rotr => {
+            Ishl | Ushr | Sshr | Rotl | Rotr => {
+                if matches!(op, Rotl | Rotr) && is_narrow(ty) {
+                    return Err("a rotation of a narrow integer".into());
+                }
                 match op {
-                    Opcode::Ushr => self.push_unsigned(args[0])?,
-                    Opcode::Sshr => self.push_signed(args[0])?,
-                    Opcode::Rotl | Opcode::Rotr if is_narrow(ty) => {
-                        return Err("a rotation of a narrow integer".into());
-                    }
+                    Ushr | Sshr => self.push_extended(args[0], op == Sshr)?,
                     _ => self.push(args[0])?,
                 }
                 self.push(args[1])?;
-                match (wide, self.ty(args[1]) == types::I64) {
-                    (true, false) => {
-                        self.sink().i64_extend_i32_u();
-                    }
-                    (false, true) => {
-                        self.sink().i32_wrap_i64();
-                    }
+                match (wide, self.ty(args[1])) {
+                    (true, I64) => {}
+                    (true, _) => self.instruction(Wasm::I64ExtendI32U),
+                    (false, I64) => self.instruction(Wasm::I32WrapI64),
                     _ => {}
                 }
                 if is_narrow(ty) {
                     self.sink().i32_const(ty.bits() as i32 - 1).i32_and();
                 }
-                let mut sink = self.sink();
-                match (op, wide) {
-                    (Opcode::Ishl, false) => sink.i32_shl(),
-                    (Opcode::Ishl, true) => sink.i64_shl(),
-                    (Opcode::Ushr, false) => sink.i32_shr_u(),
-                    (Opcode::Ushr, true) => sink.i64_shr_u(),
-                    (Opcode::Sshr, false) => sink.i32_shr_s(),
-                    (Opcode::Sshr, true) => sink.i64_shr_s(),
-                    (Opcode::Rotl, false) => sink.i32_rotl(),
-                    (Opcode::Rotl, true) => sink.i64_rotl(),
-                    (_, false) => sink.i32_rotr(),
-                    (_, true) => sink.i64_rotr(),
-                };
+                self.instruction(operation(op, ty)?);
             }
-            Opcode::Clz | Opcode::Ctz | Opcode::Popcnt if !is_narrow(ty) => {
-                self.push(args[0])?;
-                let mut sink = self.sink();
-                match (op, wide) {
-                    (Opcode::Clz, false) => sink.i32_clz(),
-                    (Opcode::Clz, true) => sink.i64_clz(),
-                    (Opcode::Ctz, false) => sink.i32_ctz(),
-                    (Opcode::Ctz, true) => sink.i64_ctz(),
-                    (_, false) => sink.i32_popcnt(),
-                    (_, true) => sink.i64_popcnt(),
-                };
-            }
-            Opcode::Select | Opcode::SelectSpectreGuard => {
+            Select | SelectSpectreGuard => {
                 self.push(args[1])?;
                 self.push(args[2])?;
                 self.push_condition(args[0], false)?;
                 self.sink().select();
             }
-            Opcode::Bitselect if matches!(ty, types::I8 | types::I16 | types::I32 | types::I64) => {
+            Bitselect if matches!(ty, I8 | I16 | I32 | I64) => {
                 // The bits of the second where the first has ones: ((x ^ y) & c) ^ y.
                 let kind = val_type(ty)?;
                 let other = self.borrow(kind);
@@ -1490,21 +1390,14 @@ impl Writer<'_> {
                 self.sink().local_set(other);
                 self.push(args[1])?;
                 self.sink().local_get(other);
-                if wide {
-                    self.sink().i64_xor();
-                } else {
-                    self.sink().i32_xor();
-                }
+                self.instruction(operation(Bxor, ty)?);
                 self.push(args[0])?;
-                let mut sink = self.sink();
-                if wide {
-                    sink.i64_and().local_get(other).i64_xor();
-                } else {
-                    sink.i32_and().local_get(other).i32_xor();
-                }
+                self.instruction(operation(Band, ty)?);
+                self.sink().local_get(other);
+                self.instruction(operation(Bxor, ty)?);
                 self.give_back(kind, other);
             }
-            Opcode::Bmask => {
+            Bmask => {
                 // All ones for anything but zero.
                 self.push_condition(args[0], false)?;
                 self.sink().i32_eqz().i32_const(1).i32_sub();
@@ -1512,300 +1405,156 @@ impl Writer<'_> {
                     self.sink().i64_extend_i32_s();
                 }
             }
-            Opcode::Uextend => {
-                self.push_unsigned(args[0])?;
+            Uextend | Sextend => {
+                self.push_extended(args[0], op == Sextend)?;
                 if wide {
-                    self.sink().i64_extend_i32_u();
+                    self.extend_to_i64(op == Sextend);
                 }
             }
-            Opcode::Sextend => {
-                self.push_signed(args[0])?;
-                if wide {
-                    self.sink().i64_extend_i32_s();
+            Ireduce => self.push_i32(args[0])?,
+            FcvtFromSint | FcvtFromUint | FcvtToSint | FcvtToUint | FcvtToSintSat
+            | FcvtToUintSat => {
+                use wasm_encoder::Instruction::*;
+                if is_narrow(ty) {
+                    return Err(format!("no WebAssembly for {op} of {ty}"));
                 }
-            }
-            Opcode::Ireduce => {
-                self.push(args[0])?;
-                if self.ty(args[0]) == types::I64 {
-                    self.sink().i32_wrap_i64();
-                }
-            }
-            Opcode::Fadd
-            | Opcode::Fsub
-            | Opcode::Fmul
-            | Opcode::Fdiv
-            | Opcode::Fmin
-            | Opcode::Fmax
-            | Opcode::Fcopysign => {
-                self.push(args[0])?;
-                self.push(args[1])?;
-                let mut sink = self.sink();
-                match (op, single) {
-                    (Opcode::Fadd, false) => sink.f64_add(),
-                    (Opcode::Fadd, true) => sink.f32_add(),
-                    (Opcode::Fsub, false) => sink.f64_sub(),
-                    (Opcode::Fsub, true) => sink.f32_sub(),
-                    (Opcode::Fmul, false) => sink.f64_mul(),
-                    (Opcode::Fmul, true) => sink.f32_mul(),
-                    (Opcode::Fdiv, false) => sink.f64_div(),
-                    (Opcode::Fdiv, true) => sink.f32_div(),
-                    (Opcode::Fmin, false) => sink.f64_min(),
-                    (Opcode::Fmin, true) => sink.f32_min(),
-                    (Opcode::Fmax, false) => sink.f64_max(),
-                    (Opcode::Fmax, true) => sink.f32_max(),
-                    (_, false) => sink.f64_copysign(),
-                    (_, true) => sink.f32_copysign(),
+                self.push_extended(args[0], op == FcvtFromSint)?;
+                let pair = match (op, self.ty(args[0])) {
+                    (FcvtFromSint, I64) => (F32ConvertI64S, F64ConvertI64S),
+                    (FcvtFromUint, I64) => (F32ConvertI64U, F64ConvertI64U),
+                    (FcvtFromSint, I8 | I16 | I32) => (F32ConvertI32S, F64ConvertI32S),
+                    (FcvtFromUint, I8 | I16 | I32) => (F32ConvertI32U, F64ConvertI32U),
+                    (FcvtToSint, F32) => (I32TruncF32S, I64TruncF32S),
+                    (FcvtToSint, F64) => (I32TruncF64S, I64TruncF64S),
+                    (FcvtToUint, F32) => (I32TruncF32U, I64TruncF32U),
+                    (FcvtToUint, F64) => (I32TruncF64U, I64TruncF64U),
+                    (FcvtToSintSat, F32) => (I32TruncSatF32S, I64TruncSatF32S),
+                    (FcvtToSintSat, F64) => (I32TruncSatF64S, I64TruncSatF64S),
+                    (FcvtToUintSat, F32) => (I32TruncSatF32U, I64TruncSatF32U),
+                    (FcvtToUintSat, F64) => (I32TruncSatF64U, I64TruncSatF64U),
+                    _ => return Err(format!("no WebAssembly for {op} of {ty}")),
                 };
+                self.instruction(by_width(ty, pair));
             }
-            Opcode::Fneg
-            | Opcode::Fabs
-            | Opcode::Sqrt
-            | Opcode::Ceil
-            | Opcode::Floor
-            | Opcode::Trunc
-            | Opcode::Nearest => {
+            Bitcast => {
                 self.push(args[0])?;
-                let mut sink = self.sink();
-                match (op, single) {
-                    (Opcode::Fneg, false) => sink.f64_neg(),
-                    (Opcode::Fneg, true) => sink.f32_neg(),
-                    (Opcode::Fabs, false) => sink.f64_abs(),
-                    (Opcode::Fabs, true) => sink.f32_abs(),
-                    (Opcode::Sqrt, false) => sink.f64_sqrt(),
-                    (Opcode::Sqrt, true) => sink.f32_sqrt(),
-                    (Opcode::Ceil, false) => sink.f64_ceil(),
-                    (Opcode::Ceil, true) => sink.f32_ceil(),
-                    (Opcode::Floor, false) => sink.f64_floor(),
-                    (Opcode::Floor, true) => sink.f32_floor(),
-                    (Opcode::Trunc, false) => sink.f64_trunc(),
-                    (Opcode::Trunc, true) => sink.f32_trunc(),
-                    (_, false) => sink.f64_nearest(),
-                    (_, true) => sink.f32_nearest(),
-                };
-            }
-            Opcode::Fpromote => {
-                self.push(args[0])?;
-                self.sink().f64_promote_f32();
-            }
-            Opcode::Fdemote => {
-                self.push(args[0])?;
-                self.sink().f32_demote_f64();
-            }
-            Opcode::FcvtFromSint | Opcode::FcvtFromUint => {
-                let signed = op == Opcode::FcvtFromSint;
-                if signed {
-                    self.push_signed(args[0])?;
-                } else {
-                    self.push_unsigned(args[0])?;
-                }
-                let from_wide = self.ty(args[0]) == types::I64;
-                let mut sink = self.sink();
-                match (single, from_wide, signed) {
-                    (false, false, true) => sink.f64_convert_i32_s(),
-                    (false, false, false) => sink.f64_convert_i32_u(),
-                    (false, true, true) => sink.f64_convert_i64_s(),
-                    (false, true, false) => sink.f64_convert_i64_u(),
-                    (true, false, true) => sink.f32_convert_i32_s(),
-                    (true, false, false) => sink.f32_convert_i32_u(),
-                    (true, true, true) => sink.f32_convert_i64_s(),
-                    (true, true, false) => sink.f32_convert_i64_u(),
-                };
-            }
-            Opcode::FcvtToSint
-            | Opcode::FcvtToUint
-            | Opcode::FcvtToSintSat
-            | Opcode::FcvtToUintSat
-                if !is_narrow(ty) =>
-            {
-                self.push(args[0])?;
-                let from_single = self.ty(args[0]) == types::F32;
-                let mut sink = self.sink();
-                match (op, wide, from_single) {
-                    (Opcode::FcvtToSint, false, false) => sink.i32_trunc_f64_s(),
-                    (Opcode::FcvtToSint, false, true) => sink.i32_trunc_f32_s(),
-                    (Opcode::FcvtToSint, true, false) => sink.i64_trunc_f64_s(),
-                    (Opcode::FcvtToSint, true, true) => sink.i64_trunc_f32_s(),
-                    (Opcode::FcvtToUint, false, false) => sink.i32_trunc_f64_u(),
-                    (Opcode::FcvtToUint, false, true) => sink.i32_trunc_f32_u(),
-                    (Opcode::FcvtToUint, true, false) => sink.i64_trunc_f64_u(),
-                    (Opcode::FcvtToUint, true, true) => sink.i64_trunc_f32_u(),
-                    (Opcode::FcvtToSintSat, false, false) => sink.i32_trunc_sat_f64_s(),
-                    (Opcode::FcvtToSintSat, false, true) => sink.i32_trunc_sat_f32_s(),
-                    (Opcode::FcvtToSintSat, true, false) => sink.i64_trunc_sat_f64_s(),
-                    (Opcode::FcvtToSintSat, true, true) => sink.i64_trunc_sat_f32_s(),
-                    (_, false, false) => sink.i32_trunc_sat_f64_u(),
-                    (_, false, true) => sink.i32_trunc_sat_f32_u(),
-                    (_, true, false) => sink.i64_trunc_sat_f64_u(),
-                    (_, true, true) => sink.i64_trunc_sat_f32_u(),
-                };
-            }
-            Opcode::Bitcast => {
-                self.push(args[0])?;
-                let mut sink = self.sink();
-                match (func.dfg.value_type(args[0]), ty) {
-                    (from, to) if from == to => {}
-                    (types::I32, types::F32) => {
-                        sink.f32_reinterpret_i32();
-                    }
-                    (types::F32, types::I32) => {
-                        sink.i32_reinterpret_f32();
-                    }
-                    (types::I64, types::F64) => {
-                        sink.f64_reinterpret_i64();
-                    }
-                    (types::F64, types::I64) => {
-                        sink.i64_reinterpret_f64();
-                    }
+                self.instruction(match (self.ty(args[0]), ty) {
+                    (from, to) if from == to => return Ok(()),
+                    (I32, F32) => Wasm::F32ReinterpretI32,
+                    (F32, I32) => Wasm::I32ReinterpretF32,
+                    (I64, F64) => Wasm::F64ReinterpretI64,
+                    (F64, I64) => Wasm::I64ReinterpretF64,
                     (from, to) => return Err(format!("no WebAssembly bitcast {from} to {to}")),
-                }
+                });
             }
-            other => return Err(format!("no WebAssembly for {other} of {ty}")),
+            _ => {
+                let instruction = operation(op, ty)?;
+                for &arg in args {
+                    self.push(arg)?;
+                }
+                if matches!(op, BandNot | BorNot | BxorNot) {
+                    self.not(ty)?;
+                }
+                self.instruction(instruction);
+            }
         }
         Ok(())
     }
 
-    fn not(&mut self, wide: bool) {
-        if wide {
-            self.sink().i64_const(-1).i64_xor();
-        } else {
-            self.sink().i32_const(-1).i32_xor();
+    fn not(&mut self, ty: Type) -> Result<(), String> {
+        self.instruction(by_width(ty, (Wasm::I32Const(-1), Wasm::I64Const(-1))));
+        self.instruction(operation(Opcode::Bxor, ty)?);
+        Ok(())
+    }
+
+    fn finish_address(&mut self, ty: Type) {
+        if ty == types::I64 {
+            self.sink().i64_extend_i32_u();
         }
     }
 
-    fn stack_address(&mut self, slot: StackSlot, offset: i32, wide: bool) -> Result<(), String> {
-        let frame = self.frame.ok_or("no stack frame")?;
-        let offset = self.slots[slot] as i32 + offset;
-        self.sink().local_get(frame);
-        if offset != 0 {
-            self.sink().i32_const(offset).i32_add();
+    // Reserve all locals before pushing either operand, including the result for overflow checks.
+    fn operands<const N: usize>(
+        &mut self,
+        args: &[Value],
+        signed: bool,
+    ) -> Result<[u32; N], String> {
+        let kind = val_type(self.ty(args[0]))?;
+        let locals = std::array::from_fn(|_| self.borrow(kind));
+        for (&arg, local) in args.iter().zip(locals) {
+            self.push_extended(arg, signed)?;
+            self.sink().local_set(local);
         }
-        if wide {
-            self.sink().i64_extend_i32_u();
-        }
+        Ok(locals)
+    }
+
+    fn min_max(&mut self, args: &[Value], cond: IntCC) -> Result<(), String> {
+        let ty = self.ty(args[0]);
+        let kind = val_type(ty)?;
+        let [a, b] = self.operands(args, cond != cond.unsigned())?;
+        self.sink().local_get(a).local_get(b);
+        self.sink().local_get(a).local_get(b);
+        self.instruction(int_cc(cond, ty));
+        self.sink().select();
+        self.give_back(kind, a);
+        self.give_back(kind, b);
         Ok(())
     }
 
     fn compare(&mut self, cond: IntCC, args: &[Value]) -> Result<(), String> {
         let ty = self.ty(args[0]);
-        let signed = matches!(
-            cond,
-            IntCC::SignedLessThan
-                | IntCC::SignedLessThanOrEqual
-                | IntCC::SignedGreaterThan
-                | IntCC::SignedGreaterThanOrEqual
-        );
         if cond == IntCC::Equal && self.is_zero(args[1]) {
-            self.push_unsigned(args[0])?;
-            if ty == types::I64 {
-                self.sink().i64_eqz();
-            } else {
-                self.sink().i32_eqz();
-            }
+            self.push_extended(args[0], false)?;
+            self.instruction(by_width(ty, (Wasm::I32Eqz, Wasm::I64Eqz)));
             return Ok(());
         }
-        for arg in args {
-            if signed {
-                self.push_signed(*arg)?;
-            } else {
-                self.push_unsigned(*arg)?;
-            }
+        for &arg in args {
+            self.push_extended(arg, cond != cond.unsigned())?;
         }
-        let mut sink = self.sink();
-        match (cond, ty == types::I64) {
-            (IntCC::Equal, false) => sink.i32_eq(),
-            (IntCC::Equal, true) => sink.i64_eq(),
-            (IntCC::NotEqual, false) => sink.i32_ne(),
-            (IntCC::NotEqual, true) => sink.i64_ne(),
-            (IntCC::SignedLessThan, false) => sink.i32_lt_s(),
-            (IntCC::SignedLessThan, true) => sink.i64_lt_s(),
-            (IntCC::SignedLessThanOrEqual, false) => sink.i32_le_s(),
-            (IntCC::SignedLessThanOrEqual, true) => sink.i64_le_s(),
-            (IntCC::SignedGreaterThan, false) => sink.i32_gt_s(),
-            (IntCC::SignedGreaterThan, true) => sink.i64_gt_s(),
-            (IntCC::SignedGreaterThanOrEqual, false) => sink.i32_ge_s(),
-            (IntCC::SignedGreaterThanOrEqual, true) => sink.i64_ge_s(),
-            (IntCC::UnsignedLessThan, false) => sink.i32_lt_u(),
-            (IntCC::UnsignedLessThan, true) => sink.i64_lt_u(),
-            (IntCC::UnsignedLessThanOrEqual, false) => sink.i32_le_u(),
-            (IntCC::UnsignedLessThanOrEqual, true) => sink.i64_le_u(),
-            (IntCC::UnsignedGreaterThan, false) => sink.i32_gt_u(),
-            (IntCC::UnsignedGreaterThan, true) => sink.i64_gt_u(),
-            (IntCC::UnsignedGreaterThanOrEqual, false) => sink.i32_ge_u(),
-            (IntCC::UnsignedGreaterThanOrEqual, true) => sink.i64_ge_u(),
-        };
+        self.instruction(int_cc(cond, ty));
         Ok(())
     }
 
     fn compare_floats(&mut self, cond: FloatCC, args: &[Value]) -> Result<(), String> {
-        let single = self.ty(args[0]) == types::F32;
-        // WebAssembly has the ordered comparisons and "not equal"; an unordered one is the
-        // opposite of an ordered one.
-        let (plain, opposite) = match cond {
-            FloatCC::Equal => (FloatCC::Equal, false),
-            FloatCC::NotEqual => (FloatCC::NotEqual, false),
-            FloatCC::LessThan => (FloatCC::LessThan, false),
-            FloatCC::LessThanOrEqual => (FloatCC::LessThanOrEqual, false),
-            FloatCC::GreaterThan => (FloatCC::GreaterThan, false),
-            FloatCC::GreaterThanOrEqual => (FloatCC::GreaterThanOrEqual, false),
-            FloatCC::UnorderedOrLessThan => (FloatCC::GreaterThanOrEqual, true),
-            FloatCC::UnorderedOrLessThanOrEqual => (FloatCC::GreaterThan, true),
-            FloatCC::UnorderedOrGreaterThan => (FloatCC::LessThanOrEqual, true),
-            FloatCC::UnorderedOrGreaterThanOrEqual => (FloatCC::LessThan, true),
-            FloatCC::Ordered
-            | FloatCC::Unordered
-            | FloatCC::OrderedNotEqual
-            | FloatCC::UnorderedOrEqual => return self.compare_order(cond, args, single),
+        let ty = self.ty(args[0]);
+        // An unordered relation is the opposite of an ordered one.
+        let (test, invert) = match float_cc(cond, ty) {
+            Some(test) => (test, false),
+            None => match float_cc(cond.complement(), ty) {
+                Some(test) => (test, true),
+                None => return self.compare_order(cond, args),
+            },
         };
         self.push(args[0])?;
         self.push(args[1])?;
-        let mut sink = self.sink();
-        match (plain, single) {
-            (FloatCC::Equal, false) => sink.f64_eq(),
-            (FloatCC::Equal, true) => sink.f32_eq(),
-            (FloatCC::NotEqual, false) => sink.f64_ne(),
-            (FloatCC::NotEqual, true) => sink.f32_ne(),
-            (FloatCC::LessThan, false) => sink.f64_lt(),
-            (FloatCC::LessThan, true) => sink.f32_lt(),
-            (FloatCC::LessThanOrEqual, false) => sink.f64_le(),
-            (FloatCC::LessThanOrEqual, true) => sink.f32_le(),
-            (FloatCC::GreaterThan, false) => sink.f64_gt(),
-            (FloatCC::GreaterThan, true) => sink.f32_gt(),
-            (_, false) => sink.f64_ge(),
-            (_, true) => sink.f32_ge(),
-        };
-        if opposite {
-            sink.i32_eqz();
+        self.instruction(test);
+        if invert {
+            self.sink().i32_eqz();
         }
         Ok(())
     }
 
     /// The comparisons that ask whether either number is NaN.
-    fn compare_order(&mut self, cond: FloatCC, args: &[Value], single: bool) -> Result<(), String> {
-        let kind = if single { ValType::F32 } else { ValType::F64 };
-        let [a, b] = [0; 2].map(|_: i32| self.borrow(kind));
-        self.push(args[0])?;
-        self.sink().local_set(a);
-        self.push(args[1])?;
-        self.sink().local_set(b);
-        let mut sink = self.sink();
+    fn compare_order(&mut self, cond: FloatCC, args: &[Value]) -> Result<(), String> {
+        use FloatCC::*;
+        let ty = self.ty(args[0]);
+        let kind = val_type(ty)?;
+        let [a, b] = self.operands(args, false)?;
         // Ordered: both equal themselves. Ordered and not equal: less or greater.
-        let differs = matches!(cond, FloatCC::OrderedNotEqual | FloatCC::UnorderedOrEqual);
-        sink.local_get(a).local_get(if differs { b } else { a });
-        match (differs, single) {
-            (true, false) => sink.f64_lt(),
-            (true, true) => sink.f32_lt(),
-            (false, false) => sink.f64_eq(),
-            (false, true) => sink.f32_eq(),
+        let (tests, combine) = match cond {
+            Ordered | Unordered => ([(a, a, Equal), (b, b, Equal)], Wasm::I32And),
+            OrderedNotEqual | UnorderedOrEqual => {
+                ([(a, b, LessThan), (a, b, GreaterThan)], Wasm::I32Or)
+            }
+            _ => return Err(format!("no WebAssembly comparison for {cond}")),
         };
-        sink.local_get(if differs { a } else { b }).local_get(b);
-        match (differs, single) {
-            (true, false) => sink.f64_gt().i32_or(),
-            (true, true) => sink.f32_gt().i32_or(),
-            (false, false) => sink.f64_eq().i32_and(),
-            (false, true) => sink.f32_eq().i32_and(),
-        };
-        if matches!(cond, FloatCC::Unordered | FloatCC::UnorderedOrEqual) {
-            sink.i32_eqz();
+        for (x, y, test) in tests {
+            self.sink().local_get(x).local_get(y);
+            self.instruction(float_cc(test, ty).ok_or("missing floating comparison")?);
+        }
+        self.instruction(combine);
+        if matches!(cond, Unordered | UnorderedOrEqual) {
+            self.sink().i32_eqz();
         }
         self.give_back(kind, a);
         self.give_back(kind, b);

@@ -198,9 +198,11 @@ pub enum ClassOperandPick {
 
 fn holds_project_class_object(value: &Variant) -> bool {
     value.vtype() == VarType::Object
-        && value
-            .as_object_ref()
-            .is_some_and(|o| !o.is_nothing_placeholder() && o.is_project_instance())
+        && value.as_object_ref().is_some_and(|o| {
+            !o.is_nothing_placeholder()
+                && o.is_project_instance()
+                && !o.class_descriptor().is_com_class()
+        })
 }
 
 /// VBE7's rule for a binary operator (`+ - * / \ Mod ^ & Like And Or Xor Eqv Imp`) over a VBA

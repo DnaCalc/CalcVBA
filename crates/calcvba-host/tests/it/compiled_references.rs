@@ -125,3 +125,81 @@ fn bytes_that_are_no_image_are_refused() {
     assert!(load(b"{}").is_err());
     assert!(load(b"").is_err());
 }
+
+/// The rest of the arguments travels to another project's procedure as one array of Variants.
+#[test]
+fn a_param_array_goes_to_a_procedure_of_the_project_it_refers_to() {
+    const SHAPE: &str = "Private mSum As Double
+Public Sub Polygon(ByVal Fill As Long, ParamArray Coords() As Variant)
+    Dim I As Long
+    mSum = Fill
+    For I = LBound(Coords) To UBound(Coords)
+        mSum = mSum * 10 + CDbl(Coords(I))
+    Next I
+End Sub
+Public Property Get Sum() As Double
+    Sum = mSum
+End Property
+Public Sub Double(ParamArray Values() As Variant)
+    Values(0) = Values(0) * 2
+End Sub
+";
+    const PLAIN: &str =
+        "Public Function Joined(ByVal Head As Long, ParamArray Rest() As Variant) As Double
+    Dim I As Long
+    Joined = Head
+    For I = 0 To UBound(Rest)
+        Joined = Joined * 10 + Rest(I)
+    Next I
+End Function
+";
+    let resolver = &CatalogTypeLibResolver;
+    let modules = vec![
+        module("Shape", sym::ModuleKind::Class, SHAPE),
+        module("Plain", sym::ModuleKind::Procedural, PLAIN),
+    ];
+    let library = project("Lib", modules.clone());
+    let image = Module::load_project(&library, resolver)
+        .unwrap()
+        .to_image()
+        .unwrap();
+    let mut wrong = Vec::new();
+    for (code, expected) in [
+        ("S.Polygon 1, X, X + 1, 4&\nTotal = S.Sum", 1234.0),
+        ("S.Polygon 5\nTotal = S.Sum", 5.0),
+        ("S.Double X\nTotal = X", 4.0),
+        ("Total = Joined(1, X, 3)", 123.0),
+        ("Total = Joined(7)", 7.0),
+    ] {
+        let mut main = using(modules.clone());
+        main.modules[0].source = format!(
+            "Public Function Total() As Double\nDim S As Lib.Shape, X As Single\n\
+             Set S = New Lib.Shape\nX = 2\n{code}\nEnd Function\n"
+        );
+        let compiled =
+            Module::load_project_with_compiled_references(&main, &[&image], resolver, Mode::Native)
+                .unwrap();
+        let sources = Module::load_project_graph_with_portability(
+            &[library.clone(), main],
+            resolver,
+            Mode::Native,
+        )
+        .unwrap();
+        for backend in [Backend::Interpreter, Backend::Jit] {
+            if backend == Backend::Jit && !calcvba_host::jit_available() {
+                continue;
+            }
+            for (from, module) in [("sources", &sources), ("image", &compiled)] {
+                let session = module.clone().into_session(backend).unwrap();
+                let total = session.procedures().find(|p| p.name == "Total").unwrap();
+                let bound = session.bind_procedure(total).unwrap();
+                let value = session.call_bound(&bound, &[], u64::MAX);
+                if value.as_ref().ok() != Some(&calcvba_runtime::Variant::from_f64(expected)) {
+                    let value = value.map_err(|error| error.to_string());
+                    wrong.push(format!("{backend:?}, {from}: {code}: {value:?}"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}

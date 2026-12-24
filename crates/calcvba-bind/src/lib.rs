@@ -949,9 +949,14 @@ fn bind_one_seeded(
     for class in &mut classes {
         class.runtime_type_name = manifest.modules.iter().find_map(|module| {
             (module.module_name == class.name)
-                .then(|| calcvba_symbol::scripting::runtime_type_name(module))
+                .then(|| {
+                    calcvba_symbol::scripting::runtime_type_name(module)
+                        .map(str::to_owned)
+                        .or_else(|| {
+                            (module.attributes.com_class).then(|| module.module_name.clone())
+                        })
+                })
                 .flatten()
-                .map(str::to_owned)
         });
     }
     // Hidden class initializers are wired only through class metadata; exports,

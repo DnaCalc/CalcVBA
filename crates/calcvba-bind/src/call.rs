@@ -1865,7 +1865,8 @@ impl<'a> ProcLower<'a> {
     /// same-bundle `VbaProc` calls. Required gaps remain `Omitted` for the caller's
     /// signature check or the callee's runtime argument check.
     /// Without this, an out-of-order named call (`Lib.F(b:=2, a:=1)`) would pass
-    /// arguments in source order.
+    /// arguments in source order. `param_array` boxes the arguments from the last
+    /// parameter on into its one array, as [`Self::bind_proc_args`] does.
     fn bind_extern_proc_args(
         &mut self,
         arglist: Option<SyntaxNode<'_>>,
@@ -1873,15 +1874,15 @@ impl<'a> ProcLower<'a> {
         param_names: &[String],
         param_optional: &[bool],
         param_optional_defaults: &[Option<CoreConst>],
-        variadic: bool,
+        param_array: bool,
     ) -> Result<Vec<CoreArg>, BindError> {
         let items = match arglist {
             Some(a) => a.arg_items(),
             None => Vec::new(),
         };
-        let n = param_names.len();
+        let n = param_names.len() - usize::from(param_array);
         let mut slots: Vec<Option<CoreArg>> = (0..n).map(|_| None).collect();
-        let mut extra: Vec<CoreArg> = Vec::new();
+        let (mut elems, mut aliases) = (Vec::new(), Vec::new());
         let mut pos = 0usize;
         let mut seen_named = false;
         for item in items {
@@ -1895,8 +1896,11 @@ impl<'a> ProcLower<'a> {
                     if pos < n {
                         let arg = self.bind_extern_one(expr, param_types.get(pos), passing)?;
                         slots[pos] = Some(arg)
-                    } else if variadic {
-                        extra.push(self.bind_extern_one(expr, None, passing)?)
+                    } else if param_array {
+                        aliases.push(self.paramarray_alias_place(expr, passing));
+                        elems.push(paramarray_element(
+                            self.bind_extern_one(expr, None, passing)?,
+                        ));
                     } else {
                         return Err(BindError::WrongNumberOfArgumentsOrInvalidPropertyAssignment);
                     }
@@ -1910,8 +1914,9 @@ impl<'a> ProcLower<'a> {
                     }
                     if pos < n {
                         slots[pos] = Some(CoreArg::Omitted)
-                    } else if variadic {
-                        extra.push(CoreArg::Omitted)
+                    } else if param_array {
+                        aliases.push(None);
+                        elems.push(paramarray_element(CoreArg::Omitted));
                     } else {
                         return Err(BindError::WrongNumberOfArgumentsOrInvalidPropertyAssignment);
                     }
@@ -1924,6 +1929,11 @@ impl<'a> ProcLower<'a> {
                         .iter()
                         .position(|p| fold_identifier(p) == folded)
                     {
+                        Some(i) if i == n => {
+                            return Err(BindError::Unsupported(
+                                "named argument to a ParamArray parameter".into(),
+                            ));
+                        }
                         Some(i) => {
                             if slots[i].is_some() {
                                 return Err(BindError::NamedArgumentAlreadySpecified);
@@ -1961,10 +1971,16 @@ impl<'a> ProcLower<'a> {
                 Some(arg) => arg,
             })
             .collect();
+        if param_array {
+            args.push(CoreArg::ByVal(CoreValue::ArrayLiteral {
+                elems,
+                lower_bound: 0,
+                aliases,
+            }));
+        }
         while matches!(args.last(), Some(CoreArg::Omitted)) {
             args.pop();
         }
-        args.extend(extra);
         Ok(args)
     }
 

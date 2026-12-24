@@ -64,6 +64,10 @@ pub struct ModuleAttributes {
     /// COM ProgID for `New`/`CreateObject`.
     pub prog_id: Option<String>,
     pub description: Option<String>,
+    /// The class stands for one of a COM library, as the controls of MSForms do. VBA code
+    /// then meets its objects as COM objects: operators read their default member, and calls
+    /// fail with the numbers a COM server gives.
+    pub com_class: bool,
 }
 
 impl ModuleAttributes {
@@ -80,6 +84,7 @@ impl ModuleAttributes {
             instancing: None,
             prog_id: None,
             description: None,
+            com_class: false,
         }
     }
 }

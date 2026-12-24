@@ -164,3 +164,28 @@ Public Sub Main()\nDim f As {dim}, i As Long\nSet f = New Form\n{code}\nr = CStr
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
+
+/// Excel meets a control of MSForms as a COM object, also in a Variant, so an operator reads its
+/// default member; over a VBA class in a Variant VBE7 drops the operation (object_operators_excel).
+#[test]
+fn operators_read_an_object_of_a_com_library_written_in_vba() {
+    let main = "Public r As Variant\n\
+Public Sub Main()\nDim b As New Box, v As Variant, t As String\nb.Text = 4\nSet v = b\nt = \"x\"\n\
+r = t & v & \"|\" & (v & t) & \"|\" & (v + 1) & \"|\" & (1 + v) & \"|\" & (v * v)\nEnd Sub\n";
+    for executor in [Executor::Vm3, Executor::Jit] {
+        for (com_class, expected) in [(true, "x4|4x|5|5|16"), (false, "4|4|4|4|4")] {
+            let mut class = module("Box", sym::ModuleKind::Class, BOX);
+            class.attributes.com_class = com_class;
+            let app = project(
+                "App",
+                vec![module("Main", sym::ModuleKind::Procedural, main), class],
+            );
+            let outcome = run_manifest(executor, &app);
+            let got = match outcome.result.as_ref().map(|values| values.first()) {
+                Ok(Some(Canon::Str(text))) => text.clone(),
+                _ => format!("{:?} {:?}", outcome.result, outcome.unsupported),
+            };
+            assert_eq!(got, expected, "{executor:?}, com_class {com_class}");
+        }
+    }
+}

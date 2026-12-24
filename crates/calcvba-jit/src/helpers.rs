@@ -6521,7 +6521,6 @@ pub(crate) unsafe extern "C" fn rt_jit_validate_assignment(
                 unsafe {
                     validate_jit_project_set_compatibility(
                         state,
-                        run_ref,
                         &value,
                         target_type_name_ptr,
                         target_type_name_len,
@@ -6540,7 +6539,6 @@ pub(crate) unsafe extern "C" fn rt_jit_validate_assignment(
 // by their typed parameters for the complete synchronous call.
 pub(crate) unsafe fn validate_jit_project_set_compatibility(
     state: *mut RawExecState,
-    run: &JitRun,
     value: &Variant,
     target_type_name_ptr: *const u8,
     target_type_name_len: i32,
@@ -6564,37 +6562,36 @@ pub(crate) unsafe fn validate_jit_project_set_compatibility(
             Err(_) => return ST_FAULT,
         }
     };
-    let program_at = |index: usize| {
-        program_image(run, index)
-            .filter(|image| !image.program.is_null())
-            // SAFETY: each installed image's program was installed from CompiledImage for
-            // this run and outlives it.
-            .map(|image| unsafe { &*image.program })
-    };
-    let source = if object.is_project_instance() {
-        match program_at(object.bundle_id() as usize) {
-            Some(program) => Some(program),
-            None => return ST_FAULT,
-        }
-    } else {
-        None
-    };
     // SAFETY: the compiled run owns the unique state; no callback is made.
     let Some(exec) = (unsafe { jit_exec_state_mut(state) }) else {
         return ST_FAULT;
     };
-    if calcvba_rt_abi::object_types::set_type_mismatch(
-        exec.host,
-        &object,
-        target_type_name,
-        source,
-        (0..run.program_count).filter_map(program_at),
-    ) {
-        // SAFETY: the enclosing JIT boundary validated `state` as the live, uniquely owned execution state.
-        unsafe { rt_raise_type_mismatch(state) }
-    } else {
-        ST_OK
+    match project_set_mismatch(exec, &object, target_type_name) {
+        Some(false) => ST_OK,
+        // SAFETY: the enclosing JIT boundary owns the live execution state.
+        Some(true) => unsafe { rt_raise_type_mismatch(state) },
+        None => ST_FAULT,
     }
+}
+
+/// The check a frameless getter can try without raising an error in its caller.
+pub(crate) fn project_set_mismatch(
+    exec: &ExecState<'_>,
+    object: &ObjectRef,
+    name: &str,
+) -> Option<bool> {
+    let source = if object.is_project_instance() {
+        Some(exec.programs.get(object.bundle_id() as usize)?.program)
+    } else {
+        None
+    };
+    Some(calcvba_rt_abi::object_types::set_type_mismatch(
+        exec.host,
+        object,
+        name,
+        source,
+        exec.programs.iter().map(|p| p.program),
+    ))
 }
 
 pub(crate) unsafe extern "C" fn rt_jit_array_literal_to_slot(

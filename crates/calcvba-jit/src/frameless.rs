@@ -1,4 +1,6 @@
-//! The frameless form of procedures that only compute with numbers.
+//! Frameless procedures. A member that just copies a field to its result can do
+//! so directly at the call site after dispatch ([`Getter`]). The other frameless
+//! bodies described below compute with numbers.
 //!
 //! An ordinary call fills a frame of cells, saves the error state and undoes both. A procedure
 //! whose variables are all numbers or Booleans, that at most reads the arrays and records it is
@@ -19,7 +21,10 @@
 //! ([`LowerFunc::allow_call`]), has no frameless form ([`LowerFunc::uses_frame`]).
 
 mod arguments;
+mod getter;
 mod undo;
+
+pub(crate) use getter::Getter;
 
 pub(crate) use arguments::{Argument, Made};
 

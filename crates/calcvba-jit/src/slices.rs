@@ -41,6 +41,14 @@ pub(crate) enum At {
 /// its host ends, and in one that is interrupted.
 const ENOUGH: u64 = 100;
 
+/// A straight-line call can skip all its budget checks only when it will
+/// leave enough for the caller, and no interrupt is waiting for a statement.
+pub(crate) fn can_spend(budget: StepBudget, steps: u64) -> bool {
+    budget
+        .limit()
+        .is_none_or(|left| !is_interrupted(left) && left > ENOUGH + steps)
+}
+
 /// The steps of an interrupted run up to the next statement, whose check of a signed number
 /// stops there. Everything else goes on with them.
 const INTERRUPTED: u64 = 3 << 62;

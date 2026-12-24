@@ -6154,10 +6154,7 @@ impl<'h> Vm3<'h> {
                 self.unsubscribe_com_owner(owner_raw);
                 let automatic = self.exec.events.automatic.clone();
                 AutomaticEventState::unsubscribe_owner(&automatic, self.cur, owner_raw);
-                self.exec
-                    .events
-                    .withevents
-                    .retain(|key, _| withevents_owner_raw(*key) != owner_raw);
+                self.exec.events.withevents.disconnect_owner(owner_raw);
                 self.store(dst, Variant::from_i32(0))?;
             }
             CalcInst::WithEventsFirstOwner {
@@ -6168,7 +6165,8 @@ impl<'h> Vm3<'h> {
                 let source = self.operand(source)?;
                 let mut owners: Vec<(u64, ObjectRef)> = Vec::new();
                 if !is_nothing(&source) {
-                    for (key, binding_data) in &self.exec.events.withevents {
+                    let raw = source.as_object_ref().map_or(0, |object| object.raw());
+                    for (key, binding_data) in self.exec.events.withevents.for_source(raw) {
                         if withevents_binding(*key) == (*binding as i64 & 0xFFFF_FFFF)
                             && object_identity(&binding_data.source) == object_identity(&source)
                             && let Some(owner) = binding_data.owner.as_object_ref()
@@ -6226,7 +6224,7 @@ impl<'h> Vm3<'h> {
                     .and_then(|frame| frame.raising.take());
                 let resumed = kept.is_some();
                 let mut targets: Vec<EventTarget> = kept.unwrap_or_default();
-                for (key, binding) in &self.exec.events.withevents {
+                for (key, binding) in self.exec.events.withevents.for_source(source_object.raw()) {
                     if resumed {
                         break;
                     }
@@ -9994,10 +9992,7 @@ impl<'h> Vm3<'h> {
             // break the event-owner cycle before dropping `values` so the object can terminate.
             if owner.strong_count() == retained_event_refs + releasing_refs + 1 {
                 self.unsubscribe_com_owner(owner_raw);
-                self.exec
-                    .events
-                    .withevents
-                    .retain(|key, _| withevents_owner_raw(*key) != owner_raw);
+                self.exec.events.withevents.disconnect_owner(owner_raw);
             }
         }
     }

@@ -143,10 +143,7 @@ pub(super) fn cleanup_terminated_owner<'h, T>(
         }
         drop(connections);
     }
-    state(context)
-        .events
-        .withevents
-        .retain(|key, _| !owned_key(*key));
+    state(context).events.withevents.disconnect_owner(instance);
 }
 
 struct DrainGuard<'a, 'h, T> {

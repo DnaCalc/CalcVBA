@@ -2925,9 +2925,7 @@ pub(crate) unsafe fn clear_jit_withevents_owners_before_releasing_values<'a>(
         // A variable on an object of the host's own library holds the owner too.
         let retained_event_refs = event_binding_refs + owner.event_holds();
         if owner.strong_count() == retained_event_refs + releasing_refs + 1 {
-            exec.events
-                .withevents
-                .retain(|key, _| jit_withevents_owner_raw(*key) != owner_raw);
+            exec.events.withevents.disconnect_owner(owner_raw);
         }
     }
     ST_OK
@@ -3263,9 +3261,7 @@ pub(crate) unsafe extern "C" fn rt_jit_withevents_clear_owner_to_slot(
         let Some(exec) = (unsafe { jit_exec_state_mut(state) }) else {
             return ST_FAULT;
         };
-        exec.events
-            .withevents
-            .retain(|key, _| jit_withevents_owner_raw(*key) != owner_raw);
+        exec.events.withevents.disconnect_owner(owner_raw);
         let connections =
             exec.take_com_connections(|key| jit_withevents_owner_raw(key) == owner_raw);
         let automatic = exec.events.automatic.clone();
@@ -3317,7 +3313,7 @@ pub(crate) unsafe extern "C" fn rt_jit_withevents_first_owner_to_slot(
                 return ST_FAULT;
             };
             let source_id = jit_object_identity(&source_value);
-            for (key, binding_data) in &exec.events.withevents {
+            for (key, binding_data) in exec.events.withevents.for_source(source_id) {
                 if jit_withevents_binding(*key) == (binding as i64 & 0xFFFF_FFFF)
                     && jit_object_identity(&binding_data.source) == source_id
                     && let Some(owner) = binding_data.owner.as_object_ref()
@@ -3456,7 +3452,7 @@ pub(crate) unsafe extern "C" fn rt_jit_raise_event(
                 return ST_FAULT;
             };
             let mut targets = Vec::new();
-            for (key, binding) in &exec.events.withevents {
+            for (key, binding) in exec.events.withevents.for_source(source_id) {
                 if jit_object_identity(&binding.source) != source_id {
                     continue;
                 }

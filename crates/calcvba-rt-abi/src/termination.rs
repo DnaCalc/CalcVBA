@@ -45,10 +45,10 @@ pub fn drain_terminations<'h, T>(
     loop {
         let form = {
             let events = &state(guard.context).events;
-            events.automatic.borrow().unreferenced_form(|owner| {
-                let of_owner = |key: &&i64| (**key >> 32) as i32 == owner.raw();
-                events.withevents.keys().filter(of_owner).count() as u32
-            })
+            events
+                .automatic
+                .borrow()
+                .unreferenced_form(|owner| events.connected_variables(owner.raw()) as u32)
         };
         if let Some((owner, form)) = form {
             // Last release bypasses QueryClose. Keep Me and the controls

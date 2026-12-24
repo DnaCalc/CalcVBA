@@ -376,7 +376,8 @@ pub fn deferred_compile_message(args: &[Variant]) -> String {
 #[derive(Default)]
 pub struct EventFabric<'h> {
     pub automatic: Rc<std::cell::RefCell<automatic_events::AutomaticEventState>>,
-    pub withevents: HashMap<i64, EventBinding>,
+    /// By owner and variable: the owner's number is the upper half of the key.
+    pub withevents: std::collections::BTreeMap<i64, EventBinding>,
     pub next_withevents_order: u64,
     /// WithEvents sinks advised on COM sources, by WithEvents key.
     pub com_connections: HashMap<i64, ComEventConnection>,
@@ -385,6 +386,14 @@ pub struct EventFabric<'h> {
     pub pending_abort: Option<RunAbort>,
     pub withevents_iters: Vec<(Vec<ObjectRef>, usize)>,
     pub project_event_sink: Option<ProjectEventSink<'h>>,
+}
+
+impl EventFabric<'_> {
+    /// How many WithEvents variables of an object are connected.
+    pub fn connected_variables(&self, owner: i32) -> usize {
+        let first = i64::from(owner) << 32;
+        self.withevents.range(first..=first | 0xffff_ffff).count()
+    }
 }
 
 /// Synchronous engine callback used by the runtime for VBA procedure activation.

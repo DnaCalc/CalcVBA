@@ -9965,6 +9965,9 @@ impl<'h> Vm3<'h> {
                 continue;
             }
             let owner_raw = owner.raw();
+            if self.exec.events.connected_variables(owner_raw) == 0 {
+                continue;
+            }
             match candidates.entry(owner_raw) {
                 std::collections::hash_map::Entry::Vacant(entry) => {
                     entry.insert((owner, 1));
@@ -9976,16 +9979,7 @@ impl<'h> Vm3<'h> {
         }
 
         for (owner_raw, (owner, releasing_refs)) in candidates {
-            let event_binding_refs = self
-                .exec
-                .events
-                .withevents
-                .keys()
-                .filter(|key| withevents_owner_raw(**key) == owner_raw)
-                .count() as u32;
-            if event_binding_refs == 0 {
-                continue;
-            }
+            let event_binding_refs = self.exec.events.connected_variables(owner_raw) as u32;
             let com_sink_refs = self
                 .exec
                 .events

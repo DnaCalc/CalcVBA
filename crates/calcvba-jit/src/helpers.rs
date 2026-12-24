@@ -2914,6 +2914,9 @@ pub(crate) unsafe fn clear_jit_withevents_owners_before_releasing_values<'a>(
             continue;
         }
         let owner_raw = owner.raw();
+        if exec.events.connected_variables(owner_raw) == 0 {
+            continue;
+        }
         candidates
             .entry(owner_raw)
             .and_modify(|(_, count)| *count += 1)
@@ -2921,15 +2924,7 @@ pub(crate) unsafe fn clear_jit_withevents_owners_before_releasing_values<'a>(
     }
 
     for (owner_raw, (owner, releasing_refs)) in candidates {
-        let event_binding_refs = exec
-            .events
-            .withevents
-            .keys()
-            .filter(|key| jit_withevents_owner_raw(**key) == owner_raw)
-            .count() as u32;
-        if event_binding_refs == 0 {
-            continue;
-        }
+        let event_binding_refs = exec.events.connected_variables(owner_raw) as u32;
         // A variable on an object of the host's own library holds the owner too.
         let retained_event_refs = event_binding_refs + owner.event_holds();
         if owner.strong_count() == retained_event_refs + releasing_refs + 1 {

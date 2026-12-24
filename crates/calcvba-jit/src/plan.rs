@@ -170,6 +170,8 @@ pub(crate) struct Plan {
     pub(crate) own_arrays: std::collections::BTreeMap<i32, ElementKind>,
     /// Blocks `Resume`, `Return` and fault dispatch choose at run time.
     pub(crate) runtime_targets: Vec<BlockId>,
+    /// How each block looks after the steps of the run.
+    pub(crate) checks: crate::slices::Checks,
     /// The Strings a loop appends to.
     pub(crate) texts: crate::texts::Texts,
 }
@@ -485,6 +487,8 @@ impl Plan {
         for temp in plan.refined.known_false() {
             plan.constants.insert(temp, CalcConst::Bool(false));
         }
+        plan.checks =
+            crate::slices::Checks::new(func, &plan.runtime_targets, |id| plan.refined.is_dead(id));
         plan
     }
 

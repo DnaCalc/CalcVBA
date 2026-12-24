@@ -102,7 +102,13 @@ pub(crate) struct Inline {
     failure: [Cell<Option<ir::Block>>; 2],
     faults: [[Cell<Option<ir::Block>>; 2]; 2],
     /// Where blocks go that get no more steps.
-    stopped: Cell<Option<ir::Block>>,
+    pub(crate) stopped: Cell<Option<ir::Block>>,
+    /// Where blocks go whose steps run out where they cannot ask for more.
+    pub(crate) short: Cell<Option<ir::Block>>,
+    /// The position of the current block.
+    pub(crate) position: Cell<usize>,
+    /// Where the next pass of a loop starts.
+    pub(crate) loops: RefCell<HashMap<BlockId, ir::Block>>,
     /// Where a frameless body gives up.
     given_up: Cell<Option<ir::Block>>,
     /// Cells on the native stack for operands that are not in a slot, by operand position.
@@ -185,6 +191,17 @@ fn declare_registers(
 }
 
 impl Inline {
+    /// Forget what belongs to the block before.
+    pub(crate) fn begin_block(&self, position: usize) {
+        self.position.set(position);
+        self.steps_in_memory.set(false);
+        if self.plan.handles_errors {
+            for cell in self.failure.iter().chain(self.faults.iter().flatten()) {
+                cell.set(None);
+            }
+        }
+    }
+
     /// The state of a frameless body: `addresses` stand for the frame it does not have.
     pub(crate) fn frameless(
         builder: &mut FunctionBuilder<'_>,
@@ -217,6 +234,9 @@ impl Inline {
             failure: Default::default(),
             faults: Default::default(),
             stopped: Cell::new(None),
+            short: Cell::new(None),
+            position: Cell::new(0),
+            loops: RefCell::default(),
             given_up: Cell::new(None),
             scratch: Default::default(),
             addresses: Cell::new(None),
@@ -317,6 +337,9 @@ impl<'a> LowerFunc<'a> {
             failure: Default::default(),
             faults: Default::default(),
             stopped: Cell::new(None),
+            short: Cell::new(None),
+            position: Cell::new(0),
+            loops: RefCell::default(),
             given_up: Cell::new(None),
             scratch: Default::default(),
             addresses: Cell::new(None),
@@ -3947,42 +3970,6 @@ impl<'a> LowerFunc<'a> {
 
     // ── Statement boundaries, the step budget and cold exits ────────────────────────────
 
-    /// The start of an IR block: charge the host's budget one step.
-    pub(crate) fn begin_block(
-        &self,
-        builder: &mut FunctionBuilder<'_>,
-        module: &impl Module,
-        block: &calcvba_ir::CalcBlock,
-    ) -> Result<(), JitError> {
-        let inline = self.inline_state();
-        inline.steps_in_memory.set(false);
-        if inline.plan.handles_errors {
-            for cell in inline.failure.iter().chain(inline.faults.iter().flatten()) {
-                cell.set(None);
-            }
-        }
-        let left = builder.use_var(inline.steps);
-        let run = builder.create_block();
-        let used_up = builder.create_block();
-        builder.ins().brif(left, run, &[], used_up, &[]);
-        self.enter_cold(builder, used_up);
-        // An interrupt raises its error before a statement, which a handler can then resume.
-        let statement = block.fault_target.is_some()
-            && matches!(block.instrs.first(), Some(CalcInst::StmtBoundary { .. }));
-        let steps = self.ask_for_steps(builder, module, statement)?;
-        builder.def_var(inline.steps, steps);
-        let stopped = match self.frameless() {
-            Some(_) => self.given_up(builder),
-            None => cold_block(builder, &inline.stopped, false),
-        };
-        builder.ins().brif(steps, run, &[], stopped, &[]);
-        self.enter(builder, run);
-        let left = builder.use_var(inline.steps);
-        let left = builder.ins().iadd_imm(left, -1);
-        builder.def_var(inline.steps, left);
-        Ok(())
-    }
-
     /// Put the budget where a helper that runs VBA code charges it.
     pub(crate) fn steps_to_memory(&self, builder: &mut FunctionBuilder<'_>) {
         let Some(inline) = &self.inline else { return };
@@ -4283,6 +4270,9 @@ impl<'a> LowerFunc<'a> {
             builder.ins().return_(&returned);
             return Ok(());
         }
+        if status == ST_OK {
+            self.leave_enough_steps(builder, module)?;
+        }
         self.store_text_result(builder, module)?;
         self.steps_to_memory(builder);
         self.store_visible(builder)?;
@@ -4328,9 +4318,13 @@ impl<'a> LowerFunc<'a> {
     }
 
     /// Emit the cold blocks the finished IR block needs, in a procedure that handles errors.
-    pub(crate) fn end_block(&self, builder: &mut FunctionBuilder<'_>, module: &mut impl Module) {
+    pub(crate) fn end_block(
+        &self,
+        builder: &mut FunctionBuilder<'_>,
+        module: &mut impl Module,
+    ) -> Result<(), JitError> {
         if self.inline_state().plan.handles_errors {
-            self.emit_stopped(builder);
+            self.emit_stopped(builder, module)?;
             self.emit_faults(builder, module);
             for in_memory in [false, true] {
                 let inline = self.inline_state();
@@ -4345,21 +4339,33 @@ impl<'a> LowerFunc<'a> {
                 self.leave_or_land(builder, status, in_memory);
             }
         }
+        Ok(())
     }
 
     /// Where blocks go that get no more steps. The number of steps is a new 0 here: each block's own
     /// would be one more value alive to the end of the code, and V8's quick compiler takes time
     /// for each such value at every branch.
-    fn emit_stopped(&self, builder: &mut FunctionBuilder<'_>) {
+    fn emit_stopped(
+        &self,
+        builder: &mut FunctionBuilder<'_>,
+        module: &impl Module,
+    ) -> Result<(), JitError> {
         let inline = self.inline_state();
+        if let Some(block) = inline.short.take() {
+            builder.switch_to_block(block);
+            self.stop(builder, module)?;
+            let stopped = cold_block(builder, &inline.stopped, false);
+            builder.ins().jump(stopped, &[]);
+        }
         let Some(block) = inline.stopped.take() else {
-            return;
+            return Ok(());
         };
         builder.switch_to_block(block);
         let status = self.status_without_steps(builder);
         let none = builder.ins().iconst(types::I64, 0);
         builder.def_var(inline.steps, none);
         self.leave_or_land(builder, status, false);
+        Ok(())
     }
 
     /// Go to the handler with an error, and out of the procedure with any other status.
@@ -4437,7 +4443,7 @@ impl<'a> LowerFunc<'a> {
             builder.ins().return_(&returned);
             return Ok(());
         }
-        self.emit_stopped(builder);
+        self.emit_stopped(builder, module)?;
         self.emit_faults(builder, module);
         for in_memory in [false, true] {
             let Some(block) = inline.exits[usize::from(in_memory)].take() else {
@@ -4599,7 +4605,7 @@ fn operand_kind(lane: Lane) -> i32 {
     }
 }
 
-fn cold_block(
+pub(crate) fn cold_block(
     builder: &mut FunctionBuilder<'_>,
     cell: &Cell<Option<ir::Block>>,
     status: bool,

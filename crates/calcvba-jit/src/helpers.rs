@@ -4795,17 +4795,22 @@ unsafe fn call_host_member<T, E>(
         return Err(ST_FAULT);
     }
     let mut paid = true;
+    let mut status = ST_OK;
     let answered = calcvba_hal::wait::until_answered(|| {
         let (steps, host) = {
             // SAFETY: the live state borrow ends before calling the host.
             let exec = unsafe { jit_exec_state_mut(state) }.expect("not null");
-            (exec.steps, exec.host)
+            (crate::slices::for_callbacks(exec.steps), exec.host)
         };
         let (result, end) = steps.with_callbacks(|| call(host));
         // SAFETY: the call returned and the state is no longer borrowed.
         paid = unsafe { jit_exec_state_mut(state) }
             .expect("not null")
             .settle_callbacks(end);
+        if paid {
+            // SAFETY: as above.
+            status = unsafe { crate::slices::keep_enough(state) };
+        }
         result
     });
     let Ok(result) = answered else {
@@ -4818,6 +4823,9 @@ unsafe fn call_host_member<T, E>(
     }
     if !paid {
         return Err(calcvba_rt_abi::ST_ABORT);
+    }
+    if status != ST_OK {
+        return Err(status);
     }
     Ok(result)
 }

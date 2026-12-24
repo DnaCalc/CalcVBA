@@ -130,9 +130,10 @@ Public Function Empty_() As Long
 End Function
 "#;
     let session = load(source, backend);
-    // `Resume` makes the statement that was stopped again, and no other.
+    // `Resume` makes the statement that was stopped again, and no other. The JIT parks some times
+    // before the first statement: it starts with more steps than one slice has here.
     assert_eq!(
-        run(&session, "Caught", 0, &[3, 20, 61]).0.unwrap(),
+        run(&session, "Caught", 0, &[30, 60, 120]).0.unwrap(),
         3 * 10_000 + 2000
     );
     for name in ["Uncaught", "Empty_"] {
@@ -246,10 +247,11 @@ End Function
     };
     {
         let _slices = wait::slices(SLICE, 0);
-        assert!(matches!(
-            session.call_bound_waiting(&bound, &[], SLICE),
-            Ok(CallProgress::Waiting)
-        ));
+        let mut progress = session.call_bound_waiting(&bound, &[], SLICE);
+        for _ in 0..30 {
+            assert!(matches!(progress, Ok(CallProgress::Waiting)));
+            progress = session.resume_waiting();
+        }
         session.cancel_waiting();
     }
     let counted = count();

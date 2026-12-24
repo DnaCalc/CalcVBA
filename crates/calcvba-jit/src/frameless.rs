@@ -871,12 +871,8 @@ impl<'a> LowerFunc<'a> {
         let value = lane.map(|_| builder.inst_results(call)[1]);
         let changed = builder.inst_results(call)[1 + usize::from(lane.is_some())..].to_vec();
         let done = builder.create_block();
-        let gave_up = builder
-            .ins()
-            .icmp_imm(ir::condcodes::IntCC::Equal, steps, GAVE_UP);
-        builder.ins().brif(gave_up, retry, &[], done, &[]);
+        self.take_steps_back(builder, module, steps, retry, done)?;
         self.enter(builder, done);
-        self.set_steps_left(builder, steps);
         // An object comes first and is no operand.
         let me = callee.param_count - operands.len();
         let written = (me..callee.param_count).filter(|index| known.writes_param(*index));

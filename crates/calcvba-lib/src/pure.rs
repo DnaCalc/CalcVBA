@@ -14,7 +14,7 @@ use calcvba_runtime::ObjectRefExt;
 use calcvba_runtime::calendar::{self, Calendar};
 use calcvba_runtime::coerce::RadixTarget;
 use calcvba_runtime::date_text::{self, DateTextError};
-use calcvba_runtime::extended::Extended;
+use calcvba_runtime::extended::{Extended, add_stored};
 use calcvba_runtime::pow::pow;
 use calcvba_runtime::regional::TwoLetters;
 use calcvba_runtime::{
@@ -3646,15 +3646,22 @@ fn cashflows(v: &Variant) -> LibResult<Vec<f64>> {
     }
 }
 
-/// `(1 + rate) ^ nper` and the begin/end factor `1 + rate * due`, each stored as a Double.
-fn annuity_terms(rate: f64, nper: f64, due: bool) -> LibResult<(Term, Term)> {
-    let base = (x(ONE) + x(rate)).store()?;
+/// Growth, its increase over one, and the begin/end factor. Only the increase
+/// stays in extended precision. Adding one to a Double cannot raise a fault.
+fn annuity_terms(rate: f64, nper: f64, due: bool) -> (Term, Term, Term) {
+    let base = add_stored(ONE, rate);
     let factor = if due { base } else { ONE };
     // A fractional power of a negative base is the processor's invalid result, whose sign is
     // set; the sign of the answer it leads to shows it (fin-edges.343 to .348).
     let growth = pow(base, nper);
     let growth = if growth.is_nan() { -f64::NAN } else { growth };
-    Ok((x(growth), x(factor)))
+    // Within a factor of two the subtraction is exact in a Double (Sterbenz).
+    let increase = if (0.5..=2.0).contains(&growth) {
+        x(growth - ONE)
+    } else {
+        x(growth) - x(ONE)
+    };
+    (x(growth), increase, x(factor))
 }
 
 /// Future value of `pv` and `nper` payments `pmt` at `rate` a period.
@@ -3662,20 +3669,46 @@ fn fv_value(rate: f64, nper: f64, pmt: f64, pv: f64, due: bool) -> LibResult<f64
     if rate == 0.0 {
         return (-x(pv) - x(pmt) * x(nper)).store();
     }
-    let (growth, factor) = annuity_terms(rate, nper, due)?;
-    (-x(pv) * growth - x(pmt) * factor * (growth - x(ONE)) / x(rate)).store()
+    let (growth, increase, factor) = annuity_terms(rate, nper, due);
+    // For payments in arrears the factor is one, including in IPmt's balance.
+    let payment = if due { x(pmt) * factor } else { x(pmt) };
+    (-x(pv) * growth - payment * increase / x(rate)).store()
 }
 
 /// The payment that takes `pv` to `fv` over `nper` periods at `rate`.
 fn pmt_value(rate: f64, nper: f64, pv: f64, fv: f64, due: bool) -> LibResult<f64> {
+    // Every period of the same annuity uses the same stored payment. Reuse it
+    // only after argument coercion and only for bit-identical inputs (including
+    // the signs of zeros). Keep one success on the calling thread.
+    #[derive(Clone, Copy)]
+    struct Payment {
+        inputs: [u64; 4],
+        due: bool,
+        value: f64,
+    }
+    thread_local! {
+        static LAST: std::cell::Cell<Option<Payment>> = const { std::cell::Cell::new(None) };
+    }
+    let inputs = [rate, nper, pv, fv].map(f64::to_bits);
+    if let Some(last) = LAST.get()
+        && last.inputs == inputs
+        && last.due == due
+    {
+        return Ok(last.value);
+    }
     if nper == 0.0 {
         return Err(LibError::invalid_call("Pmt requires nper <> 0"));
     }
-    if rate == 0.0 {
-        return ((-x(fv) - x(pv)) / x(nper)).store();
+    let value = if rate == 0.0 {
+        (-x(fv) - x(pv)) / x(nper)
+    } else {
+        let (growth, increase, factor) = annuity_terms(rate, nper, due);
+        let divisor = if due { factor * increase } else { increase };
+        (-x(fv) - x(pv) * growth) / divisor * x(rate)
     }
-    let (growth, factor) = annuity_terms(rate, nper, due)?;
-    ((-x(fv) - x(pv) * growth) / (factor * (growth - x(ONE))) * x(rate)).store()
+    .store()?;
+    LAST.set(Some(Payment { inputs, due, value }));
+    Ok(value)
 }
 
 /// The payment and the interest in payment `per`: the balance carried into the period times the
@@ -3729,8 +3762,8 @@ pub fn pv(args: &[Variant]) -> LibResult<Variant> {
     if rate == 0.0 {
         return (-x(fv) - x(pmt) * x(nper)).store().map(vf64);
     }
-    let (growth, factor) = annuity_terms(rate, nper, due)?;
-    (-(x(fv) + x(pmt) * factor * (growth - x(ONE)) / x(rate)) / growth)
+    let (growth, increase, factor) = annuity_terms(rate, nper, due);
+    (-(x(fv) + x(pmt) * factor * increase / x(rate)) / growth)
         .store()
         .map(vf64)
 }
@@ -5495,6 +5528,70 @@ mod tests {
                 .payload_bytes(),
             b"b\0"
         );
+    }
+
+    #[test]
+    fn payments_and_balances_match_the_original_extended_formulas() {
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        let check = |[rate, nper, pv, fv]: [f64; 4], due: bool| {
+            let base = (x(ONE) + x(rate)).store().unwrap();
+            let factor = x(if due { base } else { ONE });
+            let growth = pow(base, nper);
+            let growth = x(if growth.is_nan() { -f64::NAN } else { growth });
+            let expected = if nper == 0.0 {
+                Err(LibError::invalid_call("Pmt requires nper <> 0"))
+            } else if rate == 0.0 {
+                ((-x(fv) - x(pv)) / x(nper)).store()
+            } else {
+                ((-x(fv) - x(pv) * growth) / (factor * (growth - x(ONE))) * x(rate)).store()
+            }
+            .map(f64::to_bits);
+            for _ in 0..2 {
+                let actual = pmt_value(rate, nper, pv, fv, due).map(f64::to_bits);
+                assert_eq!(actual, expected, "Pmt {rate} {nper} {pv} {fv} {due}");
+            }
+            let pmt = fv;
+            let expected = if rate == 0.0 {
+                (-x(pv) - x(pmt) * x(nper)).store()
+            } else {
+                (-x(pv) * growth - x(pmt) * factor * (growth - x(ONE)) / x(rate)).store()
+            }
+            .map(f64::to_bits);
+            let actual = fv_value(rate, nper, pmt, pv, due).map(f64::to_bits);
+            assert_eq!(actual, expected, "FV {rate} {nper} {pmt} {pv} {due}");
+        };
+        // A change of sign alone can change the stored zero.
+        check([0.0, 1.0, 0.0, 0.0], false);
+        check([0.0, 1.0, -0.0, 0.0], false);
+        // Change one argument at a time, including transitions into errors.
+        for _ in 0..10_000 {
+            let args = [
+                (next() % 2000) as f64 / 100_000.0,
+                (1 + next() % 360) as f64,
+                -((next() % 10_000_000) as f64),
+                (next() % 100_000) as f64,
+            ];
+            let due = next() & 1 != 0;
+            check(args, !due);
+            for i in 0..4 {
+                check(args, due);
+                let mut changed = args;
+                changed[i] = match next() % 8 {
+                    0 => 0.0,
+                    1 => -0.0,
+                    2 => f64::INFINITY,
+                    3 => f64::NAN,
+                    _ => f64::from_bits(next()),
+                };
+                check(changed, due);
+            }
+        }
     }
 
     #[test]

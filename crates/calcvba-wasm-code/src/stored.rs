@@ -9,11 +9,18 @@ pub struct StoredTypes {
     types: TypeSection,
 }
 
+/// A reference whose value is supplied when the body is linked.
+pub enum StoredTarget {
+    Function(FuncId),
+    Stack(bool),
+    Binding(u32),
+}
+
 pub struct StoredBody {
     pub signature: u32,
     pub hints: Vec<u8>,
     pub bytes: Vec<u8>,
-    pub addresses: Vec<(usize, String)>,
+    pub addresses: Vec<(usize, StoredTarget)>,
 }
 
 impl StoredTypes {
@@ -33,12 +40,7 @@ impl StoredTypes {
         bytes
     }
 
-    pub fn freeze(
-        &mut self,
-        mut body: Body,
-        names: &[String],
-        function: impl Fn(FuncId) -> String,
-    ) -> StoredBody {
+    pub fn freeze(&mut self, mut body: Body) -> StoredBody {
         let signature = self.number(&body.signature);
         let kinds: Vec<_> = body.types.iter().map(|s| self.number(s)).collect();
         let code = std::mem::take(&mut body.code);
@@ -54,19 +56,19 @@ impl StoredTypes {
                     // Calls out of this body go through the program's table.
                     bytes[at] = 0x41;
                     bytes[at + 6] = 0x11;
-                    addresses.push((at + 1, function(id)));
+                    addresses.push((at + 1, StoredTarget::Function(id)));
                     (at + 7, kind)
                 }
                 Patch::Address(id) => {
-                    addresses.push((at, function(id)));
+                    addresses.push((at, StoredTarget::Function(id)));
                     continue;
                 }
                 Patch::Stack(low) => {
-                    addresses.push((at, if low { "stack:low" } else { "stack:pointer" }.into()));
+                    addresses.push((at, StoredTarget::Stack(low)));
                     continue;
                 }
                 Patch::Binding(index, _) => {
-                    addresses.push((at, names[index as usize].clone()));
+                    addresses.push((at, StoredTarget::Binding(index)));
                     continue;
                 }
             };

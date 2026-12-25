@@ -43,6 +43,10 @@ pub(crate) fn read(bytes: &[u8]) -> Result<Module, Error> {
     let (image, programs) = packed::from_bytes_with_structs::<ModuleImage>(packed, "CalcProgram")
         .map_err(|error| unreadable(error.to_string()))?;
     #[cfg(feature = "jit")]
+    if programs.len() != image.code.programs.len() {
+        return Err(unreadable("program count differs from packed image".into()));
+    }
+    #[cfg(feature = "jit")]
     let image_hashes = programs
         .into_iter()
         .map(calcvba_jit::StoredCode::image_hash)

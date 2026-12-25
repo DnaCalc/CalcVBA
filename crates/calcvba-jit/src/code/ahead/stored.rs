@@ -216,7 +216,15 @@ impl StoredCode {
         if header.revision != env!("CALCVBA_CODE_ID") {
             return Err(bad("different CalcVBA revision"));
         }
-        if header.configuration != configuration()?.identity() {
+        static IDENTITY: OnceLock<String> = OnceLock::new();
+        let identity = match IDENTITY.get() {
+            Some(identity) => identity,
+            None => {
+                let config = configuration()?;
+                IDENTITY.get_or_init(|| config.identity())
+            }
+        };
+        if &header.configuration != identity {
             return Err(bad("different JIT configuration or processor features"));
         }
         if header.layouts != layouts() {
@@ -279,9 +287,6 @@ fn text<'a>(bytes: &'a [u8], texts: &[Range<usize>], id: usize) -> Result<&'a st
 #[derive(Default)]
 struct Writer {
     names: names::Names,
-    symbols: HashMap<String, (usize, usize)>,
-    bindings: Vec<u8>,
-    count: usize,
     #[cfg(target_family = "wasm")]
     types: calcvba_wasm_code::StoredTypes,
     bodies: Vec<u8>,
@@ -292,10 +297,12 @@ impl JitEngine {
         &self,
         programs: &[&CalcProgram],
         library: &str,
-        keep: &dyn Fn(usize) -> bool,
+        keep: &dyn Fn(&CalcProgram, usize) -> bool,
     ) -> Result<Vec<u8>> {
         let p = project(programs, library)?;
-        let keep: Vec<_> = (0..programs[p].funcs.len()).map(keep).collect();
+        let keep: Vec<_> = (0..programs[p].funcs.len())
+            .map(|i| keep(programs[p], i))
+            .collect();
         let configuration = configuration()?;
         let compiler = Compiler::prepare(
             programs,
@@ -346,7 +353,7 @@ impl Writer {
             layouts: layouts(),
             projects,
             texts: self.names.texts.len(),
-            symbols: self.count,
+            symbols: self.names.count(),
         };
         let mut output = MAGIC.to_vec();
         output.extend([0; 8]);
@@ -354,7 +361,7 @@ impl Writer {
         for text in self.names.texts {
             record(&mut output, text.as_bytes())?;
         }
-        output.extend(self.bindings);
+        output.extend(self.names.bindings);
         #[cfg(target_family = "wasm")]
         record(&mut output, &self.types.encode())?;
         #[cfg(not(target_family = "wasm"))]
@@ -376,26 +383,33 @@ impl Writer {
         let symbols = function.names.take().expect("export bindings");
         let code = compile(&*image.later.configuration.isa, id, function, true)
             .map_err(|why| image.no_code(at, frameless, &why))?;
-        let (kind, hints, bytes, addresses) = image.with_module(|module| {
-            let callee = |id| {
-                format!(
-                    "helper:{}",
-                    module.declarations().get_function_decl(id).linkage_name(id)
-                )
-            };
+        let (kind, hints, bytes, patches) = image.with_module(|module| {
+            let callee = |id| module.declarations().get_function_decl(id).linkage_name(id);
             #[cfg(target_family = "wasm")]
             {
-                let body = self.types.freeze(code.body, &symbols, callee);
-                Ok((body.signature, body.hints, body.bytes, body.addresses))
+                use calcvba_wasm_code::StoredTarget;
+                let body = self.types.freeze(code.body);
+                let mut patches = Vec::with_capacity(body.addresses.len());
+                for (offset, target) in body.addresses {
+                    let (id, add) = match target {
+                        StoredTarget::Binding(i) => self.names.binding(&symbols[i as usize])?,
+                        StoredTarget::Function(id) => self.names.helper(&callee(id))?,
+                        StoredTarget::Stack(low) => {
+                            (self.names.intern(names::Symbol::Stack(low))?, 0)
+                        }
+                    };
+                    patches.push((offset, id, add));
+                }
+                Ok((body.signature, body.hints, body.bytes, patches))
             }
             #[cfg(not(target_family = "wasm"))]
             {
                 use cranelift_codegen::binemit::Reloc;
                 use cranelift_module::ModuleRelocTarget;
                 let mut bytes = code.bytes;
-                let mut addresses = Vec::new();
+                let mut patches = Vec::with_capacity(code.relocs.len());
                 for reloc in code.relocs {
-                    let name = match (&reloc.kind, &reloc.name, reloc.addend) {
+                    let (id, add) = match (&reloc.kind, &reloc.name, reloc.addend) {
                         (
                             Reloc::Abs8,
                             ModuleRelocTarget::User {
@@ -403,7 +417,7 @@ impl Writer {
                                 index,
                             },
                             0,
-                        ) => symbols[*index as usize].clone(),
+                        ) => self.names.binding(&symbols[*index as usize])?,
                         (
                             Reloc::Abs8,
                             ModuleRelocTarget::User {
@@ -411,7 +425,7 @@ impl Writer {
                                 index,
                             },
                             0,
-                        ) => callee(ClifFuncId::from_u32(*index)),
+                        ) => self.names.helper(&callee(ClifFuncId::from_u32(*index)))?,
                         _ => {
                             return Err(image.no_code(
                                 at,
@@ -425,25 +439,11 @@ impl Writer {
                     };
                     let offset = reloc.offset as usize;
                     bytes[offset..offset + 8].fill(0);
-                    addresses.push((offset, name));
+                    patches.push((offset, id, add));
                 }
-                Ok((code.align as u32, Vec::new(), bytes, addresses))
+                Ok((code.align as u32, Vec::new(), bytes, patches))
             }
         })?;
-        let mut patches = Vec::with_capacity(addresses.len());
-        for (offset, name) in addresses {
-            let (id, add) = if let Some(entry) = self.symbols.get(&name) {
-                *entry
-            } else {
-                let (symbol, add) = self.names.parse(&name)?;
-                let id = self
-                    .names
-                    .intern(symbol, &mut self.count, &mut self.bindings)?;
-                self.symbols.insert(name, (id, add));
-                (id, add)
-            };
-            patches.push((offset, id, add));
-        }
         let mut body = Vec::new();
         record(
             &mut body,
@@ -544,6 +544,7 @@ impl NativeCode<'_> {
             }
             Ok::<_, JitError>(())
         })();
+        drop(bindings);
         self.keep(literals);
         linked?;
         #[cfg(target_family = "wasm")]

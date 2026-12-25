@@ -3,13 +3,13 @@
 use super::*;
 use calcvba_ir::ComMethodRef;
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, PartialEq, Eq, Hash)]
 pub(super) enum Payload {
     Bits(i64),
     Text(usize),
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, PartialEq, Eq, Hash)]
 pub(super) enum Symbol {
     Helper(usize),
     KeepingRegisters,
@@ -40,7 +40,7 @@ pub(super) enum Symbol {
     },
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, PartialEq, Eq, Hash)]
 pub(super) enum Part {
     Instruction,
     Fields,
@@ -52,7 +52,8 @@ pub(super) struct Names {
     pub(super) texts: Vec<String>,
     pub(super) projects: Vec<usize>,
     ids: HashMap<String, usize>,
-    sites: HashMap<(usize, usize, usize, usize), usize>,
+    symbols: HashMap<Symbol, usize>,
+    pub(super) bindings: Vec<u8>,
 }
 
 fn helpers() -> impl Iterator<Item = Helper> {
@@ -89,38 +90,38 @@ impl Names {
         }
     }
 
-    pub(super) fn intern(
-        &mut self,
-        symbol: Symbol,
-        count: &mut usize,
-        bindings: &mut Vec<u8>,
-    ) -> Result<usize> {
-        if let Symbol::Site { at, .. } = &symbol {
-            if let Some(&id) = self.sites.get(at) {
-                return Ok(id);
-            }
-            self.sites.insert(*at, *count);
-        }
-        record(bindings, &packed::to_bytes(&symbol).map_err(bad)?)?;
-        *count += 1;
-        Ok(*count - 1)
+    pub(super) fn count(&self) -> usize {
+        self.symbols.len()
     }
 
-    pub(super) fn parse(&mut self, name: &str) -> Result<(Symbol, usize)> {
+    // The addend is separate: a member call and its shape check need the
+    // same mutable site. All fields of the site itself must agree.
+    pub(super) fn intern(&mut self, symbol: Symbol) -> Result<usize> {
+        if let Some(&id) = self.symbols.get(&symbol) {
+            return Ok(id);
+        }
+        record(&mut self.bindings, &packed::to_bytes(&symbol).map_err(bad)?)?;
+        let id = self.symbols.len();
+        self.symbols.insert(symbol, id);
+        Ok(id)
+    }
+
+    pub(super) fn helper(&mut self, name: &str) -> Result<(usize, usize)> {
+        static NUMBERS: OnceLock<HashMap<&str, usize>> = OnceLock::new();
+        let numbers =
+            NUMBERS.get_or_init(|| helpers().enumerate().map(|(i, h)| (h.name, i)).collect());
+        let &number = numbers
+            .get(name)
+            .ok_or_else(|| bad(format!("unknown helper {name}")))?;
+        Ok((self.intern(Symbol::Helper(number))?, 0))
+    }
+
+    pub(super) fn binding(&mut self, name: &str) -> Result<(usize, usize)> {
         let (kind, data) = name.split_once(':').ok_or_else(invalid)?;
         let mut add = 0;
         let symbol = match kind {
             "helper" if data == "keeping_registers" => Symbol::KeepingRegisters,
-            "helper" => Symbol::Helper(
-                helpers()
-                    .position(|h| h.name == data)
-                    .ok_or_else(|| bad(format!("unknown helper {data}")))?,
-            ),
-            "stack" => Symbol::Stack(match data {
-                "low" => true,
-                "pointer" => false,
-                _ => return Err(bad("unknown stack cell")),
-            }),
+            "helper" => return self.helper(data),
             "unit" => Symbol::Unit(self.project(&parse::<String>(data)?)),
             "program" => Symbol::Program(self.project(&parse::<String>(data)?)),
             "entry" => {
@@ -222,7 +223,7 @@ impl Names {
             }
             _ => return Err(bad(format!("unsupported binding {kind}"))),
         };
-        Ok((symbol, add))
+        Ok((self.intern(symbol)?, add))
     }
 }
 
@@ -249,10 +250,16 @@ impl StoredCode {
         let programs = &image.later.programs;
         let string = |id| text(&self.bytes, &self.texts, id);
         let program = |id| project(programs, string(id)?);
-        let payload = |value| -> Result<i64> {
+        let payload = |value, index: i32| -> Result<i64> {
             Ok(match value {
                 Payload::Bits(n) => n,
-                Payload::Text(id) => string(id)?.as_ptr() as i64,
+                Payload::Text(id) => {
+                    let s = string(id)?;
+                    if usize::try_from(index) != Ok(s.len()) {
+                        return Err(invalid());
+                    }
+                    s.as_ptr() as i64
+                }
             })
         };
         Ok(match symbol {
@@ -343,7 +350,7 @@ impl StoredCode {
                     Ok(JitVariantOperandDesc {
                         kind,
                         _pad: 0,
-                        value: payload(value)?,
+                        value: payload(value, index)?,
                         area,
                         index,
                     })
@@ -355,7 +362,7 @@ impl StoredCode {
                     Ok(JitCallArgDesc {
                         kind,
                         aux,
-                        value: payload(value)?,
+                        value: payload(value, index)?,
                         area,
                         index,
                     })
@@ -367,7 +374,7 @@ impl StoredCode {
                     let (ptr, len) = match id {
                         Some(id) => {
                             let s = string(id)?;
-                            (s.as_ptr() as i64, s.len() as i32)
+                            (s.as_ptr() as i64, i32::try_from(s.len()).map_err(bad)?)
                         }
                         None => (0, -1),
                     };
@@ -425,5 +432,73 @@ impl StoredCode {
                     .ptr as usize
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_matching_sites_share_their_shape_cache() {
+        let mut names = Names::default();
+        let mut site = |member: &str, offset: usize| {
+            let data = serde_json::json!([
+                "Library",
+                1,
+                2,
+                3,
+                member,
+                ProjectMemberKind::Method,
+                true,
+                false,
+                null,
+                null,
+                null,
+                offset
+            ]);
+            names.binding(&format!("site:{data}")).unwrap()
+        };
+        let (call, _) = site("Open", 0);
+        let shape = std::mem::offset_of!(plain::MemberSite, shape);
+        assert_eq!(site("Open", shape), (call, shape));
+        assert_ne!(site("Close", 0).0, call);
+    }
+
+    #[test]
+    #[cfg(any(target_arch = "x86_64", target_arch = "wasm32"))]
+    fn stored_text_descriptors_require_the_exact_byte_length() {
+        let library = CalcProgram::empty();
+        let programs = [&library];
+        let config = configuration().unwrap();
+        let image =
+            Compiler::compile_image_with_configuration(&programs, &config, None, &[]).unwrap();
+        let mut writer = Writer::default();
+        let text = writer.names.text("é");
+        let kind = JIT_VARIANT_OPERAND_STR_UTF8;
+        for len in [-1, 1, 2, 3] {
+            writer
+                .names
+                .intern(Symbol::Operands(vec![(kind, Payload::Text(text), 0, len)]))
+                .unwrap();
+            writer
+                .names
+                .intern(Symbol::Arguments(vec![(
+                    JIT_CALL_ARG_BYVAL_VARIANT,
+                    kind,
+                    Payload::Text(text),
+                    0,
+                    len,
+                )]))
+                .unwrap();
+        }
+        let bytes = writer.write(&image.code, 0, &[]).unwrap();
+        let file = StoredCode::read(bytes.into(), &programs, &[]).unwrap();
+        let literals = Literals::default();
+        for (pair, len) in [-1, 1, 2, 3].into_iter().enumerate() {
+            for id in [pair * 2, pair * 2 + 1] {
+                assert_eq!(file.resolve(id, &image.code, &literals).is_ok(), len == 2);
+            }
+        }
     }
 }

@@ -24,7 +24,7 @@ mod flow;
 mod instructions_test;
 mod stack;
 mod stored;
-pub use stored::{StoredBody, StoredTypes, patch_address, stack_cell};
+pub use stored::{StoredBody, StoredTarget, StoredTypes, patch_address, stack_cell};
 
 pub use body::Body;
 pub use stack::bounds as stack_bounds;

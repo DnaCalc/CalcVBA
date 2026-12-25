@@ -745,11 +745,10 @@ struct Loaded {
 }
 
 impl LowerFunc<'_> {
-    // Export may target a smaller feature set than the machine running the writer.
-    fn use_fma(&self, module: &impl Module) -> bool {
+    // The module may target a smaller feature set than the running processor.
+    fn use_fma(module: &impl Module) -> bool {
         has_fma()
-            && (!self.literals.export
-                || !cfg!(target_arch = "x86_64")
+            && (!cfg!(target_arch = "x86_64")
                 || module
                     .isa()
                     .isa_flags()
@@ -863,7 +862,7 @@ impl LowerFunc<'_> {
         }
         let mut machine = Emitter {
             builder,
-            fma: self.use_fma(module),
+            fma: Self::use_fma(module),
         };
         let mut checked = Checked {
             machine: &mut machine,
@@ -919,7 +918,7 @@ impl LowerFunc<'_> {
                 self.enter_cold(builder, rare);
                 let mut machine = Emitter {
                     builder,
-                    fma: self.use_fma(module),
+                    fma: Self::use_fma(module),
                 };
                 let mut checked = Checked {
                     machine: &mut machine,
@@ -960,7 +959,7 @@ impl LowerFunc<'_> {
         };
         let mut machine = Emitter {
             builder,
-            fma: self.use_fma(module),
+            fma: Self::use_fma(module),
         };
         let answer = Checked {
             machine: &mut machine,

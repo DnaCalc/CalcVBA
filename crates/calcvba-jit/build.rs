@@ -44,8 +44,11 @@ fn main() {
         sources(Path::new(&format!("{path}/src")), &mut hash);
     }
     println!("cargo:rustc-env=CALCVBA_CODE_ID={:016x}", hash.finish());
-    println!(
-        "cargo:rustc-env=CALCVBA_CODE_TARGET={}",
+    // Node writes the same Wasm bodies that a browser loads.
+    let target = if std::env::var("CARGO_CFG_TARGET_ARCH").unwrap() == "wasm32" {
+        "wasm32".into()
+    } else {
         std::env::var("TARGET").unwrap()
-    );
+    };
+    println!("cargo:rustc-env=CALCVBA_CODE_TARGET={target}");
 }

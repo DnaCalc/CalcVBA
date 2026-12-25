@@ -625,13 +625,10 @@ impl Module {
     ) -> Result<Vec<u8>, Error> {
         #[cfg(feature = "jit")]
         {
-            let programs = self.programs();
-            let library = programs
-                .iter()
-                .find(|p| p.unit_name.eq_ignore_ascii_case(project))
-                .ok_or_else(|| Error::Compile(format!("unknown library {project:?}")))?;
             calcvba_jit::JitEngine
-                .stored_code(&programs, project, &|i| keep(&procedure_name(library, i)))
+                .stored_code(&self.programs(), project, &|library, i| {
+                    keep(&procedure_name(library, i))
+                })
                 .map_err(jit_error)
         }
         #[cfg(not(feature = "jit"))]

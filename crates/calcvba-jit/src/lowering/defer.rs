@@ -92,11 +92,7 @@ impl LowerFunc<'_> {
         }
         // Most instructions work for every possible refinement. Only where the exact
         // lane matters, ask the same analysis as begin_inline, once for the procedure.
-        let refined = std::cell::LazyCell::new(|| {
-            let mut plan = crate::plan::Plan::default();
-            plan.refine(self.program, func);
-            plan.refined
-        });
+        let refined = std::cell::LazyCell::new(|| crate::plan::Plan::refine(self.program, func));
         let narrowed = |place: CalcPlace| match place {
             CalcPlace::Temp(id) if func.temps[id.0] == CalcTy::Variant => {
                 refined.ty(id.0).and_then(Lane::of)
@@ -106,9 +102,7 @@ impl LowerFunc<'_> {
         for block in &func.blocks {
             for (index, inst) in block.instrs.iter().enumerate() {
                 if replaces_reference(inst, &references)
-                    || needs_declared_types(self.func, inst)
-                        .iter()
-                        .any(|place| narrowed(*place).is_some())
+                    || needs_declared_types(func, inst, &narrowed)
                     || !self.admits(inst, &block.instrs[index + 1..], &narrowed)?
                 {
                     return Ok(false);
@@ -846,17 +840,14 @@ fn replaces_reference(inst: &CalcInst, references: &std::collections::HashSet<Ca
             if references.contains(dst))
 }
 
-/// The places an arm of [`LowerFunc::admits`] judges by their declared types. Compiled code may
-/// give a Variant temporary a number's type (`refine.rs`), which these instructions do not take
-/// or lower in another way. The others lower for every type their operands can have.
-fn needs_declared_types(func: &CalcFunc, inst: &CalcInst) -> Vec<CalcPlace> {
-    let used = |operands: [&CalcOperand; 2]| {
-        let places = operands.into_iter().filter_map(|operand| match operand {
-            CalcOperand::Use(place) => Some(*place),
-            CalcOperand::Const(_) => None,
-        });
-        places.collect()
-    };
+/// Does this instruction rely on a declared Variant that the planner narrows?
+/// Arrays and records require the original carrier. Integer arithmetic may choose
+/// another lowering when either operand has a scalar lane.
+fn needs_declared_types(
+    func: &CalcFunc,
+    inst: &CalcInst,
+    narrowed: &impl Fn(CalcPlace) -> Option<Lane>,
+) -> bool {
     let is_integer = |place: CalcPlace| {
         let ty = match place {
             CalcPlace::Local(id) => func.locals.get(id.0).map(|local| &local.ty),
@@ -878,9 +869,11 @@ fn needs_declared_types(func: &CalcFunc, inst: &CalcInst) -> Vec<CalcPlace> {
         | CalcInst::ArrayErase { array: place, .. }
         | CalcInst::ArrayRedim { dst: place, .. }
         | CalcInst::RecordSet { record: place, .. }
-        | CalcInst::RecordArraySet { record: place, .. } => vec![*place],
-        CalcInst::Arith { dst, lhs, rhs, .. } if is_integer(*dst) => used([lhs, rhs]),
-        _ => Vec::new(),
+        | CalcInst::RecordArraySet { record: place, .. } => narrowed(*place).is_some(),
+        CalcInst::Arith { dst, lhs, rhs, .. } if is_integer(*dst) => [lhs, rhs].into_iter().any(
+            |operand| matches!(operand, CalcOperand::Use(place) if narrowed(*place).is_some()),
+        ),
+        _ => false,
     }
 }
 

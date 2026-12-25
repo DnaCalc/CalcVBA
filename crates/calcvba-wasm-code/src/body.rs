@@ -13,7 +13,7 @@ use cranelift_codegen::ir::{
 };
 use cranelift_module::FuncId;
 use std::cmp::Reverse;
-use std::collections::{BinaryHeap, HashMap};
+use std::collections::BinaryHeap;
 use wasm_encoder::{
     BlockType, BranchHint, Encode, Ieee32, Ieee64, InstructionSink, MemArg, MemArgTarget, ValType,
 };
@@ -193,6 +193,22 @@ enum Place {
     Local(u32),
 }
 
+/// Only the four numeric types returned by val_type have locals.
+#[derive(Default)]
+struct FreeLocals([Vec<u32>; 4]);
+
+impl FreeLocals {
+    fn of(&mut self, ty: ValType) -> &mut Vec<u32> {
+        &mut self.0[match ty {
+            ValType::I32 => 0,
+            ValType::I64 => 1,
+            ValType::F32 => 2,
+            ValType::F64 => 3,
+            _ => unreachable!("non-numeric local"),
+        }]
+    }
+}
+
 struct Writer<'f> {
     func: &'f Function,
     flow: Flow,
@@ -205,7 +221,7 @@ struct Writer<'f> {
     /// Used in the block that makes it and nowhere else.
     short: SecondaryMap<Value, bool>,
     /// Locals of values that are not needed any more.
-    free: HashMap<ValType, Vec<u32>>,
+    free: FreeLocals,
     scopes: Vec<Scope>,
     slots: SecondaryMap<StackSlot, u32>,
     /// The local with the address of the stack slots.
@@ -261,7 +277,7 @@ pub(crate) fn translate(func: &Function) -> Result<Body, String> {
         uses: SecondaryMap::new(),
         counted: SecondaryMap::new(),
         short: SecondaryMap::with_default(true),
-        free: HashMap::new(),
+        free: FreeLocals::default(),
         scopes: Vec::new(),
         slots: SecondaryMap::new(),
         frame: None,
@@ -270,7 +286,7 @@ pub(crate) fn translate(func: &Function) -> Result<Body, String> {
         blocks,
         cold: leads_to_cold(&shape.successors, shape.cold),
     };
-    writer.survey(&number);
+    writer.survey(&shape.successors);
     writer.write(&number)?;
     Ok(writer.body)
 }
@@ -300,10 +316,6 @@ impl Writer<'_> {
         instruction.encode(&mut self.body.code);
     }
 
-    fn resolve(&self, value: Value) -> Value {
-        self.func.dfg.resolve_aliases(value)
-    }
-
     fn ty(&self, value: Value) -> Type {
         self.func.dfg.value_type(value)
     }
@@ -316,47 +328,64 @@ impl Writer<'_> {
     }
 
     /// Count the uses of every value and choose what is written inside its use.
-    fn survey(&mut self, number: &SecondaryMap<Block, usize>) {
+    fn survey(&mut self, successors: &[Vec<usize>]) {
         let func = self.func;
         for (index, param) in func.dfg.block_params(self.blocks[0]).iter().enumerate() {
             self.places[*param] = Some(Place::Local(index as u32));
         }
+        // compile has already resolved every alias, including in jump arguments.
         let mut home = SecondaryMap::with_default(usize::MAX);
-        for block in self.blocks.clone() {
+        let values = func.dfg.num_values();
+        home.resize(values);
+        self.uses.resize(values);
+        self.short.resize(values);
+        self.places.resize(values);
+        let mut reached = vec![false; self.blocks.len()];
+        for (node, &block) in self.flow.block.iter().enumerate() {
+            if self.flow.dispatcher != Some(node) && self.flow.position[node] != usize::MAX {
+                reached[block] = true;
+            }
+        }
+        let mut used = Vec::new();
+        for (here, &block) in self.blocks.iter().enumerate() {
+            if !reached[here] {
+                continue;
+            }
             for param in func.dfg.block_params(block) {
-                home[*param] = number[block];
+                home[*param] = here;
                 self.short[*param] = false;
             }
             for inst in func.layout.block_insts(block) {
                 for result in func.dfg.inst_results(inst) {
-                    home[*result] = number[block];
+                    home[*result] = here;
                 }
-            }
-        }
-        let mut reached = vec![false; self.blocks.len()];
-        for (node, block) in self.flow.block.iter().enumerate() {
-            if self.flow.dispatcher != Some(node) {
-                reached[*block] |= self.flow.position[node] != usize::MAX;
-            }
-        }
-        let reachable: Vec<Block> = self
-            .blocks
-            .iter()
-            .copied()
-            .filter(|block| reached[number[*block]])
-            .collect();
-        for block in &reachable {
-            for inst in func.layout.block_insts(*block) {
-                for arg in func.dfg.inst_values(inst) {
-                    let arg = func.dfg.resolve_aliases(arg);
+                // A local definition precedes its uses. If the definition has not
+                // been seen, it must be in another block. The span always includes
+                // the definition, so we need not record earlier uses there.
+                let mut count = |arg: Value| {
                     self.uses[arg] += 1;
-                    self.short[arg] &= home[arg] == number[*block];
+                    if home[arg] != here || !self.short[arg] {
+                        self.short[arg] = false;
+                        used.push((arg, here));
+                    }
+                };
+                if func.dfg.insts[inst].opcode().is_branch() {
+                    // Include the arguments passed to each destination.
+                    func.dfg.inst_values(inst).for_each(count);
+                } else {
+                    for &arg in func.dfg.inst_args(inst) {
+                        count(arg);
+                    }
                 }
             }
         }
         let mut depth: SecondaryMap<Value, u32> = SecondaryMap::new();
-        for block in &reachable {
-            for inst in func.layout.block_insts(*block) {
+        depth.resize(values);
+        for (here, &block) in self.blocks.iter().enumerate() {
+            if !reached[here] {
+                continue;
+            }
+            for inst in func.layout.block_insts(block) {
                 let op = func.dfg.insts[inst].opcode();
                 let [result] = func.dfg.inst_results(inst) else {
                     continue;
@@ -371,8 +400,7 @@ impl Writer<'_> {
                     && !op.can_store()
                     && !op.is_call()
                     && op != Opcode::GetStackPointer;
-                let inside = |arg: &Value| {
-                    let arg = func.dfg.resolve_aliases(*arg);
+                let inside = |&arg: &Value| {
                     let inside = self.places[arg] == Some(Place::Inside);
                     if inside { depth[arg] } else { 0 }
                 };
@@ -389,9 +417,12 @@ impl Writer<'_> {
                 };
             }
         }
-        self.counted = self.uses.clone();
+        if self.flow.dispatcher.is_some() {
+            self.counted = self.uses.clone();
+        }
         // What only an unused calculation uses is still calculated; that is rare and harmless.
-        self.share_locals(&reachable, &home, number);
+        used.retain(|(arg, _)| self.places[*arg].is_none());
+        self.share_locals(&mut used, &home, successors);
     }
 
     /// Give the values that cross blocks their locals. A local serves one value after another,
@@ -401,107 +432,96 @@ impl Writer<'_> {
     /// of a value that ends with the jump.
     fn share_locals(
         &mut self,
-        reachable: &[Block],
+        used: &mut Vec<(Value, usize)>,
         home: &SecondaryMap<Value, usize>,
-        number: &SecondaryMap<Block, usize>,
+        successors: &[Vec<usize>],
     ) {
-        let func = self.func;
-        let nodes = self.flow.block.len();
-        let mut nodes_of = vec![Vec::new(); self.blocks.len()];
-        for (node, block) in self.flow.block.iter().enumerate() {
-            if self.flow.position[node] != usize::MAX && self.flow.dispatcher != Some(node) {
-                nodes_of[*block].push(node);
-            }
-        }
-        let mut predecessors = vec![Vec::new(); nodes];
-        let mut used = Vec::new();
-        for block in reachable {
-            let here = number[*block];
-            for inst in func.layout.block_insts(*block) {
-                for arg in func.dfg.inst_values(inst) {
-                    let arg = func.dfg.resolve_aliases(arg);
-                    if !self.short[arg] && self.places[arg].is_none() {
-                        used.push((arg, here));
-                    }
-                }
-            }
-            let last = func.layout.last_inst(*block).into_iter();
-            let calls = last.flat_map(|last| {
-                func.dfg.insts[last]
-                    .branch_destination(&func.dfg.jump_tables, &func.dfg.exception_tables)
-            });
-            for call in calls {
-                for from in &nodes_of[here] {
-                    predecessors[self.target(*from, *call, number)].push(*from);
-                }
-            }
-        }
         used.sort_unstable();
         used.dedup();
-        // Without a dispatcher a value lives in all blocks from the first to the last, and the
-        // loops there are enough to know: by position, where each starts and ends.
-        let loops = self.flow.dispatcher.is_none().then(|| {
-            let mut loops: Vec<(usize, usize)> = Vec::new();
-            for (node, from) in predecessors.iter().enumerate() {
-                let start = self.flow.position[node];
-                let end = from.iter().map(|from| self.flow.position[*from]).max();
-                loops.extend(end.filter(|end| *end >= start).map(|end| (start, end)));
+        let mut spans = Vec::new();
+        if self.flow.dispatcher.is_none() {
+            // Each block has one position. Only backward edges can extend a span.
+            let position = &self.flow.position;
+            let mut loops = Vec::new();
+            for (from, targets) in successors.iter().enumerate() {
+                let end = position[from];
+                if end != usize::MAX {
+                    for &to in targets {
+                        if position[to] <= end {
+                            loops.push((position[to], end));
+                        }
+                    }
+                }
             }
             loops.sort_unstable();
-            loops
-        });
-        let mut spans = Vec::new();
-        let mut seen = vec![usize::MAX; nodes];
-        for uses in used.chunk_by(|a, b| a.0 == b.0) {
-            let value = uses[0].0;
-            let homes = &nodes_of[home[value]];
-            let used_in = uses.iter().flat_map(|(_, block)| &nodes_of[*block]);
-            let mut span = (usize::MAX, 0);
-            if let Some(loops) = &loops {
-                for node in homes.iter().chain(used_in) {
-                    let at = self.flow.position[*node];
-                    span = (span.0.min(at), span.1.max(at));
-                }
+            for uses in used.chunk_by(|a, b| a.0 == b.0) {
+                let value = uses[0].0;
+                let start = position[home[value]];
+                let mut end = uses
+                    .iter()
+                    .map(|(_, block)| position[*block])
+                    .max()
+                    .unwrap()
+                    .max(start);
                 // A value from before a loop is needed until the loop ends.
-                let inside = loops.partition_point(|(header, _)| *header <= span.0);
-                for (header, end) in &loops[inside..] {
-                    if *header > span.1 {
+                let inside = loops.partition_point(|(header, _)| *header <= start);
+                for &(header, last) in &loops[inside..] {
+                    if header > end {
                         break;
                     }
-                    span.1 = span.1.max(*end);
+                    end = end.max(last);
+                }
+                spans.push((start, end, value));
+            }
+        } else {
+            // A dispatcher can give a block several copies. Walk back from
+            // every use to the definitions in the original control flow.
+            let nodes = self.flow.block.len();
+            let mut nodes_of = vec![Vec::new(); self.blocks.len()];
+            let mut predecessors = vec![Vec::new(); nodes];
+            for (node, &block) in self.flow.block.iter().enumerate() {
+                if self.flow.position[node] != usize::MAX && self.flow.dispatcher != Some(node) {
+                    nodes_of[block].push(node);
+                    for &to in &successors[block] {
+                        predecessors[self.flow.target(node, to)].push(node);
+                    }
+                }
+            }
+            let mut seen = vec![usize::MAX; nodes];
+            let mut left: Vec<usize> = Vec::new();
+            for uses in used.chunk_by(|a, b| a.0 == b.0) {
+                let value = uses[0].0;
+                left.extend(&nodes_of[home[value]]);
+                left.extend(uses.iter().flat_map(|(_, block)| &nodes_of[*block]));
+                let mut span = (usize::MAX, 0);
+                while let Some(node) = left.pop() {
+                    if seen[node] == spans.len() {
+                        continue;
+                    }
+                    seen[node] = spans.len();
+                    let at = self.flow.position[node];
+                    span = (span.0.min(at), span.1.max(at));
+                    if self.flow.block[node] != home[value] {
+                        left.extend(&predecessors[node]);
+                    }
                 }
                 spans.push((span.0, span.1, value));
-                continue;
             }
-            let mut left = homes.clone();
-            left.extend(used_in);
-            while let Some(node) = left.pop() {
-                if seen[node] == spans.len() {
-                    continue;
-                }
-                seen[node] = spans.len();
-                let at = self.flow.position[node];
-                span = (span.0.min(at), span.1.max(at));
-                if self.flow.block[node] != home[value] {
-                    left.extend(&predecessors[node]);
-                }
-            }
-            spans.push((span.0, span.1, value));
         }
         spans.sort_unstable();
         let mut held = BinaryHeap::new();
-        let mut free: HashMap<ValType, Vec<u32>> = HashMap::new();
+        let mut free = FreeLocals::default();
         for (from, to, value) in spans {
             while let Some(Reverse((end, local))) = held.peek().copied()
                 && end < from
             {
                 held.pop();
-                free.entry(self.local_type(local)).or_default().push(local);
+                free.of(self.local_type(local)).push(local);
             }
             let Ok(ty) = val_type(self.ty(value)) else {
                 continue;
             };
-            let local = free.get_mut(&ty).and_then(Vec::pop);
+            let local = free.of(ty).pop();
             let local = local.unwrap_or_else(|| self.new_local(ty));
             held.push(Reverse((to, local)));
             self.places[value] = Some(Place::Local(local));
@@ -519,12 +539,12 @@ impl Writer<'_> {
     }
 
     fn borrow(&mut self, ty: ValType) -> u32 {
-        let free = self.free.get_mut(&ty).and_then(Vec::pop);
+        let free = self.free.of(ty).pop();
         free.unwrap_or_else(|| self.new_local(ty))
     }
 
     fn give_back(&mut self, ty: ValType, local: u32) {
-        self.free.entry(ty).or_default().push(local);
+        self.free.of(ty).push(local);
     }
 
     /// The local of a value.
@@ -555,7 +575,6 @@ impl Writer<'_> {
 
     /// Push a value. The upper bits of a narrow one mean nothing.
     fn push(&mut self, value: Value) -> Result<(), String> {
-        let value = self.resolve(value);
         if self.places[value] == Some(Place::Inside) {
             let inst = self.maker(value).ok_or("a parameter without a local")?;
             return self.calculate(inst);
@@ -575,7 +594,6 @@ impl Writer<'_> {
 
     /// Whether the upper bits of a narrow value are known to be zero.
     fn is_clean(&self, value: Value) -> bool {
-        let value = self.resolve(value);
         self.maker(value).is_some_and(|inst| {
             matches!(
                 self.func.dfg.insts[inst].opcode(),
@@ -616,9 +634,8 @@ impl Writer<'_> {
     /// Push 0 for zero and something else for any other integer, or with `zero` the opposite.
     fn push_condition(&mut self, value: Value, zero: bool) -> Result<(), String> {
         let func = self.func;
-        let made = self.resolve(value);
-        if self.places[made] == Some(Place::Inside)
-            && let Some(inst) = self.maker(made)
+        if self.places[value] == Some(Place::Inside)
+            && let Some(inst) = self.maker(value)
             && let InstructionData::IntCompare { cond, args, .. } = func.dfg.insts[inst]
         {
             let cond = if zero { cond.complement() } else { cond };
@@ -638,7 +655,7 @@ impl Writer<'_> {
     }
 
     fn is_zero(&self, value: Value) -> bool {
-        let maker = self.maker(self.resolve(value));
+        let maker = self.maker(value);
         let data = maker.map(|inst| self.func.dfg.insts[inst]);
         matches!(data, Some(InstructionData::UnaryImm { opcode: Opcode::Iconst, imm }) if imm.bits() == 0)
     }
@@ -768,10 +785,13 @@ impl Writer<'_> {
         let func = self.func;
         for inst in func.layout.block_insts(block) {
             // Written before, when this block has a copy.
-            for result in func.dfg.inst_results(inst) {
-                if self.short[*result] && matches!(self.places[*result], Some(Place::Local(_))) {
-                    self.places[*result] = None;
-                    self.uses[*result] = self.counted[*result];
+            if self.flow.dispatcher.is_some() {
+                for result in func.dfg.inst_results(inst) {
+                    if self.short[*result] && matches!(self.places[*result], Some(Place::Local(_)))
+                    {
+                        self.places[*result] = None;
+                        self.uses[*result] = self.counted[*result];
+                    }
                 }
             }
             if func.dfg.insts[inst].opcode().is_terminator() {
@@ -854,13 +874,12 @@ impl Writer<'_> {
     fn pass(&mut self, from: usize, call: BlockCall, target: usize) -> Result<(), String> {
         let func = self.func;
         let params = func.dfg.block_params(self.blocks[self.flow.block[target]]);
-        let args: Vec<_> = call.args(&func.dfg.value_lists).collect();
-        let mut passed = Vec::with_capacity(args.len());
+        let args = call.args(&func.dfg.value_lists);
+        let mut passed = Vec::new();
         for (param, arg) in params.iter().zip(args) {
             let BlockArg::Value(arg) = arg else {
                 return Err("a jump with the result of a call".into());
             };
-            let arg = self.resolve(arg);
             // One may have got the local of the other, which ends here.
             let same = self.places[arg] == self.places[*param]
                 && matches!(self.places[arg], Some(Place::Local(_)))
@@ -1063,8 +1082,7 @@ impl Writer<'_> {
                 self.push_arguments(sig_ref, &args[1..])?;
                 self.push_i32(args[0])?;
                 let kind = self.type_index(sig_ref)?;
-                let callee = self.func.dfg.resolve_aliases(args[0]);
-                if let Some(callee) = self.func.dfg.value_def(callee).inst()
+                if let Some(callee) = self.func.dfg.value_def(args[0]).inst()
                     && let InstructionData::UnaryImm { imm, .. } = self.func.dfg.insts[callee]
                 {
                     let address = imm.bits() as u32;

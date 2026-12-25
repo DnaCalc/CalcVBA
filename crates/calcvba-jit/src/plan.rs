@@ -152,9 +152,6 @@ pub(crate) struct Plan {
     pub(crate) returned: HashSet<usize>,
     /// How often each temporary is written and read in the whole procedure.
     pub(crate) uses: Vec<(usize, usize)>,
-    /// Temporaries for a UDT array element that compiled code reads or writes in place. Where
-    /// it cannot, it releases them itself.
-    in_place: HashSet<usize>,
     /// By block position and instruction index.
     pub(crate) boundaries: HashMap<(usize, usize), Release>,
     /// What to release on the way to a block when a fault leads there: the next boundary only
@@ -277,17 +274,12 @@ struct Facts {
 }
 
 impl Facts {
-    fn unreached(temps: usize) -> Self {
+    fn unreached(temps: usize, types_only: bool) -> Self {
+        let tracked = if types_only { 0 } else { temps + 1 };
         Self {
             defined: Bits::new(temps + 1, true),
-            owning: Bits::new(temps + 1, false),
-            special: Bits::new(temps + 1, false),
-        }
-    }
-    fn entry(temps: usize) -> Self {
-        Self {
-            defined: Bits::new(temps + 1, false),
-            ..Self::unreached(temps)
+            owning: Bits::new(tracked, false),
+            special: Bits::new(tracked, false),
         }
     }
     /// What temporaries from `first` on may own must be released.
@@ -309,7 +301,12 @@ impl Facts {
         let special = self.special.combine(&other.special, |a, b| a | b);
         defined | owning | special
     }
-    fn step(&mut self, inst: &CalcInst, func: &CalcFunc, plan: &Plan) {
+    fn step<const TYPES_ONLY: bool>(
+        &mut self,
+        inst: &CalcInst,
+        func: &CalcFunc,
+        writes: &[CalcPlace],
+    ) {
         let temps = func.temps.len();
         if let CalcInst::StmtBoundary {
             clear_temps_from, ..
@@ -331,20 +328,22 @@ impl Facts {
         // A reference owns nothing. For a Variant the value of an object may take its place.
         let refers = matches!(inst, CalcInst::MakeRef { dst: CalcPlace::Temp(temp), .. }
             if !matches!(func.temps[temp.0], CalcTy::Variant | CalcTy::Record(_)));
-        for place in written_places(inst) {
+        for place in writes {
             if let CalcPlace::Temp(temp) = place {
                 self.defined.set(temp.0, true);
-                if !refers
-                    && Lane::of(&func.temps[temp.0]).is_none()
-                    && plan.refined.ty(temp.0).is_none()
-                    && !plan.in_place.contains(&temp.0)
-                {
+                if TYPES_ONLY {
+                    continue;
+                }
+                if !refers && Lane::of(&func.temps[temp.0]).is_none() {
                     self.owning.set(temp.0, true);
                 }
                 if special {
                     self.special.set(temp.0, true);
                 }
             }
+        }
+        if TYPES_ONLY {
+            return;
         }
         // Only the lock needs the full helper, and the call that needed it has returned.
         if let CalcInst::ReleaseRef {
@@ -401,8 +400,20 @@ pub(crate) fn used_globals(
 }
 
 impl Plan {
-    /// The first pass over the paths and the types it proves. Admission can stop here.
-    pub(crate) fn refine(&mut self, program: &CalcProgram, func: &CalcFunc) {
+    /// Refinement needs only definite assignment. In particular it does not need to
+    /// compute liveness, releases, registers or constants for admission.
+    pub(crate) fn refine(program: &CalcProgram, func: &CalcFunc) -> Refined {
+        let mut plan = Self::default();
+        plan.analyze::<true>(program, func, &escape_facts(func).temps);
+        plan.refined
+    }
+
+    fn analyze<const TYPES_ONLY: bool>(
+        &mut self,
+        program: &CalcProgram,
+        func: &CalcFunc,
+        escaped: &[bool],
+    ) -> HashSet<usize> {
         self.handles_errors = func.blocks.iter().flat_map(|b| &b.instrs).any(|inst| {
             matches!(
                 inst,
@@ -410,8 +421,9 @@ impl Plan {
             )
         });
         self.runtime_targets = runtime_targets(func, self.handles_errors);
-        let undefined = self.follow_paths(func);
-        self.refined = Refined::new(program, func, &self.runtime_targets, &undefined);
+        let undefined = self.follow_paths::<TYPES_ONLY>(func, escaped);
+        self.refined = Refined::new(program, func, &self.runtime_targets, &undefined, escaped);
+        undefined
     }
 
     /// `frameless` puts every variable of a number in a register: in that form none is shared.
@@ -427,7 +439,7 @@ impl Plan {
                     .insert(CalcPlace::Local(calcvba_ir::LocalId(index)), lane);
             }
         }
-        plan.refine(program, func);
+        let undefined = plan.analyze::<false>(program, func, &escaped.temps);
         for (index, ty) in func.temps.iter().enumerate() {
             let ty = plan.refined.ty(index).unwrap_or(ty);
             if let Some(lane) = Lane::of(ty)
@@ -480,17 +492,42 @@ impl Plan {
         if !frameless {
             plan.find_observed(func);
         }
-        plan.count_uses(func);
+        // Ownership is a union of writes for each temporary, independent of
+        // definite assignment. Solve both together, then omit the temporaries
+        // that never own a value once their types and uses are known.
+        let mut in_place = HashSet::new();
         for block in &func.blocks {
             for index in 0..block.instrs.len() {
                 if let Some(element) =
                     record_element(program, func, &plan.uses, &block.instrs[index..])
                 {
-                    plan.in_place.extend(element.temps);
+                    in_place.extend(element.temps);
                 }
             }
         }
-        plan.follow_paths(func);
+        let prune = |release: &mut Release| {
+            if let Release::Temps(temps) = release {
+                temps.retain(|temp| plan.refined.ty(*temp).is_none() && !in_place.contains(temp));
+                if temps.is_empty() {
+                    *release = Release::Nothing;
+                }
+            }
+        };
+        plan.boundaries.values_mut().for_each(prune);
+        plan.after_fault.retain(|_, (_, release)| {
+            prune(release);
+            *release != Release::Nothing
+        });
+        plan.resets = undefined
+            .iter()
+            .copied()
+            .filter(|temp| {
+                plan.registers
+                    .contains_key(&CalcPlace::Temp(calcvba_ir::TempId(*temp)))
+            })
+            .collect();
+        plan.resets.sort_unstable();
+        plan.find_constants(func, &undefined);
         for temp in plan.refined.known_false() {
             plan.constants.insert(temp, CalcConst::Bool(false));
         }
@@ -638,26 +675,13 @@ impl Plan {
         }
     }
 
-    fn count_uses(&mut self, func: &CalcFunc) {
-        self.uses = vec![(0, 0); func.temps.len()];
-        for block in &func.blocks {
-            let reads = block.instrs.iter().flat_map(operands);
-            for operand in reads.chain(terminator_operands(&block.terminator)) {
-                if let CalcOperand::Use(CalcPlace::Temp(temp)) = operand {
-                    self.uses[temp.0].1 += 1;
-                }
-            }
-            for place in block.instrs.iter().flat_map(written_places) {
-                if let CalcPlace::Temp(temp) = place {
-                    self.uses[temp.0].0 += 1;
-                }
-            }
-        }
-    }
-
     /// Solve [`Facts`] over every path control can take, errors included. Returns the
     /// temporaries some path reads before writing them.
-    fn follow_paths(&mut self, func: &CalcFunc) -> HashSet<usize> {
+    fn follow_paths<const TYPES_ONLY: bool>(
+        &mut self,
+        func: &CalcFunc,
+        escaped: &[bool],
+    ) -> HashSet<usize> {
         let temps = func.temps.len();
         let position: HashMap<BlockId, usize> = func
             .blocks
@@ -665,13 +689,14 @@ impl Plan {
             .enumerate()
             .map(|(index, block)| (block.id, index))
             .collect();
-        let mut at_start = vec![Facts::unreached(temps); func.blocks.len()];
+        let start = Facts::unreached(temps, TYPES_ONLY);
+        let mut at_start = vec![start.clone(); func.blocks.len()];
         let Some(entry) = position.get(&func.entry) else {
             return HashSet::new();
         };
-        at_start[*entry] = Facts::entry(temps);
-        let mut returned = Facts::unreached(temps);
-        let mut faulted = Facts::unreached(temps);
+        at_start[*entry].defined.clear_from(0);
+        let mut returned = start.clone();
+        let mut faulted = start;
         // Where a fault leads to the start of a statement, the temporaries it left are released
         // on the way (`after_fault`), so they don't burden the statement's other paths.
         let boundary = |id: &BlockId| match func.blocks[*position.get(id)?].instrs.first() {
@@ -681,7 +706,8 @@ impl Plan {
             _ => None,
         };
         // The step of a loop, for one, has no boundary: it keeps what it still reads.
-        let live = (self.handles_errors
+        let live = (!TYPES_ONLY
+            && self.handles_errors
             && self.runtime_targets.iter().any(|id| boundary(id).is_none()))
         .then(|| Live::new(func, true, &self.runtime_targets));
         let targets: Vec<(BlockId, Option<usize>)> = self
@@ -701,10 +727,15 @@ impl Plan {
             let block = &func.blocks[index];
             let mut facts = at_start[index].clone();
             // An instruction can fail before or after any other of the block.
-            let mut faulting = facts.clone();
+            let mut faulting = block
+                .fault_target
+                .filter(|_| self.handles_errors)
+                .map(|target| (target, facts.clone()));
             for inst in &block.instrs {
-                facts.step(inst, func, self);
-                faulting.meet(&facts);
+                facts.step::<TYPES_ONLY>(inst, func, &written_places(inst));
+                if let Some((_, faulting)) = &mut faulting {
+                    faulting.meet(&facts);
+                }
             }
             let mut flow = |to: BlockId, facts: &Facts| {
                 if let Some(to) = position.get(&to).copied()
@@ -755,9 +786,7 @@ impl Plan {
                 | CalcTerminator::Raise { .. }
                 | CalcTerminator::Unreachable => {}
             }
-            if self.handles_errors
-                && let Some(target) = block.fault_target
-            {
+            if let Some((target, faulting)) = faulting {
                 flow(target, &faulting);
             }
         }
@@ -769,7 +798,7 @@ impl Plan {
                 }
             }
         }
-        self.read_facts(func, at_start)
+        self.read_facts::<TYPES_ONLY>(func, at_start, escaped)
     }
 
     /// Fill `last_reads`.
@@ -813,16 +842,24 @@ impl Plan {
         self.last_reads = found;
     }
 
-    fn read_facts(&mut self, func: &CalcFunc, at_start: Vec<Facts>) -> HashSet<usize> {
+    fn read_facts<const TYPES_ONLY: bool>(
+        &mut self,
+        func: &CalcFunc,
+        at_start: Vec<Facts>,
+        escaped: &[bool],
+    ) -> HashSet<usize> {
         let temps = func.temps.len();
         let mut undefined = HashSet::new();
-        let mut writes = vec![0usize; temps];
-        let mut write_at = vec![None; temps];
-        let mut reads = vec![(0usize, None); temps];
+        let tracked = if TYPES_ONLY { 0 } else { temps };
+        let mut write_at = vec![None; tracked];
+        let mut reads = vec![(0, None); tracked];
+        let mut write_count = vec![0; tracked];
         for (index, (block, mut facts)) in func.blocks.iter().zip(at_start).enumerate() {
             let mut read = |operand: &CalcOperand, facts: &Facts| {
                 if let CalcOperand::Use(CalcPlace::Temp(temp)) = operand {
-                    reads[temp.0] = (reads[temp.0].0 + 1, Some(index));
+                    if !TYPES_ONLY {
+                        reads[temp.0] = (reads[temp.0].0 + 1, Some(index));
+                    }
                     if !facts.defined.get(temp.0) {
                         undefined.insert(temp.0);
                     }
@@ -832,64 +869,60 @@ impl Plan {
                 for operand in operands(inst) {
                     read(operand, &facts);
                 }
-                for place in written_places(inst) {
-                    if let CalcPlace::Temp(temp) = place {
-                        writes[temp.0] += 1;
-                        write_at[temp.0] = Some(index);
+                let writes = written_places(inst);
+                if !TYPES_ONLY {
+                    for place in &writes {
+                        if let CalcPlace::Temp(temp) = place {
+                            write_count[temp.0] += 1;
+                            write_at[temp.0] = Some(index);
+                        }
+                    }
+                    if let CalcInst::StmtBoundary {
+                        clear_temps_from, ..
+                    } = inst
+                    {
+                        let first = (*clear_temps_from).min(temps);
+                        self.boundaries
+                            .insert((index, at), facts.release_from(first));
                     }
                 }
-                if let CalcInst::StmtBoundary {
-                    clear_temps_from, ..
-                } = inst
-                {
-                    let first = (*clear_temps_from).min(temps);
-                    self.boundaries
-                        .insert((index, at), facts.release_from(first));
-                }
-                facts.step(inst, func, self);
+                facts.step::<TYPES_ONLY>(inst, func, &writes);
             }
             for operand in terminator_operands(&block.terminator) {
                 read(operand, &facts);
             }
         }
-        let escaped = escape_facts(func).temps;
+        if TYPES_ONLY {
+            return undefined;
+        }
+        self.uses = write_count
+            .into_iter()
+            .zip(&reads)
+            .map(|(w, (r, _))| (w, *r))
+            .collect();
         self.movable = (0..temps)
             .filter(|temp| {
-                writes[*temp] == 1
-                    && reads[*temp].0 == 1
+                self.uses[*temp] == (1, 1)
                     && reads[*temp].1 == write_at[*temp]
                     && !undefined.contains(temp)
                     && !escaped[*temp]
             })
             .collect();
-        self.find_last_reads(func, &escaped);
+        self.find_last_reads(func, escaped);
         self.returned = returned_arrays(func);
-        self.uses = (0..temps)
-            .map(|temp| (writes[temp], reads[temp].0))
-            .collect();
-        self.resets = undefined
-            .iter()
-            .copied()
-            .filter(|temp| {
-                self.registers
-                    .contains_key(&CalcPlace::Temp(calcvba_ir::TempId(*temp)))
-            })
-            .collect();
-        self.resets.sort_unstable();
-        self.find_constants(func, &writes, &undefined);
         undefined
     }
 
     /// Follow constants through temporaries written once and never read unwritten: a `For`
     /// loop's step and direction, mostly.
-    fn find_constants(&mut self, func: &CalcFunc, writes: &[usize], undefined: &HashSet<usize>) {
+    fn find_constants(&mut self, func: &CalcFunc, undefined: &HashSet<usize>) {
         loop {
             let mut found = false;
             for inst in func.blocks.iter().flat_map(|block| &block.instrs) {
                 let [CalcPlace::Temp(temp)] = written_places(inst)[..] else {
                     continue;
                 };
-                if writes[temp.0] != 1
+                if self.uses[temp.0].0 != 1
                     || undefined.contains(&temp.0)
                     || self.constants.contains_key(&temp.0)
                 {

@@ -391,7 +391,7 @@ fn only_computes(program: &CalcProgram, func: &CalcFunc) -> Option<Known> {
     let refined = if every_block && used_globals(func, &Refined::default()).is_empty() {
         Refined::default()
     } else {
-        Plan::new(program, func, true).refined
+        Plan::refine(program, func)
     };
     let mut reached = (func.blocks.iter()).filter(|block| !refined.is_dead(block.id));
     if !every_block && !reached.all(computes) {

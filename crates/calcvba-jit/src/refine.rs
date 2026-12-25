@@ -9,7 +9,7 @@
 
 use super::*;
 use crate::plan::Lane;
-use calcvba_ir::analysis::{escape_facts, written_places};
+use calcvba_ir::analysis::written_places;
 use std::collections::HashSet;
 
 #[derive(Default)]
@@ -63,8 +63,8 @@ impl Refined {
         func: &CalcFunc,
         runtime_targets: &[BlockId],
         undefined: &HashSet<usize>,
+        escaped: &[bool],
     ) -> Self {
-        let escaped = escape_facts(func).temps;
         let mut states: Vec<State> = func
             .temps
             .iter()

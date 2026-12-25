@@ -222,10 +222,7 @@ pub fn compile(isa: &dyn TargetIsa, function: ir::Function) -> Result<Body, Code
     let mut context = Context::for_function(function);
     context.verify_if(isa)?;
     context.legalize(isa)?;
-    context.compute_cfg();
-    context.compute_domtree();
-    context.eliminate_unreachable_code(isa)?;
-    context.remove_constant_phis(isa)?;
+    // Flow already visits only reachable blocks and builds its own dominator tree.
     context.func.dfg.resolve_all_aliases();
     body::translate(&context.func).map_err(CodegenError::Unsupported)
 }

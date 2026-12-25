@@ -27,6 +27,10 @@ pub(crate) struct Literals {
     targets: RefCell<Vec<Box<SetTarget>>>,
     lists: RefCell<std::collections::HashSet<Box<[u32]>>>,
     texts: RefCell<std::collections::HashSet<Box<str>>>,
+    /// Read-only descriptor lists whose addresses compiled code passes to helpers.
+    pub(crate) operands: RefCell<Vec<Box<[JitVariantOperandDesc]>>>,
+    pub(crate) arguments: RefCell<Vec<Box<[JitCallArgDesc]>>>,
+    pub(crate) names: RefCell<Vec<Box<[JitCallArgNameDesc]>>>,
     /// Records that calls take ByRef out of arrays and other records.
     layouts: RefCell<Vec<std::sync::Arc<VbaRecordLayout>>>,
 }

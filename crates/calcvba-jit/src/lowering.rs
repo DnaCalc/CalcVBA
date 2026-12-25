@@ -796,6 +796,32 @@ pub(crate) struct LowerFunc<'a> {
     pub(crate) inline: Option<crate::inline::Inline>,
 }
 
+/// A descriptor that consists entirely of constants is an image literal. A place
+/// names a slot by area and index, so even there the helper reads the current
+/// frame's value. Any register input still needs a fresh list on the stack.
+fn immediate(builder: &FunctionBuilder<'_>, value: Value) -> Option<i64> {
+    let dfg = &builder.func.dfg;
+    let inst = dfg.value_def(value).inst()?;
+    match dfg.insts[inst] {
+        ir::InstructionData::UnaryImm {
+            opcode: ir::Opcode::Iconst,
+            imm,
+        } => Some(imm.bits()),
+        _ => None,
+    }
+}
+
+fn descriptor_list<T>(
+    builder: &mut FunctionBuilder<'_>,
+    lists: &std::cell::RefCell<Vec<Box<[T]>>>,
+    list: Box<[T]>,
+) -> Value {
+    let mut lists = lists.borrow_mut();
+    lists.push(list);
+    let address = lists.last().expect("the list just added").as_ptr();
+    builder.ins().iconst(POINTER, address as i64)
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct LoweredCallArg {
     pub(crate) kind: Value,
@@ -3178,6 +3204,18 @@ impl<'a> LowerFunc<'a> {
             .and_then(|size| i32::try_from(size).ok())
             .and_then(|size| u32::try_from(size).ok())
             .ok_or_else(|| JitError::unsupported("M4-4 Variant operand stack is too large"))?;
+        let literal = |operand: &LoweredVariantOperand| {
+            Some(JitVariantOperandDesc {
+                kind: immediate(builder, operand.kind)? as i32,
+                _pad: 0,
+                value: immediate(builder, operand.value)?,
+                area: immediate(builder, operand.area)? as i32,
+                index: immediate(builder, operand.index)? as i32,
+            })
+        };
+        if let Some(list) = operands.iter().map(literal).collect() {
+            return Ok(descriptor_list(builder, &self.literals.operands, list));
+        }
         let slot = builder.create_sized_stack_slot(StackSlotData::new(
             StackSlotKind::ExplicitSlot,
             byte_size,
@@ -5861,6 +5899,18 @@ impl<'a> LowerFunc<'a> {
             .and_then(|size| i32::try_from(size).ok())
             .and_then(|size| u32::try_from(size).ok())
             .ok_or_else(|| JitError::unsupported("M4-4 call descriptor stack is too large"))?;
+        let literal = |arg: &LoweredCallArg| {
+            Some(JitCallArgDesc {
+                kind: immediate(builder, arg.kind)? as i32,
+                aux: immediate(builder, arg.aux)? as i32,
+                value: immediate(builder, arg.value)?,
+                area: immediate(builder, arg.area)? as i32,
+                index: immediate(builder, arg.index)? as i32,
+            })
+        };
+        if let Some(list) = args.iter().map(literal).collect() {
+            return Ok(descriptor_list(builder, &self.literals.arguments, list));
+        }
         let slot = builder.create_sized_stack_slot(StackSlotData::new(
             StackSlotKind::ExplicitSlot,
             byte_size,
@@ -5898,42 +5948,28 @@ impl<'a> LowerFunc<'a> {
         if names.is_empty() {
             return Ok(builder.ins().iconst(ptr_ty, 0));
         }
-        let byte_size = names
-            .len()
-            .checked_mul(JIT_CALL_ARG_NAME_DESC_SIZE as usize)
-            .and_then(|size| i32::try_from(size).ok())
-            .and_then(|size| u32::try_from(size).ok())
-            .ok_or_else(|| JitError::unsupported("M4-8 project call name stack is too large"))?;
-        let slot = builder.create_sized_stack_slot(StackSlotData::new(
-            StackSlotKind::ExplicitSlot,
-            byte_size,
-            3,
-        ));
-        for (index, name) in names.iter().enumerate() {
-            let base = i32::try_from(index)
-                .ok()
-                .and_then(|index| index.checked_mul(JIT_CALL_ARG_NAME_DESC_SIZE as i32))
-                .ok_or_else(|| JitError::unsupported("M4-8 project call name offset overflow"))?;
+        if names.len() > i32::MAX as usize / JIT_CALL_ARG_NAME_DESC_SIZE as usize {
+            return Err(JitError::unsupported(
+                "M4-8 project call name stack is too large",
+            ));
+        }
+        let mut list = Vec::with_capacity(names.len());
+        for name in names {
             let (ptr, len) = if let Some(name) = name {
                 let len = i32::try_from(name.len()).map_err(|_| {
                     JitError::unsupported("JIT project call argument name is too long")
                 })?;
-                (
-                    builder.ins().iconst(types::I64, name.as_ptr() as i64),
-                    builder.ins().iconst(types::I32, i64::from(len)),
-                )
+                (self.literals.text(name) as i64, len)
             } else {
-                (
-                    builder.ins().iconst(types::I64, 0),
-                    builder.ins().iconst(types::I32, -1),
-                )
+                (0, -1)
             };
-            builder.ins().stack_store(ptr, slot, base);
-            builder
-                .ins()
-                .stack_store(len, slot, base + JIT_CALL_ARG_NAME_LEN_OFFSET);
+            list.push(JitCallArgNameDesc { ptr, len, _pad: 0 });
         }
-        Ok(builder.ins().stack_addr(ptr_ty, slot, 0))
+        Ok(descriptor_list(
+            builder,
+            &self.literals.names,
+            list.into_boxed_slice(),
+        ))
     }
 
     fn lower_call_proc_ref(

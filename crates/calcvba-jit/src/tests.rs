@@ -2137,6 +2137,79 @@ fn local_and_linked_calls_wait_after_a_numeric_variant_argument_is_checked() {
 }
 
 #[test]
+fn a_variant_for_a_long_argument_or_negation_is_checked_before_deferring() {
+    let temp = CalcPlace::Temp(TempId(0));
+    let dst = CalcPlace::Global(GlobalId(0));
+    let call = CalcInst::CallProc {
+        dst: Some(dst),
+        proc: FuncId(1),
+        args: vec![CalcArg::ByVal(CalcOperand::Use(temp))],
+    };
+    let negate = CalcInst::Neg {
+        dst,
+        src: CalcOperand::Use(temp),
+        mode: NumericMode::Checked(NumericCoerceTarget::Long),
+    };
+    for (instruction, expected) in [(call, 42), (negate, -41)] {
+        let mut program = direct_one_i32_function_program();
+        let main = &mut program.funcs[0];
+        main.temps.push(CalcTy::Variant);
+        main.locals.push(local("v", CalcTy::Variant, None));
+        // Reading a Variant variable leaves the temporary's type unknown.
+        main.blocks[0].instrs = vec![
+            CalcInst::Box {
+                dst: CalcPlace::Local(LocalId(0)),
+                src: CalcOperand::Const(CalcConst::I32(41)),
+                from: CalcTy::Long,
+            },
+            CalcInst::Assign {
+                dst: temp,
+                value: CalcOperand::local(LocalId(0)),
+            },
+            instruction,
+        ];
+        assert_eq!(verify_program(&program), Ok(()));
+        assert_eq!(
+            crate::plan::Plan::refine(&program, &program.funcs[0]).ty(0),
+            None
+        );
+        {
+            let image = JitEngine.compile_image(&[&program]).unwrap();
+            assert!(image.code.unlowered(0).contains(&0));
+            let host = NullHostServices::new(HostPolicy::default());
+            let result = image.run(&host).unwrap();
+            assert!(!result.raised, "{:?}", result.err);
+            assert_eq!(result.values[0].as_i32(), Some(expected));
+        }
+
+        // A known LongLong cannot be read through the Long lane.
+        program.funcs[0]
+            .locals
+            .push(local("wide", CalcTy::LongLong, None));
+        program.funcs[0].blocks[0].instrs[1] = CalcInst::Box {
+            dst: temp,
+            src: CalcOperand::local(LocalId(1)),
+            from: CalcTy::LongLong,
+        };
+        assert_eq!(verify_program(&program), Ok(()));
+        assert_eq!(
+            crate::plan::Plan::refine(&program, &program.funcs[0]).ty(0),
+            Some(&CalcTy::LongLong)
+        );
+        let error = JitEngine
+            .compile_image(&[&program])
+            .err()
+            .expect("incompatible lane");
+        assert!(
+            error
+                .unsupported_message()
+                .is_some_and(|m| m.contains("Long/Byte/Integer/Bool")),
+            "{error:?}"
+        );
+    }
+}
+
+#[test]
 fn a_variant_compared_with_a_boolean_waits_unless_refined_to_longlong() {
     let mut program = straight_line_program();
     let temp = CalcPlace::Temp(TempId(0));

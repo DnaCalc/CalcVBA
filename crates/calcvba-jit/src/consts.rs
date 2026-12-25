@@ -23,7 +23,6 @@ pub(crate) const JIT_CALL_ARG_VALUE_OFFSET: i32 = 8;
 pub(crate) const JIT_CALL_ARG_AREA_OFFSET: i32 = 16;
 pub(crate) const JIT_CALL_ARG_INDEX_OFFSET: i32 = 20;
 pub(crate) const JIT_CALL_ARG_NAME_DESC_SIZE: u32 = 16;
-pub(crate) const JIT_CALL_ARG_NAME_LEN_OFFSET: i32 = 8;
 pub(crate) const JIT_SLOT_ALIAS_DESC_SIZE: u32 = 8;
 pub(crate) const JIT_SLOT_ALIAS_INDEX_OFFSET: i32 = 4;
 pub(crate) const JIT_I32_STACK_ELEM_SIZE: u32 = 4;

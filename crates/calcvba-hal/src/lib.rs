@@ -16,7 +16,7 @@ pub mod wait;
 
 pub use capability::{
     AuditCount, AuditHandle, AuditRecord, AuditSnapshot, Capability, CapabilitySet, Decision,
-    POLICY_DENIED_CODE, PolicyHost, PolicyMode,
+    POLICY_DENIED_CODE, PolicyHost, PolicyMode, authorize_host_operation,
 };
 pub use dynamic_bridge::HalComDynamicBridge;
 pub use error::{HalError, HalErrorKind, HalResult};

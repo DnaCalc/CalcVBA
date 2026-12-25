@@ -70,7 +70,7 @@ impl<'a> ProcLower<'a> {
         let needs_variable = matches!(&value.ty, VarTypeRef::Builtin(kind) if *kind != BuiltinType::String)
             || matches!(value.ty, VarTypeRef::Udt(_))
             || self.len_numeric_library_expression(expr, &value.value)?;
-        if needs_variable && self.bind_place(expr).is_err() {
+        if needs_variable && self.bind_argument_place(expr).is_err() {
             return Err(BindError::VariableRequired);
         }
         Ok(())
@@ -1129,7 +1129,7 @@ impl<'a> ProcLower<'a> {
         if by_ref
             && !forced_by_val
             && !self.is_object_default_member_index_expr(expr)
-            && let Ok((place, place_ty)) = self.bind_place(expr)
+            && let Ok((place, place_ty)) = self.bind_argument_place(expr)
             && !self.byref_variant_takes_temporary(param, &place, &place_ty)
             && !self.is_default_instance_of_another_type(param, &place, &place_ty)
             // `obj.field` reaches the field through the object's interface: passed ByRef it
@@ -1205,7 +1205,7 @@ impl<'a> ProcLower<'a> {
         {
             return None;
         }
-        self.bind_place(expr).map(|(place, _)| place).ok()
+        self.bind_argument_place(expr).map(|(place, _)| place).ok()
     }
 
     /// Whether a ByRef argument is passed as a temporary copy. A typed variable passed to a
@@ -1319,7 +1319,7 @@ impl<'a> ProcLower<'a> {
         if by_ref
             && expr.kind() != SyntaxKind::ParenExpr
             && !self.is_object_default_member_index_expr(expr)
-            && let Ok((place, _)) = self.bind_place(expr)
+            && let Ok((place, _)) = self.bind_argument_place(expr)
             // `obj.field` is a property's value, as for a project call (Excel 16.0.20625,
             // dc-titv0: a late call leaves it alone).
             && !(expr.kind() == SyntaxKind::MemberExpr
@@ -1666,7 +1666,7 @@ impl<'a> ProcLower<'a> {
         // write-back: the caller wants a pure value, not the marshaled-back buffer.
         if passing != CallSitePassing::ByVal
             && expr.kind() != SyntaxKind::ParenExpr
-            && let Ok((place, ty)) = self.bind_place(expr)
+            && let Ok((place, ty)) = self.bind_argument_place(expr)
             && matches!(ty, VarTypeRef::Builtin(BuiltinType::String))
         {
             return Ok(CoreArg::ByRef(place));
@@ -1683,7 +1683,7 @@ impl<'a> ProcLower<'a> {
         intrinsic: StructuralIntrinsic,
         operand: SyntaxNode<'_>,
     ) -> Result<(PtrKind, CorePtrOperand), BindError> {
-        if let Ok((place, ty)) = self.bind_place(operand)
+        if let Ok((place, ty)) = self.bind_argument_place(operand)
             && addressable_place(&place)
         {
             return Ok((pointer_kind(intrinsic, &ty), CorePtrOperand::Place(place)));
@@ -1725,7 +1725,7 @@ impl<'a> ProcLower<'a> {
             !udt_ok && param.is_none_or(|p| matches!(tlb_param_to_vartype(p), VarTypeRef::Variant));
         if by_ref {
             if expr.kind() != SyntaxKind::ParenExpr
-                && let Ok((place, place_ty)) = self.bind_place(expr)
+                && let Ok((place, place_ty)) = self.bind_argument_place(expr)
             {
                 if expects_variant {
                     self.reject_udt_variant_arg(None, &place_ty, false)?;
@@ -2172,7 +2172,7 @@ impl<'a> ProcLower<'a> {
 
     /// A late-bound argument (no static signature) must not be a project UDT.
     fn reject_udt_expr(&mut self, expr: SyntaxNode<'_>) -> Result<(), BindError> {
-        let ty = match self.bind_place(expr) {
+        let ty = match self.bind_argument_place(expr) {
             Ok((_, ty)) => ty,
             Err(_) => return Ok(()),
         };

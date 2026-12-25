@@ -31,6 +31,28 @@ impl<'a> ProcLower<'a> {
             .inspect_err(|error| self.g.sites.note_node(node, error))
     }
 
+    /// The variable an argument names. In a function, its own name with arguments is a call of
+    /// it (`Append text, ToJson(item)` in `ToJson`), so that is not an element of its result.
+    pub(crate) fn bind_argument_place(
+        &mut self,
+        node: SyntaxNode<'_>,
+    ) -> Result<(CorePlace, VarTypeRef), BindError> {
+        let mut base = node;
+        while base.kind() == SyntaxKind::IndexExpr
+            && let Some(inner) = base.index_base()
+        {
+            base = inner;
+        }
+        if node.kind() == SyntaxKind::IndexExpr
+            && base.kind() == SyntaxKind::IdentExpr
+            && let Some(name) = base.ident_name_token()
+            && self.return_target(name.text).is_some()
+        {
+            return Err(BindError::VariableRequired);
+        }
+        self.bind_place(node)
+    }
+
     fn bind_place_node(
         &mut self,
         node: SyntaxNode<'_>,

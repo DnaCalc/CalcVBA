@@ -9,7 +9,8 @@ use calcvba_bundle::coreir::{
 };
 use calcvba_bundle::native::NativeImplId;
 use calcvba_bundle::{
-    AssignmentIntent, BundleImport, ExportToken, NumericMode, ProjectMemberKind, StringCompareMode,
+    ArrayElementType, AssignmentIntent, BundleImport, ExportToken, NumericMode, ProjectMemberKind,
+    StringCompareMode,
 };
 use calcvba_com::typelib::TypeLibMemberInvokeKind;
 use calcvba_com::{OptionalParamDefault, TypeLibMemberMetadata, TypeLibParamType, TypeLibWireType};
@@ -26,7 +27,7 @@ use crate::error::BindError;
 use crate::expr::{builtin, value_bound};
 use crate::semantic::ComCallSelector;
 use crate::types;
-use crate::{Bound, ProcLower};
+use crate::{Bound, ProcLower, resolve_object_array_element};
 
 /// The argument of a call with exactly one, given by position.
 fn single_positional(arglist: Option<SyntaxNode<'_>>) -> Option<SyntaxNode<'_>> {
@@ -1265,7 +1266,10 @@ impl<'a> ProcLower<'a> {
     ) -> Result<(), BindError> {
         let expected = canonical_byref_type(self.g.resolve_udt_type(expected.clone()));
         let actual = canonical_byref_type(self.g.resolve_udt_type(actual.clone()));
-        if expected == actual || byref_variant_accepts(&expected, &actual) {
+        if expected == actual
+            || byref_variant_accepts(&expected, &actual)
+            || self.is_same_object_type(&expected, &actual)
+        {
             return Ok(());
         }
         if matches!(expected, VarTypeRef::Array(_)) {
@@ -1275,6 +1279,25 @@ impl<'a> ProcLower<'a> {
             expected: types::type_name(&expected),
             actual: types::type_name(&actual),
         })
+    }
+
+    /// Whether two object types are one type, written with and without the name of its library
+    /// or project (`Excel.Range` and `Range`, `MSForms.ComboBox` and `ComboBox`).
+    fn is_same_object_type(&self, left: &VarTypeRef, right: &VarTypeRef) -> bool {
+        match (left, right) {
+            (VarTypeRef::Array(left), VarTypeRef::Array(right)) => {
+                left == right || self.is_same_object_type(left, right)
+            }
+            (VarTypeRef::Object(left), VarTypeRef::Object(right)) => {
+                let bare = |name: &str| fold_identifier(name.rsplit('.').next().unwrap_or(name));
+                let interface =
+                    |name: &str| resolve_object_array_element(self.g.env, self.g.manifest, name);
+                bare(left) == bare(right)
+                    && matches!(interface(left), ArrayElementType::Interface(iid)
+                        if interface(right) == ArrayElementType::Interface(iid))
+            }
+            _ => false,
+        }
     }
 
     /// Bind one argument given an explicit by-ref flag (COM/`Declare`, where the

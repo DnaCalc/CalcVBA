@@ -195,10 +195,23 @@ fn descriptor_cache() -> &'static Mutex<HashMap<RuntimeClassSpec, &'static Runti
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+impl RuntimeClassSpec {
+    /// A freshly built spec can itself become the cache key, including all its
+    /// methods and parameter lists. Borrowed specs use the same cache below.
+    pub fn into_descriptor(self) -> &'static RuntimeClassDescriptor {
+        let mut cache = descriptor_cache()
+            .lock()
+            .expect("runtime class descriptor cache lock");
+        cache
+            .entry(self)
+            .or_insert_with_key(build_descriptor_uncached)
+    }
+}
+
 /// Build (or return the cached) `'static RuntimeClassDescriptor` for `spec`.
 ///
 /// Every executor (VM3, rt-abi/JIT, native AOT template) builds project class descriptors
-/// through this single function.
+/// through the same cache and builder.
 pub fn build_runtime_class_descriptor(spec: &RuntimeClassSpec) -> &'static RuntimeClassDescriptor {
     let mut cache = descriptor_cache()
         .lock()
@@ -215,7 +228,7 @@ fn leak_str(value: &str) -> &'static str {
     Box::leak(value.to_string().into_boxed_str())
 }
 
-fn finalize_members(raw: Vec<RuntimeMemberSpec>) -> &'static [RuntimeMemberDescriptor] {
+fn finalize_members(raw: Vec<&RuntimeMemberSpec>) -> &'static [RuntimeMemberDescriptor] {
     let mut used_dispids = BTreeSet::new();
     let mut name_to_dispid: HashMap<String, i32> = HashMap::new();
     let mut used_slots = BTreeSet::new();
@@ -342,7 +355,6 @@ fn finalize_members(raw: Vec<RuntimeMemberSpec>) -> &'static [RuntimeMemberDescr
             if member.externally_visible != pass_public {
                 continue;
             }
-            let folded = member.name.to_ascii_lowercase();
             let dispid = if let Some(dispid) = member.dispatch_id {
                 dispid
             } else if member.is_default_member {
@@ -350,7 +362,10 @@ fn finalize_members(raw: Vec<RuntimeMemberSpec>) -> &'static [RuntimeMemberDescr
             } else if member.is_enumerator_member {
                 -4
             } else {
-                name_to_dispid.get(&folded).copied().unwrap_or(0)
+                name_to_dispid
+                    .get(&member.name.to_ascii_lowercase())
+                    .copied()
+                    .unwrap_or(0)
             };
             resolved_dispids[index] = dispid;
 
@@ -369,7 +384,7 @@ fn finalize_members(raw: Vec<RuntimeMemberSpec>) -> &'static [RuntimeMemberDescr
         }
     }
 
-    let mut indexed: Vec<(usize, u16, i32, RuntimeMemberSpec)> = raw
+    let mut indexed: Vec<(usize, u16, i32, &RuntimeMemberSpec)> = raw
         .into_iter()
         .enumerate()
         .map(|(index, member)| {
@@ -489,11 +504,10 @@ fn build_descriptor_uncached(spec: &RuntimeClassSpec) -> &'static RuntimeClassDe
         let dispatch_id = field
             .dispatch_id
             .or(Some(VBA_FIELD_DISPID_BASE + index as i32));
-        let folded = field.name.to_ascii_lowercase();
         let has_kind = |kind: RuntimeMemberInvokeKind| {
             spec.methods
                 .iter()
-                .any(|m| m.invoke_kind == kind && m.name.to_ascii_lowercase() == folded)
+                .any(|m| m.invoke_kind == kind && m.name.eq_ignore_ascii_case(&field.name))
         };
         if !has_kind(RuntimeMemberInvokeKind::PropertyGet) {
             dual_members.push(RuntimeMemberSpec {
@@ -555,9 +569,7 @@ fn build_descriptor_uncached(spec: &RuntimeClassSpec) -> &'static RuntimeClassDe
             });
         }
     }
-    dual_members.extend(spec.methods.iter().cloned());
-
-    let members = finalize_members(dual_members);
+    let members = finalize_members(dual_members.iter().chain(&spec.methods).collect());
     let dispatch = RuntimeInterfaceDescriptor {
         id: RuntimeInterfaceId::IDispatch,
         identity: RUNTIME_IDISPATCH_INTERFACE_IDENTITY,
@@ -571,7 +583,7 @@ fn build_descriptor_uncached(spec: &RuntimeClassSpec) -> &'static RuntimeClassDe
         let guid = iface
             .guid
             .unwrap_or_else(|| runtime_project_interface_guid(&spec.unit_name, &iface.name));
-        let iface_members = finalize_members(iface.members.clone());
+        let iface_members = finalize_members(iface.members.iter().collect());
         interface_descriptors.push(RuntimeInterfaceDescriptor {
             id: RuntimeInterfaceId::Unsupported,
             identity: RuntimeInterfaceIdentity::custom(

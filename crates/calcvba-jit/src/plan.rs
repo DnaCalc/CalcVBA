@@ -401,6 +401,19 @@ pub(crate) fn used_globals(
 }
 
 impl Plan {
+    /// The first pass over the paths and the types it proves. Admission can stop here.
+    pub(crate) fn refine(&mut self, program: &CalcProgram, func: &CalcFunc) {
+        self.handles_errors = func.blocks.iter().flat_map(|b| &b.instrs).any(|inst| {
+            matches!(
+                inst,
+                CalcInst::SetErrorHandler(ErrorHandler::ResumeNext | ErrorHandler::GotoLabel(_))
+            )
+        });
+        self.runtime_targets = runtime_targets(func, self.handles_errors);
+        let undefined = self.follow_paths(func);
+        self.refined = Refined::new(program, func, &self.runtime_targets, &undefined);
+    }
+
     /// `frameless` puts every variable of a number in a register: in that form none is shared.
     pub(crate) fn new(program: &CalcProgram, func: &CalcFunc, frameless: bool) -> Self {
         let mut plan = Self::default();
@@ -414,15 +427,7 @@ impl Plan {
                     .insert(CalcPlace::Local(calcvba_ir::LocalId(index)), lane);
             }
         }
-        plan.handles_errors = func.blocks.iter().flat_map(|b| &b.instrs).any(|inst| {
-            matches!(
-                inst,
-                CalcInst::SetErrorHandler(ErrorHandler::ResumeNext | ErrorHandler::GotoLabel(_))
-            )
-        });
-        plan.runtime_targets = runtime_targets(func, plan.handles_errors);
-        let undefined = plan.follow_paths(func);
-        plan.refined = Refined::new(program, func, &plan.runtime_targets, &undefined);
+        plan.refine(program, func);
         for (index, ty) in func.temps.iter().enumerate() {
             let ty = plan.refined.ty(index).unwrap_or(ty);
             if let Some(lane) = Lane::of(ty)

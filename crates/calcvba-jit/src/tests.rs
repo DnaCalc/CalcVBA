@@ -2031,6 +2031,163 @@ fn a_procedure_with_a_floating_expression_waits() {
     assert_eq!(compiled.code.unlowered(0), [0, 1, 2]);
 }
 
+#[test]
+fn event_bodies_wait_but_a_bad_owner_destination_is_refused_at_preparation() {
+    let owner = CalcOperand::local(LocalId(0));
+    let dst = CalcPlace::Local(LocalId(1));
+    let mut program = unsupported_project_object_instruction_program(CalcInst::WithEventsSet {
+        dst,
+        owner: owner.clone(),
+        binding: 0,
+        value: CalcOperand::Const(CalcConst::Nothing),
+    });
+    program.funcs[0].blocks[0].instrs.extend([
+        CalcInst::WithEventsGet {
+            dst,
+            owner: owner.clone(),
+            binding: 0,
+        },
+        CalcInst::RaiseEvent {
+            source: owner,
+            event: 1,
+            args: vec![
+                CalcArg::ByVal(CalcOperand::Const(CalcConst::I32(1))),
+                CalcArg::ByRef(CalcPlace::Local(LocalId(3))),
+                CalcArg::Omitted,
+            ],
+        },
+    ]);
+    calcvba_ir::analysis::apply_escape_analysis(&mut program.funcs[0]);
+    assert_eq!(verify_program(&program), Ok(()));
+    {
+        let image = JitEngine.compile_image(&[&program]).unwrap();
+        assert_eq!(image.code.unlowered(0), [0]);
+    }
+    program.funcs[0].locals[1].ty = CalcTy::Long;
+    let error = JitEngine
+        .compile_image(&[&program])
+        .err()
+        .expect("bad owner");
+    assert!(
+        error
+            .unsupported_message()
+            .is_some_and(|m| m.contains("Variant-backed carrier")),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn local_and_linked_calls_wait_after_a_numeric_variant_argument_is_checked() {
+    let mut program = direct_one_i32_function_program();
+    let value = CalcPlace::Temp(TempId(0));
+    program.funcs[0].temps.push(CalcTy::Variant);
+    let args = vec![CalcArg::ByVal(CalcOperand::Use(value))];
+    let dst = Some(CalcPlace::Global(GlobalId(0)));
+    program.funcs[0].blocks[0].instrs = vec![
+        CalcInst::Box {
+            dst: value,
+            src: CalcOperand::Const(CalcConst::I32(41)),
+            from: CalcTy::Long,
+        },
+        CalcInst::CallProc {
+            dst,
+            proc: FuncId(1),
+            args: args.clone(),
+        },
+        CalcInst::CallExtern {
+            dst,
+            import: ImportId(0),
+            args,
+        },
+    ];
+    let token = ExportToken::ModuleFunc {
+        module: "Numbers".into(),
+        member: "AddOne".into(),
+        kind: ProjectMemberKind::Method,
+    };
+    let library = CalcProgram {
+        unit_name: "Library".into(),
+        funcs: vec![program.funcs[1].clone()],
+        exports: vec![calcvba_bundle::BundleExport {
+            token: token.clone(),
+            target: ExportTarget::Proc(0),
+        }],
+        ..CalcProgram::empty()
+    };
+    program.imports.push(BundleImport {
+        unit: library.unit_name.clone(),
+        token,
+    });
+    assert_eq!(verify_program(&program), Ok(()));
+    let image = JitEngine.compile_image(&[&library, &program]).unwrap();
+    assert!(image.code.unlowered(1).contains(&0));
+    let host = NullHostServices::new(HostPolicy::default());
+    let result = image.run(&host).unwrap();
+    assert_eq!(result.values[0].as_i32(), Some(42));
+    let error = JitEngine
+        .compile_image(&[&program])
+        .err()
+        .expect("missing library");
+    assert!(
+        error
+            .unsupported_message()
+            .is_some_and(|m| m.contains("could not resolve unit")),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn a_variant_compared_with_a_boolean_waits_unless_refined_to_longlong() {
+    let mut program = straight_line_program();
+    let temp = CalcPlace::Temp(TempId(0));
+    let func = &mut program.funcs[0];
+    func.temps[0] = CalcTy::Variant;
+    func.locals.push(local("flag", CalcTy::Bool, None));
+    func.blocks[0].instrs = vec![
+        CalcInst::Box {
+            dst: temp,
+            src: CalcOperand::local(LocalId(0)),
+            from: CalcTy::Long,
+        },
+        CalcInst::Neg {
+            dst: CalcPlace::Local(LocalId(0)),
+            src: CalcOperand::Use(temp),
+            mode: NumericMode::Checked(NumericCoerceTarget::Long),
+        },
+        CalcInst::Compare {
+            dst: CalcPlace::Local(LocalId(1)),
+            op: CmpOp::Eq,
+            lhs: CalcOperand::Use(temp),
+            rhs: CalcOperand::local(LocalId(1)),
+            mode: StringCompareMode::Binary,
+            coercion: calcvba_bundle::ComparisonCoercion::Numeric,
+        },
+    ];
+    assert_eq!(verify_program(&program), Ok(()));
+    {
+        let image = JitEngine.compile_image(&[&program]).unwrap();
+        assert_eq!(image.code.unlowered(0), [0]);
+    }
+    let func = &mut program.funcs[0];
+    func.locals[0].ty = CalcTy::LongLong;
+    func.blocks[0].instrs.remove(1);
+    func.blocks[0].instrs[0] = CalcInst::Box {
+        dst: temp,
+        src: CalcOperand::local(LocalId(0)),
+        from: CalcTy::LongLong,
+    };
+    let error = JitEngine
+        .compile_image(&[&program])
+        .err()
+        .expect("incompatible comparison");
+    assert!(
+        error
+            .unsupported_message()
+            .is_some_and(|m| m.contains("LongLong/Long/Byte/Integer")),
+        "{error:?}"
+    );
+}
+
 /// A large procedure runs quick code, then optimized code made on another thread, and its
 /// answers are the same.
 #[cfg(not(target_family = "wasm"))] // No quick code without threads.

@@ -206,6 +206,31 @@ fn cross_project_call_const_enum_new_method_and_typeof() {
 }
 
 #[test]
+fn a_class_is_one_type_with_and_without_its_projects_name() {
+    let lib = project("Lib", lib_modules(), vec![]);
+    let app = project(
+        "App",
+        vec![
+            class_module("Own", "Public N As Long\n", false),
+            proc_module(
+                "Main",
+                "Public r As Long\n\
+                 Sub Main()\n\
+                 \x20   Dim a As Lib.Widget, b As Widget, c As App.Own\n\
+                 \x20   Set a = New Lib.Widget: Set b = a: Set c = New Own\n\
+                 \x20   Bare a: Full b: Mine c\n\
+                 End Sub\n\
+                 Sub Bare(w As Widget)\n r = r + w.Doubled(1)\nEnd Sub\n\
+                 Sub Full(w As Lib.Widget)\n r = r + w.Doubled(2)\nEnd Sub\n\
+                 Sub Mine(o As Own)\n o.N = 8: r = r + o.N\nEnd Sub\n",
+            ),
+        ],
+        vec![referenced("Lib", lib_modules())],
+    );
+    assert_eq!(link_run_global0_i32(&[lib, app]), Some(2 + 4 + 8));
+}
+
+#[test]
 fn cross_module_enum_member_consts_execute() {
     let app = project(
         "App",

@@ -2154,7 +2154,7 @@ impl<'a> ProcLower<'a> {
         &mut self,
         target: SyntaxNode<'_>,
         kind: ProjectMemberKind,
-        rhs: &CoreValue,
+        (rhs, passed): (&CoreValue, &CoreValue),
     ) -> Result<Option<Vec<CoreStmt>>, BindError> {
         let Some(base) = target.index_base() else {
             return Ok(None);
@@ -2164,7 +2164,7 @@ impl<'a> ProcLower<'a> {
         // Property Let/Set: the accessor takes the index arguments followed by the
         // assigned value. (P2 `d.Item(k)=v`, P5 `d.Key(o)=n`, P6 `Set d.Item(k)=obj`.)
         if base.kind() == SyntaxKind::MemberExpr {
-            return self.bind_member_indexed_property_let(target, base, kind, rhs);
+            return self.bind_member_indexed_property_let(target, base, kind, (rhs, passed));
         }
         if base.kind() != SyntaxKind::IdentExpr {
             return Ok(None); // any other base shape is a place store path
@@ -2185,7 +2185,7 @@ impl<'a> ProcLower<'a> {
                     writer,
                     target.index_arg_list(),
                     kind,
-                    rhs,
+                    (rhs, passed),
                 );
             }
             let of_library = kind == ProjectMemberKind::PropertyLet
@@ -2213,8 +2213,13 @@ impl<'a> ProcLower<'a> {
             && let Some(sym) = binding.symbol
             && matches!(self.symbol_type(sym), VarTypeRef::Variant)
             && let Ok(place) = self.place_by_name(name)
-            && let Some(stmts) =
-                self.bind_variant_index_store(place, name, target.index_arg_list(), kind, rhs)?
+            && let Some(stmts) = self.bind_variant_index_store(
+                place,
+                name,
+                target.index_arg_list(),
+                kind,
+                (rhs, passed),
+            )?
         {
             return Ok(Some(stmts));
         }
@@ -2224,7 +2229,7 @@ impl<'a> ProcLower<'a> {
             && self.binds_unknown_member_late(&ty)
         {
             let mut args = self.bind_args(target.index_arg_list(), None)?;
-            args.push(CoreArg::ByVal(rhs.clone()));
+            args.push(CoreArg::ByVal(passed.clone()));
             let recv = CoreValue::Load(self.place_by_name(name)?);
             return Ok(Some(vec![CoreStmt::Eval(
                 self.late_default_member_call(name, kind, recv, args),
@@ -2312,7 +2317,7 @@ impl<'a> ProcLower<'a> {
         target: SyntaxNode<'_>,
         base: SyntaxNode<'_>,
         kind: ProjectMemberKind,
-        rhs: &CoreValue,
+        (rhs, passed): (&CoreValue, &CoreValue),
     ) -> Result<Option<Vec<CoreStmt>>, BindError> {
         let Some(member) = base.member_name_token().map(|t| t.text) else {
             return Ok(None);
@@ -2321,7 +2326,7 @@ impl<'a> ProcLower<'a> {
         if base.member_is_bang() {
             let recv = self.bind_member(base)?;
             let mut args = self.bind_late_dispatch_args(target.index_arg_list())?;
-            args.push(CoreArg::ByVal(rhs.clone()));
+            args.push(CoreArg::ByVal(passed.clone()));
             return Ok(Some(vec![CoreStmt::Eval(
                 self.late_default_member_call(member, kind, recv.value, args),
             )]));
@@ -2390,7 +2395,7 @@ impl<'a> ProcLower<'a> {
                     return Ok(Some(stmts));
                 }
                 let mut args = self.bind_com_property_put_index_args(arglist, &com_member)?;
-                args.push(CoreArg::ByVal(rhs.clone()));
+                args.push(CoreArg::ByVal(com_put_value(&com_member, rhs, passed)));
                 Ok(Some(vec![CoreStmt::Eval(self.early_com_call(
                     ComCallSelector::Named(member),
                     kind,
@@ -2457,7 +2462,7 @@ impl<'a> ProcLower<'a> {
                     default_binding,
                     arglist,
                     kind,
-                    rhs,
+                    (rhs, passed),
                 )
             }
             Some(Binding {
@@ -2473,12 +2478,12 @@ impl<'a> ProcLower<'a> {
                 ..
             }) if matches!(self.symbol_type(sym), VarTypeRef::Variant) => {
                 let (field_place, _) = self.member_place(recv.value, sym)?;
-                self.bind_variant_index_store(field_place, member, arglist, kind, rhs)
+                self.bind_variant_index_store(field_place, member, arglist, kind, (rhs, passed))
             }
             // An untyped / foreign receiver: a late-bound indexed property put.
             None if self.binds_unknown_member_late(&recv.ty) => {
                 let mut args = self.bind_late_dispatch_args(arglist)?;
-                args.push(CoreArg::ByVal(rhs.clone()));
+                args.push(CoreArg::ByVal(passed.clone()));
                 Ok(Some(vec![CoreStmt::Eval(
                     self.late_member_call(member, kind, recv.value, args),
                 )]))
@@ -2574,7 +2579,13 @@ impl<'a> ProcLower<'a> {
             && matches!(binding.route, DispatchRoute::ComMember { .. })
         {
             return self.bind_default_member_indexed_property_let_on(
-                call.value, receiver, &call.ty, binding, None, kind, rhs,
+                call.value,
+                receiver,
+                &call.ty,
+                binding,
+                None,
+                kind,
+                (rhs, rhs),
             );
         }
         Ok(Some(vec![CoreStmt::Eval(self.late_default_member_call(
@@ -2597,7 +2608,7 @@ impl<'a> ProcLower<'a> {
         target_name: &str,
         arglist: Option<SyntaxNode<'_>>,
         kind: ProjectMemberKind,
-        rhs: &CoreValue,
+        (rhs, passed): (&CoreValue, &CoreValue),
     ) -> Result<Option<Vec<CoreStmt>>, BindError> {
         let Some(arglist) = arglist else {
             return Ok(None);
@@ -2630,7 +2641,7 @@ impl<'a> ProcLower<'a> {
             return Ok(None); // an ordinary subscripted store
         }
         let mut object_args = self.bind_late_dispatch_args(Some(arglist))?;
-        object_args.push(CoreArg::ByVal(rhs.clone()));
+        object_args.push(CoreArg::ByVal(passed.clone()));
         let object_branch = CoreStmt::Eval(self.late_default_member_call(
             target_name,
             kind,
@@ -2675,7 +2686,7 @@ impl<'a> ProcLower<'a> {
         default_binding: Binding,
         arglist: Option<SyntaxNode<'_>>,
         kind: ProjectMemberKind,
-        rhs: &CoreValue,
+        (rhs, passed): (&CoreValue, &CoreValue),
     ) -> Result<Option<Vec<CoreStmt>>, BindError> {
         match &default_binding.route {
             DispatchRoute::ProjectMember { .. } => {
@@ -2708,7 +2719,7 @@ impl<'a> ProcLower<'a> {
                 } = writer.route
                 {
                     let mut args = self.bind_com_property_put_index_args(arglist, &com_member)?;
-                    args.push(CoreArg::ByVal(rhs.clone()));
+                    args.push(CoreArg::ByVal(com_put_value(&com_member, rhs, passed)));
                     Ok(Some(vec![CoreStmt::Eval(self.early_com_call(
                         ComCallSelector::Default {
                             receiver: receiver_name,
@@ -5308,4 +5319,17 @@ fn missing_project_property_accessor(member: &str, kind: ProjectMemberKind) -> B
         ProjectMemberKind::Method => "method",
     };
     BindError::InvalidAssignment(format!("property `{member}` has no {accessor} accessor"))
+}
+
+/// The value a COM property takes from `obj.Member = value`: an object itself where the property's
+/// value parameter is a Variant, else its default member's value.
+pub(crate) fn com_put_value(
+    member: &calcvba_com::TypeLibMemberMetadata,
+    value: &CoreValue,
+    passed: &CoreValue,
+) -> CoreValue {
+    match member.parameter_types.last() {
+        Some(calcvba_com::TypeLibParamType::Variant) => passed.clone(),
+        _ => value.clone(),
+    }
 }

@@ -6567,3 +6567,14 @@ fn a_library_type_is_one_type_with_and_without_its_librarys_name() {
     let error = bind_with_range_library(source, "Range").expect_err("another type");
     assert!(error.contains("ByRefTypeMismatch"), "{error}");
 }
+
+#[test]
+fn put_writes_the_value_of_any_expression() {
+    let src = "Sub Main()\n\
+        Dim r As String\n    Dim v As String\n    v = \"ab\"\n\
+        Open \"f.dat\" For Binary As #1\n\
+        Put #1, , v & Chr(99)\n    Put #1, , Mid$(\"xdex\", 2, 2) & \"f\"\n\
+        r = Space(6)\n    Get #1, 1, r\n    Close #1\n\
+    End Sub\n";
+    assert_eq!(run_main_local0_string_std(src), Some("abcdef".to_string()));
+}

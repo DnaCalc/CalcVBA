@@ -3237,7 +3237,7 @@ impl<'a> Parser<'a> {
         self.finish_node();
     }
 
-    /// `Get/Put [#]n, [rec], var`.
+    /// `Get [#]n, [rec], var` and `Put [#]n, [rec], expr` ([MS-VBAL] 5.4.5.11 and 5.4.5.12).
     fn parse_get_put_stmt(&mut self, node: SyntaxKind) {
         self.start_node(node);
         self.eat_trivia();
@@ -3254,7 +3254,11 @@ impl<'a> Parser<'a> {
         self.eat(SyntaxKind::Comma);
         self.eat_whitespace();
         if self.is_expr_start() {
-            self.parse_lvalue_expr(); // variable
+            if node == SyntaxKind::PutStmt {
+                self.parse_expr_bp(0); // any value
+            } else {
+                self.parse_lvalue_expr(); // variable
+            }
         }
         self.finish_node();
     }

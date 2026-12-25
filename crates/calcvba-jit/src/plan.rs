@@ -714,10 +714,9 @@ impl Plan {
             .runtime_targets
             .iter()
             .map(|id| {
-                (
-                    *id,
-                    boundary(id).or_else(|| Some(live.as_ref()?.end_at(*id))),
-                )
+                let first = || boundary(id).or_else(|| Some(live.as_ref()?.end_at(*id)));
+                // Types need no releases.
+                (*id, if TYPES_ONLY { None } else { first() })
             })
             .collect();
         let mut pending: Vec<usize> = (0..func.blocks.len()).rev().collect();

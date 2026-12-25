@@ -171,6 +171,19 @@ pub fn build_typelib_metadata(identity: &TypeLibResolvedIdentity) -> TypeLibMeta
     embedded_metadata(identity)
 }
 
+/// Everything the library `request` names declares, from the descriptions shipped with the
+/// engine; those have only part of stdole.
+pub(crate) fn library_names(
+    request: &TypeLibResolveRequest,
+) -> Option<crate::library_names::LibraryNames> {
+    let identity = catalog_identity(request, false)?;
+    if identity.libid.as_deref() == Some(STDOLE_LIBID) {
+        Some(stdole::names(&identity))
+    } else {
+        office::names(&identity)
+    }
+}
+
 fn embedded_metadata(identity: &TypeLibResolvedIdentity) -> TypeLibMetadataBlob {
     let mut blob = TypeLibMetadataBlob {
         constants: Vec::new(),

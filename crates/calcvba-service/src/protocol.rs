@@ -17,6 +17,8 @@ pub mod codes {
     pub const MODULE_NOT_FOUND: &str = "module_not_found";
     pub const POSITION_OUT_OF_RANGE: &str = "position_out_of_range";
     pub const SYMBOL_NOT_FOUND: &str = "symbol_not_found";
+    pub const LIBRARY_NOT_FOUND: &str = "library_not_found";
+    pub const LIBRARY_UNAVAILABLE: &str = "library_unavailable";
     pub const STALE_SNAPSHOT: &str = "stale_snapshot";
     pub const LOAD_FAILED: &str = "load_failed";
     pub const DUPLICATE_PROJECT: &str = "duplicate_project";
@@ -58,6 +60,7 @@ pub const COMMANDS: &[&str] = &[
     "symbol.at",
     "symbol.declared",
     "symbol.find",
+    "symbol.search",
     "symbol.definition",
     "symbol.references",
     "completion",
@@ -65,6 +68,9 @@ pub const COMMANDS: &[&str] = &[
     "signature.help",
     "type.info",
     "type.members",
+    "library.types",
+    "library.members",
+    "project.members",
     "edit.rename",
     "edit.pretty_list",
     "compile",

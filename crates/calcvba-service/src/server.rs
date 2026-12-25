@@ -1,6 +1,8 @@
 //! The service without its transport: one request line in, one response
 //! line out.
 
+mod libraries;
+
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -67,6 +69,8 @@ pub struct Server {
     /// finding 8): every connection's of a `--listen` service, or this
     /// stdio client's alone.
     workspace: WorkspaceKind,
+    /// The referenced libraries read for the object browser's requests.
+    libraries: calcvba_language_service::libraries::Libraries,
 }
 
 /// `initialize`'s `workspace`: `shared` (a `--listen` service, the one
@@ -135,6 +139,7 @@ impl Server {
             holds: Default::default(),
             referenced: Vec::new(),
             workspace: WorkspaceKind::default(),
+            libraries: Default::default(),
         }
     }
 
@@ -508,6 +513,7 @@ impl Server {
             "symbol.at" => self.symbol_at(args),
             "symbol.declared" => self.symbol_declared(args),
             "symbol.find" => self.symbol_find(args),
+            "symbol.search" => self.symbol_search(args),
             "symbol.definition" => self.symbol_definition(args),
             "symbol.references" => self.symbol_references(args),
             "completion" => self.completion(args),
@@ -515,6 +521,9 @@ impl Server {
             "signature.help" => self.signature_help(args),
             "type.info" => self.type_info(args),
             "type.members" => self.type_members(args),
+            "library.types" => self.library_types(args),
+            "library.members" => self.library_members(args),
+            "project.members" => self.project_members(args),
             "edit.rename" => self.rename(args, snapshot),
             "edit.pretty_list" => self.pretty_list(args, snapshot),
             "skills.call" => self.skills_call(args),

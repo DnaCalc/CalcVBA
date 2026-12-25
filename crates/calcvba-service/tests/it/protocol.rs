@@ -1112,3 +1112,242 @@ fn watch_check_refuses_text_that_is_not_an_expression() {
     let error = session.error("watch.check", json!({}));
     assert_eq!(error["code"], json!("invalid_args"), "{error}");
 }
+
+const LIBRARY_USER: &str = "Public Const Limit = 3\r\nPublic Type Pair\r\n    Count As Long\r\nEnd Type\r\n\
+                            Public Sub Main(ByVal countdown As Long)\r\n    Const Counted = 1\r\n    \
+                            Dim counter As Long\r\nEnd Sub\r\nPublic Function CountRows() As Long\r\nEnd Function\r\n";
+
+/// A session with a project that references Excel, and stdole.
+fn library_session() -> Session {
+    let mut session = Session::new();
+    session.ok("initialize", json!({}));
+    session.ok(
+        "workspace.open_inline",
+        json!({"project": {"name": "P", "modules": [
+            {"name": "Module1", "text": LIBRARY_USER},
+            {"name": "Empty", "text": ""},
+            {"name": "Other", "text": "Public Sub Another()\r\nEnd Sub\r\n"}]}}),
+    );
+    session.ok(
+        "project.set_references",
+        json!({"project": "P", "references": [
+            {"kind": "type_library", "include": "Excel", "guid": "{00020813-0000-0000-C000-000000000046}"},
+            {"kind": "type_library", "include": "stdole", "guid": "{00020430-0000-0000-C000-000000000046}",
+             "version_major": 2, "version_minor": 0}]}),
+    );
+    session
+}
+
+/// Asks until no library is still being read.
+fn settled(session: &mut Session, command: &str, args: Value) -> Value {
+    for _ in 0..1_200 {
+        let data = session.ok(command, args.clone());
+        let pending = &data["pending"];
+        if pending.is_null() || pending.as_array().is_some_and(|names| names.is_empty()) {
+            return data;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    panic!("a library stays pending");
+}
+
+fn names(list: &Value) -> Vec<&str> {
+    list.as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["name"].as_str().unwrap())
+        .collect()
+}
+
+#[test]
+fn a_referenced_library_lists_its_types_and_members() {
+    let mut session = library_session();
+    let data = settled(&mut session, "library.types", json!({"library": "stdole"}));
+    assert_eq!(data["library"]["version"], json!("2.0"));
+    assert_eq!(
+        data["library"]["guid"],
+        json!("{00020430-0000-0000-C000-000000000046}")
+    );
+    assert!(names(&data["types"]).contains(&"StdFont"), "{data}");
+    let data = settled(
+        &mut session,
+        "library.members",
+        json!({"library": "STDOLE", "type": "stdfont"}),
+    );
+    assert_eq!(data["type"], json!("StdFont"));
+    let members = data["members"].as_array().unwrap();
+    let bold = members.iter().find(|m| m["name"] == "Bold").expect("Bold");
+    assert_eq!(bold["kind"], json!("property"));
+    assert_eq!(bold["accessors"], json!(["get", "let"]));
+    assert_eq!(bold["type"], json!("Boolean"));
+
+    let data = settled(
+        &mut session,
+        "library.members",
+        json!({"library": "Excel", "type": "XlDirection"}),
+    );
+    let members = data["members"].as_array().unwrap();
+    let up = members.iter().find(|m| m["name"] == "xlUp").expect("xlUp");
+    assert_eq!(up["kind"], json!("enum_member"));
+    assert_eq!(up["value"], json!("-4162"));
+    assert_eq!(up["type"], json!("Long"));
+
+    // Pages give the whole list, once.
+    let whole = session.ok("library.types", json!({"library": "Excel", "limit": 2000}));
+    let mut paged = Vec::new();
+    let mut args = json!({"library": "Excel", "limit": 100});
+    loop {
+        let data = session.ok("library.types", args.clone());
+        paged.extend(data["types"].as_array().unwrap().clone());
+        match data.get("next_cursor") {
+            Some(cursor) => args["cursor"] = cursor.clone(),
+            None => break,
+        }
+    }
+    assert!(paged.len() > 100);
+    assert_eq!(json!(paged), whole["types"]);
+
+    // VBA's own library is the compiler's, and always there.
+    let vba = session.ok("library.types", json!({"library": "VBA"}));
+    assert!(names(&vba["types"]).contains(&"Strings"));
+    assert!(vba["library"].get("guid").is_none());
+
+    // The same cursor after the references change.
+    session.ok(
+        "project.set_references",
+        json!({"project": "P", "references": []}),
+    );
+    assert_eq!(
+        session.error("library.types", args)["code"],
+        json!("library_not_found")
+    );
+    let stale =
+        session.ok("library.types", json!({"library": "VBA", "limit": 1}))["next_cursor"].clone();
+    session.ok(
+        "project.set_references",
+        json!({"project": "P", "references": [{"kind": "type_library", "include": "stdole"}]}),
+    );
+    assert_eq!(
+        session.error("library.types", json!({"library": "VBA", "cursor": stale}))["code"],
+        json!("invalid_args")
+    );
+}
+
+#[test]
+fn libraries_that_are_missing_or_share_a_name_are_reported() {
+    let mut session = library_session();
+    assert_eq!(
+        session.error("library.types", json!({"library": "Scripting"}))["code"],
+        json!("library_not_found")
+    );
+    let unknown = settled(&mut session, "library.types", json!({"library": "stdole"}));
+    assert!(unknown["types"].is_array());
+    assert_eq!(
+        session.error(
+            "library.members",
+            json!({"library": "stdole", "type": "Nothing"})
+        )["code"],
+        json!("symbol_not_found")
+    );
+    let lib = |digit: &str| {
+        json!({"kind": "type_library", "include": "Lib", "version_major": 1, "version_minor": 0,
+               "guid": format!("{{1967BEAC-A012-4000-8000-0000000009{digit}}}")})
+    };
+    session.ok(
+        "project.set_references",
+        json!({"project": "P", "references": [lib("01"), lib("02")]}),
+    );
+    assert_eq!(
+        session.error("library.types", json!({"library": "Lib"}))["code"],
+        json!("invalid_args")
+    );
+    // One of the two is asked for, and is on no computer.
+    let args = json!({"library": "Lib", "guid": "1967beac-a012-4000-8000-000000000902"});
+    let found = settled(
+        &mut session,
+        "symbol.search",
+        json!({"text": "li", "library": "Lib", "guid": "1967beac-a012-4000-8000-000000000902"}),
+    );
+    assert_eq!(found["unavailable"][0]["library"], json!("Lib"));
+    assert_eq!(
+        session.error("library.types", args)["code"],
+        json!("library_unavailable")
+    );
+}
+
+#[test]
+fn a_projects_members_and_a_search_leave_out_local_names() {
+    let mut session = library_session();
+    let data = session.ok("project.members", json!({}));
+    assert_eq!(names(&data["modules"]), ["Module1", "Empty", "Other"]);
+    assert_eq!(
+        names(&data["modules"][0]["symbols"]),
+        ["Limit", "Pair", "Count", "Main", "CountRows"]
+    );
+    assert_eq!(data["modules"][0]["declaration_errors"], json!([]));
+    // In pages of one or two symbols, the same symbols in the same order.
+    for limit in 1..=6 {
+        let (mut args, mut paged) = (json!({"limit": limit}), Vec::new());
+        let mut empty = 0;
+        loop {
+            let data = session.ok("project.members", args.clone());
+            empty += names(&data["modules"])
+                .iter()
+                .filter(|name| **name == "Empty")
+                .count();
+            for module in data["modules"].as_array().unwrap() {
+                for symbol in names(&module["symbols"]) {
+                    paged.push(symbol.to_string());
+                }
+            }
+            match data.get("next_cursor") {
+                Some(cursor) => args["cursor"] = cursor.clone(),
+                None => break,
+            }
+        }
+        assert_eq!(
+            paged,
+            ["Limit", "Pair", "Count", "Main", "CountRows", "Another"],
+            "pages of {limit}"
+        );
+        assert_eq!(empty, 1, "pages of {limit}");
+    }
+
+    let data = session.ok(
+        "symbol.search",
+        json!({"text": "COUNT", "scope": "project"}),
+    );
+    assert_eq!(names(&data["matches"]), ["Count", "CountRows"]);
+    assert_eq!(
+        data["matches"][1]["symbol_id"],
+        json!("function:p.module1.countrows")
+    );
+    let data = session.ok(
+        "symbol.search",
+        json!({"text": "count", "scope": "project", "whole_word": true}),
+    );
+    assert_eq!(names(&data["matches"]), ["Count"]);
+    let data = settled(
+        &mut session,
+        "symbol.search",
+        json!({"text": "xlup", "whole_word": true}),
+    );
+    assert_eq!(data["matches"][0]["library"], json!("Excel"));
+    assert_eq!(data["matches"][0]["type"], json!("XlDirection"));
+    assert_eq!(
+        session.error("symbol.search", json!({"text": "x"}))["code"],
+        json!("invalid_args")
+    );
+    // The pages of a search are the search.
+    let whole = session.ok("symbol.search", json!({"text": "font", "limit": 2000}));
+    let (mut args, mut paged) = (json!({"text": "font", "limit": 50}), Vec::new());
+    loop {
+        let data = session.ok("symbol.search", args.clone());
+        paged.extend(data["matches"].as_array().unwrap().clone());
+        match data.get("next_cursor") {
+            Some(cursor) => args["cursor"] = cursor.clone(),
+            None => break,
+        }
+    }
+    assert_eq!(json!(paged), whole["matches"]);
+}

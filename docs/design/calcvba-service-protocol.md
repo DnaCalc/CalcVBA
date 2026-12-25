@@ -175,6 +175,8 @@ name and `module` with the new name, along with the updated text.
 | `module_not_found` | no module has that name, or the name is ambiguous |
 | `position_out_of_range` | the position is past the end of the module, or an edit range is reversed or splits a character |
 | `symbol_not_found` | nothing resolves at the position, or the symbol id is unknown |
+| `library_not_found` | the project references no library with that name and identity |
+| `library_unavailable` | the library cannot be read; the message says why |
 | `stale_snapshot` | `if_snapshot` names a snapshot the workspace has moved on from |
 | `load_failed` | the project file could not be read or loaded |
 | `duplicate_project`, `duplicate_module` | the name is already open |
@@ -216,7 +218,9 @@ The response data:
   `workspace`, 1.5 `linked` on `module.set_text` and `module.change`, 1.6
   `watch.check`, 1.7 a disk `path` on `module.add` and `module.rename`, and
   1.8 `project.set_references` and `reference.available`, and 1.9
-  `declaration_errors` on `symbol.declared`).
+  `declaration_errors` on `symbol.declared`, `library.types`,
+  `library.members`, `project.members` and `symbol.search`, and the symbol
+  kind `library`).
 - `position_encoding` is `utf-16` (the default: C# strings, Roslyn offsets)
   or `utf-8` (byte offsets). It sets what `column` and `offset` count.
 - `events` lists the events the client wants (`diagnostics`,
@@ -524,6 +528,7 @@ of the original text. `message` and `code` are the compiler's own.
 | `symbol.at` | `module`, `position` | `{symbol: Symbol, range}`: the name at the position and what it refers to |
 | `symbol.declared` | `module` | `{symbols: [Symbol], declaration_errors: [Diagnostic]}`: every declaration in the module; `declaration_errors` (1.9) are the declarations the compiler rejects, which are not among the symbols, and the lines that do not parse |
 | `symbol.find` | `name`, `kind?`, `project?` | `{symbols: [Symbol]}`: declarations with that name |
+| `symbol.search` (1.9) | `text`, `project?`, `scope?`, `library?`, `whole_word?` | see [Libraries](#libraries-and-the-object-browser) |
 | `symbol.definition` | `symbol_id` or `module` + `position` | `{symbol: Symbol}` |
 | `symbol.references` | `symbol_id` or `module` + `position`, `include_declaration?` (default `true`) | `{symbol: Symbol, references: [{module, range, is_declaration}]}` |
 | `completion` | `module`, `position` | `{items: [{label, kind, symbol_id?}]}`: after `x.` the members of `x`, after `As`/`New` the types, else every name in scope; `symbol_id` is the id `symbol.at` and `symbol.definition` use for what the item names, when the binder knows it |
@@ -531,6 +536,52 @@ of the original text. `message` and `code` are the compiler's own.
 | `type.info` | `module`, `position` | `{range, type}`: the innermost expression the compiler typed at the position, or a declared name's type |
 | `type.members` | `type` (+ `project?`) or `module` + `position` | `{type, members: [{label, kind, symbol_id?}]}`: a class's public members, a `Type`'s fields, an `Enum`'s members, a module's public members, a library object's or type-library interface's members; `[]` for a built-in type |
 | `signature.help` | `module`, `position` | `{label, parameters: [{name, label, optional, param_array}], active_parameter}`: the call the position is in (`symbol_not_found` outside a call) |
+
+### Libraries and the object browser
+
+| command | args | data |
+|---|---|---|
+| `library.types` (1.9) | `library`, `project?`, `guid?`, `version?` | `{library: Library, types: [{name, kind, creatable?, help?, hidden?}]}` |
+| `library.members` (1.9) | `library`, `type`, `project?`, `guid?`, `version?` | `{library: Library, type, kind, members: [Member]}` |
+| `project.members` (1.9) | `project?` | `{modules: [{name, kind, symbols: [Symbol], declaration_errors?}]}` |
+| `symbol.search` (1.9) | `text`, `project?`, `scope?`, `library?`, `whole_word?` | `{matches, pending: [name], unavailable: [{library, message}]}` |
+
+- `library` is the name code qualifies with, looked up in the project's
+  references, or `VBA`, whose list is the compiler's own. Two references
+  with one name are `invalid_args` until `guid`, and `version` (`"1.9"`)
+  where that is not enough, say which.
+- `Library` is `{name, description, guid?, version?, path?, platforms?}`.
+  `VBA` has only the first two. `path` and `platforms` are those of the
+  registered library: without one (always so on Linux and macOS) the answer
+  comes from the descriptions CalcVBA ships, of Excel, Office, VBIDE and
+  stdole.
+- A library is read whole, once, on a thread of its own; Excel takes some
+  seconds. Until then `library.types` and `library.members` answer
+  `{library: {name, guid?}, pending: true}`, and `symbol.search` names it in
+  `pending`: ask again. What was read is kept by the library's id and
+  version, for every project. One that cannot be read is
+  `library_unavailable`, or in the search's `unavailable`; it is tried again
+  when it is asked for half a minute later.
+- A type's `kind` is `class`, `interface`, `module`, `enum`, `type` or
+  `alias`. `Member` is `{name, kind, signature, type?, accessors?, value?,
+  default?, help?, hidden?}` with `kind` one of `sub`, `function`,
+  `property`, `event`, `const`, `enum_member` and `field`. `accessors` are
+  those a property has of `get`, `let` and `set`. `value` is a constant's,
+  as VBA writes it, and `type` then the type of that value. Hidden and
+  restricted types and members are left out without `include_hidden: true`.
+- `project.members` has the modules in project order, with the symbols of
+  `symbol.declared` but for parameters, local names and labels.
+- `symbol.search` finds names that contain `text` (two characters or more;
+  `whole_word` for equal names), ignoring case, in the `scope`: `project`
+  (with the projects it references), `libraries`, or `all`, the default. A
+  match in a library is `{library, type?, name, kind}`, one in a project
+  `{project, container?, name, kind, symbol_id}`.
+- All four are in pages: `limit` (500, for a search 200; at most 2000)
+  counts types, members, symbols or matches, and `next_cursor` is there when
+  there are more, to give as `cursor` with the same arguments. A module
+  whose symbols do not fit goes on in the next page. A cursor from before
+  the project's references changed is `invalid_args`. A search's cursor
+  covers only the libraries that were read at its first page.
 
 ### Edits
 

@@ -990,7 +990,10 @@ impl ResolutionEnvironment {
     }
 }
 
-fn request_from(reference: &ProjectReference) -> Option<calcvba_com::TypeLibResolveRequest> {
+/// What to look up for the type library `reference` names; none for another kind of reference.
+pub fn type_library_request(
+    reference: &ProjectReference,
+) -> Option<calcvba_com::TypeLibResolveRequest> {
     match reference {
         ProjectReference::TypeLibrary {
             name,
@@ -1032,7 +1035,7 @@ fn imported_libraries(
     let mut type_library_roots = Vec::new();
     let mut host_roots = Vec::new();
     for reference in &manifest.references {
-        if let Some(request) = request_from(reference) {
+        if let Some(request) = type_library_request(reference) {
             library_requests
                 .entry(fold_identifier(&request.reference_name))
                 .or_insert_with(|| request.clone());

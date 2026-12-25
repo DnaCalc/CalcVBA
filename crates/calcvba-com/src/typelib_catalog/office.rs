@@ -6,6 +6,10 @@
 //! https://github.com/MicrosoftDocs/office-developer-office-pia-ref-dotnet/tree/446ce9ead128ff27b8f811057ebb85978d0ca943/officedocs-dev-office-pia/xml/Microsoft.Vbe.Interop
 //! The VBA Add-In Object Model reference supplies the event argument types and Find defaults.
 
+mod names;
+
+pub(super) use names::{enum_members, names};
+
 use std::collections::HashSet;
 use std::sync::OnceLock;
 
@@ -129,6 +133,10 @@ struct Member {
     #[serde(rename = "return")]
     return_type: String,
     params: Vec<Parameter>,
+    #[serde(default)]
+    hidden: bool,
+    #[serde(default)]
+    restricted: bool,
 }
 
 #[derive(Clone, Copy, Deserialize, Eq, Hash, PartialEq)]

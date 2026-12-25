@@ -30,6 +30,7 @@ pub mod late_dispatch;
 #[cfg(any(test, feature = "fixture-typelibs"))]
 pub use fixture_typelib_catalog::TEST_DISPID_COUNT;
 pub mod invoke_policy;
+pub mod library_names;
 pub mod model;
 pub mod platform;
 pub mod refcount;

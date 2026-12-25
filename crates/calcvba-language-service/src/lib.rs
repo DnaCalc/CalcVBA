@@ -16,6 +16,7 @@ pub mod classify;
 pub mod completion;
 pub mod diagnostics;
 pub mod document;
+pub mod libraries;
 pub mod navigate;
 pub mod outline;
 pub mod pretty;
@@ -25,6 +26,7 @@ pub mod signature;
 pub mod symbols;
 mod syntax;
 pub mod text;
+mod vba_library;
 pub mod workspace;
 
 pub use bound::TypeInfo;

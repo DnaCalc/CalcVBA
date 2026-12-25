@@ -8,6 +8,9 @@
 //! member metadata from arbitrary registered type libraries. Test fixture
 //! typelibs are handled separately behind `cfg(test)` / `fixture-typelibs`.
 
+#[cfg(target_os = "windows")]
+pub(crate) mod names;
+
 #[cfg(any(test, target_os = "windows"))]
 use crate::typelib::TypeLibMemberInvokeKind;
 #[cfg(target_os = "windows")]

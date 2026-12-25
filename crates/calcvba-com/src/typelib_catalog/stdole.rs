@@ -118,3 +118,85 @@ fn property(
         vtable_slot_bound: None,
     }
 }
+
+/// The library as an object browser shows it (`library_names`).
+pub(super) fn names(
+    identity: &crate::typelib::TypeLibResolvedIdentity,
+) -> crate::library_names::LibraryNames {
+    use crate::library_names::{
+        Accessor, Declared, Form, LibraryNames, LibraryType, LibraryTypeKind, members,
+    };
+    let library = super::embedded_metadata(&crate::typelib::TypeLibResolvedIdentity {
+        requested_coclass: None,
+        ..identity.clone()
+    });
+    let class = |name: &str, properties: &[(&str, i32, TypeLibParamType, bool)]| {
+        let declared = properties
+            .iter()
+            .flat_map(|&(name, token, ty, writable)| {
+                [Some(Accessor::Get), writable.then_some(Accessor::Let)]
+                    .into_iter()
+                    .flatten()
+                    .map(move |accessor| Declared {
+                        name: name.into(),
+                        form: Form::Accessor(accessor),
+                        params: Vec::new(),
+                        returns: Some(
+                            match ty {
+                                Bstr => "String",
+                                Currency => "Currency",
+                                Boolean => "Boolean",
+                                Integer => "Integer",
+                                _ => "Long",
+                            }
+                            .into(),
+                        ),
+                        is_default: token == 0,
+                        hidden: false,
+                        help: None,
+                    })
+            })
+            .collect();
+        LibraryType {
+            name: name.into(),
+            kind: LibraryTypeKind::Class,
+            creatable: true,
+            hidden: false,
+            help: None,
+            members: members(declared),
+        }
+    };
+    let mut types = vec![
+        class("StdFont", FONT_PROPERTIES),
+        class("StdPicture", PICTURE_PROPERTIES),
+    ];
+    types.extend(library.enum_type_names.iter().map(|name| {
+        LibraryType {
+            name: name.clone(),
+            kind: LibraryTypeKind::Enum,
+            creatable: false,
+            hidden: false,
+            help: None,
+            members: super::office::enum_members(
+                name,
+                library
+                    .constants
+                    .iter()
+                    .filter(|constant| constant.owner == *name)
+                    .filter_map(|constant| match constant.value {
+                        ComDefaultValue::Int(value) => Some((&*constant.name, value)),
+                        _ => None,
+                    }),
+            ),
+        }
+    }));
+    types.sort_by_cached_key(|ty| ty.name.to_lowercase());
+    LibraryNames {
+        name: "stdole".into(),
+        description: "OLE Automation".into(),
+        guid: format!("{{{}}}", super::STDOLE_LIBID),
+        major_version: identity.major_version,
+        minor_version: identity.minor_version,
+        types,
+    }
+}

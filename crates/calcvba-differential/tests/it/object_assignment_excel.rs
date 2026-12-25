@@ -17,10 +17,9 @@ const EXCEL: &str =
     include_str!("../../../../conformance/excel-measurements/object-assignment/setprobe.excel.txt");
 
 /// Rows both engines still answer differently: a late-bound `Set` of a value that is no object
-/// (0 for 424), and a late-bound `Let`, which reads the object's default member first.
+/// (0 for 424).
 fn known_difference(row: &str) -> bool {
-    (row.starts_with("latepropertyset") && row.ends_with("=424"))
-        || row.starts_with("lateletrange=")
+    row.starts_with("latepropertyset") && row.ends_with("=424")
 }
 
 #[test]

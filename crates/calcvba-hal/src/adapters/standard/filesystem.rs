@@ -1628,6 +1628,27 @@ impl StandardHostServices {
         Ok((data, file.map(Rc::new)))
     }
 
+    /// The answer about a path on a host that has no files at all: `stable` where the host is
+    /// deterministic and only stands in for one, else the error of a path that is not there.
+    fn without_storage(
+        &self,
+        capability: CapabilityId,
+        operation: &'static str,
+        code: i32,
+        stable: Variant,
+    ) -> HalResult<Variant> {
+        if self.policy.deterministic_mode {
+            return Ok(stable);
+        }
+        Err(HalError::adapter_fault(
+            self.profile,
+            capability,
+            operation,
+            calcvba_runtime::default_error_message(code),
+        )
+        .with_host_error_code(code))
+    }
+
     fn open_file(&self, path: Variant, request: FileOpenMode) -> HalResult<Variant> {
         let capability = CapabilityId::FileSystemIo;
         if !self.supports(capability) {
@@ -1674,6 +1695,9 @@ impl StandardHostServices {
                 )?;
                 Some(host_path)
             } else {
+                if mode == MODE_INPUT {
+                    self.without_storage(capability, "open", 53, Variant::empty())?;
+                }
                 None
             };
             let (initial_data, file) = match &host_path {
@@ -2022,8 +2046,9 @@ impl FileSystemHal for StandardHostServices {
         if self.file_storage_enabled() {
             let host_path = self.map_path(&path_text.as_str(), capability, "kill", true)?;
             self.kill_host_file(&host_path)?;
+            return Ok(Variant::from_i32(0));
         }
-        Ok(Variant::from_i32(0))
+        self.without_storage(capability, "kill", 53, Variant::from_i32(0))
     }
 
     fn mkdir_variant(&self, path: Variant) -> HalResult<Variant> {
@@ -2059,8 +2084,9 @@ impl FileSystemHal for StandardHostServices {
                     )
                     .with_host_error_code(directory_error_code(&err))
                 })?;
+            return Ok(Variant::from_i32(0));
         }
-        Ok(Variant::from_i32(0))
+        self.without_storage(capability, "mkdir", 76, Variant::from_i32(0))
     }
 
     fn rmdir_variant(&self, path: Variant) -> HalResult<Variant> {
@@ -2113,8 +2139,9 @@ impl FileSystemHal for StandardHostServices {
                 };
                 fault(err.to_string(), code)
             })?;
+            return Ok(Variant::from_i32(0));
         }
-        Ok(Variant::from_i32(0))
+        self.without_storage(capability, "rmdir", 76, Variant::from_i32(0))
     }
 
     fn seek_variant(&self, handle: Variant, position: Variant) -> HalResult<Variant> {
@@ -2852,8 +2879,9 @@ impl FileSystemHal for StandardHostServices {
                 )
                 .with_host_error_code(io_error_code(&err, 76, 76))
             })?;
+            return Ok(Variant::from_i32(0));
         }
-        Ok(Variant::from_i32(0))
+        self.without_storage(capability, "chdir", 76, Variant::from_i32(0))
     }
 
     fn file_len_variant(&self, path: Variant) -> HalResult<Variant> {
@@ -2882,7 +2910,7 @@ impl FileSystemHal for StandardHostServices {
                 })?;
             Ok(Variant::from_i32(bytes.min(i32::MAX as u64) as i32))
         } else {
-            Ok(Variant::from_i32(0))
+            self.without_storage(capability, "filelen", 53, Variant::from_i32(0))
         }
     }
 
@@ -2964,8 +2992,9 @@ impl FileSystemHal for StandardHostServices {
             // the source's read-only/hidden/system flags.
             self.set_file_attributes(&dst, VB_ARCHIVE)
                 .map_err(|_| fault(75))?;
+            return Ok(Variant::from_i32(0));
         }
-        Ok(Variant::from_i32(0))
+        self.without_storage(capability, "filecopy", 53, Variant::from_i32(0))
     }
 
     fn get_attr_variant(&self, path: Variant) -> HalResult<Variant> {
@@ -3020,7 +3049,7 @@ impl FileSystemHal for StandardHostServices {
             // Excel returns a Long, including filesystem-specific high bits.
             Ok(Variant::from_i32(bits))
         } else {
-            Ok(Variant::from_i32(0))
+            self.without_storage(capability, "getattr", 53, Variant::from_i32(0))
         }
     }
 
@@ -3064,8 +3093,9 @@ impl FileSystemHal for StandardHostServices {
                     },
                 )
             })?;
+            return Ok(Variant::from_i32(0));
         }
-        Ok(Variant::from_i32(0))
+        self.without_storage(capability, "setattr", 53, Variant::from_i32(0))
     }
 
     fn ch_drive_variant(&self, drive: Variant) -> HalResult<Variant> {
@@ -3179,8 +3209,7 @@ impl FileSystemHal for StandardHostServices {
                 modified,
             )))
         } else {
-            // Deterministic lane: no real files; a stable zero serial (1899-12-30).
-            Ok(Variant::from_date_f64(0.0))
+            self.without_storage(capability, "filedatetime", 53, Variant::from_date_f64(0.0))
         }
     }
 
@@ -3258,8 +3287,9 @@ impl FileSystemHal for StandardHostServices {
                     fault
                 }
             })?;
+            return Ok(Variant::empty());
         }
-        Ok(Variant::empty())
+        self.without_storage(capability, "name", 53, Variant::empty())
     }
 
     fn lock_variant(&self, handle: Variant, start: Variant, end: Variant) -> HalResult<Variant> {
@@ -3915,7 +3945,7 @@ mod record_io_tests {
 mod vba_file_tests {
     use crate::{
         adapters::standard::StandardHostServices,
-        model::{HostPolicy, native_host_profile},
+        model::{HalProfileId, HostPolicy, native_host_profile},
         traits::{FileSystemHal, ProcessEnvHal},
     };
     use calcvba_runtime::Variant;
@@ -3947,6 +3977,26 @@ mod vba_file_tests {
 
     fn code<T: std::fmt::Debug>(result: crate::error::HalResult<T>) -> Option<i32> {
         result.expect_err("expected a fault").host_error_code
+    }
+
+    /// A profile of another system has no files here: no statement may say that it found one.
+    #[test]
+    fn a_host_without_files_finds_none() {
+        let other = if cfg!(windows) {
+            HalProfileId::Linux
+        } else {
+            HalProfileId::Windows
+        };
+        let host = StandardHostServices::new(other, HostPolicy::native());
+        let path = || Variant::from_string(r"C:\nofile");
+        assert_eq!(code(host.file_len_variant(path())), Some(53));
+        assert_eq!(code(host.get_attr_variant(path())), Some(53));
+        assert_eq!(code(host.file_date_time_variant(path())), Some(53));
+        assert_eq!(code(host.kill_variant(path())), Some(53));
+        assert_eq!(code(host.file_copy_variant(path(), path())), Some(53));
+        assert_eq!(code(host.name_variant(path(), path())), Some(53));
+        assert_eq!(code(host.ch_dir_variant(path())), Some(76));
+        assert_eq!(code(open(&host, path(), 0, 1, 0)), Some(53));
     }
 
     /// `Open path For <mode> As #handle [Len = len]` (mode codes: Input 0, Output 1, Binary 3,

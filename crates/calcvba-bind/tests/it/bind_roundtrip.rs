@@ -4496,20 +4496,19 @@ fn typed_com_receiver_member_call_lowers_to_early_com() {
     );
 }
 
-#[test]
-fn typed_com_byref_method_lowers_lvalue_arg_to_byref() {
-    // A typelib `[in, out]` / `ByRef Long` method argument over an unparenthesized
-    // l-value must lower as `CoreArg::ByRef`; otherwise the COM runtime cannot copy
-    // the mutated value back to the caller, diverging from VBA.
-    let main = "Sub Main()\n    Dim s As OxVba.TestEventServer\n    Dim n As Long\n    s.Increment n\nEnd Sub\n";
-    let manifest = SymbolProjectManifest {
+/// `s.Increment <argument>` on a typed `OxVba.TestEventServer`, whose parameter is a ByRef Long.
+fn increment_manifest(declared: &str, argument: &str) -> SymbolProjectManifest {
+    let main = format!(
+        "Sub Main()\n    Dim s As OxVba.TestEventServer\n    {declared}\n    s.Increment {argument}\nEnd Sub\n"
+    );
+    SymbolProjectManifest {
         project_name: "Proj".into(),
         project_kind: ProjectKind::Source,
         modules: vec![ModuleUnit {
             module_name: "Main".into(),
             module_kind: ModuleKind::Procedural,
             attributes: ModuleAttributes::named("Main"),
-            source: main.into(),
+            source: main,
         }],
         references: vec![ProjectReference::TypeLibrary {
             name: "OxVba_TestEventServer".into(),
@@ -4523,7 +4522,47 @@ fn typed_com_byref_method_lowers_lvalue_arg_to_byref() {
         conditional_constants: BTreeMap::new(),
         conditional_compilation_target: Default::default(),
         codepage: None,
+    }
+}
+
+/// Excel 16.0.20625: `Chart.GetChartElement` with a Variant, an Integer or an undeclared variable for
+/// its ByRef Long is "ByRef argument type mismatch"; a Long and an Integer in brackets compile.
+#[test]
+fn typed_com_byref_argument_has_the_type_of_the_parameter() {
+    let bound = |declared, argument| {
+        bind_program(
+            &increment_manifest(declared, argument),
+            &EventServerTypeLibs,
+        )
+        .map(drop)
+        .map_err(|error| format!("{error:?}"))
     };
+    for (declared, argument) in [
+        ("Dim n As Variant", "n"),
+        ("Dim n As Integer", "n"),
+        ("", "n"),
+    ] {
+        let error = bound(declared, argument).expect_err(declared);
+        assert!(error.contains("ByRefTypeMismatch"), "{declared}: {error}");
+    }
+    for (declared, argument) in [
+        ("Dim n As Long", "n"),
+        ("Dim n(3) As Long", "n(1)"),
+        ("Dim n As Integer", "(n)"),
+        ("Dim n As Variant", "(n)"),
+        ("Dim n As Integer", "n + 1"),
+        ("", "5"),
+    ] {
+        assert_eq!(bound(declared, argument), Ok(()), "{declared}: {argument}");
+    }
+}
+
+#[test]
+fn typed_com_byref_method_lowers_lvalue_arg_to_byref() {
+    // A typelib `[in, out]` / `ByRef Long` method argument over an unparenthesized
+    // l-value must lower as `CoreArg::ByRef`; otherwise the COM runtime cannot copy
+    // the mutated value back to the caller, diverging from VBA.
+    let manifest = increment_manifest("Dim n As Long", "n");
     let env = calcvba_symbol::build_resolution_environment(&manifest, &EventServerTypeLibs)
         .expect("resolution environment");
     assert!(
@@ -5923,6 +5962,8 @@ fn parameterless_com_property_passes_a_named_index_on() {
     pane_by("Index:=position");
 }
 
+/// With the shipped descriptor of Excel, which does not say which member of `Panes` is the default; the
+/// registered library of an installed Excel does.
 fn pane_by(index: &str) {
     let mut project = manifest(&format!(
         "Public Function SelectedPane(ByVal view As Excel.Window, ByVal position As Long) As Object
@@ -5938,7 +5979,8 @@ End Function"
         import_lib: None,
     });
 
-    let program = bind_program(&project, &calcvba_symbol::CatalogTypeLibResolver).unwrap();
+    let program =
+        bind_program(&project, &calcvba_symbol::provider::EmbeddedTypeLibResolver).unwrap();
     let callees = all_value_callees(&program);
     assert!(callees.iter().any(|callee| matches!(
         callee,
@@ -6566,4 +6608,15 @@ fn a_library_type_is_one_type_with_and_without_its_librarys_name() {
     let source = "Sub Main()\n    Dim r As Excel.Range\n    Take r\nEnd Sub\n\nSub Take(ByRef p As Range)\nEnd Sub\n";
     let error = bind_with_range_library(source, "Range").expect_err("another type");
     assert!(error.contains("ByRefTypeMismatch"), "{error}");
+}
+
+#[test]
+fn put_writes_the_value_of_any_expression() {
+    let src = "Sub Main()\n\
+        Dim r As String\n    Dim v As String\n    v = \"ab\"\n\
+        Open \"f.dat\" For Binary As #1\n\
+        Put #1, , v & Chr(99)\n    Put #1, , Mid$(\"xdex\", 2, 2) & \"f\"\n\
+        r = Space(6)\n    Get #1, 1, r\n    Close #1\n\
+    End Sub\n";
+    assert_eq!(run_main_local0_string_std(src), Some("abcdef".to_string()));
 }

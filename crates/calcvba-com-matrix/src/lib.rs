@@ -33,7 +33,7 @@ impl Server {
         match self {
             Self::Dictionary => ("Scripting", "{420B2830-E718-11CF-893D-00A0C9054228}", 1, 0),
             Self::TestServer => (
-                "CalcVba_TestEventServer",
+                "OxVba_TestEventServer",
                 "{E2A30001-0001-0001-0001-000000000001}",
                 1,
                 0,
@@ -734,7 +734,9 @@ fn test_server_cells(binding: Binding, cells: &mut Vec<Cell>) {
     rows.row(
         "an argument that does not convert",
         &format!("Go = Show({})", b.value("SumPair", "\"two\", 3")),
-        answer("|13"),
+        // Early VBA converts the argument itself. Late the server refuses it, and .NET does so with
+        // error 430 (Excel 16.0.20625, ArrayList.RemoveAt "two"; a native object gives 13).
+        answer(if b == Binding::Early { "|13" } else { "|430" }),
     );
     if !by_name {
         rows.row(

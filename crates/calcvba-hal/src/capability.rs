@@ -599,9 +599,11 @@ impl Drop for ProjectedPolicyScope {
     }
 }
 
-/// Projected classes and file handles implement external operations inside the adapter.
-/// Check the same policy that wraps the public VBA file, UI and process facets.
-pub(crate) fn authorize_host_operation(
+/// Checks an external operation against the policy of every program that runs on this thread, and records it there.
+///
+/// Projected classes and file handles implement external operations inside the adapter, where they pass by the
+/// wrapped VBA file, UI and process facets. A host whose object model reaches files for the running program does too.
+pub fn authorize_host_operation(
     capability: Capability,
     op: &'static str,
     detail: &str,

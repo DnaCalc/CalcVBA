@@ -95,10 +95,11 @@ Attribute Item.VB_UserMemId = 0
 End Property
 
 Public Property Let Item(ByVal Key As Variant, ByVal Value As Variant)
-    Dim i As Long
+    Dim i As Long, plain As Variant
     i = FindKey(Key)
     If i < 0 Then
-        Insert Key, Value
+        ' Without Set, an object gives the value of its default member (Excel 16.0.20625).
+        If VBA.IsObject(Value) Then plain = Value: Insert Key, plain Else Insert Key, Value
     Else
         pItems(i) = Value
     End If

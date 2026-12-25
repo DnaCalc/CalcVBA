@@ -2713,7 +2713,7 @@ fn try_local_test_event_server_typelib_metadata(
         .join("..")
         .join("..")
         .join("tools")
-        .join("OxVba.TestEventServer")
+        .join("CalcVba.TestEventServer")
         .join("bin")
         .join("Debug")
         .join("net48")

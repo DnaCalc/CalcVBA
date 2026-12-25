@@ -700,9 +700,10 @@ impl<'a> ProcLower<'a> {
             }
             _ => val.value.clone(),
         };
+        let passed = self.passed_to_com(val, &rhs);
         match target.kind() {
             // `Prop(index…) = rhs` — an indexed Property Let/Set.
-            SyntaxKind::IndexExpr => self.bind_indexed_property_let(target, kind, &rhs),
+            SyntaxKind::IndexExpr => self.bind_indexed_property_let(target, kind, (&rhs, &passed)),
             SyntaxKind::IdentExpr => {
                 let Some(name) = target.ident_name_token().map(|t| t.text) else {
                     return Ok(None);
@@ -777,7 +778,7 @@ impl<'a> ProcLower<'a> {
                                 target,
                                 name,
                                 kind,
-                                &rhs,
+                                (&rhs, &passed),
                                 recv.value,
                                 (&interface_name, &member, invoke_kind),
                             )
@@ -874,7 +875,7 @@ impl<'a> ProcLower<'a> {
                         &dispatch,
                         kind,
                         recv_value,
-                        vec![CoreArg::ByVal(rhs.clone())],
+                        vec![CoreArg::ByVal(passed.clone())],
                     );
                     Ok(Some(vec![CoreStmt::Eval(call)]))
                 };
@@ -916,7 +917,7 @@ impl<'a> ProcLower<'a> {
                             target,
                             member,
                             kind,
-                            &rhs,
+                            (&rhs, &passed),
                             recv.value,
                             (&interface_name, &com_member, invoke_kind),
                         )
@@ -978,7 +979,7 @@ impl<'a> ProcLower<'a> {
                                         target,
                                         member,
                                         kind,
-                                        &rhs,
+                                        (&rhs, &passed),
                                         read.value,
                                         (
                                             &interface_name,
@@ -1059,7 +1060,7 @@ impl<'a> ProcLower<'a> {
         target: SyntaxNode<'_>,
         name: &str,
         kind: ProjectMemberKind,
-        rhs: &CoreValue,
+        (rhs, passed): (&CoreValue, &CoreValue),
         receiver: CoreValue,
         (interface, member, invoke): (
             &str,
@@ -1103,8 +1104,22 @@ impl<'a> ProcLower<'a> {
             interface,
             member,
             receiver,
-            vec![CoreArg::ByVal(rhs.clone())],
+            vec![CoreArg::ByVal(crate::call::com_put_value(
+                member, rhs, passed,
+            ))],
         ))])
+    }
+
+    /// What `obj.Member = object`, without `Set`, passes to a COM or a late-bound object: the object
+    /// itself, whose default member the callee reads if it wants the value. A chart series given a
+    /// range this way stays linked to the cells (Excel 16.0.20625, 25 December 2026). An object of
+    /// the project is still passed as its default member's value, `value`.
+    fn passed_to_com(&self, object: &crate::Bound, value: &CoreValue) -> CoreValue {
+        let of_library = matches!(object.ty, VarTypeRef::Object(_))
+            && self
+                .resolve_default_member(&object.ty)
+                .is_some_and(|binding| matches!(binding.route, DispatchRoute::ComMember { .. }));
+        if of_library { &object.value } else { value }.clone()
     }
 
     fn bind_call_stmt(&mut self, node: SyntaxNode<'_>) -> Result<Vec<CoreStmt>, BindError> {

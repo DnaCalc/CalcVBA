@@ -11,6 +11,7 @@ use std::rc::Rc;
 use calcvba_com::DynamicCallArg;
 use calcvba_com::call::ComFault;
 use calcvba_com::platform::portable::DotNetClass;
+use calcvba_runtime::coerce::coerce_to;
 use calcvba_runtime::string_compare::compare_utf16;
 use calcvba_runtime::{
     ObjectRef, ObjectRefExt, RuntimeValueType, VarType, Variant, decimal::Decimal96,
@@ -273,8 +274,13 @@ fn bytes(host: &StandardHostServices, args: &[DynamicCallArg], name: &str) -> Ha
         .ok_or_else(|| fault(host, 5))
 }
 
+/// The argument for an Int32. .NET refuses what is no number with error 430, where a native object
+/// gives 13, and a number out of range with 6 (Excel 16.0.20625, `ArrayList.RemoveAt`).
 fn int(host: &StandardHostServices, value: &Variant) -> HalResult<i32> {
-    long_arg(host, Some(value), 0)
+    long_arg(host, Some(value), 0).map_err(|_| {
+        let number = coerce_to(value, VarType::Double).is_ok();
+        fault(host, if number { 6 } else { 430 })
+    })
 }
 
 /// `start` and `count` as a range of `length` items.

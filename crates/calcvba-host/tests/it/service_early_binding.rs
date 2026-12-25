@@ -1604,14 +1604,17 @@ Public Function ReadTrace() As String
 End Function
 Public Sub Probe(ByVal app As AlphaLib.Root)
     app.Run "Sheet1.Go"
+    Trace = Trace & Err.Number
 End Sub
 "#,
     );
     project.modules.push(api::SourceModule {
         name: "Sheet1".into(),
-        source: "Public Sub Go()\n    Me.Lookup(\"A1\").Value = 17\n    Trace = Trace & Me.Name\nEnd Sub\n\
+        source:
+            "Public Sub Go()\n    Me.Lookup(\"A1\").Value = 17\n    Trace = Trace & Me.Name\n    \
+            On Error Resume Next\n    Err.Raise 5\nEnd Sub\n\
             Private Sub Hidden()\nEnd Sub\n"
-            .into(),
+                .into(),
     });
     project
         .references
@@ -1682,7 +1685,7 @@ End Sub
             .bind("Api", "ReadTrace", api::ProcedureKind::Function)
             .unwrap();
         let trace = session.call_bound(&read, &[], 10_000).unwrap();
-        assert_eq!(trace.as_bstr().unwrap().as_str(), "MainMain");
+        assert_eq!(trace.as_bstr().unwrap().as_str(), "MainMain5");
         session.reset().unwrap();
         session.call_bound(&go, &[], 10_000).unwrap();
         let trace = session.call_bound(&read, &[], 10_000).unwrap();

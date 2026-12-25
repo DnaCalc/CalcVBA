@@ -5319,104 +5319,119 @@ mod tests {
 
     #[test]
     fn format_number_family_honours_defaults_and_tristates() {
-        assert_eq!(
-            bstr(format_number(&[Variant::from_f64(1234.567)])),
-            "1,234.57"
-        );
-        assert_eq!(
-            bstr(format_number(&[
-                Variant::from_f64(1234.567),
-                Variant::from_i32(0),
-                Variant::from_i32(-2),
-                Variant::from_i32(0),
-                Variant::from_i32(0),
-            ])),
-            "1235"
-        );
-        assert_eq!(
-            bstr(format_number(&[
-                Variant::from_f64(0.5),
-                Variant::from_i32(2),
-                Variant::from_i32(0),
-                Variant::from_i32(0),
-                Variant::from_i32(0),
-            ])),
-            ".50"
-        );
-        assert_eq!(
-            bstr(format_number(&[
-                Variant::from_f64(-1234.5),
-                Variant::from_i32(2),
-                Variant::from_i32(-1),
-                Variant::from_i32(-1),
-                Variant::from_i32(-1),
-            ])),
-            "(1,234.50)"
-        );
-        assert_eq!(
-            bstr(format_currency(&[
-                Variant::from_f64(-1234.5),
-                Variant::from_i32(2),
-                Variant::from_i32(-1),
-                Variant::from_i32(-1),
-                Variant::from_i32(-1),
-            ])),
-            "($1,234.50)"
-        );
-        assert_eq!(
-            bstr(format_percent(&[
-                Variant::from_f64(0.1234),
-                Variant::from_i32(1),
-                Variant::from_i32(-1),
-                Variant::from_i32(0),
-                Variant::from_i32(0),
-            ])),
-            "12.3%"
-        );
-        assert_eq!(
-            bstr(format_percent(&[
-                Variant::from_f64(0.005),
-                Variant::from_i32(2),
-                Variant::from_i32(0),
-                Variant::from_i32(0),
-                Variant::from_i32(0),
-            ])),
-            ".50%"
+        calcvba_runtime::regional::with_settings(
+            calcvba_runtime::regional::RegionalSettings::en_us(),
+            || {
+                assert_eq!(
+                    bstr(format_number(&[Variant::from_f64(1234.567)])),
+                    "1,234.57"
+                );
+                assert_eq!(
+                    bstr(format_number(&[
+                        Variant::from_f64(1234.567),
+                        Variant::from_i32(0),
+                        Variant::from_i32(-2),
+                        Variant::from_i32(0),
+                        Variant::from_i32(0),
+                    ])),
+                    "1235"
+                );
+                assert_eq!(
+                    bstr(format_number(&[
+                        Variant::from_f64(0.5),
+                        Variant::from_i32(2),
+                        Variant::from_i32(0),
+                        Variant::from_i32(0),
+                        Variant::from_i32(0),
+                    ])),
+                    ".50"
+                );
+                assert_eq!(
+                    bstr(format_number(&[
+                        Variant::from_f64(-1234.5),
+                        Variant::from_i32(2),
+                        Variant::from_i32(-1),
+                        Variant::from_i32(-1),
+                        Variant::from_i32(-1),
+                    ])),
+                    "(1,234.50)"
+                );
+                assert_eq!(
+                    bstr(format_currency(&[
+                        Variant::from_f64(-1234.5),
+                        Variant::from_i32(2),
+                        Variant::from_i32(-1),
+                        Variant::from_i32(-1),
+                        Variant::from_i32(-1),
+                    ])),
+                    "($1,234.50)"
+                );
+                assert_eq!(
+                    bstr(format_percent(&[
+                        Variant::from_f64(0.1234),
+                        Variant::from_i32(1),
+                        Variant::from_i32(-1),
+                        Variant::from_i32(0),
+                        Variant::from_i32(0),
+                    ])),
+                    "12.3%"
+                );
+                assert_eq!(
+                    bstr(format_percent(&[
+                        Variant::from_f64(0.005),
+                        Variant::from_i32(2),
+                        Variant::from_i32(0),
+                        Variant::from_i32(0),
+                        Variant::from_i32(0),
+                    ])),
+                    ".50%"
+                );
+            },
         );
     }
 
     #[test]
     fn format_date_time_honours_named_formats() {
-        let date = Variant::from_date_f64(ymd_to_serial(2020, 1, 15) + 13.5 / 24.0);
-        assert_eq!(
-            bstr(format_date_time(&[date.clone(), Variant::from_i32(0)])),
-            "1/15/2020 1:30:00 PM"
-        );
-        assert_eq!(
-            bstr(format_date_time(&[date.clone(), Variant::from_i32(1)])),
-            "Wednesday, January 15, 2020"
-        );
-        assert_eq!(
-            bstr(format_date_time(&[date.clone(), Variant::from_i32(2)])),
-            "1/15/2020"
-        );
-        assert_eq!(
-            bstr(format_date_time(&[date.clone(), Variant::from_i32(3)])),
-            "1:30:00 PM"
-        );
-        assert_eq!(
-            bstr(format_date_time(&[date, Variant::from_i32(4)])),
-            "13:30"
+        calcvba_runtime::regional::with_settings(
+            calcvba_runtime::regional::RegionalSettings::en_us(),
+            || {
+                let date = Variant::from_date_f64(ymd_to_serial(2020, 1, 15) + 13.5 / 24.0);
+                assert_eq!(
+                    bstr(format_date_time(&[date.clone(), Variant::from_i32(0)])),
+                    "1/15/2020 1:30:00 PM"
+                );
+                assert_eq!(
+                    bstr(format_date_time(&[date.clone(), Variant::from_i32(1)])),
+                    "Wednesday, January 15, 2020"
+                );
+                assert_eq!(
+                    bstr(format_date_time(&[date.clone(), Variant::from_i32(2)])),
+                    "1/15/2020"
+                );
+                assert_eq!(
+                    bstr(format_date_time(&[date.clone(), Variant::from_i32(3)])),
+                    "1:30:00 PM"
+                );
+                assert_eq!(
+                    bstr(format_date_time(&[date, Variant::from_i32(4)])),
+                    "13:30"
+                );
+            },
         );
     }
 
     #[test]
     fn format_currency_accepts_one_hundred_fractional_digits() {
-        let args = [Variant::from_i16(5), Variant::from_i16(100)];
-        // FormatCurrency.29 uses the same precision with the en-ZA currency symbol.
-        assert_eq!(
-            bstr(format_currency(&args)),
-            format!("$5.{}", "0".repeat(100))
+        calcvba_runtime::regional::with_settings(
+            calcvba_runtime::regional::RegionalSettings::en_us(),
+            || {
+                let args = [Variant::from_i16(5), Variant::from_i16(100)];
+                // FormatCurrency.29 uses the same precision with the en-ZA currency symbol.
+                assert_eq!(
+                    bstr(format_currency(&args)),
+                    format!("$5.{}", "0".repeat(100))
+                );
+            },
         );
     }
 

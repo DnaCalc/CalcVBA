@@ -785,7 +785,7 @@ Private Function Twice(ByVal n As {ty}) As Long\n    Twice = CLng(n) * 2\nEnd Fu
             path.display()
         );
         let host = calcvba_hal::adapters::builder::HostBuilder::new()
-            .profile(calcvba_hal::model::HalProfileId::Linux)
+            .profile(calcvba_hal::model::native_host_profile())
             .policy(calcvba_hal::HostPolicy::native())
             .build();
         let session = Module::load_project_for_debugging(

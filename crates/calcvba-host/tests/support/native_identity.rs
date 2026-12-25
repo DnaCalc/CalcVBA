@@ -291,9 +291,14 @@ unsafe extern "system" fn invoke(
             }
             return 0x80020003u32 as i32;
         }
+        let refused = dynamic(this);
+        // It has no default member, and says so as every IDispatch does: DISP_E_MEMBERNOTFOUND.
+        if dispid == 0 {
+            0x80020003u32 as i32
+        } else {
+            refused
+        }
     }
-    // SAFETY: forwards the unchanged native receiver.
-    unsafe { dynamic(this) }
 }
 static TABLE: Table = Table {
     dispatch: RawIDispatchVtbl {

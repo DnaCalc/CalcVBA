@@ -474,6 +474,58 @@ mod tests {
         }
     }
 
+    /// `Private Sub app_SheetActivate(ByVal Sh As Object)`: a Windows type library gives the
+    /// parameter IDispatch's id, our own descriptors none.
+    #[test]
+    fn an_object_event_parameter_may_name_idispatch() {
+        let mut handler = class_receiver_func("app_SheetActivate");
+        handler.locals.push(CalcLocal {
+            name: "Sh".into(),
+            ty: CalcTy::Object(ObjClass::Untyped),
+            array_element: None,
+            param: Some(CalcParamInfo {
+                optional: false,
+                by_ref: false,
+                variadic: false,
+                default: None,
+            }),
+            escaped: false,
+        });
+        handler.param_count = 2;
+        let excel_sheet = calcvba_com::ComInterfaceIid {
+            data1: 0x0002_08D8,
+            ..calcvba_com::ComInterfaceIid::DISPATCH
+        };
+        for (iid, accepted) in [
+            (None, true),
+            (Some(calcvba_com::ComInterfaceIid::DISPATCH), true),
+            (Some(excel_sheet), false),
+        ] {
+            let program = CalcProgram {
+                funcs: vec![handler.clone()],
+                event_routes: vec![calcvba_bundle::EventRoute {
+                    binding: 0,
+                    event: 1561,
+                    handler: 0,
+                    document_class: None,
+                    native: Some(calcvba_com::TypeLibEventMetadata {
+                        name: "SheetActivate".into(),
+                        token: 1561,
+                        callback_arity: 1,
+                        parameter_types: vec![calcvba_com::TypeLibParamType::Object],
+                        parameter_iids: vec![iid],
+                        dispatch_path: calcvba_com::TypeLibEventDispatchPath::Dispatch,
+                        connection_point_iid: Some("00024413-0000-0000-C000-000000000046".into()),
+                        dispatch_member_id: Some(1561),
+                        coclass: Some("Application".into()),
+                    }),
+                }],
+                ..Default::default()
+            };
+            assert_eq!(verify_program(&program).is_ok(), accepted, "{iid:?}");
+        }
+    }
+
     fn class_receiver_func_with_kind(name: &str, kind: ProcedureKind) -> CalcFunc {
         CalcFunc {
             lines: Default::default(),

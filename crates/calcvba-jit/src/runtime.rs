@@ -33,7 +33,18 @@ impl JitEngine {
     ) -> Result<CompiledImage<'p>, JitError> {
         #[cfg(feature = "test-decline")]
         decline_marked(programs)?;
-        Compiler::compile_image_with_configuration(programs, configuration, None)
+        Compiler::compile_image_with_configuration(programs, configuration, None, &[])
+    }
+
+    pub fn compile_with_stored_code<'p>(
+        &self,
+        programs: &[&'p CalcProgram],
+        configuration: &JitConfiguration,
+        files: &[std::sync::Arc<StoredCode>],
+    ) -> Result<CompiledImage<'p>, JitError> {
+        #[cfg(feature = "test-decline")]
+        decline_marked(programs)?;
+        Compiler::compile_image_with_configuration(programs, configuration, None, files)
     }
 
     /// Everything that keeps these programs off the JIT: one refusal for each procedure, where
@@ -49,6 +60,7 @@ impl JitEngine {
                 programs,
                 &JitConfiguration::native()?,
                 Some(&mut declines),
+                &[],
             )
         });
         match compiled {
@@ -1227,7 +1239,7 @@ pub(crate) struct SlotAlias {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct JitCallArgDesc {
     pub(crate) kind: i32,
     pub(crate) aux: i32,
@@ -1237,7 +1249,7 @@ pub(crate) struct JitCallArgDesc {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct JitCallArgNameDesc {
     pub(crate) ptr: i64,
     pub(crate) len: i32,
@@ -1245,7 +1257,7 @@ pub(crate) struct JitCallArgNameDesc {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct JitVariantOperandDesc {
     pub(crate) kind: i32,
     pub(crate) _pad: i32,

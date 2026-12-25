@@ -336,10 +336,17 @@ impl LowerFunc<'_> {
         place: CalcPlace,
     ) -> Result<(), JitError> {
         let out = self.text_cell(builder, place)?;
-        let address = plain::rt_jit_text_store as *const u8;
+        let address = helper!(plain::rt_jit_text_store);
         let args = [text.buffer, length, out];
-        let status =
-            call_address(builder, module, address, &args, Some(types::I32)).expect("text status");
+        let status = call_address(
+            self.symbols,
+            builder,
+            module,
+            address,
+            &args,
+            Some(types::I32),
+        )
+        .expect("text status");
         self.return_if_not_ok(builder, status);
         Ok(())
     }
@@ -392,10 +399,17 @@ impl LowerFunc<'_> {
             builder.ins().brif(open, ready, &[length.into()], fill, &[]);
             self.enter(builder, fill);
             let cell = self.text_cell(builder, *left)?;
-            let address = plain::rt_jit_text_open as *const u8;
+            let address = helper!(plain::rt_jit_text_open);
             let args = [text.buffer, cell];
-            let length = call_address(builder, module, address, &args, Some(types::I64))
-                .expect("text length");
+            let length = call_address(
+                self.symbols,
+                builder,
+                module,
+                address,
+                &args,
+                Some(types::I64),
+            )
+            .expect("text length");
             builder.def_var(text.length, length);
             builder.ins().jump(ready, &[length.into()]);
         } else {
@@ -410,10 +424,17 @@ impl LowerFunc<'_> {
         self.enter(builder, append);
         let joined = match self.read_cell(builder, module, rhs, 1)? {
             Some(cell) => {
-                let address = plain::rt_jit_text_append as *const u8;
+                let address = helper!(plain::rt_jit_text_append);
                 let args = [text.buffer, start, cell];
-                call_address(builder, module, address, &args, Some(types::I64))
-                    .expect("text length")
+                call_address(
+                    self.symbols,
+                    builder,
+                    module,
+                    address,
+                    &args,
+                    Some(types::I64),
+                )
+                .expect("text length")
             }
             None => builder.ins().iconst(types::I64, -1),
         };

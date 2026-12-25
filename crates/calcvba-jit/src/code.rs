@@ -5,18 +5,32 @@
 //! procedures it reaches ([`ahead`]), quickly at first where they are large ([`large`]).
 
 mod ahead;
+pub use ahead::{ProcedureCode, StoredCode};
+
 mod large;
+pub(crate) use large::rt_jit_large;
 
 use super::*;
 use crate::frameless::Candidates;
 use calcvba_automation::vba_record::VbaRecordLayout;
 use std::cell::{Cell, OnceCell, RefCell};
 
+pub(crate) fn define_function(
+    module: &mut JITModule,
+    id: ClifFuncId,
+    function: NamedFunction,
+) -> Result<(), JitError> {
+    let code = ahead::compile(module.isa(), id, function, false)
+        .map_err(|e| JitError::Compile(e.to_string()))?;
+    code.define(module)
+}
+
 /// Data machine code names by address. A lowering thread collects the addresses; the thread
 /// that owns the image then gives the string cells their values ([`Literals::finish`]), so every
 /// value of an image is made and released there.
 #[derive(Default)]
 pub(crate) struct Literals {
+    pub(crate) export: bool,
     /// String literals as cells (`None`: `vbNullString`), Empty until finished. Compiled code
     /// neither writes to nor takes from them.
     cells: RefCell<HashMap<Option<String>, Box<Variant>>>,
@@ -35,12 +49,24 @@ pub(crate) struct Literals {
     layouts: RefCell<Vec<std::sync::Arc<VbaRecordLayout>>>,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct Site {
+    index: usize,
+    pub(crate) ptr: *const plain::MemberSite,
+}
+
 /// SAFETY: a lowering thread moves its collection once, to the image's thread. Until that one
 /// finishes them the cells are Empty, and the sites hold metadata of the programs both threads
 /// borrow and no resolved member.
 unsafe impl Send for Literals {}
 
 impl Literals {
+    pub(crate) fn new(export: bool) -> Self {
+        Self {
+            export,
+            ..Default::default()
+        }
+    }
     /// The cell for a literal, or for `vbNullString` (`None`).
     pub(crate) fn cell(&self, text: Option<&str>) -> *const Variant {
         let mut cells = self.cells.borrow_mut();
@@ -52,6 +78,9 @@ impl Literals {
 
     /// Give every literal its value.
     pub(crate) fn finish(&mut self) {
+        if self.export {
+            return;
+        }
         for (text, cell) in self.cells.get_mut() {
             **cell = match text {
                 Some(text) => Variant::from_string(text.as_str()),
@@ -75,31 +104,93 @@ impl Literals {
     /// be rewritten for its lowering and is gone afterwards; equal texts share one.
     pub(crate) fn text(&self, text: &str) -> *const u8 {
         let mut texts = self.texts.borrow_mut();
-        if !texts.contains(text) {
-            texts.insert(text.into());
+        if let Some(text) = texts.get(text) {
+            return text.as_ptr();
         }
-        texts.get(text).expect("the text just added").as_ptr()
+        let text = Box::<str>::from(text);
+        let ptr = text.as_ptr();
+        texts.insert(text);
+        ptr
     }
 
     /// An address of the layout that is good as long as the machine code.
     pub(crate) fn layout(
         &self,
+        symbols: &Symbols,
+        b: &mut FunctionBuilder<'_>,
         layout: &std::sync::Arc<VbaRecordLayout>,
-    ) -> *const VbaRecordLayout {
-        self.layouts.borrow_mut().push(layout.clone());
-        std::sync::Arc::as_ptr(layout)
+    ) -> Value {
+        let mut layouts = self.layouts.borrow_mut();
+        let index = layouts.len();
+        layouts.push(layout.clone());
+        symbols.bind(
+            b,
+            std::sync::Arc::as_ptr(layout) as usize,
+            || {
+                let identity = layout
+                    .identity()
+                    .map(|id| (&id.name, id.guid.to_le_bytes()));
+                format!(
+                    "layout:{}",
+                    serde_json::json!([identity, layout.boundary_schema()])
+                )
+            },
+            |name| {
+                use calcvba_automation::{com::Guid, vba_record::VbaRecordIdentity};
+                type LayoutName = (Option<(String, [u8; 16])>, Vec<u32>);
+                let (identity, schema): LayoutName =
+                    serde_json::from_str(name.strip_prefix("layout:").unwrap()).unwrap();
+                let identity = identity.map(|(name, bytes)| VbaRecordIdentity {
+                    name,
+                    guid: Guid::from_le_bytes(bytes),
+                });
+                assert_eq!(schema[0] as usize, schema.len() - 1);
+                let decoded = VbaRecordLayout::from_boundary_schema(&schema[1..]).unwrap();
+                let layout = &layouts[index];
+                assert!(layout.matches_structural(&decoded));
+                assert_eq!(layout.identity(), identity.as_ref());
+                std::sync::Arc::as_ptr(layout) as usize
+            },
+        )
     }
 
-    pub(crate) fn set_target(&self, name: &str) -> *const SetTarget {
+    pub(crate) fn target(
+        &self,
+        symbols: &Symbols,
+        b: &mut FunctionBuilder<'_>,
+        name: &str,
+    ) -> Value {
         let mut targets = self.targets.borrow_mut();
-        targets.push(Box::new(SetTarget::new(name)));
-        &raw const **targets.last().expect("the target just added")
+        let index = targets.len();
+        let target = Box::new(SetTarget::new(name));
+        let ptr = std::ptr::from_ref(&*target);
+        targets.push(target);
+        symbols.bind(
+            b,
+            ptr as usize,
+            || format!("target:{}", serde_json::json!(name)),
+            |name| {
+                let text: String =
+                    serde_json::from_str(name.strip_prefix("target:").unwrap()).unwrap();
+                let target = &*targets[index];
+                assert!(*target == SetTarget::new(&text));
+                std::ptr::from_ref(target) as usize
+            },
+        )
     }
 
-    pub(crate) fn site(&self, site: crate::plain::MemberSite) -> *const crate::plain::MemberSite {
+    pub(crate) fn with_site<T>(&self, site: Site, f: impl FnOnce(&plain::MemberSite) -> T) -> T {
+        f(&self.sites.borrow()[site.index])
+    }
+
+    pub(crate) fn site(&self, site: crate::plain::MemberSite) -> Site {
         let mut sites = self.sites.borrow_mut();
+        let index = sites.len();
         sites.push(Box::new(site));
-        &raw const **sites.last().expect("the site just added")
+        Site {
+            index,
+            ptr: &raw const *sites[index],
+        }
     }
 }
 
@@ -114,6 +205,8 @@ pub(crate) enum Waiting {
 
 /// What lowering a procedure at its first call needs.
 pub(crate) struct Later<'p> {
+    pub(crate) stored: Vec<Option<std::sync::Arc<StoredCode>>>,
+    pub(crate) export: bool,
     pub(crate) programs: Vec<&'p CalcProgram>,
     pub(crate) imports: Imports,
     pub(crate) configuration: JitConfiguration,
@@ -126,13 +219,13 @@ pub(crate) struct Later<'p> {
 pub(crate) struct Lowered {
     pub(crate) id: ClifFuncId,
     pub(crate) name: String,
-    pub(crate) function: ir::Function,
+    pub(crate) function: NamedFunction,
 }
 
 /// The form of a procedure that needs no frame ([`crate::frameless`]).
 enum Frameless {
     None,
-    Lowered(Box<ir::Function>),
+    Lowered(Box<NamedFunction>),
     /// It has machine code, or is getting it.
     Taken,
 }
@@ -147,6 +240,8 @@ struct Snapshot {
 pub(crate) struct NativeCode<'p> {
     /// Freed by the image, when no procedure of it can be running.
     module: RefCell<Option<JITModule>>,
+    helpers: OnceCell<Box<[usize]>>,
+    bindings: RefCell<HashMap<usize, Vec<Option<usize>>>>,
     waiting: RefCell<HashMap<(usize, usize), Waiting>>,
     later: Later<'p>,
     /// By program, one address for each procedure, null until it has machine code.
@@ -193,6 +288,8 @@ impl<'p> NativeCode<'p> {
             .collect();
         Self {
             module: RefCell::new(Some(module)),
+            helpers: OnceCell::new(),
+            bindings: RefCell::default(),
             waiting: RefCell::new(waiting),
             later,
             entries,
@@ -245,8 +342,10 @@ impl<'p> NativeCode<'p> {
     fn take_frameless(
         &self,
         (program, proc): (usize, usize),
-    ) -> Result<Option<(ClifFuncId, Box<ir::Function>)>, JitError> {
-        if self.later.candidates[program].get(proc).is_none() {
+    ) -> Result<Option<(ClifFuncId, Box<NamedFunction>)>, JitError> {
+        if self.stored((program, proc)).is_some()
+            || self.later.candidates[program].get(proc).is_none()
+        {
             return Ok(None);
         }
         self.lower_frameless(program, proc)?;
@@ -259,7 +358,7 @@ impl<'p> NativeCode<'p> {
         };
         let id = self.with_module(|module| {
             module
-                .declare_anonymous_function(&function.signature)
+                .declare_anonymous_function(&function.ir.signature)
                 .map_err(module_err)
         })?;
         Ok(Some((id, function)))
@@ -269,11 +368,20 @@ impl<'p> NativeCode<'p> {
     fn lower_frameless(&self, program: usize, proc: usize) -> Result<(), JitError> {
         let candidates = &self.later.candidates[program];
         let mut frameless = self.frameless.borrow_mut();
-        let literals = Literals::default();
+        let literals = Literals::new(self.later.export);
         let mut asked = vec![proc];
         let mut new = Vec::new();
         while let Some(index) = asked.pop() {
             if frameless.contains_key(&(program, index)) {
+                continue;
+            }
+            if let Some(file) = self.stored((program, index)) {
+                let form = if file.has_frameless(index) {
+                    Frameless::Taken
+                } else {
+                    Frameless::None
+                };
+                frameless.insert((program, index), form);
                 continue;
             }
             let lowered = self.with_module(|module| {
@@ -365,14 +473,16 @@ impl<'p> NativeCode<'p> {
     fn define(
         &self,
         id: ClifFuncId,
-        function: ir::Function,
+        function: NamedFunction,
         name: &str,
     ) -> Result<*const u8, JitError> {
-        let mut context = cranelift_codegen::Context::for_function(function);
         let failed = |error| JitError::Compile(format!("{name}: {error:?}"));
         self.with_module(|module| {
-            module.define_function(id, &mut context).map_err(failed)?;
-            module.finalize_definitions().map_err(failed)?;
+            define_function(module, id, function).map_err(failed)?;
+            module
+                .finalize_definitions()
+                .map_err(module_err)
+                .map_err(failed)?;
             Ok(module.get_finalized_function(id))
         })
     }

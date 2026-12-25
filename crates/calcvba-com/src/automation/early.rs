@@ -31,8 +31,7 @@ use crate::early_args::{
 };
 use crate::route::{EarlyRoute, early_route};
 use crate::typelib::{
-    OptionalParamDefault, TypeLibMemberInvokeKind, TypeLibMemberMetadata, TypeLibParamType,
-    TypeLibWireType,
+    OptionalParamDefault, TypeLibMemberInvokeKind, TypeLibMemberMetadata, TypeLibWireType,
 };
 use crate::windows_client::{IID_IDISPATCH, OwnedComInterface, query_interface_pointer};
 use calcvba_runtime::ObjectRefExt;

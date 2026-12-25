@@ -26,12 +26,19 @@ Public Function SheetForCodeName(ByVal book As Excel.Workbook, ByVal code As Str
  Next ws
 End Function
 "#;
+/// Whether a typed entry is refused because the project refers to elements or fields: only its
+/// Variant entry runs it.
+pub(crate) fn refers_in_place(why: &str) -> bool {
+    why.contains("elements or fields")
+}
+
 #[test]
 fn saved_macro_fixtures_admit_unchanged_bodies_on_both_backends() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support/xlsm");
     let cases: serde_json::Value =
         serde_json::from_str(include_str!("../support/xlsm/cases.json")).unwrap();
     let mut failures = Vec::new();
+    let mut variant_entry_only = Vec::new();
     for case in cases.as_array().unwrap() {
         let id = case["id"].as_str().unwrap();
         let mut project = api::Project::module(
@@ -89,9 +96,14 @@ fn saved_macro_fixtures_admit_unchanged_bodies_on_both_backends() {
                     let bound = session
                         .bind("Api", "RunProbe", ProcedureKind::Function)
                         .map_err(|e| format!("{e:?}"))?;
-                    session
-                        .bind_values(&bound, &[], api::ValueType::String)
-                        .map_err(|e| format!("{e:?}"))?;
+                    match session.bind_values(&bound, &[], api::ValueType::String) {
+                        Err(calcvba_host::Error::UnsupportedSignature(why))
+                            if refers_in_place(&why) =>
+                        {
+                            variant_entry_only.push((id, backend));
+                        }
+                        bound => bound.map_err(|e| format!("{e:?}"))?,
+                    }
                 }
                 Ok(())
             });
@@ -100,6 +112,16 @@ fn saved_macro_fixtures_admit_unchanged_bodies_on_both_backends() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+    let refers = ["dictionary", "udt", "array-members"];
+    assert!(
+        variant_entry_only
+            .iter()
+            .map(|(id, _)| *id)
+            .eq(refers.iter().flat_map(|id| {
+                std::iter::repeat_n(*id, if cfg!(feature = "jit") { 2 } else { 1 })
+            })),
+        "{variant_entry_only:?}"
+    );
 }
 
 #[test]
@@ -290,10 +312,15 @@ End Function
         .filter(|b| *b != Backend::Jit || cfg!(feature = "jit"))
     {
         let session = module.clone().into_session(backend).unwrap();
-        let api::Value::String(value) = call(&session, "Api", "RunProbe", &[]) else {
-            panic!("string")
-        };
-        assert_eq!(value.as_str(), "11:99:29");
+        let bound = session
+            .bind("Api", "RunProbe", ProcedureKind::Function)
+            .unwrap();
+        assert!(matches!(
+            session.bind_values(&bound, &[], api::ValueType::String),
+            Err(calcvba_host::Error::UnsupportedSignature(why)) if refers_in_place(&why)
+        ));
+        let value = session.call_bound(&bound, &[], 100_000).unwrap();
+        assert_eq!(value.as_bstr().unwrap().as_str(), "11:99:29");
     }
 }
 #[test]

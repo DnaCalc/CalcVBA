@@ -140,7 +140,7 @@ const TEST_EVENT_CHANGED_SOURCE_INTERFACE: i32 = 2;
 const TEST_EVENT_CHANGED_PAIR: i32 = 3;
 #[cfg(test)]
 #[cfg(target_os = "windows")]
-const TEST_EVENT_EXCEL_APP_QUIT: i32 = 10;
+const TEST_EVENT_EXCEL_WORKBOOK_OPEN: i32 = 1567;
 
 #[derive(Clone)]
 pub(crate) struct StandardHostServices {
@@ -4562,7 +4562,8 @@ mod tests {
             })
             .expect_err("Lookup should reject missing argument");
         assert_eq!(err.kind, HalErrorKind::AdapterFault);
-        assert_eq!(err.host_error_code, Some(449), "{}", err.message);
+        // DISP_E_BADPARAMCOUNT, as a missing argument of a Dictionary's Add in Excel (dc-z44a0).
+        assert_eq!(err.host_error_code, Some(450), "{}", err.message);
     }
 
     #[cfg(target_os = "windows")]
@@ -4997,20 +4998,25 @@ mod tests {
 
     #[cfg(target_os = "windows")]
     #[test]
-    fn windows_typelib_excel_metadata_includes_quit_event_connection_point_shape() {
+    fn windows_typelib_excel_metadata_includes_workbook_open_event_connection_point_shape() {
         let host = StandardHostServices::new(HalProfileId::Windows, HostPolicy::native());
-        let identity = match host.resolve_typelib_reference(&TypeLibResolveRequest {
-            reference_name: "Excel".to_string(),
-            requested_coclass: Some("Application".to_string()),
-            importlib_hint: Some("excel.exe".to_string()),
-            libid_hint: None,
-            major_version_hint: Some(1),
-            minor_version_hint: Some(0),
-            lcid_hint: Some(0),
-        }) {
-            Ok(identity) => identity,
-            Err(_) => return,
-        };
+        // By LIBID and version, as a project's reference names it: a name alone can be answered
+        // by the engine's own catalog, which has no events for Excel.
+        let identity = host
+            .resolve_typelib_reference(&TypeLibResolveRequest {
+                reference_name: "Excel".to_string(),
+                requested_coclass: Some("Application".to_string()),
+                importlib_hint: None,
+                libid_hint: Some("00020813-0000-0000-C000-000000000046".to_string()),
+                major_version_hint: Some(1),
+                minor_version_hint: Some(9),
+                lcid_hint: Some(0),
+            })
+            .expect("the engine's own catalog answers where Excel is not installed");
+        if identity.importlib == "descriptor:office" {
+            eprintln!("skipped: Excel's type library 1.9 is not registered here");
+            return;
+        }
         let metadata = host
             .load_typelib_metadata(&identity)
             .expect("excel metadata load should succeed");
@@ -5041,21 +5047,26 @@ mod tests {
             super::TypeLibMemberInvokeKind::Method
         );
 
-        let quit_event = metadata
+        // Excel's typelib has no Quit event (AppEvents, 00024413).
+        let opened = metadata
             .events
             .iter()
-            .find(|entry| entry.token == super::TEST_EVENT_EXCEL_APP_QUIT)
-            .expect("Quit event metadata should exist");
-        assert_eq!(quit_event.callback_arity, 0);
+            .find(|entry| entry.token == super::TEST_EVENT_EXCEL_WORKBOOK_OPEN)
+            .unwrap_or_else(|| panic!("no WorkbookOpen among {} events", metadata.events.len()));
+        assert_eq!(opened.name, "WorkbookOpen");
+        assert_eq!(opened.callback_arity, 1);
         assert_eq!(
-            quit_event.dispatch_path,
+            opened.dispatch_path,
             calcvba_com::TypeLibEventDispatchPath::Dispatch
         );
         assert_eq!(
-            quit_event.connection_point_iid.as_deref(),
-            Some(super::IID_EXCEL_APPLICATION_EVENTS_STR)
+            opened
+                .connection_point_iid
+                .as_deref()
+                .and_then(calcvba_com::ComInterfaceIid::parse),
+            calcvba_com::ComInterfaceIid::parse(super::IID_EXCEL_APPLICATION_EVENTS_STR)
         );
-        assert!(quit_event.dispatch_member_id.is_none());
+        assert_eq!(opened.dispatch_member_id, Some(opened.token));
     }
 
     #[cfg(target_os = "windows")]

@@ -118,6 +118,17 @@ pub enum Error {
     Ended,
 }
 
+/// A final JIT entry. The code has fixed-width zeros at the offsets in
+/// `names`, which also records the function signature and frame information.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RelocatableCode {
+    pub project: String,
+    pub procedure: String,
+    pub form: String,
+    pub bytes: Vec<u8>,
+    pub names: Vec<String>,
+}
+
 /// Something in a project the JIT does not compile ([`Module::jit_declines`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct JitDecline {
@@ -132,8 +143,54 @@ pub struct JitDecline {
     pub reason: String,
 }
 
+/// One ordinary or frameless body available to this session.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct JitMade {
+    pub stored: bool,
+    pub project: String,
+    pub procedure: String,
+    pub form: String,
+}
+
+#[cfg(feature = "jit")]
+fn form_name(frameless: bool) -> String {
+    if frameless { "frameless" } else { "ordinary" }.into()
+}
+
+#[cfg(feature = "jit")]
+fn procedure_name(program: &CalcProgram, index: usize) -> String {
+    let func = &program.funcs[index];
+    let module = if func.lines.module.is_empty() {
+        // Synthetic members have no source lines.
+        let proc = FuncId(index);
+        program
+            .classes
+            .iter()
+            .find(|class| {
+                class.initialize == Some(proc)
+                    || class.terminate == Some(proc)
+                    || class.methods.iter().any(|method| method.proc == proc)
+            })
+            .map_or("<project>", |class| class.name.as_str())
+    } else {
+        &func.lines.module
+    };
+    let accessor = match func.kind {
+        ProcedureKind::PropertyGet => ".Get",
+        ProcedureKind::PropertyLet => ".Let",
+        ProcedureKind::PropertySet => ".Set",
+        ProcedureKind::Sub | ProcedureKind::Function => "",
+    };
+    format!("{module}.{}{accessor}", func.name)
+}
+
 #[derive(Clone)]
 pub struct Module {
+    #[cfg(feature = "jit")]
+    stored: Vec<Arc<calcvba_jit::StoredCode>>,
+    /// Hashes in link order of the prefix loaded from packed images.
+    #[cfg(feature = "jit")]
+    image_hashes: Vec<u64>,
     program: CalcProgram,
     reference_programs: Vec<CalcProgram>,
     procedures: Vec<Procedure>,
@@ -403,6 +460,10 @@ impl Module {
         Ok(Self {
             program,
             reference_programs: vec![],
+            #[cfg(feature = "jit")]
+            stored: vec![],
+            #[cfg(feature = "jit")]
+            image_hashes: vec![],
             reference_debug: vec![],
             procedures,
             standard_procedure_count,
@@ -478,13 +539,21 @@ impl Module {
         mode: portability::Mode,
     ) -> Result<Self, Error> {
         let mut programs = Vec::with_capacity(references.len());
+        #[cfg(feature = "jit")]
+        let mut hashes = Vec::new();
         for bytes in references {
             let reference = Self::from_image(bytes)?;
+            #[cfg(feature = "jit")]
+            hashes.extend(reference.image_hashes);
             programs.extend(reference.reference_programs);
             programs.push(reference.program);
         }
         let mut module = Self::load_project_with_portability(manifest, resolver, mode)?;
         module.reference_programs = programs;
+        #[cfg(feature = "jit")]
+        {
+            module.image_hashes = hashes;
+        }
         Ok(module)
     }
 
@@ -520,6 +589,85 @@ impl Module {
         #[cfg(not(feature = "jit"))]
         Err(Error::BackendUnavailable)
     }
+    /// Final ordinary and frameless code of this project and its compiled
+    /// references, in program order. No VBA runs.
+    pub fn relocatable_code(&self) -> Result<Vec<RelocatableCode>, Error> {
+        #[cfg(feature = "jit")]
+        {
+            let programs = self.programs();
+            let forms = calcvba_jit::JitEngine
+                .relocatable_code(&programs)
+                .map_err(jit_error)?;
+            Ok(forms
+                .into_iter()
+                .map(|code| {
+                    let program = programs[code.program];
+                    RelocatableCode {
+                        project: program.unit_name.clone(),
+                        procedure: procedure_name(program, code.procedure),
+                        form: form_name(code.frameless),
+                        bytes: code.bytes,
+                        names: code.names,
+                    }
+                })
+                .collect())
+        }
+        #[cfg(not(feature = "jit"))]
+        Err(Error::BackendUnavailable)
+    }
+
+    /// Final ordinary and frameless bodies of the selected library procedures.
+    /// The filter receives the same qualified names as [Self::relocatable_code].
+    pub fn stored_code(
+        &self,
+        project: &str,
+        keep: &dyn Fn(&str) -> bool,
+    ) -> Result<Vec<u8>, Error> {
+        #[cfg(feature = "jit")]
+        {
+            calcvba_jit::JitEngine
+                .stored_code(&self.programs(), project, &|library, i| {
+                    keep(&procedure_name(library, i))
+                })
+                .map_err(jit_error)
+        }
+        #[cfg(not(feature = "jit"))]
+        {
+            let _ = (project, keep);
+            Err(Error::BackendUnavailable)
+        }
+    }
+
+    /// Attach trusted executable code from [Self::stored_code] for one library.
+    /// Only load files shipped with the application. Compatibility checks do
+    /// not make code from another source safe to execute.
+    pub fn with_stored_code(self, code: Arc<[u8]>) -> Result<Module, Error> {
+        #[cfg(feature = "jit")]
+        {
+            let mut module = self;
+            let file =
+                calcvba_jit::StoredCode::read(code, &module.programs(), &module.image_hashes)
+                    .map_err(jit_error)?;
+            if module
+                .stored
+                .iter()
+                .any(|other| other.name() == file.name())
+            {
+                return Err(Error::Compile(format!(
+                    "stored code already supplied for {}",
+                    file.name()
+                )));
+            }
+            module.stored.push(Arc::new(file));
+            Ok(module)
+        }
+        #[cfg(not(feature = "jit"))]
+        {
+            let _ = code;
+            Err(Error::BackendUnavailable)
+        }
+    }
+
     fn programs(&self) -> Vec<&CalcProgram> {
         self.reference_programs
             .iter()
@@ -1891,5 +2039,38 @@ fn jit_error(error: calcvba_jit::JitError) -> Error {
         calcvba_jit::JitError::VbaCompile(message) => Error::Compile(message),
         calcvba_jit::JitError::Unsupported(reason) => Error::UnsupportedBackend(reason),
         other => Error::Backend(other.to_string()),
+    }
+}
+
+#[cfg(all(test, feature = "jit"))]
+#[test]
+fn class_entries_without_source_lines_keep_their_module_names() {
+    let class = |name: &str| sym::ModuleUnit {
+        module_name: name.into(),
+        module_kind: sym::ModuleKind::Class,
+        attributes: sym::ModuleAttributes::named(name),
+        source: "Private Sub Class_Terminate()\nEnd Sub\nPublic Sub ResetValue()\nEnd Sub\n".into(),
+    };
+    let manifest = sym::SymbolProjectManifest {
+        project_name: "Library".into(),
+        project_kind: sym::ProjectKind::Library,
+        modules: vec![class("First"), class("Second")],
+        references: vec![],
+        reference_projects: vec![],
+        conditional_constants: Default::default(),
+        conditional_compilation_target: Default::default(),
+        codepage: None,
+    };
+    let mut module =
+        Module::load_project(&manifest, &calcvba_symbol::CatalogTypeLibResolver).unwrap();
+    for func in &mut module.program.funcs {
+        func.lines.module.clear();
+    }
+    let forms = module.relocatable_code().unwrap();
+    for class in ["First", "Second"] {
+        for member in ["Class_Terminate", "ResetValue"] {
+            let key = format!("{class}.{member}");
+            assert!(forms.iter().any(|f| f.procedure == key), "{key}");
+        }
     }
 }

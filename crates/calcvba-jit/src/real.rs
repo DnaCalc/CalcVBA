@@ -637,6 +637,7 @@ impl<M: Machine> Checked<'_, M> {
 }
 
 struct Emitter<'e, 'f> {
+    fma: bool,
     builder: &'e mut FunctionBuilder<'f>,
 }
 
@@ -659,7 +660,7 @@ impl Machine for Emitter<'_, '_> {
         self.builder.ins().fdiv(a, b)
     }
     fn has_fma(&self) -> bool {
-        has_fma()
+        self.fma
     }
     fn fused(&mut self, a: Value, b: Value, c: Value) -> Value {
         self.builder.ins().fma(a, b, c)
@@ -744,6 +745,17 @@ struct Loaded {
 }
 
 impl LowerFunc<'_> {
+    // The module may target a smaller feature set than the running processor.
+    fn use_fma(module: &impl Module) -> bool {
+        has_fma()
+            && (!cfg!(target_arch = "x86_64")
+                || module
+                    .isa()
+                    .isa_flags()
+                    .iter()
+                    .any(|v| v.name == "has_fma" && v.as_bool() == Some(true)))
+    }
+
     /// The operand a step loads, as a Double, if it is a number in a register or in a slot that
     /// can hold nothing else.
     fn real_operand(
@@ -848,7 +860,10 @@ impl LowerFunc<'_> {
             let exact = self.call_real_helper(builder, module, inst, &loaded);
             return self.emit_finite_or_general(builder, module, *dst, exact);
         }
-        let mut machine = Emitter { builder };
+        let mut machine = Emitter {
+            builder,
+            fma: Self::use_fma(module),
+        };
         let mut checked = Checked {
             machine: &mut machine,
             holds: None,
@@ -901,7 +916,10 @@ impl LowerFunc<'_> {
                     .ins()
                     .brif(answer.holds, good, &[answer.value.into()], rare, &[]);
                 self.enter_cold(builder, rare);
-                let mut machine = Emitter { builder };
+                let mut machine = Emitter {
+                    builder,
+                    fma: Self::use_fma(module),
+                };
                 let mut checked = Checked {
                     machine: &mut machine,
                     holds: bounds_hold,
@@ -939,7 +957,10 @@ impl LowerFunc<'_> {
         let Some(operand) = self.real_operand(builder, module, step, src)? else {
             return Ok(false);
         };
-        let mut machine = Emitter { builder };
+        let mut machine = Emitter {
+            builder,
+            fma: Self::use_fma(module),
+        };
         let answer = Checked {
             machine: &mut machine,
             holds: None,
@@ -971,7 +992,7 @@ impl LowerFunc<'_> {
             (&steps[..], operands, *quiet, doubles)
         {
             let op = builder.ins().iconst(types::I32, i64::from(*op as u8));
-            let address = plain::rt_jit_real_pair as *const u8;
+            let address = helper!(plain::rt_jit_real_pair);
             (address, vec![op, a.value, b.value])
         } else {
             let pointer = module.target_config().pointer_type();
@@ -996,12 +1017,18 @@ impl LowerFunc<'_> {
                 builder.ins().stack_store(value, cells, (i * 8) as i32);
             }
             let cells = builder.ins().stack_addr(pointer, cells, 0);
-            let inst = std::ptr::from_ref(inst) as i64;
-            let inst = builder.ins().iconst(pointer, inst);
-            (plain::rt_jit_real as *const u8, vec![inst, cells])
+            let inst = self.instruction_address(builder, inst);
+            (helper!(plain::rt_jit_real), vec![inst, cells])
         };
-        let result = call_address(builder, module, address, &args, Some(types::F64))
-            .expect("a floating result");
+        let result = call_address(
+            self.symbols,
+            builder,
+            module,
+            address,
+            &args,
+            Some(types::F64),
+        )
+        .expect("a floating result");
         self.allow_call(builder, result);
         result
     }

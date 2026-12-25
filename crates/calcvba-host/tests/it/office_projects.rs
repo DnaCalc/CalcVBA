@@ -1,5 +1,6 @@
 #![cfg(windows)]
-use calcvba_host::{Backend, Module, ProcedureKind};
+use crate::xlsm_projects::refers_in_place;
+use calcvba_host::{Backend, Error, Module, ProcedureKind};
 use calcvba_office::OfficeFile;
 use std::path::Path;
 
@@ -7,8 +8,10 @@ use std::path::Path;
 fn every_saved_workbook_compiles_and_binds_on_vm3_and_jit() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../calcvba-office/tests/fixtures");
     let mut count = 0;
+    let mut variant_entry_only = std::collections::BTreeSet::new();
     for case in std::fs::read_dir(root).unwrap() {
-        let path = case.unwrap().path();
+        let case = case.unwrap();
+        let path = case.path();
         if !path.is_dir() {
             continue;
         }
@@ -33,11 +36,18 @@ fn every_saved_workbook_compiles_and_binds_on_vm3_and_jit() {
                     ProcedureKind::Function,
                 )
                 .unwrap();
-            session
-                .bind_values(&bound, &[], calcvba_host_api::ValueType::String)
-                .unwrap_or_else(|e| panic!("{} / {backend:?}: {e}", path.display()));
+            match session.bind_values(&bound, &[], calcvba_host_api::ValueType::String) {
+                Err(Error::UnsupportedSignature(why)) if refers_in_place(&why) => {
+                    variant_entry_only.insert(case.file_name().into_string().unwrap());
+                }
+                bound => bound.unwrap_or_else(|e| panic!("{} / {backend:?}: {e}", path.display())),
+            }
         }
         count += 1;
     }
     assert_eq!(count, 33);
+    assert!(
+        variant_entry_only.iter().eq(["array-members", "udt"]),
+        "{variant_entry_only:?}"
+    );
 }

@@ -642,11 +642,7 @@ fn walk_vtable(
         return;
     }
     let ptr_size = std::mem::size_of::<usize>() as u16;
-    let slots = if ptr_size == 0 {
-        0
-    } else {
-        usize::from(cb_size_vft / ptr_size)
-    };
+    let slots = usize::from(cb_size_vft / ptr_size);
     println!(
         "  [F:{label}] vtable walk: cbSizeVft={cb} ptr_size={ps} slots={slots} (ptr=0x{ptr:x})",
         cb = cb_size_vft,
@@ -2515,11 +2511,7 @@ fn probe_excel_app_inspect() {
                     cb = a.cb_size_vft,
                     sk = a.syskind,
                     gr = a.granularity,
-                    n = if a.granularity == 0 {
-                        0
-                    } else {
-                        a.cb_size_vft / a.granularity
-                    },
+                    n = a.cb_size_vft.checked_div(a.granularity).unwrap_or(0),
                 );
                 (a.cb_size_vft, a.granularity)
             }
@@ -2702,13 +2694,7 @@ fn excel_build_rung(divisor: i32) {
         let attr = excel_app_iface_attr(app.disp);
         let vtbl_len = attr
             .as_ref()
-            .map(|a| {
-                if a.granularity == 0 {
-                    0
-                } else {
-                    a.cb_size_vft / a.granularity
-                }
-            })
+            .and_then(|a| a.cb_size_vft.checked_div(a.granularity))
             .unwrap_or(0);
         let slot8 = i64::from(md.o_vft) / 8;
         let slot4 = i64::from(md.o_vft) / 4;

@@ -1543,13 +1543,15 @@ mod tests {
 
     #[test]
     fn numeric_masks() {
-        assert_eq!(fmt(1234.5, "#,##0.00"), "1,234.50");
-        assert_eq!(fmt(-1234.5, "#,##0.00"), "-1,234.50");
-        assert_eq!(fmt(1234.567, "0.00"), "1234.57");
-        assert_eq!(fmt(5.0, "00000"), "00005");
-        assert_eq!(fmt(0.5, "0%"), "50%");
-        assert_eq!(fmt(0.5, "0.0%"), "50.0%");
-        assert_eq!(fmt(12345.0, "0.00E+00"), "1.23E+04");
+        regional::with_settings(regional::RegionalSettings::en_us(), || {
+            assert_eq!(fmt(1234.5, "#,##0.00"), "1,234.50");
+            assert_eq!(fmt(-1234.5, "#,##0.00"), "-1,234.50");
+            assert_eq!(fmt(1234.567, "0.00"), "1234.57");
+            assert_eq!(fmt(5.0, "00000"), "00005");
+            assert_eq!(fmt(0.5, "0%"), "50%");
+            assert_eq!(fmt(0.5, "0.0%"), "50.0%");
+            assert_eq!(fmt(12345.0, "0.00E+00"), "1.23E+04");
+        });
     }
 
     #[test]
@@ -1690,12 +1692,14 @@ mod tests {
 
     #[test]
     fn named_formats() {
-        assert_eq!(fmt(1234.5, "Currency"), "$1,234.50");
-        assert_eq!(fmt(1234.5, "Standard"), "1,234.50");
-        assert_eq!(fmt(0.5, "Percent"), "50.00%");
-        assert_eq!(fmt(0.0, "Yes/No"), "No");
-        assert_eq!(fmt(1.0, "True/False"), "True");
-        assert_eq!(fmt(42.0, "General Number"), "42");
+        regional::with_settings(regional::RegionalSettings::en_us(), || {
+            assert_eq!(fmt(1234.5, "Currency"), "$1,234.50");
+            assert_eq!(fmt(1234.5, "Standard"), "1,234.50");
+            assert_eq!(fmt(0.5, "Percent"), "50.00%");
+            assert_eq!(fmt(0.0, "Yes/No"), "No");
+            assert_eq!(fmt(1.0, "True/False"), "True");
+            assert_eq!(fmt(42.0, "General Number"), "42");
+        });
     }
 
     /// Format of a NaN as a date (Excel VBA, vra1's conv-edges 2301-2749, South African

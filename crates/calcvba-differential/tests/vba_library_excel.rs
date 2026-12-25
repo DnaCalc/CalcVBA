@@ -349,6 +349,13 @@ fn case_number(line: &str) -> Option<u32> {
     key.rsplit('.').next()?.parse().ok()
 }
 
+/// Excel's answers were recorded where a new folder reads 268435472 (0x10000010). Windows sets the
+/// high bit for some programs only: from PowerShell this test sees it too, from Git Bash it reads
+/// 16, a plain folder.
+fn with_a_plain_folder(answer: &str) -> String {
+    answer.replace("268435472", "16")
+}
+
 fn compare(executor: Executor) -> (Vec<String>, Vec<String>, Vec<String>) {
     let known = known(executor);
     let fmt = std::fs::read_to_string(dir().join("probes/ProbeFmt.bas")).expect("ProbeFmt.bas");
@@ -420,10 +427,11 @@ fn compare(executor: Executor) -> (Vec<String>, Vec<String>, Vec<String>) {
             }
             let entry = format!("{module}: {want}");
             let have = lines.get(i).map(String::as_str).unwrap_or("<missing>");
-            if want != have {
+            let same = want == have || have == with_a_plain_folder(want);
+            if !same {
                 report.push(format!("{module}\t{want}\t{have}"));
             }
-            match (want == have, known.contains(&entry)) {
+            match (same, known.contains(&entry)) {
                 (false, false) => wrong.push(format!("{entry} -- {executor:?} {have:?}")),
                 (true, true) => fixed.push(entry),
                 _ => {}

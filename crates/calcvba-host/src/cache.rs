@@ -25,12 +25,17 @@ impl<'a> PreparedCode<'a> {
             )),
             #[cfg(feature = "jit")]
             Backend::Jit => {
-                let image = match configuration {
-                    Some(configuration) => calcvba_jit::JitEngine
-                        .compile_image_with_configuration(&module.programs(), configuration),
-                    None => calcvba_jit::JitEngine.compile_image(&module.programs()),
-                }
-                .map_err(jit_error)?;
+                let native;
+                let configuration = match configuration {
+                    Some(configuration) => configuration,
+                    None => {
+                        native = JitConfiguration::native().map_err(jit_error)?;
+                        &native
+                    }
+                };
+                let image = calcvba_jit::JitEngine
+                    .compile_with_stored_code(&module.programs(), configuration, &module.stored)
+                    .map_err(jit_error)?;
                 Ok(Self::Jit(module, Rc::new(image)))
             }
             #[cfg(not(feature = "jit"))]
@@ -89,6 +94,26 @@ impl OwnedSession {
     }
     pub fn backend(&self) -> Backend {
         self.cell.with_dependent(|_, s| s.backend())
+    }
+    /// Code published so far. VM3 and builds without a JIT have none.
+    pub fn jit_made(&self) -> Vec<JitMade> {
+        #[cfg(feature = "jit")]
+        if let PreparedCode::Jit(module, image) =
+            self.cell.borrow_owner().prepared.borrow_dependent()
+        {
+            let programs = module.programs();
+            return image
+                .made()
+                .into_iter()
+                .map(|(p, f, frameless, stored)| JitMade {
+                    stored,
+                    project: programs[p].unit_name.clone(),
+                    procedure: procedure_name(programs[p], f),
+                    form: form_name(frameless),
+                })
+                .collect();
+        }
+        Vec::new()
     }
     /// Ownership diagnostic only, never an executable address.
     pub fn code_identity(&self) -> usize {
@@ -380,6 +405,13 @@ impl CodeCache {
                 std::env::consts::ARCH,
                 std::env::consts::OS
             )
+        };
+        #[cfg(feature = "jit")]
+        let target = if backend == Backend::Jit && !module.stored.is_empty() {
+            let files: Vec<_> = module.stored.iter().map(|file| file.checksum()).collect();
+            format!("{target}|stored={files:?}")
+        } else {
+            target
         };
         let key = Key {
             image: serde_json::to_vec(&module.programs())

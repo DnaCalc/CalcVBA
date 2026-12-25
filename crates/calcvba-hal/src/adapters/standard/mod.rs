@@ -5000,18 +5000,23 @@ mod tests {
     #[test]
     fn windows_typelib_excel_metadata_includes_workbook_open_event_connection_point_shape() {
         let host = StandardHostServices::new(HalProfileId::Windows, HostPolicy::native());
-        let identity = match host.resolve_typelib_reference(&TypeLibResolveRequest {
-            reference_name: "Excel".to_string(),
-            requested_coclass: Some("Application".to_string()),
-            importlib_hint: Some("excel.exe".to_string()),
-            libid_hint: None,
-            major_version_hint: Some(1),
-            minor_version_hint: Some(0),
-            lcid_hint: Some(0),
-        }) {
-            Ok(identity) => identity,
-            Err(_) => return,
-        };
+        // By LIBID and version, as a project's reference names it: a name alone can be answered
+        // by the engine's own catalog, which has no events for Excel.
+        let identity = host
+            .resolve_typelib_reference(&TypeLibResolveRequest {
+                reference_name: "Excel".to_string(),
+                requested_coclass: Some("Application".to_string()),
+                importlib_hint: None,
+                libid_hint: Some("00020813-0000-0000-C000-000000000046".to_string()),
+                major_version_hint: Some(1),
+                minor_version_hint: Some(9),
+                lcid_hint: Some(0),
+            })
+            .expect("the engine's own catalog answers where Excel is not installed");
+        if identity.importlib == "descriptor:office" {
+            eprintln!("skipped: Excel's type library 1.9 is not registered here");
+            return;
+        }
         let metadata = host
             .load_typelib_metadata(&identity)
             .expect("excel metadata load should succeed");

@@ -796,9 +796,7 @@ pub(crate) struct LowerFunc<'a> {
     pub(crate) inline: Option<crate::inline::Inline>,
 }
 
-/// A descriptor that consists entirely of constants is an image literal. A place
-/// names a slot by area and index, so even there the helper reads the current
-/// frame's value. Any register input still needs a fresh list on the stack.
+/// The constant a value was made from.
 fn immediate(builder: &FunctionBuilder<'_>, value: Value) -> Option<i64> {
     let dfg = &builder.func.dfg;
     let inst = dfg.value_def(value).inst()?;
@@ -811,6 +809,9 @@ fn immediate(builder: &FunctionBuilder<'_>, value: Value) -> Option<i64> {
     }
 }
 
+/// A descriptor that consists entirely of constants is an image literal. A place
+/// names a slot by area and index, so even there the helper reads the current
+/// frame's value. Any register input still needs a fresh list on the stack.
 fn descriptor_list<T>(
     builder: &mut FunctionBuilder<'_>,
     lists: &std::cell::RefCell<Vec<Box<[T]>>>,

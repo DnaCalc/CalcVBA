@@ -834,6 +834,9 @@ pub fn compile_native_scalars(
             let values = values::Values {
                 procedure: plan.procedure,
                 lower: ScalarLower {
+                    symbols: &Symbols::default(),
+                    program,
+                    procedure: plan.procedure.0,
                     layout: &plan.layout,
                     slots: PhysicalSlots::Native(pointers),
                     runtime,

@@ -32,7 +32,7 @@ pub(super) struct Large {
 
 enum Optimized {
     /// The function to optimize, and whether the procedure was called yet.
-    Waiting(Box<ir::Function>, bool),
+    Waiting(Box<NamedFunction>, bool),
     Making(ClifFuncId, std::thread::JoinHandle<Result<Code, String>>),
     Made(JitEntryFn),
     /// Every call reports why.
@@ -55,14 +55,14 @@ impl Large {
 pub(super) fn quick_code(
     configuration: &JitConfiguration,
     id: ClifFuncId,
-    function: &ir::Function,
-) -> Option<(Code, Box<ir::Function>)> {
+    function: &NamedFunction,
+) -> Option<(Code, Box<NamedFunction>)> {
     // WebAssembly has no registers to allocate, and no thread to optimize on.
     if cfg!(target_family = "wasm") {
         return None;
     }
     static ISA: OnceLock<Option<Arc<dyn cranelift_codegen::isa::TargetIsa>>> = OnceLock::new();
-    let dfg = &function.dfg;
+    let dfg = &function.ir.dfg;
     if dfg.num_insts() + dfg.num_values() < LARGE || !configuration.optimizes() {
         return None;
     }
@@ -80,13 +80,13 @@ impl NativeCode<'_> {
         &self,
         at: (usize, usize),
         (quick, frame): (JitEntryFn, u32),
-        function: Box<ir::Function>,
+        function: Box<NamedFunction>,
     ) -> Result<(), JitError> {
         let (id, name, stub) = self.with_module(|module| {
             let mut stub = ir::Function::new();
             stub.signature = entry_signature(module);
             let mut called = stub.signature.clone();
-            let pointer = module.target_config().pointer_type();
+            let symbols = Symbols::default();
             called.params.push(AbiParam::new(types::I32));
             called.params.push(AbiParam::new(types::I32));
             let mut context = FunctionBuilderContext::new();
@@ -99,8 +99,7 @@ impl NativeCode<'_> {
                 args.push(builder.ins().iconst(types::I32, number as i64));
             }
             let called = builder.import_signature(called);
-            let helper = rt_jit_large as *const u8 as i64;
-            let helper = builder.ins().iconst(pointer, helper);
+            let helper = symbols.helper(&mut builder, helper!(rt_jit_large));
             let call = builder.ins().call_indirect(called, helper, &args);
             let status = builder.inst_results(call)[0];
             builder.ins().return_(&[status]);
@@ -110,7 +109,7 @@ impl NativeCode<'_> {
                 .declare_anonymous_function(&stub.signature)
                 .map_err(module_err)?;
             let name = &self.later.programs[at.0].funcs[at.1].name;
-            Ok((id, format!("{name} (stub)"), stub))
+            Ok((id, format!("{name} (stub)"), symbols.finish(stub)))
         })?;
         let stub = self.define(id, stub, &name)?;
         // SAFETY: the stub was given `entry_signature`, as in `generate`.
@@ -173,7 +172,7 @@ impl NativeCode<'_> {
                 let id = self
                     .with_module(|module| {
                         module
-                            .declare_anonymous_function(&function.signature)
+                            .declare_anonymous_function(&function.ir.signature)
                             .map_err(module_err)
                     })
                     .map_err(|why| failed(&why))?;

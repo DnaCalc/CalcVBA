@@ -219,12 +219,22 @@ pub struct WasmModule {
 /// Translate a function. Cranelift only tidies it: the engine optimizes the WebAssembly itself, and
 /// does it better on code that Cranelift has not rearranged.
 pub fn compile(isa: &dyn TargetIsa, function: ir::Function) -> Result<Body, CodegenError> {
+    compile_with_symbols(isa, function, Some(&[]))
+}
+
+/// Resolve function-local symbols (user namespace 2) as compact immediates.
+/// With no bindings, retain fixed-width holes for [`Body::relocatable`].
+pub fn compile_with_symbols(
+    isa: &dyn TargetIsa,
+    function: ir::Function,
+    bindings: Option<&[usize]>,
+) -> Result<Body, CodegenError> {
     let mut context = Context::for_function(function);
     context.verify_if(isa)?;
     context.legalize(isa)?;
     // Flow already visits only reachable blocks and builds its own dominator tree.
     context.func.dfg.resolve_all_aliases();
-    body::translate(&context.func).map_err(CodegenError::Unsupported)
+    body::translate_with_symbols(&context.func, bindings).map_err(CodegenError::Unsupported)
 }
 
 impl WasmModule {
@@ -372,6 +382,9 @@ impl WasmModule {
                     bytes[at..at + part.len()].copy_from_slice(part);
                 };
                 match patch {
+                    Patch::Binding(..) | Patch::Stack(_) => {
+                        return Err(failed("unresolved symbol in WebAssembly code"));
+                    }
                     Patch::Type(kind) => put(*at, &padded(kinds[*kind])),
                     Patch::Address(id) => {
                         let address = match own.get(id) {

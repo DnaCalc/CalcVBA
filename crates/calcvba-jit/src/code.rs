@@ -5,6 +5,8 @@
 //! procedures it reaches ([`ahead`]), quickly at first where they are large ([`large`]).
 
 mod ahead;
+pub use ahead::ProcedureCode;
+
 mod large;
 
 use super::*;
@@ -12,11 +14,22 @@ use crate::frameless::Candidates;
 use calcvba_automation::vba_record::VbaRecordLayout;
 use std::cell::{Cell, OnceCell, RefCell};
 
+pub(crate) fn define_function(
+    module: &mut JITModule,
+    id: ClifFuncId,
+    function: NamedFunction,
+) -> Result<(), JitError> {
+    let code =
+        ahead::compile(module.isa(), id, function).map_err(|e| JitError::Compile(e.to_string()))?;
+    code.define(module)
+}
+
 /// Data machine code names by address. A lowering thread collects the addresses; the thread
 /// that owns the image then gives the string cells their values ([`Literals::finish`]), so every
 /// value of an image is made and released there.
 #[derive(Default)]
 pub(crate) struct Literals {
+    pub(crate) export: bool,
     /// String literals as cells (`None`: `vbNullString`), Empty until finished. Compiled code
     /// neither writes to nor takes from them.
     cells: RefCell<HashMap<Option<String>, Box<Variant>>>,
@@ -35,12 +48,24 @@ pub(crate) struct Literals {
     layouts: RefCell<Vec<std::sync::Arc<VbaRecordLayout>>>,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct Site {
+    index: usize,
+    pub(crate) ptr: *const plain::MemberSite,
+}
+
 /// SAFETY: a lowering thread moves its collection once, to the image's thread. Until that one
 /// finishes them the cells are Empty, and the sites hold metadata of the programs both threads
 /// borrow and no resolved member.
 unsafe impl Send for Literals {}
 
 impl Literals {
+    pub(crate) fn new(export: bool) -> Self {
+        Self {
+            export,
+            ..Default::default()
+        }
+    }
     /// The cell for a literal, or for `vbNullString` (`None`).
     pub(crate) fn cell(&self, text: Option<&str>) -> *const Variant {
         let mut cells = self.cells.borrow_mut();
@@ -84,22 +109,71 @@ impl Literals {
     /// An address of the layout that is good as long as the machine code.
     pub(crate) fn layout(
         &self,
+        symbols: &Symbols,
+        b: &mut FunctionBuilder<'_>,
         layout: &std::sync::Arc<VbaRecordLayout>,
-    ) -> *const VbaRecordLayout {
-        self.layouts.borrow_mut().push(layout.clone());
-        std::sync::Arc::as_ptr(layout)
+    ) -> Value {
+        let mut layouts = self.layouts.borrow_mut();
+        let index = layouts.len();
+        layouts.push(layout.clone());
+        symbols.bind(b, std::sync::Arc::as_ptr(layout) as usize, || {
+            let schema = layout.boundary_schema();
+            // The schema starts with the length of the remaining words.
+            debug_assert!(
+                layout.matches_structural(
+                    &VbaRecordLayout::from_boundary_schema(&schema[1..]).unwrap()
+                )
+            );
+            (
+                format!("layout:{:?}:{schema:?}", layout.identity()),
+                std::sync::Arc::as_ptr(&layouts[index]) as usize,
+            )
+        })
     }
 
-    pub(crate) fn set_target(&self, name: &str) -> *const SetTarget {
+    pub(crate) fn target(
+        &self,
+        symbols: &Symbols,
+        b: &mut FunctionBuilder<'_>,
+        name: &str,
+    ) -> Value {
         let mut targets = self.targets.borrow_mut();
-        targets.push(Box::new(SetTarget::new(name)));
-        &raw const **targets.last().expect("the target just added")
+        let index = targets.len();
+        let target = Box::new(SetTarget::new(name));
+        let ptr = std::ptr::from_ref(&*target);
+        targets.push(target);
+        symbols.bind(b, ptr as usize, || {
+            (
+                format!("target:{name:?}"),
+                std::ptr::from_ref(&*targets[index]) as usize,
+            )
+        })
     }
 
-    pub(crate) fn site(&self, site: crate::plain::MemberSite) -> *const crate::plain::MemberSite {
+    pub(crate) fn with_site<T>(&self, site: Site, f: impl FnOnce(&plain::MemberSite) -> T) -> T {
+        f(&self.sites.borrow()[site.index])
+    }
+
+    pub(crate) fn text_name(&self, ptr: i64, len: i32) -> String {
+        let text = self
+            .texts
+            .borrow()
+            .iter()
+            .find(|s| s.as_ptr() as i64 == ptr && s.len() == len as usize)
+            .expect("text of this image")
+            .to_string();
+        debug_assert_eq!(self.text(&text) as i64, ptr);
+        text
+    }
+
+    pub(crate) fn site(&self, site: crate::plain::MemberSite) -> Site {
         let mut sites = self.sites.borrow_mut();
+        let index = sites.len();
         sites.push(Box::new(site));
-        &raw const **sites.last().expect("the site just added")
+        Site {
+            index,
+            ptr: &raw const *sites[index],
+        }
     }
 }
 
@@ -114,6 +188,7 @@ pub(crate) enum Waiting {
 
 /// What lowering a procedure at its first call needs.
 pub(crate) struct Later<'p> {
+    pub(crate) export: bool,
     pub(crate) programs: Vec<&'p CalcProgram>,
     pub(crate) imports: Imports,
     pub(crate) configuration: JitConfiguration,
@@ -126,13 +201,13 @@ pub(crate) struct Later<'p> {
 pub(crate) struct Lowered {
     pub(crate) id: ClifFuncId,
     pub(crate) name: String,
-    pub(crate) function: ir::Function,
+    pub(crate) function: NamedFunction,
 }
 
 /// The form of a procedure that needs no frame ([`crate::frameless`]).
 enum Frameless {
     None,
-    Lowered(Box<ir::Function>),
+    Lowered(Box<NamedFunction>),
     /// It has machine code, or is getting it.
     Taken,
 }
@@ -245,7 +320,7 @@ impl<'p> NativeCode<'p> {
     fn take_frameless(
         &self,
         (program, proc): (usize, usize),
-    ) -> Result<Option<(ClifFuncId, Box<ir::Function>)>, JitError> {
+    ) -> Result<Option<(ClifFuncId, Box<NamedFunction>)>, JitError> {
         if self.later.candidates[program].get(proc).is_none() {
             return Ok(None);
         }
@@ -259,7 +334,7 @@ impl<'p> NativeCode<'p> {
         };
         let id = self.with_module(|module| {
             module
-                .declare_anonymous_function(&function.signature)
+                .declare_anonymous_function(&function.ir.signature)
                 .map_err(module_err)
         })?;
         Ok(Some((id, function)))
@@ -269,7 +344,7 @@ impl<'p> NativeCode<'p> {
     fn lower_frameless(&self, program: usize, proc: usize) -> Result<(), JitError> {
         let candidates = &self.later.candidates[program];
         let mut frameless = self.frameless.borrow_mut();
-        let literals = Literals::default();
+        let literals = Literals::new(self.later.export);
         let mut asked = vec![proc];
         let mut new = Vec::new();
         while let Some(index) = asked.pop() {
@@ -365,14 +440,16 @@ impl<'p> NativeCode<'p> {
     fn define(
         &self,
         id: ClifFuncId,
-        function: ir::Function,
+        function: NamedFunction,
         name: &str,
     ) -> Result<*const u8, JitError> {
-        let mut context = cranelift_codegen::Context::for_function(function);
         let failed = |error| JitError::Compile(format!("{name}: {error:?}"));
         self.with_module(|module| {
-            module.define_function(id, &mut context).map_err(failed)?;
-            module.finalize_definitions().map_err(failed)?;
+            define_function(module, id, function).map_err(failed)?;
+            module
+                .finalize_definitions()
+                .map_err(module_err)
+                .map_err(failed)?;
             Ok(module.get_finalized_function(id))
         })
     }

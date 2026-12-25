@@ -83,6 +83,9 @@ use std::ffi::c_void;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use thiserror::Error;
 
+#[macro_use]
+mod symbols;
+use symbols::{Helper, NamedFunction, Symbols};
 mod admission;
 mod callbacks;
 mod code;
@@ -110,6 +113,7 @@ mod texts;
 mod typed;
 mod views;
 pub mod waiting;
+pub use code::ProcedureCode;
 pub use typed::TypedEntry;
 
 pub use crate::consts::JIT_NOT_IMPLEMENTED_MESSAGE;

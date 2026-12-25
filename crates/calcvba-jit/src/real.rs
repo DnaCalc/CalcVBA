@@ -971,7 +971,7 @@ impl LowerFunc<'_> {
             (&steps[..], operands, *quiet, doubles)
         {
             let op = builder.ins().iconst(types::I32, i64::from(*op as u8));
-            let address = plain::rt_jit_real_pair as *const u8;
+            let address = helper!(plain::rt_jit_real_pair);
             (address, vec![op, a.value, b.value])
         } else {
             let pointer = module.target_config().pointer_type();
@@ -996,12 +996,18 @@ impl LowerFunc<'_> {
                 builder.ins().stack_store(value, cells, (i * 8) as i32);
             }
             let cells = builder.ins().stack_addr(pointer, cells, 0);
-            let inst = std::ptr::from_ref(inst) as i64;
-            let inst = builder.ins().iconst(pointer, inst);
-            (plain::rt_jit_real as *const u8, vec![inst, cells])
+            let inst = self.instruction_address(builder, inst);
+            (helper!(plain::rt_jit_real), vec![inst, cells])
         };
-        let result = call_address(builder, module, address, &args, Some(types::F64))
-            .expect("a floating result");
+        let result = call_address(
+            self.symbols,
+            builder,
+            module,
+            address,
+            &args,
+            Some(types::F64),
+        )
+        .expect("a floating result");
         self.allow_call(builder, result);
         result
     }

@@ -238,6 +238,7 @@ fn compile_resumable_entry(
     let id = module
         .declare_function(&format!("ox$resume$p{p}$f{f}"), Linkage::Local, &signature)
         .map_err(module_err)?;
+    let symbols = Symbols::default();
     let mut context = module.make_context();
     context.func.signature = signature;
     let mut function_context = FunctionBuilderContext::new();
@@ -282,6 +283,9 @@ fn compile_resumable_entry(
             return Err(JitError::unsupported("typed PC overflow"));
         }
         let lower = ScalarLower {
+            symbols: &symbols,
+            program,
+            procedure: f,
             layout: &layout,
             slots: PhysicalSlots::Frame(frame),
             runtime,
@@ -371,9 +375,7 @@ fn compile_resumable_entry(
             let mut clear = ir::Signature::new(module.target_config().default_call_conv);
             clear.params.push(AbiParam::new(POINTER));
             let sig = b.import_signature(clear);
-            let address = b
-                .ins()
-                .iconst(POINTER, activation::scratch_clear as *const u8 as i64);
+            let address = symbols.helper(&mut b, helper!(activation::scratch_clear));
             b.ins().call_indirect(sig, address, &[frame]);
             let next = next_pc.unwrap_or_else(|| b.ins().iconst(types::I32, i64::from(pc + 1)));
             b.ins().store(
@@ -394,9 +396,7 @@ fn compile_resumable_entry(
         b.seal_all_blocks();
         b.finalize();
     }
-    module
-        .define_function(id, &mut context)
-        .map_err(module_err)?;
+    crate::code::define_function(&mut module, id, symbols.finish(context.func))?;
     module.finalize_definitions().map_err(module_err)?;
     Ok(Some(ResumableEntry {
         pointer: module.get_finalized_function(id),
@@ -467,8 +467,9 @@ fn compile_slots_thunk(
     Ok(id)
 }
 pub(crate) fn compile_scalar_entries(
-    module: &mut impl Module,
+    module: &mut JITModule,
     programs: &[&CalcProgram],
+    export: bool,
 ) -> Result<ScalarDefinitions, JitError> {
     let mut entries = Vec::new();
     let allow_typed = programs
@@ -499,6 +500,13 @@ pub(crate) fn compile_scalar_entries(
             let id = module
                 .declare_function(&format!("ox$typed$p{p}$f{f}"), Linkage::Local, &signature)
                 .map_err(module_err)?;
+            if export {
+                // The ordinary form calls this named typed entry. No host
+                // adapter needs to be instantiated to describe that call.
+                functions.push(Some((id, layout, id)));
+                continue;
+            }
+            let symbols = Symbols::default();
             let mut context = module.make_context();
             context.func.signature = signature;
             context.func.name = UserFuncName::user(p as u32, id.as_u32());
@@ -532,6 +540,9 @@ pub(crate) fn compile_scalar_entries(
                     .map(|block| (block.id, b.create_block()))
                     .collect::<HashMap<_, _>>();
                 let lower = ScalarLower {
+                    symbols: &symbols,
+                    program,
+                    procedure: f,
                     layout: &layout,
                     slots: PhysicalSlots::Stack(slots),
                     runtime,
@@ -557,7 +568,7 @@ pub(crate) fn compile_scalar_entries(
                     b.switch_to_block(used_up);
                     lower.helper(
                         &mut b,
-                        crate::slices::typed_out_of_steps as *const u8,
+                        helper!(crate::slices::typed_out_of_steps),
                         &[runtime],
                         &[POINTER],
                     );
@@ -605,9 +616,7 @@ pub(crate) fn compile_scalar_entries(
                 b.seal_all_blocks();
                 b.finalize();
             }
-            module
-                .define_function(id, &mut context)
-                .map_err(module_err)?;
+            crate::code::define_function(module, id, symbols.finish(context.func))?;
             let slots_id = compile_slots_thunk(module, p, f, id, &layout)?;
             functions.push(Some((id, layout, slots_id)));
         }
@@ -617,6 +626,9 @@ pub(crate) fn compile_scalar_entries(
 }
 
 pub(crate) struct ScalarLower<'a> {
+    pub(crate) symbols: &'a Symbols,
+    pub(crate) program: &'a CalcProgram,
+    pub(crate) procedure: usize,
     pub(crate) layout: &'a ScalarLayout,
     pub(crate) slots: PhysicalSlots,
     pub(crate) runtime: Value,
@@ -714,7 +726,7 @@ impl ScalarLower<'_> {
                 let kind = b.ins().iconst(types::I32, i64::from(activation::kind(ty)));
                 self.helper(
                     b,
-                    activation::slot_read as *const u8,
+                    helper!(activation::slot_read),
                     &[frame, global, kind, ptr],
                     &[POINTER, POINTER, types::I32, POINTER],
                 );
@@ -733,7 +745,7 @@ impl ScalarLower<'_> {
         );
         self.helper(
             b,
-            activation::check_object_interface as *const u8,
+            helper!(activation::check_object_interface),
             &[pointer, low, high],
             &[POINTER, types::I64, types::I64],
         );
@@ -742,7 +754,7 @@ impl ScalarLower<'_> {
     fn helper(
         &self,
         b: &mut FunctionBuilder<'_>,
-        pointer: *const u8,
+        pointer: Helper,
         args: &[Value],
         types: &[ir::Type],
     ) {
@@ -750,7 +762,7 @@ impl ScalarLower<'_> {
         signature.params = types.iter().copied().map(AbiParam::new).collect();
         signature.returns.push(AbiParam::new(types::I32));
         let sig = b.import_signature(signature);
-        let address = b.ins().iconst(POINTER, pointer as i64);
+        let address = self.symbols.helper(b, pointer);
         let call = b.ins().call_indirect(sig, address, args);
         let status = b.inst_results(call)[0];
         let failed = b.ins().icmp_imm(ir::condcodes::IntCC::NotEqual, status, 0);
@@ -832,7 +844,7 @@ impl ScalarLower<'_> {
                 let kind = b.ins().iconst(types::I32, i64::from(activation::kind(ty)));
                 self.helper(
                     b,
-                    activation::slot_write as *const u8,
+                    helper!(activation::slot_write),
                     &[frame, index, kind, ptr],
                     &[POINTER, POINTER, types::I32, POINTER],
                 );
@@ -888,11 +900,13 @@ impl ScalarLower<'_> {
                     3,
                 ));
                 let out = b.ins().stack_addr(POINTER, output, 0);
-                let bytes = b.ins().iconst(POINTER, text.as_ptr() as i64);
+                let bytes = self.symbols.bind(b, text.as_ptr() as usize, || {
+                    (format!("text:{text:?}"), text.as_bytes().as_ptr() as usize)
+                });
                 let length = b.ins().iconst(POINTER, text.len() as i64);
                 self.helper(
                     b,
-                    activation::literal_string as *const u8,
+                    helper!(activation::literal_string),
                     &[frame, bytes, length, out],
                     &[POINTER; 4],
                 );
@@ -918,7 +932,7 @@ impl ScalarLower<'_> {
                 );
                 self.helper(
                     b,
-                    activation::constant_variant as *const u8,
+                    helper!(activation::constant_variant),
                     &[frame, null, out],
                     &[POINTER, types::I32, POINTER],
                 );
@@ -1068,7 +1082,7 @@ impl ScalarLower<'_> {
                     .iconst(types::I32, i64::from(activation::kind(plan.result)));
                 self.helper(
                     b,
-                    activation::result_drop as *const u8,
+                    helper!(activation::result_drop),
                     &[kind, out],
                     &[types::I32, POINTER],
                 );
@@ -1097,7 +1111,7 @@ impl ScalarLower<'_> {
                 );
                 self.helper(
                     b,
-                    activation::result_write_checked as *const u8,
+                    helper!(activation::result_write_checked),
                     &[frame, index, kind, out, low, high],
                     &[
                         POINTER,
@@ -1116,10 +1130,12 @@ impl ScalarLower<'_> {
             let PhysicalSlots::Frame(frame) = self.slots else {
                 unreachable!("admitted owning value operation");
             };
-            let descriptor = b.ins().iconst(POINTER, inst as *const CalcInst as i64);
+            let descriptor = self
+                .symbols
+                .instruction(b, inst, self.program, self.procedure);
             self.helper(
                 b,
-                calcvba_rt_abi::host_entry::value::evaluate as *const u8,
+                helper!(calcvba_rt_abi::host_entry::value::evaluate),
                 &[frame, descriptor, self.runtime],
                 &[POINTER; 3],
             );
@@ -1273,7 +1289,7 @@ impl ScalarLower<'_> {
                         let index = b.ins().iconst(POINTER, i as i64);
                         self.helper(
                             b,
-                            activation::clear_variant as *const u8,
+                            helper!(activation::clear_variant),
                             &[frame, index],
                             &[POINTER; 2],
                         );
@@ -1383,13 +1399,15 @@ impl ScalarLower<'_> {
                 let result = b.create_sized_stack_slot(StackSlotData::new(kind, 16, 3));
                 let before = self.load_slot(b, slot, ty);
                 b.ins().stack_store(before, result, 0);
-                let pointer = value::plain_real as *const u8;
+                let pointer = helper!(value::plain_real);
                 let mut signature = ir::Signature::new(self.call_conv);
                 signature.params = vec![AbiParam::new(POINTER); 3];
                 signature.returns.push(AbiParam::new(types::I32));
                 let signature = b.import_signature(signature);
-                let pointer = b.ins().iconst(POINTER, pointer as i64);
-                let inst = b.ins().iconst(POINTER, inst as *const CalcInst as i64);
+                let pointer = self.symbols.helper(b, pointer);
+                let inst = self
+                    .symbols
+                    .instruction(b, inst, self.program, self.procedure);
                 let cells = b.ins().stack_addr(POINTER, cells, 0);
                 let out = b.ins().stack_addr(POINTER, result, 0);
                 let call = b

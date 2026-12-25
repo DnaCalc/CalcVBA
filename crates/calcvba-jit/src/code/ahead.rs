@@ -26,7 +26,7 @@ enum Work {
     Body(ClifFuncId),
     Lowered(Box<Lowered>),
     /// The frameless form.
-    Frameless(ClifFuncId, Box<ir::Function>),
+    Frameless(ClifFuncId, Box<NamedFunction>),
 }
 
 /// Relocatable machine code.
@@ -36,6 +36,7 @@ pub(super) struct Code {
     align: u64,
     bytes: Vec<u8>,
     relocs: Vec<ModuleReloc>,
+    values: Vec<usize>,
     /// The size of its native stack frame.
     pub(super) frame: u32,
 }
@@ -58,7 +59,43 @@ impl Code {
 
 #[cfg(not(target_family = "wasm"))]
 impl Code {
-    pub(super) fn define(self, module: &mut JITModule) -> Result<(), JitError> {
+    pub(super) fn define(mut self, module: &mut JITModule) -> Result<(), JitError> {
+        use cranelift_codegen::binemit::Reloc;
+        use cranelift_module::ModuleRelocTarget;
+        // Resolve the function's own symbols here. Leave Cranelift's module
+        // imports and internal relocations for the ordinary JIT linker.
+        for reloc in &self.relocs {
+            if let ModuleRelocTarget::User {
+                namespace: symbols::BINDING,
+                index,
+            } = reloc.name
+            {
+                let value = self.values[index as usize].wrapping_add_signed(reloc.addend as isize);
+                let at = reloc.offset as usize;
+                match reloc.kind {
+                    Reloc::Abs8 => {
+                        self.bytes[at..at + 8].copy_from_slice(&(value as u64).to_ne_bytes())
+                    }
+                    Reloc::Abs4 => {
+                        self.bytes[at..at + 4].copy_from_slice(&(value as u32).to_ne_bytes())
+                    }
+                    other => {
+                        return Err(JitError::Compile(format!(
+                            "unsupported symbol relocation {other:?}"
+                        )));
+                    }
+                }
+            }
+        }
+        self.relocs.retain(|r| {
+            !matches!(
+                r.name,
+                ModuleRelocTarget::User {
+                    namespace: symbols::BINDING,
+                    ..
+                }
+            )
+        });
         module
             .define_function_bytes(self.id, self.align, &self.bytes, &self.relocs)
             .map_err(module_err)
@@ -73,7 +110,7 @@ enum Failure {
 }
 
 /// The code of a procedure, and the function to optimize later when this is quick code.
-type Made = (Code, Option<Box<ir::Function>>);
+type Made = (Code, Option<Box<NamedFunction>>);
 
 struct Job {
     at: Place,
@@ -348,9 +385,16 @@ impl Job {
 pub(super) fn compile(
     isa: &dyn cranelift_codegen::isa::TargetIsa,
     id: ClifFuncId,
-    function: ir::Function,
+    function: NamedFunction,
 ) -> Result<Code, cranelift_codegen::CodegenError> {
-    let body = calcvba_wasm_code::compile(isa, function)?;
+    let body = calcvba_wasm_code::compile_with_symbols(
+        isa,
+        function.ir,
+        function
+            .names
+            .is_none()
+            .then_some(function.values.as_slice()),
+    )?;
     Ok(Code { id, body, frame: 0 })
 }
 
@@ -358,9 +402,9 @@ pub(super) fn compile(
 pub(super) fn compile(
     isa: &dyn cranelift_codegen::isa::TargetIsa,
     id: ClifFuncId,
-    function: ir::Function,
+    function: NamedFunction,
 ) -> Result<Code, cranelift_codegen::CodegenError> {
-    let mut context = cranelift_codegen::Context::for_function(function);
+    let mut context = cranelift_codegen::Context::for_function(function.ir);
     context
         .compile(isa, &mut Default::default())
         .map_err(|error| error.inner)?;
@@ -369,6 +413,7 @@ pub(super) fn compile(
     Ok(Code {
         id,
         align: u64::from(code.buffer.alignment),
+        values: function.values,
         bytes: code.code_buffer().to_vec(),
         frame: (code.buffer.frame_layout()).map_or(0, |layout| layout.frame_to_fp_offset),
         relocs: relocs
@@ -465,5 +510,144 @@ impl Calls {
                 None => self.members.push((class, method.proc.0)),
             }
         }
+    }
+}
+
+/// One final entry, identified within the input programs.
+pub struct ProcedureCode {
+    pub program: usize,
+    pub procedure: usize,
+    pub frameless: bool,
+    pub bytes: Vec<u8>,
+    pub names: Vec<String>,
+}
+
+impl JitEngine {
+    /// Compile every final form without publishing or entering any of them.
+    pub fn relocatable_code(
+        &self,
+        programs: &[&CalcProgram],
+    ) -> Result<Vec<ProcedureCode>, JitError> {
+        let configuration = JitConfiguration::native()?;
+        let compiler = Compiler::prepare(programs, &configuration, Some(&mut Vec::new()), true)?;
+        let code = compiler.into_code(&configuration);
+        let result = code.all_forms();
+        code.release();
+        result
+    }
+}
+
+impl NativeCode<'_> {
+    fn all_forms(&self) -> Result<Vec<ProcedureCode>, JitError> {
+        let mut forms = Vec::new();
+        for (p, program) in self.later.programs.iter().enumerate() {
+            for f in 0..program.funcs.len() {
+                let at = (p, f);
+                let Some(Waiting::Lowered(body)) = self.waiting.borrow_mut().remove(&at) else {
+                    return Err(self.no_code(at, false, &"missing lowered body"));
+                };
+                forms.push(self.form(at, false, body.id, body.function)?);
+                if let Some((id, function)) = self.take_frameless(at)? {
+                    forms.push(self.form(at, true, id, *function)?);
+                }
+            }
+        }
+        Ok(forms)
+    }
+
+    fn form(
+        &self,
+        at: Place,
+        frameless: bool,
+        id: ClifFuncId,
+        mut function: NamedFunction,
+    ) -> Result<ProcedureCode, JitError> {
+        let symbols = std::mem::take(function.names.as_mut().expect("export bindings"));
+        #[cfg(not(target_family = "wasm"))]
+        let signature = function.ir.signature.to_string().replace(' ', "");
+        let code = compile(&*self.later.configuration.isa, id, function)
+            .map_err(|why| self.no_code(at, frameless, &why))?;
+        let (bytes, names) = self.with_module(|module| {
+            let callee = |id| {
+                let decl = module.declarations().get_function_decl(id);
+                // The only module-local call in an ordinary body is its
+                // own typed primary entry. Its module id is link-dependent.
+                if decl.linkage == Linkage::Local {
+                    debug_assert!(decl.linkage_name(id).starts_with("ox$typed$"));
+                    format!(
+                        "typed:{:?}:{}:{}",
+                        self.later.programs[at.0].unit_name,
+                        at.1,
+                        decl.signature.to_string().replace(' ', "")
+                    )
+                } else {
+                    format!("helper:{}", decl.linkage_name(id))
+                }
+            };
+            #[cfg(target_family = "wasm")]
+            return Ok(code.body.relocatable(&symbols, callee));
+            #[cfg(not(target_family = "wasm"))]
+            code.relocatable(&symbols, callee, signature)
+        })?;
+        Ok(ProcedureCode {
+            program: at.0,
+            procedure: at.1,
+            frameless,
+            bytes,
+            names,
+        })
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+impl Code {
+    fn relocatable(
+        mut self,
+        symbols: &[String],
+        callee: impl Fn(ClifFuncId) -> String,
+        signature: String,
+    ) -> Result<(Vec<u8>, Vec<String>), JitError> {
+        use cranelift_codegen::binemit::Reloc;
+        use cranelift_module::ModuleRelocTarget as Target;
+
+        let mut names = vec![
+            format!("signature:{signature}"),
+            format!("frame:{}", self.frame),
+            format!("align:{}", self.align),
+        ];
+        self.relocs.sort_by_key(|r| r.offset);
+        for reloc in self.relocs {
+            let name = match reloc.name {
+                Target::User {
+                    namespace: symbols::BINDING,
+                    index,
+                } => &symbols[index as usize],
+                Target::User {
+                    namespace: 0,
+                    index,
+                } => &callee(ClifFuncId::from_u32(index)),
+                Target::LibCall(call) => &format!("libcall:{call:?}"),
+                Target::KnownSymbol(symbol) => &format!("known:{symbol:?}"),
+                Target::FunctionOffset(id, offset) if id == self.id => &format!("self:{offset}"),
+                other => {
+                    return Err(JitError::Compile(format!(
+                        "unsupported relocation target {other:?}"
+                    )));
+                }
+            };
+            let width = match reloc.kind {
+                Reloc::Abs8 => 8,
+                Reloc::Abs4 | Reloc::X86PCRel4 | Reloc::X86CallPCRel4 => 4,
+                other => {
+                    return Err(JitError::Compile(format!(
+                        "unsupported code relocation {other:?}"
+                    )));
+                }
+            };
+            let offset = reloc.offset as usize;
+            self.bytes[offset..offset + width].fill(0);
+            names.push(format!("{offset}:{:?}:{}:{name}", reloc.kind, reloc.addend));
+        }
+        Ok((self.bytes, names))
     }
 }

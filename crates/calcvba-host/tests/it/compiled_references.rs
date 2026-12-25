@@ -260,3 +260,112 @@ End Function
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
+
+#[cfg(feature = "jit")]
+#[test]
+fn final_code_names_the_linked_project_and_literal_contents() {
+    let resolver = &CatalogTypeLibResolver;
+    let values = module("Values", sym::ModuleKind::Procedural, VALUES);
+    let counter = module("Counter", sym::ModuleKind::Class, COUNTER);
+    let library = project("Lib", vec![values.clone(), counter]);
+    let image = Module::load_project(&library, resolver)
+        .unwrap()
+        .to_image()
+        .unwrap();
+    let extra = Module::load("Other", "Public Sub Idle()\nEnd Sub\n")
+        .unwrap()
+        .to_image()
+        .unwrap();
+    let mut app = using(vec![
+        values,
+        module("Counter", sym::ModuleKind::Class, COUNTER_DECLARED),
+    ]);
+    app.modules[0].source.push_str(
+        r#"
+Public Sub WriteTo(ByVal sink As Object)
+    sink.Write "one ""two""", label:="three"
+End Sub
+"#,
+    );
+    let compile = |images: &[&[u8]]| {
+        Module::load_project_with_compiled_references(&app, images, resolver, Mode::Native)
+            .unwrap()
+            .relocatable_code()
+            .unwrap()
+    };
+    let forms = compile(&[&image]);
+    let moved = compile(&[&extra, &image]);
+    assert!(
+        forms
+            .iter()
+            .eq(moved.iter().filter(|form| form.project != "HostProject"))
+    );
+    assert!(
+        forms
+            .iter()
+            .any(|form| form.project == "Lib" && form.form == "ordinary")
+    );
+    let names = forms.iter().flat_map(|f| &f.names).collect::<Vec<_>>();
+    assert!(names.iter().any(|name| name.contains("program:\"Lib\"")));
+    assert!(
+        names
+            .iter()
+            .any(|name| name.contains("arguments:") && name.contains("three"))
+    );
+    assert!(
+        names
+            .iter()
+            .any(|name| name.contains("names:") && name.contains("label"))
+    );
+    for form in forms {
+        let mut end = 0;
+        for name in &form.names {
+            let mut fields = name.split(':');
+            let Ok(at) = fields.next().unwrap().parse::<usize>() else {
+                continue;
+            };
+            let width = match fields.next().unwrap() {
+                "Abs8" => 8,
+                "i32" | "i64" | "type" => 5,
+                _ => 4,
+            };
+            assert!(at >= end);
+            end = at + width;
+            assert!(form.bytes[at..end].iter().all(|b| *b == 0));
+        }
+    }
+}
+
+#[cfg(feature = "jit")]
+#[test]
+fn final_code_names_a_typed_entry_within_its_project() {
+    let library = project(
+        "Lib",
+        vec![module("Values", sym::ModuleKind::Procedural, VALUES)],
+    );
+    let library = Module::load_project(&library, &CatalogTypeLibResolver).unwrap();
+    let image = library.to_image().unwrap();
+    let expected = library.relocatable_code().unwrap();
+    assert!(expected.iter().any(|form| {
+        form.procedure == "Values.Extra"
+            && form.form == "ordinary"
+            && form.names.iter().any(|name| name.contains("typed:\"Lib\""))
+    }));
+    let app = project(
+        "App",
+        vec![module("Main", sym::ModuleKind::Procedural, VALUES)],
+    );
+    let linked = Module::load_project_with_compiled_references(
+        &app,
+        &[&image],
+        &CatalogTypeLibResolver,
+        Mode::Native,
+    )
+    .unwrap();
+    let forms = linked.relocatable_code().unwrap();
+    assert!(
+        expected
+            .iter()
+            .eq(forms.iter().filter(|f| f.project == "Lib"))
+    );
+}

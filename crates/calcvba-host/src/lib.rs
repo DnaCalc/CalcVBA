@@ -118,6 +118,17 @@ pub enum Error {
     Ended,
 }
 
+/// A final JIT entry. The code has fixed-width zeros at the offsets in
+/// `names`, which also records the function signature and frame information.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RelocatableCode {
+    pub project: String,
+    pub procedure: String,
+    pub form: String,
+    pub bytes: Vec<u8>,
+    pub names: Vec<String>,
+}
+
 /// Something in a project the JIT does not compile ([`Module::jit_declines`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct JitDecline {
@@ -520,6 +531,55 @@ impl Module {
         #[cfg(not(feature = "jit"))]
         Err(Error::BackendUnavailable)
     }
+    /// Final ordinary and frameless code of this project and its compiled
+    /// references, in program order. No VBA runs.
+    pub fn relocatable_code(&self) -> Result<Vec<RelocatableCode>, Error> {
+        #[cfg(feature = "jit")]
+        {
+            let programs = self.programs();
+            let forms = calcvba_jit::JitEngine
+                .relocatable_code(&programs)
+                .map_err(jit_error)?;
+            Ok(forms
+                .into_iter()
+                .map(|code| {
+                    let program = programs[code.program];
+                    let func = &program.funcs[code.procedure];
+                    let module = if func.lines.module.is_empty() {
+                        // Synthetic class initializers have no source lines.
+                        program
+                            .classes
+                            .iter()
+                            .find(|class| class.initialize == Some(FuncId(code.procedure)))
+                            .map_or("<project>", |class| class.name.as_str())
+                    } else {
+                        &func.lines.module
+                    };
+                    let accessor = match func.kind {
+                        ProcedureKind::PropertyGet => ".Get",
+                        ProcedureKind::PropertyLet => ".Let",
+                        ProcedureKind::PropertySet => ".Set",
+                        ProcedureKind::Sub | ProcedureKind::Function => "",
+                    };
+                    RelocatableCode {
+                        project: program.unit_name.clone(),
+                        procedure: format!("{module}.{}{accessor}", func.name),
+                        form: if code.frameless {
+                            "frameless"
+                        } else {
+                            "ordinary"
+                        }
+                        .into(),
+                        bytes: code.bytes,
+                        names: code.names,
+                    }
+                })
+                .collect())
+        }
+        #[cfg(not(feature = "jit"))]
+        Err(Error::BackendUnavailable)
+    }
+
     fn programs(&self) -> Vec<&CalcProgram> {
         self.reference_programs
             .iter()

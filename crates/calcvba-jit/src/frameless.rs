@@ -779,7 +779,7 @@ impl<'a> LowerFunc<'a> {
         module: &mut M,
         dst: Option<CalcPlace>,
         proc: FuncId,
-        receiver: Option<(Value, *const crate::plain::MemberSite)>,
+        receiver: Option<(Value, crate::code::Site)>,
         operands: &[Argument<'_>],
         ordinary: impl FnOnce(&mut FunctionBuilder<'_>, &mut M) -> Result<(), JitError>,
     ) -> Result<(), JitError> {
@@ -802,8 +802,7 @@ impl<'a> LowerFunc<'a> {
             Some(_) => give_up,
             None => retry,
         };
-        let slot = self.frameless_entries.wrapping_add(proc.0);
-        let slot = builder.ins().iconst(pointer, slot as i64);
+        let slot = self.entry_slot(builder, proc, true);
         let entry = builder.ins().load(pointer, trusted(), slot, 0);
         builder.ins().brif(entry, ready, &[], give_up, &[]);
         self.enter(builder, ready);

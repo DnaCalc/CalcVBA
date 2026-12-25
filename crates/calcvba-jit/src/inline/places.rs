@@ -449,7 +449,7 @@ impl LowerFunc<'_> {
                 self.store_scalar(builder, module, dst, lane, value)?;
             }
             (None, Some(out)) if matches!(way.kind, Kind::String) => {
-                let address = plain::rt_jit_plain_text_element_get as *const u8;
+                let address = helper!(plain::rt_jit_plain_text_element_get);
                 self.emit_plain(builder, module, address, &[element, out], &general)?;
             }
             (None, Some(out)) => {
@@ -515,7 +515,7 @@ impl LowerFunc<'_> {
             }
             (None, Some(source)) if matches!(way.kind, Kind::String) => {
                 let take = builder.ins().iconst(types::I32, i64::from(how));
-                let address = plain::rt_jit_plain_text_element_set as *const u8;
+                let address = helper!(plain::rt_jit_plain_text_element_set);
                 let args = [source, element, take];
                 self.emit_plain(builder, module, address, &args, &general)?;
             }
@@ -575,7 +575,7 @@ impl LowerFunc<'_> {
         let (area, index) = place_addr(*place);
         let [area, index, count] = [i64::from(area), i64::from(index), i64::from(count)]
             .map(|value| builder.ins().iconst(types::I32, value));
-        let address = plain::rt_jit_plain_any_element as *const u8;
+        let address = helper!(plain::rt_jit_plain_any_element);
         let args = [self.run, area, index, list, count, out];
         self.emit_plain(builder, module, address, &args, general)
     }
@@ -604,7 +604,7 @@ impl LowerFunc<'_> {
             return general(builder, module);
         };
         let iterator = builder.ins().iconst(types::I32, iterator.0 as i64);
-        let address = plain::rt_jit_plain_for_each as *const u8;
+        let address = helper!(plain::rt_jit_plain_for_each);
         let args = [self.run, iterator, item, has_value];
         self.emit_plain(builder, module, address, &args, general)
     }
@@ -681,6 +681,7 @@ impl LowerFunc<'_> {
             |builder, module| {
                 for (offset, inst) in insts[..covered].iter().enumerate() {
                     if offset == count {
+                        self.at.set((at.0, at.1 + offset));
                         self.begin_inst(builder, call)?;
                         self.lower_ordinary_call(builder, module, *dst, *proc, args)?;
                         self.settle_writes(builder, module, call)?;
@@ -726,8 +727,8 @@ impl LowerFunc<'_> {
             return general(builder, module);
         };
         let layout = match &way.kind {
-            Kind::Record(layout) => self.literals.layout(layout) as i64,
-            _ => 0,
+            Kind::Record(layout) => self.literals.layout(self.symbols, builder, layout),
+            _ => builder.ins().iconst(POINTER, 0),
         };
         let in_memory = self.inline_state().steps_in_memory.get();
         let [other, next] = self.branches(builder);
@@ -741,9 +742,9 @@ impl LowerFunc<'_> {
             found.address,
             array(0),
             array(1),
-            builder.ins().iconst(POINTER, layout),
+            layout,
         ];
-        let address = plain::rt_jit_plain_reference as *const u8;
+        let address = helper!(plain::rt_jit_plain_reference);
         self.emit_plain(builder, module, address, &args, &general)?;
         builder.ins().jump(next, &[]);
         self.enter_cold(builder, other);

@@ -409,17 +409,16 @@ fn keeping_registers() -> Result<usize, JitError> {
         builder.append_block_params_for_function_params(block);
         builder.switch_to_block(block);
         let args = builder.block_params(block).to_vec();
-        let helper = rt_jit_out_of_steps as *const u8;
-        crate::inline::call_address(&mut builder, &module, helper, &args, None);
+        let symbols = Symbols::default();
+        let helper = helper!(rt_jit_out_of_steps);
+        crate::inline::call_address(&symbols, &mut builder, &module, helper, &args, None);
         builder.ins().return_(&[]);
         builder.seal_all_blocks();
         builder.finalize();
         let id = module
             .declare_anonymous_function(&signature)
             .map_err(module_err)?;
-        module
-            .define_function(id, &mut context)
-            .map_err(module_err)?;
+        crate::code::define_function(&mut module, id, symbols.finish(context.func))?;
         module.finalize_definitions().map_err(module_err)?;
         // The code stays for as long as the process: `JITModule` frees it only when it is told to.
         Ok(module.get_finalized_function(id) as usize)
@@ -664,12 +663,17 @@ impl LowerFunc<'_> {
     ) -> Result<(), JitError> {
         let signature = signature(module);
         #[cfg(not(target_family = "wasm"))]
-        let address = keeping_registers()?;
+        let address = self.symbols.bind(builder, keeping_registers()?, || {
+            (
+                "helper:keeping_registers".into(),
+                keeping_registers().expect("already built"),
+            )
+        });
         // WebAssembly has locals in place of registers.
         #[cfg(target_family = "wasm")]
-        let address = rt_jit_out_of_steps as *const () as usize;
+        let address = self.symbols.helper(builder, helper!(rt_jit_out_of_steps));
         let signature = builder.import_signature(signature);
-        let address = builder.ins().iconst(POINTER, address as i64);
+
         let at = builder.ins().iconst(types::I32, i64::from(at as i32));
         let args = [run, at, left];
         let call = builder.ins().call_indirect(signature, address, &args);

@@ -34,6 +34,9 @@ pub(crate) enum Patch {
     Call(FuncId, usize),
     /// Five bytes for the function's place in the table.
     Address(FuncId),
+    /// A program address, optionally widened into an i64 descriptor.
+    Binding(u32, bool),
+    Stack(bool),
 }
 
 /// A translated function.
@@ -210,6 +213,7 @@ impl FreeLocals {
 }
 
 struct Writer<'f> {
+    bindings: Option<&'f [usize]>,
     func: &'f Function,
     flow: Flow,
     body: Body,
@@ -234,7 +238,15 @@ struct Writer<'f> {
     cold: Vec<bool>,
 }
 
+#[cfg(test)]
 pub(crate) fn translate(func: &Function) -> Result<Body, String> {
+    translate_with_symbols(func, Some(&[]))
+}
+
+pub(crate) fn translate_with_symbols(
+    func: &Function,
+    bindings: Option<&[usize]>,
+) -> Result<Body, String> {
     let blocks: Vec<Block> = func.layout.blocks().collect();
     let mut number = SecondaryMap::with_default(usize::MAX);
     for (index, block) in blocks.iter().enumerate() {
@@ -262,6 +274,7 @@ pub(crate) fn translate(func: &Function) -> Result<Body, String> {
     let flow = Flow::new(&shape);
     let own = signature(&func.signature)?;
     let mut writer = Writer {
+        bindings,
         func,
         flow,
         body: Body {
@@ -392,7 +405,11 @@ impl Writer<'_> {
                 };
                 let constant = matches!(
                     op,
-                    Opcode::Iconst | Opcode::F32const | Opcode::F64const | Opcode::StackAddr
+                    Opcode::Iconst
+                        | Opcode::SymbolValue
+                        | Opcode::F32const
+                        | Opcode::F64const
+                        | Opcode::StackAddr
                 );
                 let pure = !op.can_trap()
                     && !op.other_side_effects()
@@ -677,6 +694,25 @@ impl Writer<'_> {
         Ok(memory(offset.max(0) as u64))
     }
 
+    fn stack_cell(&mut self, low: bool) {
+        if self.bindings.is_some() {
+            let cell = if low {
+                crate::stack::low_cell()
+            } else {
+                crate::stack::pointer_cell()
+            };
+            self.sink().i32_const(cell as i32);
+        } else {
+            self.hole(Patch::Stack(low), false);
+        }
+    }
+
+    fn hole(&mut self, patch: Patch, wide: bool) {
+        self.body.code.push(if wide { 0x42 } else { 0x41 });
+        self.body.patches.push((self.body.code.len(), patch));
+        self.body.code.extend([0; 5]);
+    }
+
     fn write(&mut self, number: &SecondaryMap<Block, usize>) -> Result<(), String> {
         let func = self.func;
         let mut size = 0u32;
@@ -692,14 +728,12 @@ impl Writer<'_> {
         let mut insts = self.blocks.iter().flat_map(|b| func.layout.block_insts(*b));
         if size > 0 || insts.any(calls) {
             let frame = self.new_local(ValType::I32);
-            let cell = crate::stack::pointer_cell() as i32;
             self.frame = Some(frame);
             if crate::stack::needs_check(size, func.dfg.num_values()) {
-                self.sink()
-                    .i32_const(cell)
-                    .i32_load(memory(0))
-                    .i32_const(crate::stack::low_cell() as i32)
-                    .i32_load(memory(0));
+                self.stack_cell(false);
+                self.sink().i32_load(memory(0));
+                self.stack_cell(true);
+                self.sink().i32_load(memory(0));
                 self.frame_size();
                 self.sink()
                     .i32_add()
@@ -708,10 +742,9 @@ impl Writer<'_> {
                     .unreachable()
                     .end();
             }
-            self.sink()
-                .i32_const(cell)
-                .i32_const(cell)
-                .i32_load(memory(0));
+            self.stack_cell(false);
+            self.stack_cell(false);
+            self.sink().i32_load(memory(0));
             self.frame_size();
             self.sink().i32_sub().local_tee(frame).i32_store(memory(0));
         }
@@ -1022,8 +1055,8 @@ impl Writer<'_> {
                     self.push_extended(*value, param.extension == ArgumentExtension::Sext)?;
                 }
                 if let Some(frame) = self.frame {
-                    let cell = crate::stack::pointer_cell() as i32;
-                    self.sink().i32_const(cell).local_get(frame);
+                    self.stack_cell(false);
+                    self.sink().local_get(frame);
                     self.frame_size();
                     self.sink().i32_add().i32_store(memory(0));
                 }
@@ -1082,11 +1115,20 @@ impl Writer<'_> {
                 self.push_arguments(sig_ref, &args[1..])?;
                 self.push_i32(args[0])?;
                 let kind = self.type_index(sig_ref)?;
-                if let Some(callee) = self.func.dfg.value_def(args[0]).inst()
-                    && let InstructionData::UnaryImm { imm, .. } = self.func.dfg.insts[callee]
+                if cfg!(debug_assertions)
+                    && let Some(callee) = self.func.dfg.value_def(args[0]).inst()
                 {
-                    let address = imm.bits() as u32;
-                    self.body.constant_callees.push((address, kind));
+                    let address = match self.func.dfg.insts[callee] {
+                        InstructionData::UnaryImm { imm, .. } => Some(imm.bits() as u32),
+                        InstructionData::UnaryGlobalValue { global_value, .. } => {
+                            let index = self.binding(global_value)?;
+                            self.bindings.map(|values| values[index as usize] as u32)
+                        }
+                        _ => None,
+                    };
+                    if let Some(address) = address {
+                        self.body.constant_callees.push((address, kind));
+                    }
                 }
                 self.body.code.push(0x11);
                 let at = self.body.code.len();
@@ -1241,6 +1283,39 @@ impl Writer<'_> {
         self.give_back(ValType::I64, other);
     }
 
+    fn binding(&self, gv: ir::GlobalValue) -> Result<u32, String> {
+        if let ir::GlobalValueData::Symbol {
+            name: ExternalName::User(name),
+            offset,
+            tls: false,
+            ..
+        } = self.func.global_values[gv]
+        {
+            let name = &self.func.params.user_named_funcs()[name];
+            if name.namespace == 2 && offset.bits() == 0 {
+                return Ok(name.index);
+            }
+        }
+        Err(format!("unsupported WebAssembly symbol {gv}"))
+    }
+
+    fn symbol(&mut self, gv: ir::GlobalValue, wide: bool) -> Result<(), String> {
+        let index = self.binding(gv)?;
+        if let Some(values) = self.bindings {
+            let address = *values
+                .get(index as usize)
+                .ok_or("missing WebAssembly binding")? as u32;
+            if wide {
+                self.sink().i64_const(i64::from(address));
+            } else {
+                self.sink().i32_const(address as i32);
+            }
+        } else {
+            self.hole(Patch::Binding(index, wide), wide);
+        }
+        Ok(())
+    }
+
     /// Push the one result of an instruction.
     fn calculate(&mut self, inst: Inst) -> Result<(), String> {
         let func = self.func;
@@ -1250,7 +1325,23 @@ impl Writer<'_> {
         let ty = self.ty(func.dfg.first_result(inst));
         use Opcode::*;
         use types::*;
+        // The ABI also carries UTF-8 pointers in i64 descriptor fields.
+        // Write a single wide constant, just as for the numeric payloads.
+        if op == Uextend
+            && ty == I64
+            && let Some(inst) = self.maker(args[0])
+            && let InstructionData::UnaryGlobalValue {
+                opcode: SymbolValue,
+                global_value,
+            } = func.dfg.insts[inst]
+        {
+            return self.symbol(global_value, true);
+        }
         match data {
+            InstructionData::UnaryGlobalValue {
+                opcode: SymbolValue,
+                global_value,
+            } => return self.symbol(global_value, false),
             InstructionData::UnaryImm { imm, .. } => self.instruction(match ty {
                 I8 => Wasm::I32Const(imm.bits() as i32 & 0xff),
                 I16 => Wasm::I32Const(imm.bits() as i32 & 0xffff),
@@ -1613,5 +1704,51 @@ impl Body {
         let hints = self.hints.iter().map(hint).collect();
         bytes.extend(code);
         (bytes, hints)
+    }
+}
+
+impl Body {
+    /// The final function body, including locals. All indices that are
+    /// assigned at link time have five zero bytes. An external call uses the
+    /// same indirect form as it does in a running module.
+    pub fn relocatable(
+        self,
+        symbols: &[String],
+        function: impl Fn(FuncId) -> String,
+    ) -> (Vec<u8>, Vec<String>) {
+        let (mut bytes, hints) = self.encode(self.code.clone());
+        let prefix = bytes.len() - self.code.len();
+        let signature = |s: &Signature| format!("{:?}->{:?}", s.0, s.1).replace(' ', "");
+        let mut names = vec![format!("signature:{}", signature(&self.signature))];
+        for &(offset, patch) in &self.patches {
+            let at = prefix + offset;
+            match patch {
+                Patch::Binding(index, wide) => names.push(format!(
+                    "{at}:{}:{}",
+                    if wide { "i64" } else { "i32" },
+                    symbols[index as usize]
+                )),
+                Patch::Stack(low) => names.push(format!(
+                    "{at}:i32:stack:{}",
+                    if low { "low" } else { "pointer" }
+                )),
+                Patch::Address(id) => names.push(format!("{at}:i32:{}", function(id))),
+                Patch::Type(kind) => {
+                    names.push(format!("{at}:type:{}", signature(&self.types[kind])))
+                }
+                Patch::Call(id, kind) => {
+                    bytes[at] = 0x41;
+                    bytes[at + 6] = 0x11;
+                    names.push(format!("{}:i32:{}", at + 1, function(id)));
+                    names.push(format!("{}:type:{}", at + 7, signature(&self.types[kind])));
+                }
+            }
+        }
+        names.extend(
+            hints
+                .iter()
+                .map(|h| format!("hint:{}:{}", h.branch_func_offset, h.branch_hint_value)),
+        );
+        (bytes, names)
     }
 }

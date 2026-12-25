@@ -90,8 +90,6 @@ pub(crate) struct Inline {
     steps: Variable,
     /// The budget is currently in memory, where a helper can charge it.
     pub(crate) steps_in_memory: Cell<bool>,
-    /// The instruction being lowered; the image's program keeps it.
-    current: Cell<*const CalcInst>,
     /// Places the current instruction stored itself.
     stored: RefCell<Vec<CalcPlace>>,
     /// The program's entry procedure: the host reads its variables when it returns.
@@ -134,11 +132,12 @@ fn slot_offset(index: usize) -> Result<i32, JitError> {
         .ok_or_else(|| JitError::unsupported("procedure frame is too large"))
 }
 
-/// Call a runtime function at its absolute address.
+/// An indirect call of a named runtime helper.
 pub(crate) fn call_address(
+    symbols: &Symbols,
     builder: &mut FunctionBuilder<'_>,
     module: &impl Module,
-    address: *const u8,
+    address: Helper,
     args: &[Value],
     result: Option<ir::Type>,
 ) -> Option<Value> {
@@ -149,8 +148,7 @@ pub(crate) fn call_address(
     }
     signature.returns.extend(result.map(AbiParam::new));
     let signature = builder.import_signature(signature);
-    let pointer = module.target_config().pointer_type();
-    let address = builder.ins().iconst(pointer, address as i64);
+    let address = symbols.helper(builder, address);
     let call = builder.ins().call_indirect(signature, address, args);
     builder.inst_results(call).first().copied()
 }
@@ -227,7 +225,6 @@ impl Inline {
             headers,
             steps,
             steps_in_memory: Cell::new(false),
-            current: Cell::new(std::ptr::null()),
             stored: RefCell::default(),
             snapshot: false,
             exits: Default::default(),
@@ -330,7 +327,6 @@ impl<'a> LowerFunc<'a> {
             headers,
             steps,
             steps_in_memory: Cell::new(false),
-            current: Cell::new(std::ptr::null()),
             stored: RefCell::default(),
             snapshot,
             exits: Default::default(),
@@ -380,9 +376,10 @@ impl<'a> LowerFunc<'a> {
                 let index_value = builder.ins().iconst(types::I32, index as i64);
                 let vartype = builder.ins().iconst(types::I32, i64::from(vartype));
                 let payload = call_address(
+                    self.symbols,
                     builder,
                     module,
-                    helpers::rt_jit_reference as *const u8,
+                    helper!(helpers::rt_jit_reference),
                     &[self.run, index_value, vartype, out],
                     Some(pointer),
                 )
@@ -905,16 +902,16 @@ impl<'a> LowerFunc<'a> {
         let index = builder.ins().iconst(types::I32, i64::from(index));
         let args = [self.run, area, index];
         let (address, ty) = match lane {
-            Lane::Bool => (helpers::rt_jit_load_bool as *const u8, types::I32),
+            Lane::Bool => (helper!(helpers::rt_jit_load_bool), types::I32),
             Lane::Byte | Lane::Integer | Lane::Long => {
-                (helpers::rt_jit_load_i32 as *const u8, types::I32)
+                (helper!(helpers::rt_jit_load_i32), types::I32)
             }
-            Lane::LongLong | Lane::Currency => (helpers::rt_jit_load_i64 as *const u8, types::I64),
-            Lane::Single => (helpers::rt_jit_load_f32 as *const u8, types::F32),
-            Lane::Double | Lane::Date => (helpers::rt_jit_load_f64 as *const u8, types::F64),
+            Lane::LongLong | Lane::Currency => (helper!(helpers::rt_jit_load_i64), types::I64),
+            Lane::Single => (helper!(helpers::rt_jit_load_f32), types::F32),
+            Lane::Double | Lane::Date => (helper!(helpers::rt_jit_load_f64), types::F64),
         };
-        let mut value =
-            call_address(builder, module, address, &args, Some(ty)).expect("loaded value");
+        let mut value = call_address(self.symbols, builder, module, address, &args, Some(ty))
+            .expect("loaded value");
         if lane == Lane::Bool {
             value = builder
                 .ins()
@@ -973,17 +970,18 @@ impl<'a> LowerFunc<'a> {
             value
         };
         let address = match lane {
-            Lane::Bool => helpers::rt_jit_store_bool as *const u8,
-            Lane::Byte => helpers::rt_jit_store_u8 as *const u8,
-            Lane::Integer => helpers::rt_jit_store_i16 as *const u8,
-            Lane::Long => helpers::rt_jit_store_i32 as *const u8,
-            Lane::LongLong => helpers::rt_jit_store_i64 as *const u8,
-            Lane::Single => helpers::rt_jit_store_f32 as *const u8,
-            Lane::Double => helpers::rt_jit_store_f64 as *const u8,
-            Lane::Currency => helpers::rt_jit_store_currency_i64 as *const u8,
-            Lane::Date => helpers::rt_jit_store_date_f64 as *const u8,
+            Lane::Bool => helper!(helpers::rt_jit_store_bool),
+            Lane::Byte => helper!(helpers::rt_jit_store_u8),
+            Lane::Integer => helper!(helpers::rt_jit_store_i16),
+            Lane::Long => helper!(helpers::rt_jit_store_i32),
+            Lane::LongLong => helper!(helpers::rt_jit_store_i64),
+            Lane::Single => helper!(helpers::rt_jit_store_f32),
+            Lane::Double => helper!(helpers::rt_jit_store_f64),
+            Lane::Currency => helper!(helpers::rt_jit_store_currency_i64),
+            Lane::Date => helper!(helpers::rt_jit_store_date_f64),
         };
         let status = call_address(
+            self.symbols,
             builder,
             module,
             address,
@@ -1129,7 +1127,6 @@ impl<'a> LowerFunc<'a> {
             return Ok(());
         };
         inline.stored.borrow_mut().clear();
-        inline.current.set(inst);
         if inline.frameless.is_some() {
             return Ok(());
         }
@@ -1247,9 +1244,10 @@ impl<'a> LowerFunc<'a> {
         let slot = builder.ins().iadd_imm(base, i64::from(offset));
         let vartype = builder.ins().iconst(types::I32, i64::from(lane.vartype()));
         call_address(
+            self.symbols,
             builder,
             module,
-            helpers::rt_jit_settle_slot as *const u8,
+            helper!(helpers::rt_jit_settle_slot),
             &[slot, vartype],
             None,
         );
@@ -1363,12 +1361,13 @@ impl<'a> LowerFunc<'a> {
             .ins()
             .stack_addr(module.target_config().pointer_type(), out, 0);
         let address = match (lane, op) {
-            (Lane::LongLong, ArithOp::IntDiv) => rt_div_i64 as *const u8,
-            (Lane::LongLong, _) => rt_rem_i64 as *const u8,
-            (_, ArithOp::IntDiv) => rt_div_i32 as *const u8,
-            _ => rt_rem_i32 as *const u8,
+            (Lane::LongLong, ArithOp::IntDiv) => helper!(rt_div_i64),
+            (Lane::LongLong, _) => helper!(rt_rem_i64),
+            (_, ArithOp::IntDiv) => helper!(rt_div_i32),
+            _ => helper!(rt_rem_i32),
         };
         let status = call_address(
+            self.symbols,
             builder,
             module,
             address,
@@ -1585,7 +1584,7 @@ impl<'a> LowerFunc<'a> {
                     let missing = || JitError::Compile("an array field has a cell".into());
                     let own = self.inline_state().own_arrays.get(&field);
                     let (variable, _) = *own.ok_or_else(missing)?;
-                    let find = plain::rt_jit_array_field_cell as *const u8;
+                    let find = helper!(plain::rt_jit_array_field_cell);
                     let cell = self
                         .find_own_cell(builder, module, object, field, variable, find)?
                         .ok_or_else(missing)?;
@@ -1825,9 +1824,9 @@ impl<'a> LowerFunc<'a> {
             self.emit_element_address(builder, module, array, shape, &subscripts, other)?;
         if matches!(kind, ElementKind::Text | ElementKind::Object) {
             let address = if kind == ElementKind::Object {
-                plain::rt_jit_object_element_get as *const u8
+                helper!(plain::rt_jit_object_element_get)
             } else {
-                plain::rt_jit_plain_text_element_get as *const u8
+                helper!(plain::rt_jit_plain_text_element_get)
             };
             self.emit_plain(builder, module, address, &[element, out], &through_helper)?;
         } else {
@@ -1875,7 +1874,7 @@ impl<'a> LowerFunc<'a> {
         let how = self.takes(value);
         if kind == ElementKind::Text {
             let take = builder.ins().iconst(types::I32, i64::from(how));
-            let address = plain::rt_jit_plain_text_element_set as *const u8;
+            let address = helper!(plain::rt_jit_plain_text_element_set);
             let args = [source, element, take];
             self.emit_plain(builder, module, address, &args, &through_helper)?;
         } else {
@@ -1943,7 +1942,9 @@ impl<'a> LowerFunc<'a> {
         let pointer = module.target_config().pointer_type();
         let literal = |builder: &mut FunctionBuilder<'_>, text: Option<&str>| {
             let cell = self.literals.cell(text);
-            Ok(Some(builder.ins().iconst(pointer, cell as i64)))
+            Ok(Some(self.symbols.bind(builder, cell as usize, || {
+                (format!("cell:{text:?}"), self.literals.cell(text) as usize)
+            })))
         };
         let scalar = match operand {
             CalcOperand::Use(place) => {
@@ -2018,9 +2019,16 @@ impl<'a> LowerFunc<'a> {
         // What it names is no String variable: the helper sees what is there.
         self.enter_cold(builder, unknown);
         let index = builder.ins().iconst(types::I32, id.0 as i64);
-        let address = helpers::rt_jit_parameter_cell as *const u8;
-        let found = call_address(builder, module, address, &[self.run, index], Some(pointer))
-            .ok_or_else(|| JitError::Compile("a parameter has a cell".into()))?;
+        let address = helper!(helpers::rt_jit_parameter_cell);
+        let found = call_address(
+            self.symbols,
+            builder,
+            module,
+            address,
+            &[self.run, index],
+            Some(pointer),
+        )
+        .ok_or_else(|| JitError::Compile("a parameter has a cell".into()))?;
         builder.ins().jump(next, &[found.into()]);
         self.enter(builder, next);
         Ok(Some(cell))
@@ -2045,9 +2053,8 @@ impl<'a> LowerFunc<'a> {
         module: &mut impl Module,
         how: u32,
     ) -> Result<(), JitError> {
-        let inst = self.inline_state().current.get();
-        // SAFETY: `begin_inst` set it to an instruction of the program being lowered.
-        let current = unsafe { &*inst };
+        let (block, index) = self.at.get();
+        let current = &self.func.blocks[block].instrs[index];
         for operand in calcvba_ir::analysis::operands(current) {
             let CalcOperand::Use(place) = operand else {
                 continue;
@@ -2083,13 +2090,13 @@ impl<'a> LowerFunc<'a> {
             self.store_slot(builder, dst, lane, value)?;
         }
         self.steps_to_memory(builder);
-        let pointer = module.target_config().pointer_type();
-        let inst = builder.ins().iconst(pointer, inst as i64);
+        let inst = self.instruction_address(builder, current);
         let how = builder.ins().iconst(types::I32, i64::from(how));
         let status = call_address(
+            self.symbols,
             builder,
             module,
-            plain::rt_jit_general as *const u8,
+            helper!(plain::rt_jit_general),
             &[self.state, self.run, inst, how],
             Some(types::I32),
         )
@@ -2139,12 +2146,19 @@ impl<'a> LowerFunc<'a> {
         &self,
         builder: &mut FunctionBuilder<'_>,
         module: &mut M,
-        address: *const u8,
+        address: Helper,
         args: &[Value],
         general: impl FnOnce(&mut FunctionBuilder<'_>, &mut M) -> Result<(), JitError>,
     ) -> Result<(), JitError> {
-        let declined = call_address(builder, module, address, args, Some(types::I32))
-            .expect("plain helper status");
+        let declined = call_address(
+            self.symbols,
+            builder,
+            module,
+            address,
+            args,
+            Some(types::I32),
+        )
+        .expect("plain helper status");
         let in_memory = self.inline_state().steps_in_memory.get();
         let [other, next] = self.branches(builder);
         builder.ins().brif(declined, other, &[], next, &[]);
@@ -2160,12 +2174,19 @@ impl<'a> LowerFunc<'a> {
         &self,
         builder: &mut FunctionBuilder<'_>,
         module: &mut M,
-        address: *const u8,
+        address: Helper,
         args: &[Value],
         general: impl FnOnce(&mut FunctionBuilder<'_>, &mut M) -> Result<(), JitError>,
     ) -> Result<(), JitError> {
-        let status = call_address(builder, module, address, args, Some(types::I32))
-            .expect("plain helper status");
+        let status = call_address(
+            self.symbols,
+            builder,
+            module,
+            address,
+            args,
+            Some(types::I32),
+        )
+        .expect("plain helper status");
         let in_memory = self.inline_state().steps_in_memory.get();
         let [other, declined, next] = self.branches(builder);
         builder.ins().brif(status, other, &[], next, &[]);
@@ -2246,7 +2267,7 @@ impl<'a> LowerFunc<'a> {
         self.emit_plain_operation(
             builder,
             module,
-            plain::rt_jit_plain_compare as *const u8,
+            helper!(plain::rt_jit_plain_compare),
             &[self.state, left, right, out, how],
             |builder, module| self.emit_general(builder, module, plain::OPERATE),
         )
@@ -2271,7 +2292,7 @@ impl<'a> LowerFunc<'a> {
         self.emit_plain_operation(
             builder,
             module,
-            plain::rt_jit_plain_logical as *const u8,
+            helper!(plain::rt_jit_plain_logical),
             &[self.state, left, right, out, raw],
             |builder, module| self.emit_general(builder, module, plain::OPERATE),
         )
@@ -2294,7 +2315,7 @@ impl<'a> LowerFunc<'a> {
         self.emit_plain_operation(
             builder,
             module,
-            plain::rt_jit_plain_neg as *const u8,
+            helper!(plain::rt_jit_plain_neg),
             &[self.state, cell, out, raw],
             |builder, module| self.emit_general(builder, module, plain::OPERATE),
         )
@@ -2313,7 +2334,7 @@ impl<'a> LowerFunc<'a> {
         self.emit_plain_operation(
             builder,
             module,
-            plain::rt_jit_plain_not as *const u8,
+            helper!(plain::rt_jit_plain_not),
             &[self.state, cell, out],
             |builder, module| self.emit_general(builder, module, plain::OPERATE),
         )
@@ -2348,7 +2369,7 @@ impl<'a> LowerFunc<'a> {
         self.emit_plain_operation(
             builder,
             module,
-            plain::rt_jit_plain_truthy as *const u8,
+            helper!(plain::rt_jit_plain_truthy),
             &[self.state, cell, out],
             |builder, module| self.emit_general(builder, module, plain::OPERATE),
         )
@@ -2391,7 +2412,7 @@ impl<'a> LowerFunc<'a> {
             return self.emit_plain(
                 builder,
                 module,
-                plain::rt_jit_plain_arith as *const u8,
+                helper!(plain::rt_jit_plain_arith),
                 &[left, right, out, op_value, mode_value],
                 |builder, module| self.emit_general(builder, module, plain::OPERATE),
             );
@@ -2413,7 +2434,7 @@ impl<'a> LowerFunc<'a> {
             return self.emit_plain(
                 builder,
                 module,
-                plain::rt_jit_plain_concat as *const u8,
+                helper!(plain::rt_jit_plain_concat),
                 &[left, right, out],
                 |builder, module| self.emit_general(builder, module, plain::OPERATE),
             );
@@ -2478,7 +2499,7 @@ impl<'a> LowerFunc<'a> {
             return self.emit_plain(
                 builder,
                 module,
-                plain::rt_jit_plain_numeric as *const u8,
+                helper!(plain::rt_jit_plain_numeric),
                 &[source, out, mode],
                 |builder, module| self.emit_general(builder, module, plain::OPERATE),
             );
@@ -2519,7 +2540,7 @@ impl<'a> LowerFunc<'a> {
             return self.emit_plain(
                 builder,
                 module,
-                plain::rt_jit_plain_string as *const u8,
+                helper!(plain::rt_jit_plain_string),
                 &[source, out, take],
                 |builder, module| self.emit_general(builder, module, plain::OPERATE),
             );
@@ -2588,7 +2609,7 @@ impl<'a> LowerFunc<'a> {
             builder.ins().brif(text, other, &[], next, &[]);
             self.enter(builder, other);
             let take = builder.ins().iconst(types::I32, i64::from(plain::COPY));
-            let address = plain::rt_jit_plain_copy as *const u8;
+            let address = helper!(plain::rt_jit_plain_copy);
             self.emit_plain(builder, module, address, &[source, out, take], general)?;
             builder.ins().jump(next, &[]);
             self.enter(builder, next);
@@ -2605,7 +2626,7 @@ impl<'a> LowerFunc<'a> {
         };
         if *dst_ty != CalcTy::Variant {
             let take = builder.ins().iconst(types::I32, i64::from(how));
-            let address = plain::rt_jit_plain_copy as *const u8;
+            let address = helper!(plain::rt_jit_plain_copy);
             return self.emit_plain(builder, module, address, &[source, out, take], general);
         }
         let scalar = match value {
@@ -2633,7 +2654,7 @@ impl<'a> LowerFunc<'a> {
         builder.ins().brif(owns, other, &[], direct, &[]);
         self.enter(builder, other);
         let take = builder.ins().iconst(types::I32, i64::from(how));
-        let address = plain::rt_jit_plain_copy as *const u8;
+        let address = helper!(plain::rt_jit_plain_copy);
         self.emit_plain(builder, module, address, &[source, out, take], general)?;
         builder.ins().jump(next, &[]);
         self.enter(builder, direct);
@@ -2668,7 +2689,7 @@ impl<'a> LowerFunc<'a> {
         builder.ins().brif(owns, other, &[], direct, &[]);
         self.enter(builder, other);
         let take = builder.ins().iconst(types::I32, i64::from(how));
-        let address = plain::rt_jit_plain_copy as *const u8;
+        let address = helper!(plain::rt_jit_plain_copy);
         self.emit_plain(builder, module, address, &[source, out, take], general)?;
         builder.ins().jump(next, &[]);
         self.enter(builder, direct);
@@ -2688,9 +2709,16 @@ impl<'a> LowerFunc<'a> {
         module: &mut impl Module,
         dst: CalcPlace,
     ) -> Result<(), JitError> {
-        let address = helpers::rt_jit_random as *const u8;
-        let value = call_address(builder, module, address, &[self.state], Some(types::F32))
-            .ok_or_else(|| JitError::Compile("a random number is a value".into()))?;
+        let address = helper!(helpers::rt_jit_random);
+        let value = call_address(
+            self.symbols,
+            builder,
+            module,
+            address,
+            &[self.state],
+            Some(types::F32),
+        )
+        .ok_or_else(|| JitError::Compile("a random number is a value".into()))?;
         self.store_scalar(builder, module, dst, Lane::Single, value)?;
         Ok(())
     }
@@ -2753,7 +2781,7 @@ impl<'a> LowerFunc<'a> {
             args.len() as i64,
         ]
         .map(|value| builder.ins().iconst(types::I32, value));
-        let address = plain::rt_jit_plain_library as *const u8;
+        let address = helper!(plain::rt_jit_plain_library);
         let args = [self.state, numbers[0], numbers[1], table, numbers[2], out];
         self.emit_plain_operation(builder, module, address, &args, general)?;
         Ok(true)
@@ -2901,7 +2929,7 @@ impl<'a> LowerFunc<'a> {
             return Ok(None);
         };
         let (variable, lane) = (own.cell, own.lane);
-        let find = plain::rt_jit_field_cell as *const u8;
+        let find = helper!(plain::rt_jit_field_cell);
         let cell = self.find_own_cell(builder, module, object, field, variable, find)?;
         Ok(cell.map(|cell| (cell, lane)))
     }
@@ -2914,7 +2942,7 @@ impl<'a> LowerFunc<'a> {
         object: &CalcOperand,
         field: i32,
         variable: Variable,
-        address: *const u8,
+        address: Helper,
     ) -> Result<Option<Value>, JitError> {
         if crate::refine::own_field(self.program, self.func, object, field).is_none() {
             return Ok(None);
@@ -2928,8 +2956,15 @@ impl<'a> LowerFunc<'a> {
         builder.ins().brif(known, next, &[], find, &[]);
         self.enter(builder, find);
         let token = builder.ins().iconst(types::I32, i64::from(field));
-        let found = call_address(builder, module, address, &[object, token], Some(pointer))
-            .expect("field cell");
+        let found = call_address(
+            self.symbols,
+            builder,
+            module,
+            address,
+            &[object, token],
+            Some(pointer),
+        )
+        .expect("field cell");
         builder.def_var(variable, found);
         builder.ins().jump(next, &[]);
         self.enter(builder, next);
@@ -3002,7 +3037,7 @@ impl<'a> LowerFunc<'a> {
             return self.emit_plain(
                 builder,
                 module,
-                plain::rt_jit_plain_field_get as *const u8,
+                helper!(plain::rt_jit_plain_field_get),
                 &[cell, token, out],
                 |builder, module| self.emit_general(builder, module, plain::OPERATE),
             );
@@ -3057,7 +3092,7 @@ impl<'a> LowerFunc<'a> {
             return self.emit_plain(
                 builder,
                 module,
-                plain::rt_jit_plain_field_set as *const u8,
+                helper!(plain::rt_jit_plain_field_set),
                 &[cell, token, value_cell],
                 |builder, module| self.emit_general(builder, module, plain::OPERATE),
             );
@@ -3079,7 +3114,7 @@ impl<'a> LowerFunc<'a> {
             return self.emit_plain(
                 builder,
                 module,
-                plain::rt_jit_plain_record_get as *const u8,
+                helper!(plain::rt_jit_plain_record_get),
                 &[cell, field, out],
                 |builder, module| self.emit_general(builder, module, plain::OPERATE),
             );
@@ -3402,8 +3437,8 @@ impl<'a> LowerFunc<'a> {
         let index = self.lower_operand_i32(builder, module, index)?;
         let field = builder.ins().iconst(types::I32, field as i64);
         let address = match access.access {
-            FieldAccess::Read(_) => plain::rt_jit_plain_element_get as *const u8,
-            FieldAccess::Write(_) => plain::rt_jit_plain_element_set as *const u8,
+            FieldAccess::Read(_) => helper!(plain::rt_jit_plain_element_get),
+            FieldAccess::Write(_) => helper!(plain::rt_jit_plain_element_set),
         };
         self.emit_plain(
             builder,
@@ -3495,8 +3530,7 @@ impl<'a> LowerFunc<'a> {
         proc: FuncId,
     ) -> Value {
         let pointer = module.target_config().pointer_type();
-        let slot = self.entries.wrapping_add(proc.0);
-        let slot = builder.ins().iconst(pointer, slot as i64);
+        let slot = self.entry_slot(builder, proc, false);
         // The enter helpers fill the entry before the first call.
         let entry = builder.ins().load(pointer, trusted(), slot, 0);
         self.emit_call_of(builder, module, entry)
@@ -3627,9 +3661,10 @@ impl<'a> LowerFunc<'a> {
         let proc_value = builder.ins().iconst(types::I32, proc.0 as i64);
         let count = builder.ins().iconst(types::I32, count as i64);
         let status = call_address(
+            self.symbols,
             builder,
             module,
-            helpers::rt_jit_enter as *const u8,
+            helper!(helpers::rt_jit_enter),
             &[self.run, self.state, proc_value, table, count],
             Some(types::I32),
         )
@@ -3751,7 +3786,7 @@ impl<'a> LowerFunc<'a> {
         builder: &mut FunctionBuilder<'_>,
         pointer: ir::Type,
         cell: Value,
-        site: *const plain::MemberSite,
+        site: crate::code::Site,
         other: ir::Block,
     ) -> Value {
         use ir::condcodes::IntCC;
@@ -3768,8 +3803,7 @@ impl<'a> LowerFunc<'a> {
         require(builder, object);
         let layout = calcvba_runtime::object_ref::project_object_layout();
         let shape = std::mem::offset_of!(plain::MemberSite, shape);
-        let shape = site as i64 + shape as i64;
-        let shape = builder.ins().iconst(pointer, shape);
+        let shape = self.site_address(builder, site, shape);
         for (index, offset) in [0, layout.class].into_iter().enumerate() {
             let at = (index * pointer.bytes() as usize) as i32;
             let expected = builder.ins().load(pointer, trusted(), shape, at);
@@ -3781,9 +3815,8 @@ impl<'a> LowerFunc<'a> {
         }
         let offset = layout.program as i32;
         let program = builder.ins().load(types::I32, trusted(), object, offset);
-        let same = builder
-            .ins()
-            .icmp_imm(IntCC::Equal, program, self.program_index as i64);
+        let expected = self.program_number(builder, self.program_index);
+        let same = builder.ins().icmp(IntCC::Equal, program, expected);
         require(builder, same);
         object
     }
@@ -3794,7 +3827,7 @@ impl<'a> LowerFunc<'a> {
         module: &mut impl Module,
         dst: Option<CalcPlace>,
         inputs: ProjectMemberCallInputs<'_>,
-        site: *const plain::MemberSite,
+        site: crate::code::Site,
     ) -> Result<(), JitError> {
         let mut cells = Vec::with_capacity(inputs.args.len());
         let receiver = if inputs.args.len() <= plain::MAX_LIBRARY_ARGUMENTS {
@@ -3862,7 +3895,7 @@ impl<'a> LowerFunc<'a> {
             std::mem::size_of::<plain::MemberEntry>() as u32,
             3,
         ));
-        let site = builder.ins().iconst(pointer, site as i64);
+        let site = self.site_address(builder, site, 0);
         let table = builder.ins().stack_addr(pointer, table, 0);
         let count = builder.ins().iconst(types::I32, inputs.args.len() as i64);
         let out = builder.ins().stack_addr(pointer, entry, 0);
@@ -3873,9 +3906,10 @@ impl<'a> LowerFunc<'a> {
         let result = result.unwrap_or_else(|| builder.ins().iconst(pointer, 0));
         self.steps_to_memory(builder);
         let declined = call_address(
+            self.symbols,
             builder,
             module,
-            plain::rt_jit_enter_member as *const u8,
+            helper!(plain::rt_jit_enter_member),
             &[
                 self.run, self.state, receiver, site, table, count, out, result,
             ],
@@ -3943,9 +3977,10 @@ impl<'a> LowerFunc<'a> {
         status: Value,
     ) {
         let status = call_address(
+            self.symbols,
             builder,
             module,
-            helpers::rt_jit_direct_exit_noarg_sub as *const u8,
+            helper!(helpers::rt_jit_direct_exit_noarg_sub),
             &[self.run, self.state, status],
             Some(types::I32),
         )
@@ -3977,9 +4012,10 @@ impl<'a> LowerFunc<'a> {
         let (area, index) = place_addr(dst);
         let args = [area, index].map(|value| builder.ins().iconst(types::I32, i64::from(value)));
         let status = call_address(
+            self.symbols,
             builder,
             module,
-            helpers::rt_jit_direct_exit_noarg_func as *const u8,
+            helper!(helpers::rt_jit_direct_exit_noarg_func),
             &[self.run, self.state, proc, status, args[0], args[1]],
             Some(types::I32),
         )
@@ -4103,13 +4139,17 @@ impl<'a> LowerFunc<'a> {
         module: &mut impl Module,
         temps: &[usize],
     ) {
-        let pointer = module.target_config().pointer_type();
         let list = self.literals.list(temps);
-        let list = builder.ins().iconst(pointer, list as i64);
+        let list = self.symbols.bind(builder, list as usize, || {
+            (
+                format!("temps:{temps:?}"),
+                self.literals.list(temps) as usize,
+            )
+        });
         let count = builder.ins().iconst(types::I32, temps.len() as i64);
         let args = [self.inline_state().temps, list, count];
-        let address = plain::rt_jit_release_temps as *const u8;
-        call_address(builder, module, address, &args, None);
+        let address = helper!(plain::rt_jit_release_temps);
+        call_address(self.symbols, builder, module, address, &args, None);
     }
 
     /// Branch to a cold block raising `fault` when `condition` holds.
@@ -4418,20 +4458,26 @@ impl<'a> LowerFunc<'a> {
                 builder.switch_to_block(block);
                 let mut args = vec![self.state];
                 let address = if fault == InlineFault::Overflow as usize {
-                    helpers::rt_jit_raise_overflow as *const u8
+                    helper!(helpers::rt_jit_raise_overflow)
                 } else {
                     let source = &self.program.unit_name;
-                    let pointer = module.target_config().pointer_type();
                     args.extend([
                         builder.ins().iconst(types::I32, 6),
                         builder.ins().iconst(types::I32, 0),
-                        builder.ins().iconst(pointer, source.as_ptr() as i64),
+                        self.unit(builder),
                         builder.ins().iconst(types::I32, source.len() as i64),
                     ]);
-                    rt_raise_error_number as *const u8
+                    helper!(rt_raise_error_number)
                 };
-                let status = call_address(builder, module, address, &args, Some(types::I32))
-                    .expect("fault status");
+                let status = call_address(
+                    self.symbols,
+                    builder,
+                    module,
+                    address,
+                    &args,
+                    Some(types::I32),
+                )
+                .expect("fault status");
                 inline.steps_in_memory.set(in_memory != 0);
                 let failure = self.failure_block(builder);
                 builder.ins().jump(failure, &[status.into()]);
@@ -4480,9 +4526,10 @@ impl<'a> LowerFunc<'a> {
             let lands = i64::from(!inline.plan.handles_errors);
             let lands = builder.ins().iconst(types::I32, lands);
             let status = call_address(
+                self.symbols,
                 builder,
                 module,
-                helpers::rt_jit_unwind as *const u8,
+                helper!(helpers::rt_jit_unwind),
                 &[self.state, status, lands],
                 Some(types::I32),
             )

@@ -29,6 +29,9 @@ pub(super) fn surely_lowers(programs: &[&CalcProgram], imports: Imports) -> Vec<
                 .map(|func| {
                     // Only the parts that read the program are used; nothing is emitted.
                     let lower = LowerFunc {
+                        symbols: &Symbols::default(),
+                        procedure: 0,
+                        at: Default::default(),
                         programs,
                         program_index,
                         program,

@@ -639,6 +639,26 @@ impl api::Session for Session {
         let generation = handle.generation();
         Ok(api::BoundProcedure::from_provider(handle, generation))
     }
+    fn bind_private(
+        &self,
+        module: &str,
+        name: &str,
+        kind: api::ProcedureKind,
+    ) -> Result<api::BoundProcedure, api::Error> {
+        let kind = kind_to_engine(kind);
+        let mut found = self.session.procedures().filter(|p| {
+            p.visibility == crate::Visibility::Private
+                && p.kind == kind
+                && p.module.eq_ignore_ascii_case(module)
+                && p.name.eq_ignore_ascii_case(name)
+        });
+        let (Some(procedure), None) = (found.next(), found.next()) else {
+            return Err(api::Error::UnknownProcedure(format!("{module}.{name}")));
+        };
+        let handle = self.session.bind_procedure(procedure).map_err(error)?;
+        let generation = handle.generation();
+        Ok(api::BoundProcedure::from_provider(handle, generation))
+    }
     fn call_bound(
         &self,
         handle: &api::BoundProcedure,

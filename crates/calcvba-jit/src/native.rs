@@ -744,6 +744,7 @@ pub fn compile_native_scalars(
         .collect();
     for (index, plan) in &plans {
         let func = &program.funcs[*index];
+        let symbols = Symbols::default();
         let mut context = module.make_context();
         context.func.signature = module
             .declarations()
@@ -834,7 +835,7 @@ pub fn compile_native_scalars(
             let values = values::Values {
                 procedure: plan.procedure,
                 lower: ScalarLower {
-                    symbols: &Symbols::default(),
+                    symbols: &symbols,
                     program,
                     procedure: plan.procedure.0,
                     layout: &plan.layout,
@@ -1611,6 +1612,14 @@ pub fn compile_native_scalars(
                 .ins()
                 .store(ir::MemFlagsData::new(), depth, runtime, DEPTH_OFFSET);
             cursor.ins().return_(&[status]);
+        }
+        // Object modules can only link their declared imports. Shared scalar
+        // lowering must never leave a JIT-only binding in an object file.
+        if !symbols.is_empty() {
+            return Err(JitError::Compile(format!(
+                "native procedure {} requires a JIT symbol",
+                func.name
+            )));
         }
         module
             .define_function(plan.function, &mut context)

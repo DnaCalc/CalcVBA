@@ -1942,9 +1942,16 @@ impl<'a> LowerFunc<'a> {
         let pointer = module.target_config().pointer_type();
         let literal = |builder: &mut FunctionBuilder<'_>, text: Option<&str>| {
             let cell = self.literals.cell(text);
-            Ok(Some(self.symbols.bind(builder, cell as usize, || {
-                (format!("cell:{text:?}"), self.literals.cell(text) as usize)
-            })))
+            Ok(Some(self.symbols.bind(
+                builder,
+                cell as usize,
+                || format!("cell:{}", serde_json::json!(text)),
+                |name| {
+                    let text: Option<String> =
+                        serde_json::from_str(name.strip_prefix("cell:").unwrap()).unwrap();
+                    self.literals.cell(text.as_deref()) as usize
+                },
+            )))
         };
         let scalar = match operand {
             CalcOperand::Use(place) => {
@@ -4140,12 +4147,16 @@ impl<'a> LowerFunc<'a> {
         temps: &[usize],
     ) {
         let list = self.literals.list(temps);
-        let list = self.symbols.bind(builder, list as usize, || {
-            (
-                format!("temps:{temps:?}"),
-                self.literals.list(temps) as usize,
-            )
-        });
+        let list = self.symbols.bind(
+            builder,
+            list as usize,
+            || format!("temps:{temps:?}"),
+            |name| {
+                let temps: Vec<usize> =
+                    serde_json::from_str(name.strip_prefix("temps:").unwrap()).unwrap();
+                self.literals.list(&temps) as usize
+            },
+        );
         let count = builder.ins().iconst(types::I32, temps.len() as i64);
         let args = [self.inline_state().temps, list, count];
         let address = helper!(plain::rt_jit_release_temps);

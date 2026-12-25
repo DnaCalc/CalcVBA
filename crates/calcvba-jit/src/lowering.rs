@@ -842,33 +842,84 @@ pub(crate) fn immediate(builder: &FunctionBuilder<'_>, value: Value) -> Option<i
 /// A descriptor that consists entirely of constants is an image literal. A place
 /// names a slot by area and index, so even there the helper reads the current
 /// frame's value. Any register input still needs a fresh list on the stack.
-fn descriptor_list<T: symbols::Descriptor>(
+fn descriptor_list<'a, T: symbols::Descriptor>(
     lower: &LowerFunc<'_>,
     builder: &mut FunctionBuilder<'_>,
     lists: &std::cell::RefCell<Vec<Box<[T]>>>,
     list: Box<[T]>,
+    text: impl Fn(usize) -> Option<&'a str>,
 ) -> Value {
     let mut lists = lists.borrow_mut();
     let address = list.as_ptr();
-    let index = lists.len();
     lists.push(list);
-    lower.symbols.bind(builder, address as usize, || {
-        let list = &lists[index];
-        let names: Vec<_> = list.iter().map(|item| item.name(lower.literals)).collect();
-        (
-            format!("{}:{}", T::KIND, serde_json::Value::Array(names)),
-            list.as_ptr() as usize,
-        )
-    })
+    let list = lists.last().unwrap();
+    lower.symbols.bind(
+        builder,
+        address as usize,
+        || {
+            let names = list
+                .iter()
+                .enumerate()
+                .map(|(i, item)| item.name(text(i)))
+                .collect();
+            format!("{}:{}", T::KIND, serde_json::Value::Array(names))
+        },
+        |name| {
+            let (kind, data) = name.split_once(':').unwrap();
+            assert_eq!(kind, T::KIND);
+            let names: Vec<serde_json::Value> = serde_json::from_str(data).unwrap();
+            assert_eq!(names.len(), list.len());
+            for (name, item) in names.into_iter().zip(list.iter()) {
+                assert_eq!(&T::resolve(name, lower.literals), item);
+            }
+            list.as_ptr() as usize
+        },
+    )
+}
+
+// Borrow the source text through argument lowering. Only a dynamic
+// descriptor or a direct helper argument needs a symbol in the IR.
+#[derive(Clone, Copy)]
+enum Payload<'a> {
+    Value(Value),
+    Text(&'a str),
+}
+
+impl Payload<'_> {
+    fn text(&self) -> Option<&str> {
+        match self {
+            Self::Text(text) => Some(text),
+            Self::Value(_) => None,
+        }
+    }
+    fn literal(&self, b: &FunctionBuilder<'_>, literals: &Literals) -> Option<i64> {
+        match self {
+            Self::Value(value) => immediate(b, *value),
+            Self::Text(text) => Some(literals.text(text) as i64),
+        }
+    }
+    fn emit(&self, lower: &LowerFunc<'_>, b: &mut FunctionBuilder<'_>) -> Value {
+        match self {
+            Self::Value(value) => *value,
+            Self::Text(text) => {
+                let ptr = lower.text_address(b, text);
+                if POINTER == types::I64 {
+                    ptr
+                } else {
+                    b.ins().uextend(types::I64, ptr)
+                }
+            }
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
-pub(crate) struct LoweredCallArg {
-    pub(crate) kind: Value,
-    pub(crate) aux: Value,
-    pub(crate) value: Value,
-    pub(crate) area: Value,
-    pub(crate) index: Value,
+struct LoweredCallArg<'a> {
+    kind: Value,
+    aux: Value,
+    value: Payload<'a>,
+    area: Value,
+    index: Value,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -881,11 +932,23 @@ pub(crate) enum UnknownProcRefArgShape {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) struct LoweredVariantOperand {
-    pub(crate) kind: Value,
-    pub(crate) value: Value,
-    pub(crate) area: Value,
-    pub(crate) index: Value,
+struct LoweredVariantOperand<'a> {
+    kind: Value,
+    value: Payload<'a>,
+    area: Value,
+    index: Value,
+}
+
+impl LoweredVariantOperand<'static> {
+    fn constant(builder: &mut FunctionBuilder<'_>, kind: i32, value: i64) -> Self {
+        let zero = builder.ins().iconst(types::I32, 0);
+        Self {
+            kind: builder.ins().iconst(types::I32, i64::from(kind)),
+            value: Payload::Value(builder.ins().iconst(types::I64, value)),
+            area: zero,
+            index: zero,
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -2777,6 +2840,7 @@ impl<'a> LowerFunc<'a> {
         src: &CalcOperand,
     ) -> Result<(), JitError> {
         let operand = self.lower_variant_operand(builder, src)?;
+        let value = operand.value.emit(self, builder);
         let callee = self.import(builder, module, self.imports.err_set_field);
         let field = builder
             .ins()
@@ -2788,7 +2852,7 @@ impl<'a> LowerFunc<'a> {
                 self.state,
                 field,
                 operand.kind,
-                operand.value,
+                value,
                 operand.area,
                 operand.index,
             ],
@@ -2810,7 +2874,7 @@ impl<'a> LowerFunc<'a> {
             kind: builder
                 .ins()
                 .iconst(types::I32, i64::from(JIT_VARIANT_OPERAND_I32)),
-            value: builder.ins().sextend(types::I64, value),
+            value: Payload::Value(builder.ins().sextend(types::I64, value)),
             area: zero,
             index: zero,
         };
@@ -2846,7 +2910,7 @@ impl<'a> LowerFunc<'a> {
             kind: builder
                 .ins()
                 .iconst(types::I32, i64::from(JIT_VARIANT_OPERAND_STR_UTF16)),
-            value,
+            value: Payload::Value(value),
             area: zero,
             index: len,
         };
@@ -3125,117 +3189,81 @@ impl<'a> LowerFunc<'a> {
         }
     }
 
-    fn lower_variant_operand(
+    fn lower_variant_place(
         &self,
         builder: &mut FunctionBuilder<'_>,
-        operand: &CalcOperand,
-    ) -> Result<LoweredVariantOperand, JitError> {
+        place: CalcPlace,
+    ) -> Result<LoweredVariantOperand<'static>, JitError> {
         let zero_i32 = builder.ins().iconst(types::I32, 0);
         let zero_i64 = builder.ins().iconst(types::I64, 0);
-        let const_operand =
-            |builder: &mut FunctionBuilder<'_>, kind: i32, value: i64| LoweredVariantOperand {
+        let ty = self.place_ty(place)?;
+        if !is_m4_4_variant_descriptor_operand_ty(ty) {
+            return Err(JitError::unsupported(format!(
+                "M4-4 Variant arithmetic operand does not support {ty:?} at {place:?}"
+            )));
+        }
+        if let Some((kind, value)) = self.register_operand(builder, place)? {
+            return Ok(LoweredVariantOperand {
                 kind: builder.ins().iconst(types::I32, i64::from(kind)),
-                value: builder.ins().iconst(types::I64, value),
+                value: Payload::Value(value),
                 area: zero_i32,
                 index: zero_i32,
-            };
-        match operand {
-            CalcOperand::Use(place) => {
-                let ty = self.place_ty(*place)?;
-                if !is_m4_4_variant_descriptor_operand_ty(ty) {
-                    return Err(JitError::unsupported(format!(
-                        "M4-4 Variant arithmetic operand does not support {ty:?} at {place:?}"
-                    )));
-                }
-                if let Some((kind, value)) = self.register_operand(builder, *place)? {
-                    return Ok(LoweredVariantOperand {
-                        kind: builder.ins().iconst(types::I32, i64::from(kind)),
-                        value,
-                        area: zero_i32,
-                        index: zero_i32,
-                    });
-                }
-                let (area, index) = place_addr(*place);
-                Ok(LoweredVariantOperand {
-                    kind: builder
-                        .ins()
-                        .iconst(types::I32, i64::from(JIT_VARIANT_OPERAND_PLACE)),
-                    value: zero_i64,
-                    area: builder.ins().iconst(types::I32, i64::from(area)),
-                    index: builder.ins().iconst(types::I32, index as i64),
-                })
+            });
+        }
+        let (area, index) = place_addr(place);
+        Ok(LoweredVariantOperand {
+            kind: builder
+                .ins()
+                .iconst(types::I32, i64::from(JIT_VARIANT_OPERAND_PLACE)),
+            value: Payload::Value(zero_i64),
+            area: builder.ins().iconst(types::I32, i64::from(area)),
+            index: builder.ins().iconst(types::I32, index as i64),
+        })
+    }
+
+    fn lower_variant_operand<'b>(
+        &self,
+        builder: &mut FunctionBuilder<'_>,
+        operand: &'b CalcOperand,
+    ) -> Result<LoweredVariantOperand<'b>, JitError> {
+        let (kind, value) = match operand {
+            CalcOperand::Use(place) => return self.lower_variant_place(builder, *place),
+            CalcOperand::Const(CalcConst::Empty) => (JIT_VARIANT_OPERAND_EMPTY, 0),
+            CalcOperand::Const(CalcConst::Null) => (JIT_VARIANT_OPERAND_NULL, 0),
+            CalcOperand::Const(CalcConst::Nothing) => (JIT_VARIANT_OPERAND_NOTHING, 0),
+            CalcOperand::Const(CalcConst::NullStr) => (JIT_VARIANT_OPERAND_NULL_STR, 0),
+            CalcOperand::Const(CalcConst::Missing) => (JIT_VARIANT_OPERAND_MISSING, 0),
+            CalcOperand::Const(CalcConst::Bool(value)) => {
+                (JIT_VARIANT_OPERAND_BOOL, i64::from(*value))
             }
-            CalcOperand::Const(CalcConst::Empty) => {
-                Ok(const_operand(builder, JIT_VARIANT_OPERAND_EMPTY, 0))
+            CalcOperand::Const(CalcConst::I16(value)) => {
+                (JIT_VARIANT_OPERAND_I16, i64::from(*value))
             }
-            CalcOperand::Const(CalcConst::Null) => {
-                Ok(const_operand(builder, JIT_VARIANT_OPERAND_NULL, 0))
+            CalcOperand::Const(CalcConst::I32(value)) => {
+                (JIT_VARIANT_OPERAND_I32, i64::from(*value))
             }
-            CalcOperand::Const(CalcConst::Nothing) => {
-                Ok(const_operand(builder, JIT_VARIANT_OPERAND_NOTHING, 0))
-            }
-            CalcOperand::Const(CalcConst::NullStr) => {
-                Ok(const_operand(builder, JIT_VARIANT_OPERAND_NULL_STR, 0))
-            }
-            CalcOperand::Const(CalcConst::Missing) => {
-                Ok(const_operand(builder, JIT_VARIANT_OPERAND_MISSING, 0))
-            }
-            CalcOperand::Const(CalcConst::Bool(value)) => Ok(const_operand(
-                builder,
-                JIT_VARIANT_OPERAND_BOOL,
-                i64::from(u8::from(*value)),
-            )),
-            CalcOperand::Const(CalcConst::I16(value)) => Ok(const_operand(
-                builder,
-                JIT_VARIANT_OPERAND_I16,
-                i64::from(*value),
-            )),
-            CalcOperand::Const(CalcConst::I32(value)) => Ok(const_operand(
-                builder,
-                JIT_VARIANT_OPERAND_I32,
-                i64::from(*value),
-            )),
-            CalcOperand::Const(CalcConst::I64(value)) => {
-                Ok(const_operand(builder, JIT_VARIANT_OPERAND_I64, *value))
-            }
-            CalcOperand::Const(CalcConst::F32(bits)) => Ok(const_operand(
-                builder,
-                JIT_VARIANT_OPERAND_F32,
-                i64::from(*bits),
-            )),
-            CalcOperand::Const(CalcConst::F64(bits)) => Ok(const_operand(
-                builder,
-                JIT_VARIANT_OPERAND_F64,
-                *bits as i64,
-            )),
+            CalcOperand::Const(CalcConst::I64(value)) => (JIT_VARIANT_OPERAND_I64, *value),
+            CalcOperand::Const(CalcConst::F32(bits)) => (JIT_VARIANT_OPERAND_F32, i64::from(*bits)),
+            CalcOperand::Const(CalcConst::F64(bits)) => (JIT_VARIANT_OPERAND_F64, *bits as i64),
             CalcOperand::Const(CalcConst::Currency(value)) => {
-                Ok(const_operand(builder, JIT_VARIANT_OPERAND_CURRENCY, *value))
+                (JIT_VARIANT_OPERAND_CURRENCY, *value)
             }
-            CalcOperand::Const(CalcConst::Date(bits)) => Ok(const_operand(
-                builder,
-                JIT_VARIANT_OPERAND_DATE,
-                *bits as i64,
-            )),
+            CalcOperand::Const(CalcConst::Date(bits)) => (JIT_VARIANT_OPERAND_DATE, *bits as i64),
             CalcOperand::Const(CalcConst::Str(value)) => {
                 let len = i32::try_from(value.len()).map_err(|_| {
                     JitError::unsupported("M4-4 string literal operand length exceeds i32")
                 })?;
-                let ptr = self.text_address(builder, value);
-                let ptr = if POINTER == types::I64 {
-                    ptr
-                } else {
-                    builder.ins().uextend(types::I64, ptr)
-                };
-                Ok(LoweredVariantOperand {
+                return Ok(LoweredVariantOperand {
                     kind: builder
                         .ins()
                         .iconst(types::I32, i64::from(JIT_VARIANT_OPERAND_STR_UTF8)),
-                    value: ptr,
-                    area: zero_i32,
+                    value: Payload::Text(value),
+                    area: builder.ins().iconst(types::I32, 0),
                     index: builder.ins().iconst(types::I32, i64::from(len)),
-                })
+                });
             }
-        }
+        };
+        Ok(LoweredVariantOperand::constant(builder, kind, value))
     }
 
     fn emit_variant_operand_descriptors(
@@ -3258,7 +3286,7 @@ impl<'a> LowerFunc<'a> {
             Some(JitVariantOperandDesc {
                 kind: immediate(builder, operand.kind)? as i32,
                 _pad: 0,
-                value: self.symbols.payload(builder, operand.value)?,
+                value: operand.value.literal(builder, self.literals)?,
                 area: immediate(builder, operand.area)? as i32,
                 index: immediate(builder, operand.index)? as i32,
             })
@@ -3269,6 +3297,7 @@ impl<'a> LowerFunc<'a> {
                 builder,
                 &self.literals.operands,
                 list,
+                |i| operands[i].value.text(),
             ));
         }
         let slot = builder.create_sized_stack_slot(StackSlotData::new(
@@ -3282,9 +3311,10 @@ impl<'a> LowerFunc<'a> {
                 .and_then(|index| index.checked_mul(JIT_CALL_ARG_DESC_SIZE as i32))
                 .ok_or_else(|| JitError::unsupported("M4-4 Variant operand offset overflow"))?;
             builder.ins().stack_store(operand.kind, slot, base);
+            let value = operand.value.emit(self, builder);
             builder
                 .ins()
-                .stack_store(operand.value, slot, base + JIT_CALL_ARG_VALUE_OFFSET);
+                .stack_store(value, slot, base + JIT_CALL_ARG_VALUE_OFFSET);
             builder
                 .ins()
                 .stack_store(operand.area, slot, base + JIT_CALL_ARG_AREA_OFFSET);
@@ -3374,40 +3404,47 @@ impl<'a> LowerFunc<'a> {
         Ok(builder.ins().stack_addr(ptr_ty, slot, 0))
     }
 
-    fn lower_extern_args(
+    fn lower_extern_args<'b>(
         &self,
         builder: &mut FunctionBuilder<'_>,
-        args: &[CalcArg],
-    ) -> Result<Vec<LoweredVariantOperand>, JitError> {
-        crate::library::lower_arguments(builder, args, |builder, operand| {
-            self.lower_variant_operand(builder, operand)
-        })
+        args: &'b [CalcArg],
+    ) -> Result<Vec<LoweredVariantOperand<'b>>, JitError> {
+        crate::library::arguments(args)
+            .map(|arg| match arg {
+                crate::library::Argument::Value(value) => {
+                    self.lower_variant_operand(builder, value)
+                }
+                crate::library::Argument::Place(place) => self.lower_variant_place(builder, place),
+            })
+            .collect()
     }
 
-    fn lower_call_native_arg(
+    fn lower_call_native_arg<'b>(
         &self,
         builder: &mut FunctionBuilder<'_>,
-        arg: &CalcCallArg,
-    ) -> Result<LoweredVariantOperand, JitError> {
+        arg: &'b CalcCallArg,
+    ) -> Result<LoweredVariantOperand<'b>, JitError> {
         match arg {
             CalcCallArg::Operand(operand) => self.lower_variant_operand(builder, operand),
             CalcCallArg::Omitted => {
                 self.lower_variant_operand(builder, &CalcOperand::Const(CalcConst::Empty))
             }
-            CalcCallArg::Const(value) => {
-                self.lower_variant_operand(builder, &CalcOperand::Const(CalcConst::I32(*value)))
-            }
+            CalcCallArg::Const(value) => Ok(LoweredVariantOperand::constant(
+                builder,
+                JIT_VARIANT_OPERAND_I32,
+                i64::from(*value),
+            )),
             other => Err(JitError::unsupported(format!(
                 "M4-4 CallNative built-in subset lowers only ordinary operands and compiler-inserted integer constants, got {other:?}"
             ))),
         }
     }
 
-    fn lower_call_native_args(
+    fn lower_call_native_args<'b>(
         &self,
         builder: &mut FunctionBuilder<'_>,
-        args: &[CalcCallArg],
-    ) -> Result<Vec<LoweredVariantOperand>, JitError> {
+        args: &'b [CalcCallArg],
+    ) -> Result<Vec<LoweredVariantOperand<'b>>, JitError> {
         let mut lowered = Vec::with_capacity(args.len());
         for arg in args {
             lowered.push(self.lower_call_native_arg(builder, arg)?);
@@ -3419,7 +3456,7 @@ impl<'a> LowerFunc<'a> {
         &self,
         builder: &mut FunctionBuilder<'_>,
         arg: &'b CalcCallArg,
-    ) -> Result<(LoweredCallArg, Option<&'b str>), JitError> {
+    ) -> Result<(LoweredCallArg<'b>, Option<&'b str>), JitError> {
         let zero_i32 = builder.ins().iconst(types::I32, 0);
         let zero_i64 = builder.ins().iconst(types::I64, 0);
         match arg {
@@ -3465,7 +3502,7 @@ impl<'a> LowerFunc<'a> {
                             .ins()
                             .iconst(types::I32, i64::from(JIT_CALL_ARG_BYREF_ALIAS)),
                         aux: zero_i32,
-                        value: zero_i64,
+                        value: Payload::Value(zero_i64),
                         area: builder.ins().iconst(types::I32, i64::from(area)),
                         index: builder.ins().iconst(types::I32, index as i64),
                     },
@@ -3499,7 +3536,7 @@ impl<'a> LowerFunc<'a> {
                             .ins()
                             .iconst(types::I32, i64::from(JIT_CALL_ARG_BYREF_ALIAS)),
                         aux: zero_i32,
-                        value: zero_i64,
+                        value: Payload::Value(zero_i64),
                         area: builder.ins().iconst(types::I32, i64::from(area)),
                         index: builder.ins().iconst(types::I32, index as i64),
                     },
@@ -3512,7 +3549,7 @@ impl<'a> LowerFunc<'a> {
                         .ins()
                         .iconst(types::I32, i64::from(JIT_CALL_ARG_OMITTED)),
                     aux: zero_i32,
-                    value: zero_i64,
+                    value: Payload::Value(zero_i64),
                     area: zero_i32,
                     index: zero_i32,
                 },
@@ -3525,7 +3562,7 @@ impl<'a> LowerFunc<'a> {
         &self,
         builder: &mut FunctionBuilder<'_>,
         args: &'b [CalcCallArg],
-    ) -> Result<(Vec<LoweredCallArg>, Vec<Option<&'b str>>), JitError> {
+    ) -> Result<(Vec<LoweredCallArg<'b>>, Vec<Option<&'b str>>), JitError> {
         let mut lowered = Vec::with_capacity(args.len());
         let mut names = Vec::with_capacity(args.len());
         for arg in args {
@@ -4157,11 +4194,11 @@ impl<'a> LowerFunc<'a> {
         Ok(())
     }
 
-    fn lower_event_args(
+    fn lower_event_args<'b>(
         &self,
         builder: &mut FunctionBuilder<'_>,
-        args: &[CalcArg],
-    ) -> Result<Vec<LoweredCallArg>, JitError> {
+        args: &'b [CalcArg],
+    ) -> Result<Vec<LoweredCallArg<'b>>, JitError> {
         let mut lowered = Vec::with_capacity(args.len());
         let zero_i32 = builder.ins().iconst(types::I32, 0);
         let zero_i64 = builder.ins().iconst(types::I64, 0);
@@ -4186,7 +4223,7 @@ impl<'a> LowerFunc<'a> {
                             .ins()
                             .iconst(types::I32, i64::from(JIT_CALL_ARG_BYREF_ALIAS)),
                         aux: zero_i32,
-                        value: zero_i64,
+                        value: Payload::Value(zero_i64),
                         area: builder.ins().iconst(types::I32, i64::from(area)),
                         index: builder.ins().iconst(types::I32, index as i64),
                     });
@@ -4197,7 +4234,7 @@ impl<'a> LowerFunc<'a> {
                             .ins()
                             .iconst(types::I32, i64::from(JIT_CALL_ARG_OMITTED)),
                         aux: zero_i32,
-                        value: zero_i64,
+                        value: Payload::Value(zero_i64),
                         area: zero_i32,
                         index: zero_i32,
                     });
@@ -4273,11 +4310,7 @@ impl<'a> LowerFunc<'a> {
         // The owning CompiledImage retains this immutable program metadata for
         // every session. A null pointer denotes a genuinely dynamic call.
         let early_member = match early_member {
-            Some(member) => self
-                .symbols
-                .bind(builder, std::ptr::from_ref(member) as usize, || {
-                    self.member(member)
-                }),
+            Some(member) => self.member_address(builder, member),
             None => builder.ins().iconst(ptr_ty, 0),
         };
         let invoke_kind = builder.ins().iconst(
@@ -4472,15 +4505,7 @@ impl<'a> LowerFunc<'a> {
         let fields_ptr = if fields.is_empty() {
             builder.ins().iconst(ptr_ty, 0)
         } else {
-            self.metadata(
-                builder,
-                fields.as_ptr() as usize,
-                "fields",
-                |inst| match inst {
-                    CalcInst::NewRecord { fields, .. } => fields.as_ptr() as usize,
-                    _ => unreachable!(),
-                },
-            )
+            self.metadata(builder, fields.as_ptr() as usize, "fields")
         };
         let fields_len = builder.ins().iconst(types::I32, i64::from(fields_len));
         let (area, index) = place_addr(dst);
@@ -4956,7 +4981,7 @@ impl<'a> LowerFunc<'a> {
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
         arg: &CalcArg,
-    ) -> Result<LoweredCallArg, JitError> {
+    ) -> Result<LoweredCallArg<'static>, JitError> {
         let zero_i32 = builder.ins().iconst(types::I32, 0);
         let zero_i64 = builder.ins().iconst(types::I64, 0);
         match arg {
@@ -4969,7 +4994,7 @@ impl<'a> LowerFunc<'a> {
                 Ok(LoweredCallArg {
                     kind,
                     aux: zero_i32,
-                    value,
+                    value: Payload::Value(value),
                     area: zero_i32,
                     index: zero_i32,
                 })
@@ -4985,7 +5010,7 @@ impl<'a> LowerFunc<'a> {
                 Ok(LoweredCallArg {
                     kind,
                     aux: zero_i32,
-                    value: zero_i64,
+                    value: Payload::Value(zero_i64),
                     area,
                     index,
                 })
@@ -4996,12 +5021,12 @@ impl<'a> LowerFunc<'a> {
         }
     }
 
-    fn lower_unknown_long_call_arg(
+    fn lower_unknown_long_call_arg<'b>(
         &self,
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
-        arg: &CalcArg,
-    ) -> Result<LoweredCallArg, JitError> {
+        arg: &'b CalcArg,
+    ) -> Result<LoweredCallArg<'b>, JitError> {
         if let CalcArg::ByVal(operand) = arg
             && self.operand_is_variant_source(operand)?
         {
@@ -5020,12 +5045,12 @@ impl<'a> LowerFunc<'a> {
         self.lower_long_call_arg(builder, module, arg)
     }
 
-    fn lower_long_call_args(
+    fn lower_long_call_args<'b>(
         &self,
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
-        args: &[CalcArg],
-    ) -> Result<Vec<LoweredCallArg>, JitError> {
+        args: &'b [CalcArg],
+    ) -> Result<Vec<LoweredCallArg<'b>>, JitError> {
         let mut lowered = Vec::with_capacity(args.len());
         for arg in args {
             lowered.push(self.lower_unknown_long_call_arg(builder, module, arg)?);
@@ -5083,11 +5108,11 @@ impl<'a> LowerFunc<'a> {
         }
     }
 
-    fn lower_string_byval_call_arg(
+    fn lower_string_byval_call_arg<'b>(
         &self,
         builder: &mut FunctionBuilder<'_>,
-        arg: &CalcOperand,
-    ) -> Result<LoweredCallArg, JitError> {
+        arg: &'b CalcOperand,
+    ) -> Result<LoweredCallArg<'b>, JitError> {
         if !self.operand_is_static_string_source(arg)? {
             return Err(JitError::unsupported(format!(
                 "M4-4 unknown-signature CallProcRef String ByVal subset lowers only String carriers, got {arg:?}"
@@ -5106,11 +5131,11 @@ impl<'a> LowerFunc<'a> {
         })
     }
 
-    fn lower_string_byval_candidate_call_arg(
+    fn lower_string_byval_candidate_call_arg<'b>(
         &self,
         builder: &mut FunctionBuilder<'_>,
-        arg: &CalcOperand,
-    ) -> Result<LoweredCallArg, JitError> {
+        arg: &'b CalcOperand,
+    ) -> Result<LoweredCallArg<'b>, JitError> {
         if !self.operand_is_static_string_source(arg)? && !self.operand_is_variant_source(arg)? {
             return Err(JitError::unsupported(format!(
                 "M4-4 unknown-signature CallProcRef String ByVal candidate subset lowers only String or Variant carriers, got {arg:?}"
@@ -5129,11 +5154,11 @@ impl<'a> LowerFunc<'a> {
         })
     }
 
-    fn lower_string_candidate_call_arg(
+    fn lower_string_candidate_call_arg<'b>(
         &self,
         builder: &mut FunctionBuilder<'_>,
-        arg: &CalcArg,
-    ) -> Result<LoweredCallArg, JitError> {
+        arg: &'b CalcArg,
+    ) -> Result<LoweredCallArg<'b>, JitError> {
         let zero_i32 = builder.ins().iconst(types::I32, 0);
         let zero_i64 = builder.ins().iconst(types::I64, 0);
         match arg {
@@ -5149,7 +5174,7 @@ impl<'a> LowerFunc<'a> {
                 Ok(LoweredCallArg {
                     kind,
                     aux: zero_i32,
-                    value: zero_i64,
+                    value: Payload::Value(zero_i64),
                     area,
                     index,
                 })
@@ -5160,12 +5185,12 @@ impl<'a> LowerFunc<'a> {
         }
     }
 
-    fn lower_unknown_proc_ref_call_args(
+    fn lower_unknown_proc_ref_call_args<'b>(
         &self,
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
-        args: &[CalcArg],
-    ) -> Result<(Vec<LoweredCallArg>, UnknownProcRefArgShape), JitError> {
+        args: &'b [CalcArg],
+    ) -> Result<(Vec<LoweredCallArg<'b>>, UnknownProcRefArgShape), JitError> {
         if args.is_empty() {
             return Ok((Vec::new(), UnknownProcRefArgShape::LongOnly));
         }
@@ -5552,17 +5577,7 @@ impl<'a> LowerFunc<'a> {
         builder: &mut FunctionBuilder<'_>,
         element: &ArrayElementType,
     ) -> Value {
-        self.metadata(
-            builder,
-            std::ptr::from_ref(element) as usize,
-            "element",
-            |inst| match inst {
-                CalcInst::ArrayRedim { element, .. } | CalcInst::ArrayErase { element, .. } => {
-                    std::ptr::from_ref(element) as usize
-                }
-                _ => unreachable!(),
-            },
-        )
+        self.metadata(builder, std::ptr::from_ref(element) as usize, "element")
     }
 
     fn lower_array_set(
@@ -5684,7 +5699,7 @@ impl<'a> LowerFunc<'a> {
             kind: builder
                 .ins()
                 .iconst(types::I32, i64::from(JIT_VARIANT_OPERAND_PLACE)),
-            value: zero_i64,
+            value: Payload::Value(zero_i64),
             area: builder.ins().iconst(types::I32, i64::from(operand_area)),
             index: builder.ins().iconst(types::I32, operand_index as i64),
         };
@@ -5787,13 +5802,13 @@ impl<'a> LowerFunc<'a> {
         Ok(())
     }
 
-    fn lower_static_call_arg(
+    fn lower_static_call_arg<'b>(
         &self,
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
-        arg: &CalcArg,
+        arg: &'b CalcArg,
         param: &CalcLocal,
-    ) -> Result<LoweredCallArg, JitError> {
+    ) -> Result<LoweredCallArg<'b>, JitError> {
         let param_ty = &param.ty;
         let zero_i32 = builder.ins().iconst(types::I32, 0);
         let zero_i64 = builder.ins().iconst(types::I64, 0);
@@ -5865,7 +5880,7 @@ impl<'a> LowerFunc<'a> {
                 Ok(LoweredCallArg {
                     kind,
                     aux: zero_i32,
-                    value,
+                    value: Payload::Value(value),
                     area: zero_i32,
                     index: zero_i32,
                 })
@@ -5906,7 +5921,7 @@ impl<'a> LowerFunc<'a> {
                 Ok(LoweredCallArg {
                     kind,
                     aux: zero_i32,
-                    value: zero_i64,
+                    value: Payload::Value(zero_i64),
                     area,
                     index,
                 })
@@ -5918,7 +5933,7 @@ impl<'a> LowerFunc<'a> {
                 Ok(LoweredCallArg {
                     kind,
                     aux: zero_i32,
-                    value: zero_i64,
+                    value: Payload::Value(zero_i64),
                     area: zero_i32,
                     index: zero_i32,
                 })
@@ -5926,13 +5941,13 @@ impl<'a> LowerFunc<'a> {
         }
     }
 
-    fn lower_static_call_args(
+    fn lower_static_call_args<'b>(
         &self,
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
         callee: &CalcFunc,
-        args: &[CalcArg],
-    ) -> Result<Vec<LoweredCallArg>, JitError> {
+        args: &'b [CalcArg],
+    ) -> Result<Vec<LoweredCallArg<'b>>, JitError> {
         let mut lowered = Vec::with_capacity(args.len());
         for (index, arg) in args.iter().enumerate() {
             let Some(param) = callee.locals.get(index) else {
@@ -5966,7 +5981,7 @@ impl<'a> LowerFunc<'a> {
             Some(JitCallArgDesc {
                 kind: immediate(builder, arg.kind)? as i32,
                 aux: immediate(builder, arg.aux)? as i32,
-                value: self.symbols.payload(builder, arg.value)?,
+                value: arg.value.literal(builder, self.literals)?,
                 area: immediate(builder, arg.area)? as i32,
                 index: immediate(builder, arg.index)? as i32,
             })
@@ -5977,6 +5992,7 @@ impl<'a> LowerFunc<'a> {
                 builder,
                 &self.literals.arguments,
                 list,
+                |i| args[i].value.text(),
             ));
         }
         let slot = builder.create_sized_stack_slot(StackSlotData::new(
@@ -5993,9 +6009,10 @@ impl<'a> LowerFunc<'a> {
             builder
                 .ins()
                 .stack_store(arg.aux, slot, base + JIT_CALL_ARG_AUX_OFFSET);
+            let value = arg.value.emit(self, builder);
             builder
                 .ins()
-                .stack_store(arg.value, slot, base + JIT_CALL_ARG_VALUE_OFFSET);
+                .stack_store(value, slot, base + JIT_CALL_ARG_VALUE_OFFSET);
             builder
                 .ins()
                 .stack_store(arg.area, slot, base + JIT_CALL_ARG_AREA_OFFSET);
@@ -6038,6 +6055,7 @@ impl<'a> LowerFunc<'a> {
             builder,
             &self.literals.names,
             list.into_boxed_slice(),
+            |i| names[i],
         ))
     }
 
@@ -6421,7 +6439,7 @@ impl<'a> LowerFunc<'a> {
             if !(caller_alias || global || local_binding) {
                 continue;
             }
-            let operand = self.lower_variant_operand(builder, &CalcOperand::Use(place))?;
+            let operand = self.lower_variant_place(builder, place)?;
             let pointer = self.emit_variant_operand_descriptors(builder, module, &[operand])?;
             let (area, index) = place_addr(place);
             let area = builder.ins().iconst(types::I32, i64::from(area));

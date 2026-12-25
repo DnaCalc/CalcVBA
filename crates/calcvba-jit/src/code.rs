@@ -8,6 +8,7 @@ mod ahead;
 pub use ahead::ProcedureCode;
 
 mod large;
+pub(crate) use large::rt_jit_large;
 
 use super::*;
 use crate::frameless::Candidates;
@@ -19,8 +20,8 @@ pub(crate) fn define_function(
     id: ClifFuncId,
     function: NamedFunction,
 ) -> Result<(), JitError> {
-    let code =
-        ahead::compile(module.isa(), id, function).map_err(|e| JitError::Compile(e.to_string()))?;
+    let code = ahead::compile(module.isa(), id, function, false)
+        .map_err(|e| JitError::Compile(e.to_string()))?;
     code.define(module)
 }
 
@@ -77,6 +78,9 @@ impl Literals {
 
     /// Give every literal its value.
     pub(crate) fn finish(&mut self) {
+        if self.export {
+            return;
+        }
         for (text, cell) in self.cells.get_mut() {
             **cell = match text {
                 Some(text) => Variant::from_string(text.as_str()),
@@ -100,10 +104,13 @@ impl Literals {
     /// be rewritten for its lowering and is gone afterwards; equal texts share one.
     pub(crate) fn text(&self, text: &str) -> *const u8 {
         let mut texts = self.texts.borrow_mut();
-        if !texts.contains(text) {
-            texts.insert(text.into());
+        if let Some(text) = texts.get(text) {
+            return text.as_ptr();
         }
-        texts.get(text).expect("the text just added").as_ptr()
+        let text = Box::<str>::from(text);
+        let ptr = text.as_ptr();
+        texts.insert(text);
+        ptr
     }
 
     /// An address of the layout that is good as long as the machine code.
@@ -116,19 +123,35 @@ impl Literals {
         let mut layouts = self.layouts.borrow_mut();
         let index = layouts.len();
         layouts.push(layout.clone());
-        symbols.bind(b, std::sync::Arc::as_ptr(layout) as usize, || {
-            let schema = layout.boundary_schema();
-            // The schema starts with the length of the remaining words.
-            debug_assert!(
-                layout.matches_structural(
-                    &VbaRecordLayout::from_boundary_schema(&schema[1..]).unwrap()
+        symbols.bind(
+            b,
+            std::sync::Arc::as_ptr(layout) as usize,
+            || {
+                let identity = layout
+                    .identity()
+                    .map(|id| (&id.name, id.guid.to_le_bytes()));
+                format!(
+                    "layout:{}",
+                    serde_json::json!([identity, layout.boundary_schema()])
                 )
-            );
-            (
-                format!("layout:{:?}:{schema:?}", layout.identity()),
-                std::sync::Arc::as_ptr(&layouts[index]) as usize,
-            )
-        })
+            },
+            |name| {
+                use calcvba_automation::{com::Guid, vba_record::VbaRecordIdentity};
+                type LayoutName = (Option<(String, [u8; 16])>, Vec<u32>);
+                let (identity, schema): LayoutName =
+                    serde_json::from_str(name.strip_prefix("layout:").unwrap()).unwrap();
+                let identity = identity.map(|(name, bytes)| VbaRecordIdentity {
+                    name,
+                    guid: Guid::from_le_bytes(bytes),
+                });
+                assert_eq!(schema[0] as usize, schema.len() - 1);
+                let decoded = VbaRecordLayout::from_boundary_schema(&schema[1..]).unwrap();
+                let layout = &layouts[index];
+                assert!(layout.matches_structural(&decoded));
+                assert_eq!(layout.identity(), identity.as_ref());
+                std::sync::Arc::as_ptr(layout) as usize
+            },
+        )
     }
 
     pub(crate) fn target(
@@ -142,28 +165,22 @@ impl Literals {
         let target = Box::new(SetTarget::new(name));
         let ptr = std::ptr::from_ref(&*target);
         targets.push(target);
-        symbols.bind(b, ptr as usize, || {
-            (
-                format!("target:{name:?}"),
-                std::ptr::from_ref(&*targets[index]) as usize,
-            )
-        })
+        symbols.bind(
+            b,
+            ptr as usize,
+            || format!("target:{}", serde_json::json!(name)),
+            |name| {
+                let text: String =
+                    serde_json::from_str(name.strip_prefix("target:").unwrap()).unwrap();
+                let target = &*targets[index];
+                assert!(*target == SetTarget::new(&text));
+                std::ptr::from_ref(target) as usize
+            },
+        )
     }
 
     pub(crate) fn with_site<T>(&self, site: Site, f: impl FnOnce(&plain::MemberSite) -> T) -> T {
         f(&self.sites.borrow()[site.index])
-    }
-
-    pub(crate) fn text_name(&self, ptr: i64, len: i32) -> String {
-        let text = self
-            .texts
-            .borrow()
-            .iter()
-            .find(|s| s.as_ptr() as i64 == ptr && s.len() == len as usize)
-            .expect("text of this image")
-            .to_string();
-        debug_assert_eq!(self.text(&text) as i64, ptr);
-        text
     }
 
     pub(crate) fn site(&self, site: crate::plain::MemberSite) -> Site {

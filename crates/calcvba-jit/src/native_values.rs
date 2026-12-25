@@ -713,13 +713,18 @@ impl Values<'_> {
         args: &[CalcArg],
         dst: Option<CalcPlace>,
     ) {
-        let inputs = crate::library::lower_arguments(b, args, |b, operand| {
-            Ok((
-                self.cell(module, b, operand),
-                kind_of_operand(self.lower.layout, operand),
-            ))
-        })
-        .expect("admitted library arguments");
+        let inputs: Vec<_> = crate::library::arguments(args)
+            .map(|arg| {
+                let operand = match arg {
+                    crate::library::Argument::Value(value) => value,
+                    crate::library::Argument::Place(place) => &CalcOperand::Use(place),
+                };
+                (
+                    self.cell(module, b, operand),
+                    kind_of_operand(self.lower.layout, operand),
+                )
+            })
+            .collect();
         let (out, to) = if let Some(dst) = dst {
             let index = self.lower.layout.slot(dst).unwrap();
             (self.address(b, index), self.slot_kind(index))

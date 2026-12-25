@@ -6375,6 +6375,7 @@ pub(crate) unsafe extern "C" fn rt_jit_validate_assignment(
 /// The declared type at one Set, retained by the compiled image. Only project
 /// instances have a stable class identity in the image. A foreign object may
 /// require the host to decide on every assignment.
+#[derive(PartialEq)]
 pub(crate) struct SetTarget {
     name: Box<str>,
     last: std::cell::Cell<Option<(usize, i32, bool)>>,

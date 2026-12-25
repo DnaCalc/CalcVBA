@@ -369,3 +369,27 @@ fn final_code_names_a_typed_entry_within_its_project() {
             .eq(forms.iter().filter(|f| f.project == "Lib"))
     );
 }
+
+#[cfg(feature = "jit")]
+#[test]
+fn final_code_rejects_ambiguous_project_names() {
+    let image = |name| Module::load(name, VALUES).unwrap().to_image().unwrap();
+    let app = project(
+        "App",
+        vec![module("Main", sym::ModuleKind::Procedural, VALUES)],
+    );
+    let linked = Module::load_project_with_compiled_references(
+        &app,
+        &[&image("First"), &image("Second")],
+        &CatalogTypeLibResolver,
+        Mode::Native,
+    )
+    .unwrap();
+    let error = linked.relocatable_code().unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("ambiguous project name \"HostProject\""),
+        "{error}"
+    );
+}

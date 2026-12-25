@@ -298,7 +298,7 @@ impl Default for Answer {
 
 /// # Safety
 /// `run` is the live run, and the caller borrows neither it nor its state.
-unsafe extern "C" fn rt_jit_out_of_steps(run: *mut JitRun, at: At, left: u64) {
+pub(crate) unsafe extern "C" fn rt_jit_out_of_steps(run: *mut JitRun, at: At, left: u64) {
     let mut answer = Answer::default();
     match out_of_steps(at, left) {
         Next::GoOn(steps) => answer.steps = steps,
@@ -663,12 +663,15 @@ impl LowerFunc<'_> {
     ) -> Result<(), JitError> {
         let signature = signature(module);
         #[cfg(not(target_family = "wasm"))]
-        let address = self.symbols.bind(builder, keeping_registers()?, || {
-            (
-                "helper:keeping_registers".into(),
-                keeping_registers().expect("already built"),
-            )
-        });
+        let address = self.symbols.bind(
+            builder,
+            keeping_registers()?,
+            || "helper:keeping_registers".into(),
+            |name| {
+                assert_eq!(name, "helper:keeping_registers");
+                keeping_registers().expect("already built")
+            },
+        );
         // WebAssembly has locals in place of registers.
         #[cfg(target_family = "wasm")]
         let address = self.symbols.helper(builder, helper!(rt_jit_out_of_steps));

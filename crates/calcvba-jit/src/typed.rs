@@ -900,9 +900,17 @@ impl ScalarLower<'_> {
                     3,
                 ));
                 let out = b.ins().stack_addr(POINTER, output, 0);
-                let bytes = self.symbols.bind(b, text.as_ptr() as usize, || {
-                    (format!("text:{text:?}"), text.as_bytes().as_ptr() as usize)
-                });
+                let bytes = self.symbols.bind(
+                    b,
+                    text.as_ptr() as usize,
+                    || format!("text:{}", serde_json::json!(text)),
+                    |name| {
+                        let decoded: String =
+                            serde_json::from_str(name.strip_prefix("text:").unwrap()).unwrap();
+                        assert_eq!(&decoded, text);
+                        text.as_ptr() as usize
+                    },
+                );
                 let length = b.ins().iconst(POINTER, text.len() as i64);
                 self.helper(
                     b,

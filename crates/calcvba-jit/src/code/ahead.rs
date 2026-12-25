@@ -372,7 +372,7 @@ impl Job {
             {
                 return Ok((code, Some(body)));
             }
-            compile(&*later.configuration.isa, id, body)
+            compile(&*later.configuration.isa, id, body, false)
                 .map(|code| (code, None))
                 .map_err(|why| Failure::Code(later.no_code(self.at, self.frameless, &why)))
         });
@@ -386,14 +386,12 @@ pub(super) fn compile(
     isa: &dyn cranelift_codegen::isa::TargetIsa,
     id: ClifFuncId,
     function: NamedFunction,
+    export: bool,
 ) -> Result<Code, cranelift_codegen::CodegenError> {
     let body = calcvba_wasm_code::compile_with_symbols(
         isa,
         function.ir,
-        function
-            .names
-            .is_none()
-            .then_some(function.values.as_slice()),
+        (!export).then_some(function.values.as_slice()),
     )?;
     Ok(Code { id, body, frame: 0 })
 }
@@ -403,6 +401,7 @@ pub(super) fn compile(
     isa: &dyn cranelift_codegen::isa::TargetIsa,
     id: ClifFuncId,
     function: NamedFunction,
+    _export: bool,
 ) -> Result<Code, cranelift_codegen::CodegenError> {
     let mut context = cranelift_codegen::Context::for_function(function.ir);
     context
@@ -528,6 +527,16 @@ impl JitEngine {
         &self,
         programs: &[&CalcProgram],
     ) -> Result<Vec<ProcedureCode>, JitError> {
+        // Project names are the link keys in exported code.
+        let mut units = HashSet::new();
+        for program in programs {
+            if !units.insert(program.unit_name.to_ascii_lowercase()) {
+                return Err(JitError::Compile(format!(
+                    "ambiguous project name {:?} in relocatable code",
+                    program.unit_name
+                )));
+            }
+        }
         let configuration = JitConfiguration::native()?;
         let compiler = Compiler::prepare(programs, &configuration, Some(&mut Vec::new()), true)?;
         let code = compiler.into_code(&configuration);
@@ -562,27 +571,44 @@ impl NativeCode<'_> {
         id: ClifFuncId,
         mut function: NamedFunction,
     ) -> Result<ProcedureCode, JitError> {
-        let symbols = std::mem::take(function.names.as_mut().expect("export bindings"));
+        let symbols = function.names.take().expect("export bindings");
         #[cfg(not(target_family = "wasm"))]
         let signature = function.ir.signature.to_string().replace(' ', "");
-        let code = compile(&*self.later.configuration.isa, id, function)
+        let code = compile(&*self.later.configuration.isa, id, function, true)
             .map_err(|why| self.no_code(at, frameless, &why))?;
         let (bytes, names) = self.with_module(|module| {
             let callee = |id| {
                 let decl = module.declarations().get_function_decl(id);
                 // The only module-local call in an ordinary body is its
                 // own typed primary entry. Its module id is link-dependent.
-                if decl.linkage == Linkage::Local {
-                    debug_assert!(decl.linkage_name(id).starts_with("ox$typed$"));
+                let name = if decl.linkage == Linkage::Local {
                     format!(
-                        "typed:{:?}:{}:{}",
-                        self.later.programs[at.0].unit_name,
+                        "typed:{}:{}:{}",
+                        serde_json::json!(self.later.programs[at.0].unit_name),
                         at.1,
                         decl.signature.to_string().replace(' ', "")
                     )
                 } else {
                     format!("helper:{}", decl.linkage_name(id))
+                };
+                #[cfg(debug_assertions)]
+                {
+                    let linkage = if let Some(typed) = name.strip_prefix("typed:") {
+                        let (target, signature) = typed.rsplit_once(':').unwrap();
+                        assert_eq!(signature, decl.signature.to_string().replace(' ', ""));
+                        let (unit, procedure) = target.rsplit_once(':').unwrap();
+                        let unit: String = serde_json::from_str(unit).unwrap();
+                        let p = symbols::project(&self.later.programs, &unit);
+                        format!("ox$typed$p{p}$f{procedure}")
+                    } else {
+                        name.strip_prefix("helper:").unwrap().to_owned()
+                    };
+                    assert_eq!(
+                        module.get_name(&linkage),
+                        Some(cranelift_module::FuncOrDataId::Func(id))
+                    );
                 }
+                name
             };
             #[cfg(target_family = "wasm")]
             return Ok(code.body.relocatable(&symbols, callee));

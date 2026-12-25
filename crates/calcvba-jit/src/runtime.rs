@@ -1227,7 +1227,7 @@ pub(crate) struct SlotAlias {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct JitCallArgDesc {
     pub(crate) kind: i32,
     pub(crate) aux: i32,
@@ -1237,7 +1237,7 @@ pub(crate) struct JitCallArgDesc {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct JitCallArgNameDesc {
     pub(crate) ptr: i64,
     pub(crate) len: i32,
@@ -1245,7 +1245,7 @@ pub(crate) struct JitCallArgNameDesc {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct JitVariantOperandDesc {
     pub(crate) kind: i32,
     pub(crate) _pad: i32,

@@ -1393,10 +1393,7 @@ impl Writer<'_> {
             InstructionData::FloatCompare { cond, .. } => return self.compare_floats(cond, args),
             InstructionData::FuncAddr { func_ref, .. } => {
                 let id = self.function(func_ref)?;
-                self.body.code.push(0x41);
-                let at = self.body.code.len();
-                self.body.patches.push((at, Patch::Address(id)));
-                self.body.code.extend([0; 5]);
+                self.hole(Patch::Address(id), false);
                 self.finish_address(ty);
             }
             _ => return self.calculate_op(op, ty, args),
@@ -1712,12 +1709,14 @@ impl Body {
     /// assigned at link time have five zero bytes. An external call uses the
     /// same indirect form as it does in a running module.
     pub fn relocatable(
-        self,
+        mut self,
         symbols: &[String],
         function: impl Fn(FuncId) -> String,
     ) -> (Vec<u8>, Vec<String>) {
-        let (mut bytes, hints) = self.encode(self.code.clone());
-        let prefix = bytes.len() - self.code.len();
+        let code = std::mem::take(&mut self.code);
+        let length = code.len();
+        let (mut bytes, hints) = self.encode(code);
+        let prefix = bytes.len() - length;
         let signature = |s: &Signature| format!("{:?}->{:?}", s.0, s.1).replace(' ', "");
         let mut names = vec![format!("signature:{}", signature(&self.signature))];
         for &(offset, patch) in &self.patches {

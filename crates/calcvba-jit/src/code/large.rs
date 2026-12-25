@@ -70,7 +70,7 @@ pub(super) fn quick_code(
         .get_or_init(|| native_isa("none", "single_pass").ok())
         .as_ref()?;
     // A function this allocator refuses is optimized at once, and that reports what is wrong.
-    let code = compile(&**isa, id, function.clone()).ok()?;
+    let code = compile(&**isa, id, function.clone(), false).ok()?;
     Some((code, Box::new(function.clone())))
 }
 
@@ -176,7 +176,8 @@ impl NativeCode<'_> {
                             .map_err(module_err)
                     })
                     .map_err(|why| failed(&why))?;
-                let made = move || compile(&*isa, id, *function).map_err(|why| format!("{why:?}"));
+                let made =
+                    move || compile(&*isa, id, *function, false).map_err(|why| format!("{why:?}"));
                 std::thread::Builder::new()
                     .name("calcvba-jit".into())
                     .spawn(made)
@@ -231,7 +232,7 @@ impl NativeCode<'_> {
 ///
 /// # Safety
 /// As for the entry of a procedure; `program` and `proc` are the stub's own.
-unsafe extern "C" fn rt_jit_large(
+pub(crate) unsafe extern "C" fn rt_jit_large(
     run: *mut JitRun,
     state: *mut RawExecState,
     program: u32,

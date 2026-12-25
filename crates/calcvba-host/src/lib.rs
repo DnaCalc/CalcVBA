@@ -546,11 +546,16 @@ impl Module {
                     let program = programs[code.program];
                     let func = &program.funcs[code.procedure];
                     let module = if func.lines.module.is_empty() {
-                        // Synthetic class initializers have no source lines.
+                        // Synthetic members have no source lines.
+                        let proc = FuncId(code.procedure);
                         program
                             .classes
                             .iter()
-                            .find(|class| class.initialize == Some(FuncId(code.procedure)))
+                            .find(|class| {
+                                class.initialize == Some(proc)
+                                    || class.terminate == Some(proc)
+                                    || class.methods.iter().any(|method| method.proc == proc)
+                            })
                             .map_or("<project>", |class| class.name.as_str())
                     } else {
                         &func.lines.module
@@ -1951,5 +1956,38 @@ fn jit_error(error: calcvba_jit::JitError) -> Error {
         calcvba_jit::JitError::VbaCompile(message) => Error::Compile(message),
         calcvba_jit::JitError::Unsupported(reason) => Error::UnsupportedBackend(reason),
         other => Error::Backend(other.to_string()),
+    }
+}
+
+#[cfg(all(test, feature = "jit"))]
+#[test]
+fn class_entries_without_source_lines_keep_their_module_names() {
+    let class = |name: &str| sym::ModuleUnit {
+        module_name: name.into(),
+        module_kind: sym::ModuleKind::Class,
+        attributes: sym::ModuleAttributes::named(name),
+        source: "Private Sub Class_Terminate()\nEnd Sub\nPublic Sub ResetValue()\nEnd Sub\n".into(),
+    };
+    let manifest = sym::SymbolProjectManifest {
+        project_name: "Library".into(),
+        project_kind: sym::ProjectKind::Library,
+        modules: vec![class("First"), class("Second")],
+        references: vec![],
+        reference_projects: vec![],
+        conditional_constants: Default::default(),
+        conditional_compilation_target: Default::default(),
+        codepage: None,
+    };
+    let mut module =
+        Module::load_project(&manifest, &calcvba_symbol::CatalogTypeLibResolver).unwrap();
+    for func in &mut module.program.funcs {
+        func.lines.module.clear();
+    }
+    let forms = module.relocatable_code().unwrap();
+    for class in ["First", "Second"] {
+        for member in ["Class_Terminate", "ResetValue"] {
+            let key = format!("{class}.{member}");
+            assert!(forms.iter().any(|f| f.procedure == key), "{key}");
+        }
     }
 }

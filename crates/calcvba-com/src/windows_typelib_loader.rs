@@ -27,11 +27,11 @@ use std::ffi::c_void;
 #[cfg(target_os = "windows")]
 use std::ptr::null_mut;
 #[cfg(target_os = "windows")]
-use windows_sys::Win32::Foundation::ERROR_NO_MORE_ITEMS;
+use windows_sys::Win32::Foundation::{ERROR_MORE_DATA, ERROR_NO_MORE_ITEMS};
 #[cfg(target_os = "windows")]
 use windows_sys::Win32::System::Registry::{
-    HKEY, HKEY_CLASSES_ROOT, KEY_READ, REG_SZ, RegCloseKey, RegEnumKeyExW, RegOpenKeyExW,
-    RegQueryValueExW,
+    HKEY, HKEY_CLASSES_ROOT, KEY_READ, REG_SZ, RRF_RT_REG_SZ, RegCloseKey, RegEnumKeyExW,
+    RegGetValueW, RegOpenKeyExW, RegQueryValueExW,
 };
 
 #[cfg(any(test, target_os = "windows"))]
@@ -2629,6 +2629,138 @@ pub fn discover_registered_typelib_identities_by_name(
     Ok(matches)
 }
 
+/// `HKCR\\{subkey}`'s default string, with the environment variables of a `REG_EXPAND_SZ`
+/// replaced by their values.
+#[cfg(target_os = "windows")]
+fn reg_expanded_default_string(subkey: &str) -> Option<String> {
+    let subkey: Vec<u16> = subkey.encode_utf16().chain(std::iter::once(0)).collect();
+    let mut text = vec![0u16; 260];
+    loop {
+        let mut bytes = u32::try_from(text.len() * 2).ok()?;
+        // SAFETY: `subkey` is NUL-terminated, a null value name is the default value, and
+        // `bytes` is the size of the live buffer `text`, which RegGetValueW never exceeds.
+        let status = unsafe {
+            RegGetValueW(
+                HKEY_CLASSES_ROOT,
+                subkey.as_ptr(),
+                std::ptr::null(),
+                RRF_RT_REG_SZ,
+                std::ptr::null_mut(),
+                text.as_mut_ptr().cast(),
+                &mut bytes,
+            )
+        };
+        match status {
+            0 => {
+                let end = text.iter().position(|unit| *unit == 0)?;
+                return Some(String::from_utf16_lossy(&text[..end]));
+            }
+            ERROR_MORE_DATA if text.len() < 1 << 16 => text.resize(text.len() * 2, 0),
+            _ => return None,
+        }
+    }
+}
+
+/// The file of a type library's registered path: the path without quotes, and without the
+/// resource number of a library inside a program (`updater.exe\4`).
+#[cfg(any(test, target_os = "windows"))]
+fn typelib_path_file(path: &str) -> &str {
+    let path = path.trim().trim_matches('"');
+    match path.rsplit_once('\\') {
+        Some((file, resource))
+            if !resource.is_empty() && resource.bytes().all(|b| b.is_ascii_digit()) =>
+        {
+            file
+        }
+        _ => path,
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn a_registered_path_may_name_a_library_inside_a_program() {
+    assert_eq!(typelib_path_file(r"C:\a\up.exe\4"), r"C:\a\up.exe");
+    assert_eq!(typelib_path_file(r#""C:\a b\x.tlb""#), r"C:\a b\x.tlb");
+    assert_eq!(typelib_path_file(r"C:\a\msado15.dll"), r"C:\a\msado15.dll");
+}
+
+/// The type libraries registered on this computer whose file exists, one for each id, version
+/// and language, by description. Libraries registered as hidden or restricted (`LIBFLAGS`) are
+/// left out: they are not to be shown to users.
+///
+/// Windows keeps one `TypeLib` key for 32-bit and 64-bit programs, with a path for each under a
+/// library's language. A library with only one of the two is listed all the same: its types can
+/// be read from either, though its components may run in programs of that kind only.
+#[cfg(target_os = "windows")]
+pub fn installed_typelibs() -> Vec<crate::typelib::InstalledTypeLib> {
+    const HIDDEN_OR_RESTRICTED: u32 = 0x1 | 0x4;
+    let own_first = if cfg!(target_pointer_width = "64") {
+        ["win64", "win32"]
+    } else {
+        ["win32", "win64"]
+    };
+    let mut libraries = Vec::new();
+    for id in reg_enum_subkeys("TypeLib").unwrap_or_default() {
+        let Some(guid) = parse_guid_canonical_or_registry(&id) else {
+            continue;
+        };
+        for version in reg_enum_subkeys(&format!(r"TypeLib\{id}")).unwrap_or_default() {
+            let Some((major, minor)) = typelib_key_version(&version) else {
+                continue;
+            };
+            let root = format!(r"TypeLib\{id}\{version}");
+            let flags = reg_expanded_default_string(&format!(r"{root}\FLAGS"))
+                .and_then(|text| u32::from_str_radix(text.trim(), 16).ok())
+                .unwrap_or(0);
+            if flags & HIDDEN_OR_RESTRICTED != 0 {
+                continue;
+            }
+            let description = reg_expanded_default_string(&root).unwrap_or_default();
+            for language in reg_enum_subkeys(&root).unwrap_or_default() {
+                let Ok(lcid) = u32::from_str_radix(&language, 16) else {
+                    continue; // FLAGS, HELPDIR
+                };
+                let mut path = None;
+                let mut platforms = Vec::new();
+                for platform in own_first {
+                    let registered =
+                        reg_expanded_default_string(&format!(r"{root}\{language}\{platform}"));
+                    let Some(registered) = registered.map(|text| text.trim().to_string()) else {
+                        continue;
+                    };
+                    if std::path::Path::new(typelib_path_file(&registered)).is_file() {
+                        platforms.push(platform);
+                        path.get_or_insert(registered);
+                    }
+                }
+                let Some(path) = path else {
+                    continue;
+                };
+                platforms.sort_unstable();
+                libraries.push(crate::typelib::InstalledTypeLib {
+                    description: description.trim().to_string(),
+                    guid: guid.clone(),
+                    major_version: major,
+                    minor_version: minor,
+                    lcid,
+                    path,
+                    platforms,
+                });
+            }
+        }
+    }
+    libraries.sort_by_cached_key(|library| {
+        (
+            library.description.to_lowercase(),
+            library.guid.clone(),
+            library.major_version,
+            library.minor_version,
+            library.lcid,
+        )
+    });
+    libraries
+}
+
 /// Extracts identity metadata from a loaded ITypeLib pointer.
 #[cfg(target_os = "windows")]
 unsafe fn extract_typelib_identity(
@@ -4850,6 +4982,12 @@ pub fn discover_registered_typelib_identities_by_name(
         "registered typelib discovery not available on this platform for `{}`",
         reference_name.trim()
     ))
+}
+
+/// No type libraries are registered where there is no registry.
+#[cfg(not(target_os = "windows"))]
+pub fn installed_typelibs() -> Vec<crate::typelib::InstalledTypeLib> {
+    Vec::new()
 }
 
 #[cfg(not(target_os = "windows"))]

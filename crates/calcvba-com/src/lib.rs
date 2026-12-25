@@ -91,12 +91,12 @@ pub use runtime_state::{
     binding_from_typelib_metadata,
 };
 pub use typelib::{
-    ComDefaultValue, ComInterfaceIid, OptionalParamDefault, SourceTypeKind, TypeLibAppObject,
-    TypeLibCacheScope, TypeLibConstantMetadata, TypeLibEventDispatchPath, TypeLibEventMetadata,
-    TypeLibInterfaceMetadata, TypeLibMemberInvokeKind, TypeLibMemberMetadata, TypeLibMetadataBlob,
-    TypeLibParamType, TypeLibRecordField, TypeLibRecordFieldKind, TypeLibRecordInfo,
-    TypeLibRecordLayout, TypeLibResolveRequest, TypeLibResolvedIdentity, TypeLibWireType,
-    runtime_class_descriptor_from_typelib_metadata,
+    ComDefaultValue, ComInterfaceIid, InstalledTypeLib, OptionalParamDefault, SourceTypeKind,
+    TypeLibAppObject, TypeLibCacheScope, TypeLibConstantMetadata, TypeLibEventDispatchPath,
+    TypeLibEventMetadata, TypeLibInterfaceMetadata, TypeLibMemberInvokeKind, TypeLibMemberMetadata,
+    TypeLibMetadataBlob, TypeLibParamType, TypeLibRecordField, TypeLibRecordFieldKind,
+    TypeLibRecordInfo, TypeLibRecordLayout, TypeLibResolveRequest, TypeLibResolvedIdentity,
+    TypeLibWireType, runtime_class_descriptor_from_typelib_metadata,
 };
 pub use typelib_cache::TypeLibMetadataCacheState;
 #[cfg(target_os = "windows")]
@@ -209,6 +209,7 @@ pub use windows_test_dispatch::{
     TEST_NAMED_DISPID_INDEX, TEST_NAMED_DISPID_LHS, TEST_NAMED_DISPID_RHS, TEST_NAMED_DISPID_VALUE,
     create_calcvba_test_dispatch, raw_calcvba_test_dispatch_vtable_invoke,
 };
+pub use windows_typelib_loader::installed_typelibs;
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
 pub use windows_typelib_loader::live_member_metadata_from_dispatch;
 #[cfg(target_os = "windows")]

@@ -99,7 +99,7 @@ snake_case keys):
   "id": 7,
   "ok": true,
   "command": "symbol.at",
-  "protocol": "1.7",
+  "protocol": "1.8",
   "snapshot": 12,
   "data": { },
   "errors": [],
@@ -132,7 +132,7 @@ diagnostics are not the ones it last sent, and an empty list for a project
 that closed:
 
 ```json
-{"event": "diagnostics", "protocol": "1.7", "snapshot": 13, "data": {"project": "VBAProject", "diagnostics": [ ]}}
+{"event": "diagnostics", "protocol": "1.8", "snapshot": 13, "data": {"project": "VBAProject", "diagnostics": [ ]}}
 ```
 
 `diagnostics` is what the `diagnostics` command returns for the project at
@@ -156,7 +156,7 @@ carry) make no `module_text` event for it. An IDE on the shared service
 uses it to replace the text of a document another client changed:
 
 ```json
-{"event": "module_text", "protocol": "1.7", "snapshot": 21, "data": {"project": "Shared", "module": "Module2", "text": "Attribute VB_Name = ...", "version": 3}}
+{"event": "module_text", "protocol": "1.8", "snapshot": 21, "data": {"project": "Shared", "module": "Module2", "text": "Attribute VB_Name = ...", "version": 3}}
 ```
 
 A rename from another connection includes `previous_module` with the old
@@ -193,14 +193,14 @@ name and `module` with the new name, along with the updated text.
 The first request on a session is `initialize`:
 
 ```json
-{"id": 1, "command": "initialize", "args": {"protocol": "1.7", "client": {"name": "dnakode", "version": "0.1"}, "position_encoding": "utf-16", "events": ["diagnostics"]}}
+{"id": 1, "command": "initialize", "args": {"protocol": "1.8", "client": {"name": "dnakode", "version": "0.1"}, "position_encoding": "utf-16", "events": ["diagnostics"]}}
 ```
 
 The response data:
 
 ```json
 {
-  "protocol": "1.7",
+  "protocol": "1.8",
   "server": {"name": "calcvba-service", "version": "0.1.0"},
   "position_encoding": "utf-16",
   "commands": ["initialize", "shutdown", "ping", "workspace.open", "..."],
@@ -214,7 +214,8 @@ The response data:
   (1.1 added `skills.call`, 1.2 `edit.pretty_list` and `pretty_list` on
   the module commands, 1.3 the `module_text` event and `module.save`, 1.4
   `workspace`, 1.5 `linked` on `module.set_text` and `module.change`, 1.6
-  `watch.check`, and 1.7 a disk `path` on `module.add` and `module.rename`).
+  `watch.check`, 1.7 a disk `path` on `module.add` and `module.rename`, and
+  1.8 `project.set_references` and `reference.available`).
 - `position_encoding` is `utf-16` (the default: C# strings, Roslyn offsets)
   or `utf-8` (byte offsets). It sets what `column` and `offset` count.
 - `events` lists the events the client wants (`diagnostics`,
@@ -332,6 +333,8 @@ the next run on it; 73 ms from process start to exit.
 | `workspace.close` | `project` | `{closed}`; its modules leave the workspace and projects referencing it no longer find it. On a listening service, a project another connected client opened stays open for it: `closed: false` (1.3) |
 | `workspace.open_inline` | `project: {name, modules: [{name, kind, text}], references?: [name]}` | `{projects: [ProjectInfo]}` |
 | `workspace.status` | | `{projects: [ProjectInfo]}` |
+| `project.set_references` | `project`, `references: [Reference]` | `{projects: [ProjectInfo]}`, the project last, after the open projects it references, directly or not |
+| `reference.available` | | `{libraries: [Library]}` |
 
 A project is known by the file it was read from: opening a file whose
 project is already open (by any spelling of its path) answers that project
@@ -355,6 +358,39 @@ the workspace; the file is not written.
 - `ProjectInfo` is `{name, modules: [ModuleInfo], references: [name]}`;
   `ModuleInfo` is `{name, project, kind, version, line_count, file?}`.
 - `kind` is `standard`, `class`, `document` or `form`.
+- `project.set_references` (1.8) gives an open project the references listed,
+  in place of the ones it has, in one snapshot. Every module keeps its text,
+  unsaved edits included. It replaces closing and reopening the project,
+  which a project another client has open does not take part in. A
+  `Reference` is one of
+  `{kind: "project", include}` (a `.basproj` or `.vbp`, absolute or from the
+  project file's folder), `{kind: "host", include}` (a host object model),
+  `{kind: "type_library", include, guid?, version_major?, version_minor?,
+  lcid?, import_lib?}` and `{kind: "native", include, path?}`: a project
+  file's reference items, meaning what they mean there. As there, names are
+  looked up in projects first, then type libraries, then native libraries,
+  each in the order given. A project that is not open is opened, with the
+  projects it references, and stays open as if each client that opened the
+  referring project had opened it. A project no longer referenced stays open
+  until its clients close it. Refused with nothing changed: `load_failed`
+  (a project file that cannot be read, or that is or references the project
+  itself), `duplicate_project`, `conflicting_edits` (as `workspace.open`) and
+  `invalid_args` (a malformed reference, or the project of an Office file). A
+  library that cannot be found is not refused, as in a project file. The
+  project system owns the project file and writes its reference items.
+- `reference.available` (1.8) lists the type libraries registered on the
+  computer, sorted by description, for a list as in the VBE's Tools >
+  References. A `Library` is `{description, guid, version_major,
+  version_minor, lcid, path, platforms}`, one for each id, version and
+  language. `description` is what the library is registered as and can be
+  empty. Windows keeps one registration for 32-bit and 64-bit programs, with
+  a path for each: `platforms` holds `win32`, `win64` or both, those whose
+  file exists, and `path` is the one for the service's own kind, or the other
+  where there is only that. A library registered for one kind only is listed,
+  since its types can be read, though its components may not run in programs
+  of the other kind. Left out: libraries whose files are gone, and those
+  registered as hidden or restricted, which are not for users. The list is
+  empty where there is no Windows registry.
 - `module.add` with `path` (1.7) inserts a file-backed module. Give an absolute
   path or a path relative to the project file. For a new file the service
   creates it with the module text under the edit lock. For an existing file

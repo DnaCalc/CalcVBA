@@ -993,3 +993,184 @@ fn a_rename_in_a_file_two_projects_include_is_planned_and_checked_in_both() {
     let compiled = session.ok("compile", json!({"project": "Root"}));
     assert_eq!(compiled["ok"], json!(true), "{compiled}");
 }
+
+fn names(projects: &Value) -> Vec<String> {
+    projects
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|project| project["name"].as_str().unwrap().to_string())
+        .collect()
+}
+
+// 1.8: an open project takes other references in one snapshot, with every
+// module's unsaved text and without its file being read again; what cannot be
+// referenced leaves the workspace as it was.
+#[test]
+fn an_open_project_takes_other_references_and_keeps_its_unsaved_text() {
+    let app = app_and_lib("set-references");
+    let dir = app.parent().unwrap().parent().unwrap().to_path_buf();
+    let mut session = Session::started();
+    session.open(&app);
+    let edited = format!("{APP_CODE}' unsaved\r\n");
+    session.ok(
+        "module.set_text",
+        json!({"module": "AppCode", "text": edited}),
+    );
+    let lib_edited = format!("{LIB_CODE}' unsaved too\r\n");
+    session.ok(
+        "module.set_text",
+        json!({"module": "LibCode", "text": lib_edited}),
+    );
+    let errors =
+        |session: &mut Session| error_count(&session.ok("diagnostics", json!({"project": "App"})));
+    let text = |session: &mut Session, module: &str| {
+        session.ok("module.text", json!({"module": module}))["text"].clone()
+    };
+    assert_eq!(errors(&mut session), 0);
+
+    let set = session.ok(
+        "project.set_references",
+        json!({"project": "App", "references": []}),
+    );
+    assert_eq!(names(&set["projects"]), ["App"]);
+    assert_eq!(set["projects"][0]["references"], json!([]));
+    assert!(errors(&mut session) > 0);
+    assert_eq!(text(&mut session, "AppCode"), json!(edited));
+    // Lib is no longer referenced, and open until it is closed.
+    assert_eq!(text(&mut session, "LibCode"), json!(lib_edited));
+
+    let before = session.call("ping", json!({}))["snapshot"].clone();
+    write(
+        &dir,
+        "Circle/Circle.basproj",
+        &basproj(
+            "Circle",
+            r#"<ProjectReference Include="../App/App.basproj"/>"#,
+        ),
+    );
+    write(&dir, "Second/Second.basproj", &basproj("Lib", ""));
+    let project = |include: &str| json!([{"kind": "project", "include": include}]);
+    for (references, code) in [
+        (project("../Gone/Gone.basproj"), "load_failed"),
+        (project("App.basproj"), "load_failed"),
+        (project("../Circle/Circle.basproj"), "load_failed"),
+        (project("../Second/Second.basproj"), "duplicate_project"),
+        (json!([{"kind": "other", "include": "x"}]), "invalid_args"),
+        (
+            json!([{"kind": "type_library", "include": "x", "version_major": 70000}]),
+            "invalid_args",
+        ),
+        (json!("Lib"), "invalid_args"),
+    ] {
+        let error = session.error(
+            "project.set_references",
+            json!({"project": "App", "references": references}),
+        );
+        assert_eq!(error["code"], json!(code), "{references}: {error}");
+    }
+    assert_eq!(session.call("ping", json!({}))["snapshot"], before);
+    let status = session.ok("workspace.status", json!({}));
+    assert_eq!(names(&status["projects"]).len(), 2, "{status}");
+
+    let set = session.ok(
+        "project.set_references",
+        json!({"project": "App", "references": project("../Lib/Lib.basproj")}),
+    );
+    assert_eq!(names(&set["projects"]), ["Lib", "App"]);
+    assert_eq!(errors(&mut session), 0);
+    assert_eq!(text(&mut session, "AppCode"), json!(edited));
+    assert_eq!(text(&mut session, "LibCode"), json!(lib_edited));
+
+    // Lib closed, the reference opens it from its file.
+    session.ok(
+        "project.set_references",
+        json!({"project": "App", "references": []}),
+    );
+    session.ok("workspace.close", json!({"project": "Lib"}));
+    session.ok(
+        "project.set_references",
+        json!({"project": "App", "references": project("../Lib/Lib.basproj")}),
+    );
+    assert_eq!(text(&mut session, "LibCode"), json!(LIB_CODE));
+    assert_eq!(errors(&mut session), 0);
+
+    // Lib must not come to reference App through the open projects either.
+    let error = session.error(
+        "project.set_references",
+        json!({"project": "Lib", "references": project("../App/App.basproj")}),
+    );
+    assert_eq!(error["code"], json!("load_failed"), "{error}");
+}
+
+// The order names are looked up in is a project file's, whatever order the
+// references are given in, and each kind is what the loader makes of its item.
+#[test]
+fn set_references_are_in_a_project_files_order() {
+    let app = app_and_lib("set-references-order");
+    let mut session = Session::started();
+    session.open(&app);
+    let set = session.ok(
+        "project.set_references",
+        json!({"project": "App", "references": [
+            {"kind": "native", "include": "user32"},
+            {"kind": "type_library", "include": "Second", "import_lib": "second.tlb"},
+            {"kind": "project", "include": "../Lib/Lib.basproj"},
+            {"kind": "type_library", "include": "First", "guid": "{420B2830-E718-11CF-893D-00A0C9054228}",
+             "version_major": 1, "version_minor": 0, "lcid": 0},
+            {"kind": "host", "include": "Excel.Application"},
+        ]}),
+    );
+    assert_eq!(
+        set["projects"][1]["references"],
+        json!(["Lib", "Excel.Application", "Second", "First", "user32"])
+    );
+}
+
+#[cfg(target_os = "windows")]
+#[test]
+fn the_installed_type_libraries_are_listed_and_can_be_referenced() {
+    let dir = scratch("available");
+    let project = write(
+        &dir,
+        "P.basproj",
+        &basproj("P", r#"<Module Include="Module1.bas"/>"#),
+    );
+    write(
+        &dir,
+        "Module1.bas",
+        "Attribute VB_Name = \"Module1\"\r\nOption Explicit\r\nSub Main()\r\n    Dim d As New Dictionary\r\n    d.CompareMode = TextCompare\r\nEnd Sub\r\n",
+    );
+    let mut session = Session::started();
+    let available = session.ok("reference.available", json!({}));
+    let libraries = available["libraries"].as_array().unwrap();
+    let description = |library: &Value| library["description"].as_str().unwrap().to_lowercase();
+    assert!(libraries.is_sorted_by_key(description));
+    for library in libraries {
+        let platforms = library["platforms"].as_array().unwrap();
+        assert!(!platforms.is_empty(), "{library}");
+        let path = library["path"].as_str().unwrap();
+        assert!(!path.is_empty() && !path.contains('%'), "{library}");
+    }
+    let scripting = libraries
+        .iter()
+        .find(|library| library["guid"] == json!("{420B2830-E718-11CF-893D-00A0C9054228}"))
+        .expect("Windows has the Scripting Runtime");
+    assert_eq!(
+        scripting["description"],
+        json!("Microsoft Scripting Runtime")
+    );
+    assert_eq!(scripting["version_major"], json!(1));
+
+    session.open(&project);
+    assert!(error_count(&session.ok("diagnostics", json!({}))) > 0);
+    session.ok(
+        "project.set_references",
+        json!({"references": [{
+            "kind": "type_library", "include": "Scripting", "guid": scripting["guid"],
+            "version_major": scripting["version_major"], "version_minor": scripting["version_minor"],
+            "lcid": scripting["lcid"],
+        }]}),
+    );
+    assert_eq!(error_count(&session.ok("diagnostics", json!({}))), 0);
+}

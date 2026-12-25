@@ -8,8 +8,8 @@ use std::time::Instant;
 use calcvba_language_service::pretty::changed_ranges;
 use calcvba_language_service::{
     CompletionItem, Diagnostic, DiagnosticSeverity, DocumentElement, DocumentNode, ExcludedKind,
-    Location, ModuleId, ModuleKind, NameKind, ProjectId, RenameError, Solution, Symbol, TextEdit,
-    TextRange, Workspace, WorkspaceDiagnostic, WorkspaceError,
+    Location, ModuleId, ModuleKind, NameKind, NewReference, ProjectId, RenameError, Solution,
+    Symbol, TextEdit, TextRange, Workspace, WorkspaceDiagnostic, WorkspaceError,
 };
 use calcvba_symbol::manifest::{
     ModuleAttributes, ModuleUnit, ProjectKind, ProjectReference, SymbolProjectManifest,
@@ -59,6 +59,10 @@ pub struct Server {
     saved: std::collections::HashMap<ModuleId, String>,
     /// How many connected clients hold each project open ([`Client::opened`]).
     holds: std::collections::HashMap<ProjectId, usize>,
+    /// The projects each `project.set_references` made a project reference
+    /// (the project, and those with the projects they reference): every
+    /// client that opened the project holds them too ([`Self::adopt`]).
+    referenced: Vec<(ProjectId, Vec<ProjectId>)>,
     /// Whose workspace this is, as `initialize` reports it (cvr1 06:00
     /// finding 8): every connection's of a `--listen` service, or this
     /// stdio client's alone.
@@ -104,6 +108,8 @@ pub struct Client {
     /// though its snapshot holds it: another client's unsaved text in a
     /// project this client opened after it (the client read the file).
     owed: Vec<ModuleId>,
+    /// How many of [`Server::referenced`] this client has taken account of.
+    adopted: usize,
 }
 
 impl Default for Server {
@@ -127,6 +133,7 @@ impl Server {
             skills,
             saved: Default::default(),
             holds: Default::default(),
+            referenced: Vec::new(),
             workspace: WorkspaceKind::default(),
         }
     }
@@ -233,6 +240,7 @@ impl Server {
     /// The event lines to write after the last response: the client's
     /// `module_text` events, then its `diagnostics` events.
     pub fn events(&mut self) -> Vec<String> {
+        self.adopt();
         let mut lines = self.text_events();
         lines.extend(self.diagnostics_events());
         lines
@@ -365,6 +373,57 @@ impl Server {
         }
     }
 
+    /// Hold what other clients made this client's projects reference, as if
+    /// it had opened the project with those references.
+    fn adopt(&mut self) {
+        let new = self.referenced[self.client.adopted..].to_vec();
+        self.client.adopted = self.referenced.len();
+        for (project, referenced) in new {
+            if self.client.opened.contains(&project) {
+                self.owe_unsaved(&referenced);
+                self.hold(&referenced);
+            }
+        }
+    }
+
+    /// Owe the client the unsaved text of each of `projects` it did not have
+    /// open: it reads their files.
+    fn owe_unsaved(&mut self, projects: &[ProjectId]) {
+        if !self.client.text_events {
+            return;
+        }
+        for project in projects {
+            if self.client.opened.contains(project) {
+                continue;
+            }
+            for module in self.ws.modules(*project) {
+                let unsaved = self.saved.get(&module).is_some_and(|sha| {
+                    self.ws
+                        .module_text(module)
+                        .is_some_and(|text| sha256_hex(text.as_bytes()) != *sha)
+                });
+                if unsaved {
+                    self.client.owed.push(module);
+                }
+            }
+        }
+    }
+
+    /// Note the module files of `projects` as read: what `module.save` may
+    /// write over.
+    fn note_saved(&mut self, projects: &[ProjectId]) {
+        for project in projects {
+            for module in self.ws.modules(*project) {
+                if self.ws.module_file(module).is_some()
+                    && !self.saved.contains_key(&module)
+                    && let Some(text) = self.ws.module_text(module)
+                {
+                    self.saved.insert(module, sha256_hex(text.as_bytes()));
+                }
+            }
+        }
+    }
+
     /// One client fewer holds `project`; whether another still does.
     fn let_go(&mut self, project: ProjectId) -> bool {
         match self.holds.get_mut(&project) {
@@ -432,6 +491,8 @@ impl Server {
             "workspace.open_inline" => self.open_inline(args),
             "workspace.close" => self.close(args),
             "workspace.status" => Ok(json!({"projects": self.project_infos(&self.ws.projects())})),
+            "project.set_references" => self.set_references(args),
+            "reference.available" => Ok(available_references()),
             "module.text" => self.module_text(args),
             "module.add" => self.module_add(args),
             "module.rename" => self.module_rename(args),
@@ -516,6 +577,7 @@ impl Server {
         self.client.diagnostics_events = events.contains(&"diagnostics");
         self.client.text_events = events.contains(&"module_text");
         self.client.texts_seen = Some(self.ws.current_solution());
+        self.client.adopted = self.referenced.len();
         self.client.published_snapshot = None;
         self.client.published.clear();
         let mut data = json!({
@@ -614,36 +676,45 @@ impl Server {
         self.publish_open(base, candidate.current_solution(), &ids, &live)?;
         // A project another client has open may hold its unsaved text,
         // which this client, reading the files, does not have.
-        if self.client.text_events {
-            for project in &ids {
-                if !live.contains(project) || self.client.opened.contains(project) {
-                    continue;
-                }
-                for module in self.ws.modules(*project) {
-                    let unsaved = self.saved.get(&module).is_some_and(|sha| {
-                        self.ws
-                            .module_text(module)
-                            .is_some_and(|text| sha256_hex(text.as_bytes()) != *sha)
-                    });
-                    if unsaved {
-                        self.client.owed.push(module);
-                    }
-                }
-            }
-        }
+        let shared: Vec<_> = ids.iter().copied().filter(|p| live.contains(p)).collect();
+        self.owe_unsaved(&shared);
         self.hold(&ids);
-        // The module files as read: what `module.save` may write over.
-        for project in &ids {
-            for module in self.ws.modules(*project) {
-                if self.ws.module_file(module).is_some()
-                    && !self.saved.contains_key(&module)
-                    && let Some(text) = self.ws.module_text(module)
-                {
-                    self.saved.insert(module, sha256_hex(text.as_bytes()));
-                }
-            }
-        }
+        self.note_saved(&ids);
         Ok(json!({"projects": self.project_infos(&ids)}))
+    }
+
+    /// Give an open project other references, its modules' text as it is.
+    /// The client writes the project file.
+    fn set_references(&mut self, args: &Value) -> Outcome {
+        let project = self.project_arg(args)?;
+        let origin = self.ws.project_origin(project);
+        if origin.is_some_and(Workspace::is_office_project_path) {
+            return Err(fail(
+                codes::INVALID_ARGS,
+                "an Office file's references are changed in the Office file",
+            ));
+        }
+        let folder = origin.and_then(Path::parent);
+        let references = args
+            .get("references")
+            .and_then(Value::as_array)
+            .ok_or_else(|| fail(codes::INVALID_ARGS, "`references` is an array"))?
+            .iter()
+            .map(|reference| reference_arg(reference, folder))
+            .collect::<Result<Vec<_>, _>>()?;
+        let base = self.ws.snapshot();
+        let live = self.ws.projects();
+        let next = self
+            .ws
+            .with_references(project, references)
+            .map_err(workspace_failure)?;
+        let closure = next.project_closure(project);
+        self.publish_open(base, next, &closure, &live)?;
+        self.note_saved(&closure);
+        let referenced = closure.iter().copied().filter(|p| *p != project).collect();
+        self.referenced.push((project, referenced));
+        self.adopt();
+        Ok(json!({"projects": self.project_infos(&closure)}))
     }
 
     /// Publish the open and all its linked documents together. A common unsaved
@@ -2052,6 +2123,89 @@ fn outline_kind(kind: calcvba_language_service::OutlineKind) -> &'static str {
         OutlineKind::Const => "const",
         OutlineKind::Variable => "variable",
     }
+}
+
+/// One of `project.set_references`' `references`. A project's `include` is
+/// a path, absolute or from `folder`, the referring project's.
+fn reference_arg(reference: &Value, folder: Option<&Path>) -> Result<NewReference, Failure> {
+    let include = str_arg(reference, "include")?;
+    let text = |name: &str| match reference.get(name) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(text)) => Ok(Some(text.clone())),
+        Some(_) => Err(fail(codes::INVALID_ARGS, format!("`{name}` is a string"))),
+    };
+    let number = |name: &str| match reference.get(name) {
+        None | Some(Value::Null) => Ok(None),
+        Some(value) => value
+            .as_u64()
+            .and_then(|number| u32::try_from(number).ok())
+            .map(Some)
+            .ok_or_else(|| fail(codes::INVALID_ARGS, format!("`{name}` is a number"))),
+    };
+    let version = |name: &str| {
+        number(name)?
+            .map(u16::try_from)
+            .transpose()
+            .map_err(|_| fail(codes::INVALID_ARGS, format!("`{name}` is at most 65535")))
+    };
+    Ok(NewReference::Other(match str_arg(reference, "kind")? {
+        "project" => {
+            let path = Path::new(include);
+            let path = match folder {
+                _ if path.is_absolute() => path.to_path_buf(),
+                Some(folder) => folder.join(path),
+                None => {
+                    return Err(fail(
+                        codes::INVALID_ARGS,
+                        "give an absolute `include` for a reference of an inline project",
+                    ));
+                }
+            };
+            return Ok(NewReference::ProjectFile(path));
+        }
+        "host" => ProjectReference::HostInjected {
+            referenced_project_name: include.to_string(),
+        },
+        "type_library" => ProjectReference::TypeLibrary {
+            name: include.to_string(),
+            guid: text("guid")?,
+            version_major: version("version_major")?,
+            version_minor: version("version_minor")?,
+            lcid: number("lcid")?,
+            import_lib: text("import_lib")?,
+        },
+        "native" => ProjectReference::Native {
+            name: include.to_string(),
+            path: text("path")?,
+        },
+        other => {
+            return Err(fail(
+                codes::INVALID_ARGS,
+                format!(
+                    "a reference is a `project`, `host`, `type_library` or `native`, not `{other}`"
+                ),
+            ));
+        }
+    }))
+}
+
+/// The type libraries registered on this computer.
+fn available_references() -> Value {
+    let libraries: Vec<Value> = calcvba_com::installed_typelibs()
+        .into_iter()
+        .map(|library| {
+            json!({
+                "description": library.description,
+                "guid": library.guid,
+                "version_major": library.major_version,
+                "version_minor": library.minor_version,
+                "lcid": library.lcid,
+                "path": library.path,
+                "platforms": library.platforms,
+            })
+        })
+        .collect();
+    json!({"libraries": libraries})
 }
 
 fn workspace_failure(error: WorkspaceError) -> Failure {

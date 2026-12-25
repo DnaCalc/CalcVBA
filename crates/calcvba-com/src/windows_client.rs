@@ -127,6 +127,30 @@ impl Drop for OwnedComInterface {
     }
 }
 
+/// Keeps COM running in this process from the first call on.
+///
+/// COM shuts down when the last thread that started it ends, and combase then frees its
+/// registration data. A type library is also read on threads that never start COM, so such a
+/// reader would lose COM in the middle of a call when another thread ends.
+#[cfg(target_os = "windows")]
+pub(crate) fn keep_com_running() -> Result<(), String> {
+    use windows_sys::Win32::System::Com::{CO_MTA_USAGE_COOKIE, CoIncrementMTAUsage};
+    static STARTED: std::sync::OnceLock<i32> = std::sync::OnceLock::new();
+    let hr = *STARTED.get_or_init(|| {
+        let mut cookie: CO_MTA_USAGE_COOKIE = std::ptr::null_mut();
+        // SAFETY: `cookie` is a live out-slot. It is never given back: the use lasts as long
+        // as the process.
+        unsafe { CoIncrementMTAUsage(&mut cookie) }
+    });
+    if hr < 0 {
+        return Err(format!(
+            "COM could not be started: HRESULT=0x{:08X}",
+            hr as u32
+        ));
+    }
+    Ok(())
+}
+
 #[cfg(target_os = "windows")]
 #[repr(C)]
 pub struct RawIDispatchVtbl {

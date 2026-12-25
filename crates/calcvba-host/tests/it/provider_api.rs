@@ -227,6 +227,17 @@ fn client(provider: &dyn api::RuntimeProvider, backend: api::Backend) {
         session.bind("Api", "Hidden", api::ProcedureKind::Sub),
         Err(api::Error::UnknownProcedure(_))
     ));
+    let hidden = session
+        .bind_private("api", "hidden", api::ProcedureKind::Sub)
+        .unwrap();
+    assert_eq!(
+        session.call_bound(&hidden, &[], 100).unwrap(),
+        api::Variant::empty()
+    );
+    assert!(matches!(
+        session.bind_private("Api", "Touch", api::ProcedureKind::Sub),
+        Err(api::Error::UnknownProcedure(_))
+    ));
     let touch = session
         .bind("Api", "Touch", api::ProcedureKind::Sub)
         .unwrap();

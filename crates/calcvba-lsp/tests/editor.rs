@@ -1,0 +1,468 @@
+//! An editor's session with the language server, over its real framing.
+
+use std::collections::VecDeque;
+use std::io::{BufRead, BufReader, PipeReader, PipeWriter, Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::thread::JoinHandle;
+
+use calcvba_lsp::{Backend, serve, uri};
+use serde_json::{Value, json};
+
+struct Editor {
+    to: PipeWriter,
+    from: BufReader<PipeReader>,
+    /// Messages of the server that no test step has looked at.
+    seen: VecDeque<Value>,
+    next: u64,
+    server: Option<JoinHandle<i32>>,
+}
+
+impl Editor {
+    fn start(folder: Option<&Path>, backend: Backend) -> Editor {
+        let (server_in, to) = std::io::pipe().unwrap();
+        let (from, server_out) = std::io::pipe().unwrap();
+        let server = std::thread::spawn(move || serve(server_in, server_out, backend));
+        let mut editor = Editor {
+            to,
+            from: BufReader::new(from),
+            seen: VecDeque::new(),
+            next: 0,
+            server: Some(server),
+        };
+        let folders: Vec<Value> = folder
+            .iter()
+            .map(|f| json!({"uri": uri::from_path(f), "name": "test"}))
+            .collect();
+        let answer = editor.request(
+            "initialize",
+            json!({
+                "processId": null,
+                "capabilities": {"workspace": {"applyEdit": true}},
+                "workspaceFolders": folders,
+            }),
+        );
+        assert_eq!(answer["capabilities"]["hoverProvider"], true);
+        editor.notify("initialized", json!({}));
+        editor
+    }
+
+    fn send(&mut self, message: &Value) {
+        let body = message.to_string();
+        write!(self.to, "Content-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+    }
+
+    fn notify(&mut self, method: &str, params: Value) {
+        self.send(&json!({"jsonrpc": "2.0", "method": method, "params": params}));
+    }
+
+    fn read(&mut self) -> Value {
+        let mut length = 0;
+        loop {
+            let mut line = String::new();
+            assert!(
+                self.from.read_line(&mut line).unwrap() > 0,
+                "the server closed"
+            );
+            match line.trim().split_once(':') {
+                Some((_, value)) => length = value.trim().parse().unwrap(),
+                None => break,
+            }
+        }
+        let mut body = vec![0; length];
+        self.from.read_exact(&mut body).unwrap();
+        serde_json::from_slice(&body).unwrap()
+    }
+
+    fn reply(&mut self, method: &str, params: Value) -> Value {
+        self.next += 1;
+        let id = self.next;
+        self.send(&json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}));
+        loop {
+            let message = self.read();
+            if message["id"] == id && message.get("method").is_none() {
+                return message;
+            }
+            self.seen.push_back(message);
+        }
+    }
+
+    fn request(&mut self, method: &str, params: Value) -> Value {
+        let mut reply = self.reply(method, params);
+        assert!(reply.get("error").is_none(), "{method}: {reply}");
+        reply["result"].take()
+    }
+
+    /// The next message of the server with this method that `wanted` takes.
+    fn wait(&mut self, method: &str, wanted: impl Fn(&Value) -> bool) -> Value {
+        loop {
+            let message = match self.seen.pop_front() {
+                Some(message) => message,
+                None => self.read(),
+            };
+            if message["method"] == method && wanted(&message["params"]) {
+                return message;
+            }
+        }
+    }
+
+    fn open(&mut self, path: &Path, text: &str) -> String {
+        let uri = uri::from_path(path);
+        self.notify(
+            "textDocument/didOpen",
+            json!({"textDocument": {"uri": uri, "languageId": "vba", "version": 1, "text": text}}),
+        );
+        uri
+    }
+
+    /// Wait for the diagnostics of a document that `wanted` takes: their
+    /// messages.
+    fn diagnostics(&mut self, uri: &str, wanted: impl Fn(&[Value]) -> bool) -> Vec<Value> {
+        let message = self.wait("textDocument/publishDiagnostics", |params| {
+            params["uri"] == uri && wanted(params["diagnostics"].as_array().unwrap())
+        });
+        message["params"]["diagnostics"].as_array().unwrap().clone()
+    }
+
+    fn exit(mut self) {
+        self.request("shutdown", Value::Null);
+        self.notify("exit", Value::Null);
+        assert_eq!(self.server.take().unwrap().join().unwrap(), 0);
+    }
+}
+
+fn at(uri: &str, line: u32, character: u32) -> Value {
+    json!({"textDocument": {"uri": uri}, "position": {"line": line, "character": character}})
+}
+
+fn folder() -> PathBuf {
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let path = std::env::temp_dir().join(format!(
+        "calcvba-lsp-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::create_dir_all(&path).unwrap();
+    std::fs::canonicalize(path).unwrap()
+}
+
+const MAIN: &str = "Attribute VB_Name = \"Main\"\r\nOption Explicit\r\n' Größe 😀\r\nPublic Sub Run()\r\n    Dim total As Long\r\n    total = Twice(21)\r\n    Debug.Print total\r\nEnd Sub\r\n";
+const MATHS: &str = "Attribute VB_Name = \"Maths\"\r\nOption Explicit\r\nPublic Function Twice(ByVal x As Long) As Long\r\n    Twice = x * 2\r\nEnd Function\r\n";
+
+/// A project of two modules.
+fn project() -> PathBuf {
+    let folder = folder();
+    std::fs::write(
+        folder.join("Demo.basproj"),
+        "<Project Sdk=\"CalcVBA.Sdk\">\n  <PropertyGroup>\n    <OutputType>HostModule</OutputType>\n    <ProjectName>Demo</ProjectName>\n  </PropertyGroup>\n  <ItemGroup>\n    <Module Include=\"Main.bas\" />\n    <Module Include=\"Maths.bas\" />\n  </ItemGroup>\n</Project>\n",
+    )
+    .unwrap();
+    std::fs::write(folder.join("Main.bas"), MAIN).unwrap();
+    std::fs::write(folder.join("Maths.bas"), MATHS).unwrap();
+    folder
+}
+
+#[test]
+fn an_editor_reads_and_navigates_a_project() {
+    let folder = project();
+    let mut editor = Editor::start(Some(&folder), Backend::Private);
+    let main = editor.open(&folder.join("Main.bas"), MAIN);
+    let maths = uri::from_path(&folder.join("Maths.bas"));
+
+    let hover = editor.request("textDocument/hover", at(&main, 5, 14));
+    let text = hover["contents"]["value"].as_str().unwrap();
+    assert!(text.contains("Function Twice(ByVal x As Long)"), "{text}");
+
+    let definition = editor.request("textDocument/definition", at(&main, 5, 14));
+    assert_eq!(definition["uri"], maths);
+    assert_eq!(
+        definition["range"]["start"],
+        json!({"line": 2, "character": 16})
+    );
+
+    let mut query = at(&main, 5, 14);
+    query["context"] = json!({"includeDeclaration": false});
+    let references = editor.request("textDocument/references", query);
+    let files: Vec<&Value> = references
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| &r["uri"])
+        .collect();
+    assert_eq!(files.iter().filter(|f| ***f == json!(main)).count(), 1);
+    assert_eq!(files.iter().filter(|f| ***f == json!(maths)).count(), 1);
+
+    let marks = editor.request("textDocument/documentHighlight", at(&main, 6, 18));
+    assert_eq!(marks.as_array().unwrap().len(), 3, "{marks}");
+
+    let outline = editor.request(
+        "textDocument/documentSymbol",
+        json!({"textDocument": {"uri": main}}),
+    );
+    assert_eq!(outline[0]["name"], "Run");
+    assert_eq!(outline[0]["kind"], 12);
+
+    let found = editor.request("workspace/symbol", json!({"query": "twi"}));
+    assert_eq!(found[0]["location"]["uri"], maths, "{found}");
+
+    let help = editor.request("textDocument/signatureHelp", at(&main, 5, 18));
+    assert_eq!(help["activeParameter"], 0);
+    assert_eq!(
+        help["signatures"][0]["parameters"][0]["label"],
+        "ByVal x As Long"
+    );
+
+    let tokens = editor.request(
+        "textDocument/semanticTokens/full",
+        json!({"textDocument": {"uri": main}}),
+    );
+    let tokens = tokens["data"].as_array().unwrap();
+    assert!(tokens.len() > 50 && tokens.len().is_multiple_of(5));
+
+    // Nothing at a place is an answer.
+    assert_eq!(
+        editor.request("textDocument/hover", at(&main, 1, 3)),
+        Value::Null
+    );
+    let unknown = editor.reply("textDocument/moniker", at(&main, 1, 3));
+    assert_eq!(unknown["error"]["code"], -32601);
+    editor.exit();
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn edits_are_checked_as_they_are_typed_and_dropped_with_the_document() {
+    let folder = project();
+    let mut editor = Editor::start(Some(&folder), Backend::Private);
+    let main = editor.open(&folder.join("Main.bas"), MAIN);
+
+    // Two changes in one message, the second where the first left the text,
+    // after a line with characters outside ASCII.
+    editor.notify(
+        "textDocument/didChange",
+        json!({
+            "textDocument": {"uri": main, "version": 2},
+            "contentChanges": [
+                {"range": {"start": {"line": 2, "character": 10}, "end": {"line": 2, "character": 10}}, "text": "\r\n' more"},
+                {"range": {"start": {"line": 7, "character": 16}, "end": {"line": 7, "character": 21}}, "text": "totl"},
+            ],
+        }),
+    );
+    let errors = editor.diagnostics(&main, |all| !all.is_empty());
+    assert_eq!(
+        errors[0]["range"],
+        json!({"start": {"line": 7, "character": 16}, "end": {"line": 7, "character": 20}}),
+        "{errors:?}"
+    );
+
+    let items = editor.request("textDocument/completion", at(&main, 6, 12));
+    let names: Vec<&str> = items["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|i| i["label"].as_str())
+        .collect();
+    assert!(names.contains(&"Twice") && names.contains(&"total"));
+
+    // Closed without saving: the file's text counts again.
+    editor.notify(
+        "textDocument/didClose",
+        json!({"textDocument": {"uri": main}}),
+    );
+    editor.diagnostics(&main, <[Value]>::is_empty);
+    editor.exit();
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn a_rename_changes_every_module_and_says_why_it_cannot() {
+    let folder = project();
+    let mut editor = Editor::start(Some(&folder), Backend::Private);
+    let main = editor.open(&folder.join("Main.bas"), MAIN);
+    let maths = uri::from_path(&folder.join("Maths.bas"));
+
+    let prepared = editor.request("textDocument/prepareRename", at(&main, 5, 14));
+    assert_eq!(prepared["placeholder"], "Twice");
+    assert_eq!(
+        editor.request("textDocument/prepareRename", at(&main, 6, 11)),
+        Value::Null,
+        "Debug.Print is not the project's"
+    );
+
+    let mut rename = at(&main, 5, 14);
+    rename["newName"] = json!("Doubled");
+    let changes = editor.request("textDocument/rename", rename.clone());
+    assert_eq!(changes["changes"][&main].as_array().unwrap().len(), 1);
+    assert_eq!(changes["changes"][&maths].as_array().unwrap().len(), 2);
+
+    rename["newName"] = json!("End");
+    let refused = editor.reply("textDocument/rename", rename);
+    assert_eq!(refused["error"]["code"], -32803);
+    editor.exit();
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn a_line_is_listed_as_the_vbe_does_when_the_caret_leaves_it() {
+    let folder = project();
+    let mut editor = Editor::start(Some(&folder), Backend::Private);
+    let text = MAIN.replace(
+        "    Debug.Print total\r\n",
+        "    debug.print TOTAL+1\r\n\r\n",
+    );
+    let main = editor.open(&folder.join("Main.bas"), &text);
+    let mut left = at(&main, 7, 0);
+    left["ch"] = json!("\n");
+    left["options"] = json!({"tabSize": 4, "insertSpaces": true});
+    let edits = editor.request("textDocument/onTypeFormatting", left);
+    let mut line = "    debug.print TOTAL+1".to_string();
+    for edit in edits.as_array().unwrap().iter().rev() {
+        assert_eq!(edit["range"]["start"]["line"], 6);
+        let place = |end: &str| edit["range"][end]["character"].as_u64().unwrap() as usize;
+        line.replace_range(
+            place("start")..place("end"),
+            edit["newText"].as_str().unwrap(),
+        );
+    }
+    assert_eq!(line, "    Debug.Print total + 1");
+    editor.exit();
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn a_file_in_no_project_is_checked_against_excel() {
+    let folder = folder();
+    let text = "Attribute VB_Name = \"Loose\"\nOption Explicit\nSub Go()\n    Dim r As Range\n    r.\n    x = 1\nEnd Sub\n";
+    let path = folder.join("Loose.bas");
+    std::fs::write(&path, text).unwrap();
+    let mut editor = Editor::start(None, Backend::Private);
+    let loose = editor.open(&path, text);
+    editor.diagnostics(&loose, |all| !all.is_empty());
+    let items = editor.request("textDocument/completion", at(&loose, 4, 6));
+    let items = items["items"].as_array().unwrap();
+    assert!(items.iter().any(|i| i["label"] == "Address"), "{items:?}");
+    editor.exit();
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+/// Another client of the same service: DNA Calc or DNA Kode.
+struct Other {
+    to: Box<dyn Write + Send>,
+    from: BufReader<Box<dyn Read + Send>>,
+    next: u64,
+}
+
+impl Other {
+    fn connect(endpoint: &str) -> Other {
+        let (from, to) = calcvba_service::connect(endpoint).unwrap();
+        let mut other = Other {
+            to,
+            from: BufReader::new(from),
+            next: 0,
+        };
+        other.call(
+            "initialize",
+            json!({"protocol": "1.8", "client": {"name": "other", "version": "0"}}),
+        );
+        other
+    }
+
+    fn call(&mut self, command: &str, args: Value) -> Value {
+        self.next += 1;
+        let request = json!({"id": self.next, "command": command, "args": args});
+        writeln!(self.to, "{request}").unwrap();
+        self.to.flush().unwrap();
+        let mut line = String::new();
+        self.from.read_line(&mut line).unwrap();
+        let mut reply: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(reply["ok"], true, "{reply}");
+        reply["data"].take()
+    }
+}
+
+#[test]
+fn an_editor_and_another_program_work_on_one_text() {
+    let folder = project();
+    let endpoint = if cfg!(windows) {
+        format!(r"\\.\pipe\calcvba-lsp-test-{}", std::process::id())
+    } else {
+        folder.join("service").to_string_lossy().into_owned()
+    };
+    {
+        let endpoint = endpoint.clone();
+        std::thread::spawn(move || {
+            calcvba_service::listen(&endpoint, calcvba_service::Server::new()).unwrap();
+        });
+    }
+    while calcvba_service::connect(&endpoint).is_err() {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let mut other = Other::connect(&endpoint);
+    other.call(
+        "workspace.open",
+        json!({"path": folder.join("Demo.basproj").to_string_lossy()}),
+    );
+    // Unsaved there before this editor starts.
+    let theirs = MAIN.replace("Twice(21)", "Twice(22)");
+    other.call("module.set_text", json!({"module": "Main", "text": theirs}));
+
+    let mut editor = Editor::start(Some(&folder), Backend::Endpoint(endpoint));
+    let main = editor.open(&folder.join("Main.bas"), MAIN);
+    let change = editor.wait("workspace/applyEdit", |_| true);
+    let change = &change["params"]["edit"]["documentChanges"][0];
+    assert_eq!(change["textDocument"], json!({"uri": main, "version": 1}));
+    assert_eq!(change["edits"][0]["newText"], "2");
+    assert_eq!(
+        change["edits"][0]["range"]["start"],
+        json!({"line": 5, "character": 19})
+    );
+    // The editor takes it in, and says so as it does for typing.
+    editor.notify(
+        "textDocument/didChange",
+        json!({
+            "textDocument": {"uri": main, "version": 2},
+            "contentChanges": [{"range": change["edits"][0]["range"], "text": "2"}],
+        }),
+    );
+
+    // Typing here reaches the other program.
+    editor.notify(
+        "textDocument/didChange",
+        json!({
+            "textDocument": {"uri": main, "version": 3},
+            "contentChanges": [{
+                "range": {"start": {"line": 1, "character": 15}, "end": {"line": 1, "character": 15}},
+                "text": "\r\nOption Base 1",
+            }],
+        }),
+    );
+    editor.request("textDocument/hover", at(&main, 6, 14));
+    let now = other.call("module.text", json!({"module": "Main"}));
+    let ours = theirs.replace("Option Explicit", "Option Explicit\r\nOption Base 1");
+    assert_eq!(now["text"], ours);
+
+    // And a later edit there reaches this editor, once.
+    let theirs = ours.replace("Debug.Print total", "Debug.Print total + 1");
+    other.call("module.set_text", json!({"module": "Main", "text": theirs}));
+    let change = editor.wait("workspace/applyEdit", |_| true);
+    let change = &change["params"]["edit"]["documentChanges"][0];
+    assert_eq!(change["textDocument"]["version"], 3);
+    assert_eq!(change["edits"][0]["newText"], " + 1");
+
+    // The editor closes without saving: the other program's text stays.
+    editor.notify(
+        "textDocument/didChange",
+        json!({
+            "textDocument": {"uri": main, "version": 4},
+            "contentChanges": [{"text": theirs}],
+        }),
+    );
+    editor.notify(
+        "textDocument/didClose",
+        json!({"textDocument": {"uri": main}}),
+    );
+    editor.exit();
+    let now = other.call("module.text", json!({"module": "Main"}));
+    assert_eq!(now["text"], theirs);
+    std::fs::remove_dir_all(folder).unwrap();
+}

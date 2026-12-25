@@ -25,6 +25,18 @@ environment variable `CALCVBA_SERVICE`).
 - **A single file** that no project includes: it is checked by itself, with
   Excel's and Office's object models.
 
+**Two workbooks at a time.** Most workbooks call their project `VBAProject`, and
+the shared service takes only one open project of a name. The editor then says
+`Cannot open …: a project named VBAProject is already open`, and checks each
+file of the second folder by itself, so names from the other modules show as
+errors. There are two ways round it:
+
+- Give the second project another name before you open it: change
+  `<ProjectName>` in its `.basproj` file. The workbook you write from it has
+  that name too, and code that spells out `VBAProject.` needs the new one.
+- Start the second editor with `CALCVBA_SERVICE=off`. The name stays, and that
+  editor shares its text with no other program.
+
 Source files are UTF-8.
 
 ## Neovim 0.11 or later

@@ -1241,7 +1241,7 @@ fn end_closes_the_files_open_opened() {
         path.display()
     );
     let host = calcvba_hal::adapters::builder::HostBuilder::new()
-        .profile(calcvba_hal::model::HalProfileId::Linux)
+        .profile(calcvba_hal::model::native_host_profile())
         .policy(calcvba_hal::HostPolicy::native())
         .build();
     for backend in backends() {

@@ -1510,13 +1510,7 @@ unsafe fn typedesc_to_iid(
     owner_ptinfo: *mut c_void,
     tdesc: &TYPEDESC,
 ) -> Option<crate::ComInterfaceIid> {
-    // IID_IDispatch {00020400-0000-0000-C000-000000000046} / IID_IUnknown {0000...0046}.
-    const IID_IDISPATCH: crate::ComInterfaceIid = crate::ComInterfaceIid {
-        data1: 0x0002_0400,
-        data2: 0,
-        data3: 0,
-        data4: [0xC0, 0, 0, 0, 0, 0, 0, 0x46],
-    };
+    // IID_IUnknown {00000000-0000-0000-C000-000000000046}.
     const IID_IUNKNOWN: crate::ComInterfaceIid = crate::ComInterfaceIid {
         data1: 0,
         data2: 0,
@@ -1524,7 +1518,7 @@ unsafe fn typedesc_to_iid(
         data4: [0xC0, 0, 0, 0, 0, 0, 0, 0x46],
     };
     match tdesc.vt {
-        VT_DISPATCH => Some(IID_IDISPATCH),
+        VT_DISPATCH => Some(crate::ComInterfaceIid::DISPATCH),
         VT_UNKNOWN => Some(IID_IUNKNOWN),
         VT_PTR if tdesc.pointer() != 0 => {
             let inner = &*(tdesc.pointer() as *const TYPEDESC);

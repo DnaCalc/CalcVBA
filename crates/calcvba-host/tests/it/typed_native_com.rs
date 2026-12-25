@@ -260,7 +260,9 @@ End Function
             audit.drain();
             for (name, receiver, value, operation) in [
                 ("ProbeName", &raw, "Object", "com.typeinfo"),
-                ("ProbeType", &raw, "9", "com.typeinfo"),
+                // VarType reads the default member, which this object does not have.
+                ("ProbeType", &raw, "9", "com.dispatch"),
+                ("ProbeType", &prepared_value, "9", "com.dispatch"),
                 ("ProbeClass", &raw, "False", "com.typeinfo"),
                 ("ProbeInterface", &raw, "True", "com.interface"),
                 ("ProbeInterface", &prepared_value, "False", "com.interface"),
@@ -280,10 +282,12 @@ End Function
                     format!("0/{value}")
                 };
                 assert_eq!(result.as_str(), expected, "{label}");
-                assert_eq!(records.len(), 1, "{label}: {records:?}");
+                assert!(!records.is_empty(), "{label}");
                 assert_eq!(records[0].capability, calcvba_hal::Capability::ComActivate);
-                assert_eq!(records[0].op, operation);
+                assert_eq!(records[0].op, operation, "{label}: {records:?}");
                 if mode == calcvba_hal::PolicyMode::Safe {
+                    // The refused access is the only one.
+                    assert_eq!(records.len(), 1, "{label}: {records:?}");
                     assert_eq!(records[0].decision, calcvba_hal::Decision::Denied);
                     assert_eq!(records[0].err_number, Some(429));
                     assert_eq!(observed.queries.get(), queries_before, "{label}");
@@ -295,18 +299,18 @@ End Function
                     }
                 }
             }
-            for (name, expected) in [("ProbeName", "0/Object"), ("ProbeType", "0/9")] {
-                let function = session.bind("Api", name, ProcedureKind::Function).unwrap();
-                let result = session
-                    .call_bound(&function, std::slice::from_ref(&prepared_value), 10_000)
-                    .unwrap();
-                assert_eq!(
-                    result.as_bstr().unwrap().as_str(),
-                    expected,
-                    "{backend:?} {mode:?} {name} on host ABI object"
-                );
-                assert!(audit.drain().records.is_empty());
-            }
+            let function = session
+                .bind("Api", "ProbeName", ProcedureKind::Function)
+                .unwrap();
+            let result = session
+                .call_bound(&function, std::slice::from_ref(&prepared_value), 10_000)
+                .unwrap();
+            assert_eq!(
+                result.as_bstr().unwrap().as_str(),
+                "0/Object",
+                "{backend:?} {mode:?} on host ABI object"
+            );
+            assert!(audit.drain().records.is_empty());
             if mode == calcvba_hal::PolicyMode::Safe {
                 for (name, receiver, result_type, operation) in [
                     (

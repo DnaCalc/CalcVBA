@@ -149,6 +149,14 @@ impl ComInterfaceIid {
 }
 
 impl ComInterfaceIid {
+    /// `IDispatch`, which a type library names for a parameter declared `As Object`.
+    pub const DISPATCH: Self = Self {
+        data1: 0x0002_0400,
+        data2: 0,
+        data3: 0,
+        data4: [0xC0, 0, 0, 0, 0, 0, 0, 0x46],
+    };
+
     pub fn parse(text: &str) -> Option<Self> {
         let iid = calcvba_runtime::Guid::parse(text)?;
         Some(Self {

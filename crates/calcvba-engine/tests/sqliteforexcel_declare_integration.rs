@@ -36,7 +36,14 @@ fn bounded_demo_basproj() -> PathBuf {
 /// workbook's absolute folder. `SQLite3Initialize` `LoadLibrary`s
 /// `ThisWorkbook.Path + "\x64\SQLite3.dll"`, so the run must happen with the
 /// workspace root as the current directory for that relative path to resolve.
+///
+/// The demo makes and deletes one database, `%TEMP%\TestSqlite3ForExcel.db3`, and `%TEMP%` belongs
+/// to the whole process as the current directory does: the two backends take turns.
 fn run_bounded_demo(jit_requested: bool) -> Result<(), String> {
+    static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _turn = TURN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     std::env::set_current_dir(workspace_root())
         .map_err(|err| format!("could not set cwd to the workspace root: {err}"))?;
     let closure = calcvba_project::load_project_closure_with_entry(&bounded_demo_basproj(), None)

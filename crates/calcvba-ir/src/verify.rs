@@ -909,6 +909,10 @@ fn event_parameter_matches(
             (CalcTy::Object(crate::ObjClass::ComIface(interface)), Some(iid)) => {
                 matches!(program.com_interfaces.get(interface.0),Some(ComInterface::Com(metadata)) if metadata.iid==Some(iid))
             }
+            // `Sh As Object` in Excel's SheetChange: a Windows type library names IDispatch.
+            (CalcTy::Object(crate::ObjClass::Untyped), Some(iid)) => {
+                iid == calcvba_com::ComInterfaceIid::DISPATCH
+            }
             (CalcTy::Object(_), None) => true,
             _ => false,
         };

@@ -1510,15 +1510,9 @@ fn validate_event_handler(
             // `As Object` declares the generic IDispatch, which is what an event parameter of
             // type Object (`Sh As Object` in `SheetChange`) is; a typed event parameter needs its
             // own interface, as in VBA.
-            let generic_dispatch = calcvba_com::ComInterfaceIid {
-                data1: 0x0002_0400,
-                data2: 0,
-                data3: 0,
-                data4: [0xC0, 0, 0, 0, 0, 0, 0, 0x46],
-            };
             if let Some(iid) = event.parameter_iids.get(index).copied().flatten() {
                 let declared = if name.eq_ignore_ascii_case("Object") {
-                    Some(generic_dispatch)
+                    Some(calcvba_com::ComInterfaceIid::DISPATCH)
                 } else {
                     env.object_interface(name).and_then(|m| m.iid)
                 };

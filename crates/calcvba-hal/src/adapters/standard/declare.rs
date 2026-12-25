@@ -290,6 +290,9 @@ pub(super) fn plan(
     host: &StandardHostServices,
     descriptor: &DynLinkDescriptorView<'_>,
 ) -> HalResult<Rc<DeclarePlan>> {
+    if descriptor.return_type.as_deref() == Some("Array") {
+        return Err(fault(host, super::dynlink::ARRAY_RETURN));
+    }
     let key: PlanKey = (
         descriptor.descriptor_id,
         library_cache_key(descriptor.library),

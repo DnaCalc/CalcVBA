@@ -6474,3 +6474,96 @@ fn debug_print_inside_with_takes_a_leading_dot_member() {
         Some(3.0)
     );
 }
+
+/// A library with one interface, `Range`.
+struct RangeTypeLibs;
+impl TypeLibResolver for RangeTypeLibs {
+    fn resolve(
+        &self,
+        request: &calcvba_com::TypeLibResolveRequest,
+    ) -> Option<calcvba_com::TypeLibMetadataBlob> {
+        let mut blob = ScopedEventTypeLibs.resolve(request)?;
+        blob.events = Vec::new();
+        blob.coclass_names = Vec::new();
+        blob.identity.requested_coclass = Some("Range".into());
+        blob.members = vec![calcvba_com::TypeLibMemberMetadata {
+            name: "Row".into(),
+            token: 257,
+            vtable_slot: None,
+            requires_argument: false,
+            invoke_kind: calcvba_com::TypeLibMemberInvokeKind::PropertyGet,
+            parameter_names: Vec::new(),
+            parameter_optional: Vec::new(),
+            parameter_optional_defaults: Vec::new(),
+            is_default_member: false,
+            parameter_types: Vec::new(),
+            parameter_iids: Vec::new(),
+            return_type: Some(calcvba_com::TypeLibParamType::Long),
+            parameter_wire_types: Vec::new(),
+            return_wire_type: None,
+            callconv_is_stdcall: false,
+            is_dual: true,
+            interface_iid: calcvba_com::ComInterfaceIid::parse(
+                "00020846-0000-0000-C000-000000000046",
+            ),
+            source_typekind: Some(calcvba_com::SourceTypeKind::Dispatch),
+            vtable_slot_bound: None,
+        }];
+        Some(blob)
+    }
+}
+
+/// Binds `source` beside a class module named `class`, with the library of [`RangeTypeLibs`].
+fn bind_with_range_library(source: &str, class: &str) -> Result<(), String> {
+    let module = |name: &str, module_kind, source: &str| ModuleUnit {
+        module_name: name.into(),
+        module_kind,
+        attributes: ModuleAttributes::named(name),
+        source: source.into(),
+    };
+    let manifest = SymbolProjectManifest {
+        project_name: "Proj".into(),
+        project_kind: ProjectKind::Source,
+        modules: vec![
+            module("Main", ModuleKind::Procedural, source),
+            module(class, ModuleKind::Class, "Public N As Long\n"),
+        ],
+        references: vec![ProjectReference::TypeLibrary {
+            name: "Excel".into(),
+            guid: None,
+            version_major: Some(1),
+            version_minor: Some(0),
+            lcid: None,
+            import_lib: Some("excel.tlb".into()),
+        }],
+        reference_projects: Vec::new(),
+        conditional_constants: BTreeMap::new(),
+        conditional_compilation_target: Default::default(),
+        codepage: None,
+    };
+    bind_program(&manifest, &RangeTypeLibs)
+        .map(|_| ())
+        .map_err(|error| format!("{error:?}"))
+}
+
+#[test]
+fn a_library_type_is_one_type_with_and_without_its_librarys_name() {
+    for (variable, parameter) in [
+        ("r As Excel.Range", "p As Range"),
+        ("r As Range", "p As Excel.Range"),
+        ("r() As Excel.Range", "p() As Range"),
+    ] {
+        let source = format!(
+            "Sub Main()\n    Dim {variable}\n    Take r\nEnd Sub\n\nSub Take(ByRef {parameter})\nEnd Sub\n"
+        );
+        assert_eq!(
+            bind_with_range_library(&source, "Other"),
+            Ok(()),
+            "{source}"
+        );
+    }
+    // The project's own class of that name is another type.
+    let source = "Sub Main()\n    Dim r As Excel.Range\n    Take r\nEnd Sub\n\nSub Take(ByRef p As Range)\nEnd Sub\n";
+    let error = bind_with_range_library(source, "Range").expect_err("another type");
+    assert!(error.contains("ByRefTypeMismatch"), "{error}");
+}

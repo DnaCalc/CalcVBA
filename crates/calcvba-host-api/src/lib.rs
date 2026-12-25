@@ -432,6 +432,16 @@ pub trait Session {
         &[]
     }
     fn bind(&self, module: &str, name: &str, kind: ProcedureKind) -> Result<BoundProcedure, Error>;
+    /// A Private Sub or Function of [`Self::procedures`] by name. Excel runs one from `Application.Run`, `OnTime` and
+    /// a button; [`Self::bind`] finds a Public one.
+    fn bind_private(
+        &self,
+        module: &str,
+        name: &str,
+        _kind: ProcedureKind,
+    ) -> Result<BoundProcedure, Error> {
+        Err(Error::UnknownProcedure(format!("{module}.{name}")))
+    }
     fn call_bound(
         &self,
         handle: &BoundProcedure,

@@ -10,12 +10,19 @@ use crate::plan::{Lane, Release};
 use calcvba_rt_abi::host_entry::ScalarType;
 use cranelift_frontend::Switch;
 
+pub(crate) enum Preparation<'a> {
+    Run(&'a [std::sync::Arc<StoredCode>]),
+    Relocatable,
+    Store(usize, &'a [bool]),
+}
+
 pub(crate) struct Compiler<'p> {
+    stored: Vec<Option<std::sync::Arc<StoredCode>>>,
     export: bool,
     pub(crate) module: UnpublishedModule,
     pub(crate) imports: Imports,
     pub(crate) programs: Vec<&'p CalcProgram>,
-    pub(crate) clif_ids: Vec<Vec<ClifFuncId>>,
+    clif_ids: Vec<Vec<Option<ClifFuncId>>>,
     scalar_entries: crate::typed::ScalarDefinitions,
     scalar_start: ClifFuncId,
     scalar_finish: ClifFuncId,
@@ -56,15 +63,17 @@ impl<'p> Compiler<'p> {
     pub(crate) fn compile_image(
         programs: &[&'p CalcProgram],
     ) -> Result<CompiledImage<'p>, JitError> {
-        Self::compile_image_with_configuration(programs, &JitConfiguration::native()?, None)
+        Self::compile_image_with_configuration(programs, &JitConfiguration::native()?, None, &[])
     }
     /// `declines` gets every refused procedure, for which all of them are lowered.
     pub(crate) fn compile_image_with_configuration(
         programs: &[&'p CalcProgram],
         configuration: &JitConfiguration,
         declines: Option<&mut Vec<JitDecline>>,
+        files: &[std::sync::Arc<StoredCode>],
     ) -> Result<CompiledImage<'p>, JitError> {
-        let mut compiler = Self::prepare(programs, configuration, declines, false)?;
+        let mut compiler =
+            Self::prepare(programs, configuration, declines, Preparation::Run(files))?;
         compiler.module.finalize_definitions().map_err(module_err)?;
         let typed_functions = std::mem::take(&mut compiler.scalar_entries)
             .into_iter()
@@ -94,16 +103,26 @@ impl<'p> Compiler<'p> {
         programs: &[&'p CalcProgram],
         configuration: &JitConfiguration,
         declines: Option<&mut Vec<JitDecline>>,
-        export: bool,
+        mode: Preparation<'_>,
     ) -> Result<Self, JitError> {
+        let export = !matches!(mode, Preparation::Run(_));
+        let mut stored = vec![None; programs.len()];
+        if let Preparation::Run(files) = mode {
+            for file in files {
+                let p = file.project(programs)?;
+                stored[p] = Some(file.clone());
+            }
+        }
         let mut builder = configuration.builder();
         if programs.is_empty() {
             return Err(JitError::unsupported(
                 "JIT compile_image requires at least one OxProgram",
             ));
         }
-        for program in programs {
-            validate_program_shape(program)?;
+        for (index, program) in programs.iter().enumerate() {
+            if !matches!(mode, Preparation::Store(p,_) if p != index) {
+                validate_program_shape(program)?;
+            }
         }
 
         register_symbols(&mut builder);
@@ -117,7 +136,16 @@ impl<'p> Compiler<'p> {
         );
         let mut module = UnpublishedModule(Some(JITModule::new(builder)));
         let imports = declare_imports(&mut *module)?;
-        let scalar_entries = crate::typed::compile_scalar_entries(&mut module, programs, export)?;
+        // Typed entries are a session optimization. Always store a full ordinary
+        // body so adding a caller with classes cannot invalidate a typed thunk.
+        let scalar_entries = if matches!(mode, Preparation::Store(..)) {
+            programs
+                .iter()
+                .map(|p| (0..p.funcs.len()).map(|_| None).collect())
+                .collect()
+        } else {
+            crate::typed::compile_scalar_entries(&mut module, programs, export)?
+        };
         let ptr = module.target_config().pointer_type();
         let mut signature = module.make_signature();
         signature.params = vec![AbiParam::new(ptr), AbiParam::new(ptr)];
@@ -135,10 +163,16 @@ impl<'p> Compiler<'p> {
             .iter()
             .enumerate()
             .map(|(program_index, program)| {
-                declare_program_functions(&mut *module, program_index, program)
+                declare_program_functions(&mut *module, program_index, program, |f| match mode {
+                    Preparation::Store(p, keep) => program_index == p && keep[f],
+                    _ => !stored[program_index]
+                        .as_ref()
+                        .is_some_and(|file| file.contains(f)),
+                })
             })
             .collect::<Result<Vec<_>, _>>()?;
         let mut compiler = Self {
+            stored,
             export,
             module,
             imports,
@@ -178,6 +212,7 @@ impl<'p> Compiler<'p> {
             module,
             self.waiting,
             Later {
+                stored: self.stored,
                 export: self.export,
                 programs: self.programs,
                 imports: self.imports,
@@ -211,11 +246,13 @@ impl<'p> Compiler<'p> {
         // A caller that wants every refusal has every procedure lowered.
         let admitted = declines
             .is_none()
-            .then(|| defer::surely_lowers(&self.programs, self.imports));
+            .then(|| defer::surely_lowers(&self.programs, self.imports, &self.clif_ids));
         let mut bodies = Vec::new();
         for program_index in 0..self.programs.len() {
             for index in 0..self.programs[program_index].funcs.len() {
-                let id = self.clif_ids[program_index][index];
+                let Some(id) = self.clif_ids[program_index][index] else {
+                    continue;
+                };
                 let has_typed_body = self.scalar_entries[program_index][index]
                     .as_ref()
                     .is_some_and(|(_, layout, _)| {
@@ -246,7 +283,7 @@ impl<'p> Compiler<'p> {
                     });
                     continue;
                 }
-                let thunk = self.define_scalar_thunk(program_index, index)?;
+                let thunk = self.define_scalar_thunk(program_index, index, id)?;
                 self.waiting
                     .insert((program_index, index), Waiting::Lowered(Box::new(thunk)));
                 if self.programs[program_index].entry == Some(FuncId(index)) {
@@ -304,6 +341,7 @@ impl<'p> Compiler<'p> {
         &mut self,
         program_index: usize,
         index: usize,
+        id: ClifFuncId,
     ) -> Result<Lowered, JitError> {
         use calcvba_rt_abi::host_entry::ScalarType;
         let ctx = &mut self.module.make_context();
@@ -316,10 +354,7 @@ impl<'p> Compiler<'p> {
         let program = self.programs[program_index];
         let func = &program.funcs[index];
         ctx.func.signature = entry_signature(&mut *self.module);
-        ctx.func.name = UserFuncName::user(
-            program_index as u32,
-            self.clif_ids[program_index][index].as_u32(),
-        );
+        ctx.func.name = UserFuncName::user(program_index as u32, id.as_u32());
         {
             let mut builder = FunctionBuilder::new(&mut ctx.func, func_ctx);
             let entry = builder.create_block();
@@ -419,7 +454,7 @@ impl<'p> Compiler<'p> {
             builder.finalize();
         }
         Ok(Lowered {
-            id: self.clif_ids[program_index][index],
+            id,
             name: func.name.clone(),
             function: symbols.finish(std::mem::replace(&mut ctx.func, ir::Function::new())),
         })
@@ -9594,19 +9629,24 @@ pub(crate) fn declare_program_functions(
     module: &mut impl Module,
     program_index: usize,
     program: &CalcProgram,
-) -> Result<Vec<ClifFuncId>, JitError> {
+    declare: impl Fn(usize) -> bool,
+) -> Result<Vec<Option<ClifFuncId>>, JitError> {
     let sig = entry_signature(module);
     program
         .funcs
         .iter()
         .enumerate()
         .map(|(index, func)| {
+            if !declare(index) {
+                return Ok(None);
+            }
             let name = format!(
                 "ox$p{program_index}$f{index}${}",
                 sanitize_symbol(&func.name)
             );
             module
                 .declare_function(&name, Linkage::Local, &sig)
+                .map(Some)
                 .map_err(module_err)
         })
         .collect()

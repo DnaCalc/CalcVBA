@@ -106,15 +106,21 @@ impl Symbols {
 // Check indirect helpers independently of the item passed to lowering. Direct
 // calls instead use the module's declarations, including its imported helpers.
 fn resolve_helper(name: &str) -> usize {
+    let name = name.strip_prefix("helper:").unwrap();
+    indirect_helpers()
+        .into_iter()
+        .find(|h| h.name == name)
+        .unwrap_or_else(|| panic!("unknown helper {name}"))
+        .address
+}
+
+pub(crate) fn indirect_helpers() -> impl IntoIterator<Item = Helper> {
     use crate::code::rt_jit_large;
     use crate::slices::rt_jit_out_of_steps;
     use calcvba_rt_abi::host_entry::{activation, value};
     macro_rules! lookup {
         ($($item:path),* $(,)?) => {
-            match name.strip_prefix("helper:").unwrap() {
-                $(stringify!($item) => $item as *const u8 as usize,)*
-                other => panic!("unknown helper {other}"),
-            }
+            [$(helper!($item)),*]
         }
     }
     lookup! {
@@ -508,7 +514,7 @@ impl LowerFunc<'_> {
     }
 }
 
-type SiteName = (
+pub(crate) type SiteName = (
     String,
     usize,
     usize,

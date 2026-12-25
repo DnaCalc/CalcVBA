@@ -395,7 +395,7 @@ pub(crate) unsafe extern "C" fn typed_out_of_steps(context: *mut TypedContext) -
 /// `rt_jit_out_of_steps` for a caller all of whose registers keep their values, so that asking
 /// costs a loop nothing until it does.
 #[cfg(not(target_family = "wasm"))]
-fn keeping_registers() -> Result<usize, JitError> {
+pub(crate) fn keeping_registers() -> Result<usize, JitError> {
     static ENTRY: std::sync::OnceLock<Result<usize, String>> = std::sync::OnceLock::new();
     let build = || -> Result<usize, JitError> {
         let configuration = JitConfiguration::native_with_optimization(true)?;

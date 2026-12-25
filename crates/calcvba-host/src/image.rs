@@ -39,6 +39,15 @@ pub(crate) fn read(bytes: &[u8]) -> Result<Module, Error> {
     let packed = bytes
         .strip_prefix(START)
         .ok_or_else(|| unreadable("another form or version".into()))?;
+    #[cfg(feature = "jit")]
+    let (image, programs) = packed::from_bytes_with_structs::<ModuleImage>(packed, "CalcProgram")
+        .map_err(|error| unreadable(error.to_string()))?;
+    #[cfg(feature = "jit")]
+    let image_hashes = programs
+        .into_iter()
+        .map(calcvba_jit::StoredCode::image_hash)
+        .collect();
+    #[cfg(not(feature = "jit"))]
     let image: ModuleImage =
         packed::from_bytes(packed).map_err(|error| unreadable(error.to_string()))?;
     image
@@ -60,6 +69,10 @@ pub(crate) fn read(bytes: &[u8]) -> Result<Module, Error> {
     Ok(Module {
         program,
         reference_programs: programs,
+        #[cfg(feature = "jit")]
+        stored: vec![],
+        #[cfg(feature = "jit")]
+        image_hashes,
         reference_debug: vec![],
         procedures: image.procedures,
         standard_procedure_count: image.standard_procedure_count,

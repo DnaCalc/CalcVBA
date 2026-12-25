@@ -12,7 +12,11 @@ use super::*;
 const MAX_SLOTS: usize = 1 << 20;
 
 /// By program and procedure, whether it certainly lowers.
-pub(super) fn surely_lowers(programs: &[&CalcProgram], imports: Imports) -> Vec<Vec<bool>> {
+pub(super) fn surely_lowers(
+    programs: &[&CalcProgram],
+    imports: Imports,
+    ids: &[Vec<Option<ClifFuncId>>],
+) -> Vec<Vec<bool>> {
     let literals = Literals::default();
     programs
         .iter()
@@ -26,7 +30,11 @@ pub(super) fn surely_lowers(programs: &[&CalcProgram], imports: Imports) -> Vec<
             program
                 .funcs
                 .iter()
-                .map(|func| {
+                .enumerate()
+                .map(|(f, func)| {
+                    if ids[program_index][f].is_none() {
+                        return false;
+                    }
                     // Only the parts that read the program are used; nothing is emitted.
                     let lower = LowerFunc {
                         symbols: &Symbols::default(),

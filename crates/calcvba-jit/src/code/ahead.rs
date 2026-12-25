@@ -7,11 +7,13 @@
 //! image happens on the calling thread, once all are done.
 
 use super::*;
+mod stored;
 #[cfg(not(target_family = "wasm"))]
 use cranelift_module::ModuleReloc;
 use std::collections::{HashSet, VecDeque};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
+pub use stored::StoredCode;
 
 /// What a procedure costs besides its instructions, in instructions.
 const ENTRY: usize = 10;
@@ -124,6 +126,9 @@ impl NativeCode<'_> {
     /// Make the machine code of `asked`, and of procedures it calls. Only an error of `asked`
     /// is returned; that of another is kept for its own call.
     pub(super) fn generate_reached(&self, asked: Place) -> Result<(), JitError> {
+        if let Some(file) = self.stored(asked) {
+            return self.link(file, asked);
+        }
         let mut jobs = Vec::new();
         let places = self.reached(asked);
         for at in self.newly_called(&places) {
@@ -538,7 +543,12 @@ impl JitEngine {
             }
         }
         let configuration = JitConfiguration::native()?;
-        let compiler = Compiler::prepare(programs, &configuration, Some(&mut Vec::new()), true)?;
+        let compiler = Compiler::prepare(
+            programs,
+            &configuration,
+            Some(&mut Vec::new()),
+            Preparation::Relocatable,
+        )?;
         let code = compiler.into_code(&configuration);
         let result = code.all_forms();
         code.release();

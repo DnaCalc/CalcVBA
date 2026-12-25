@@ -215,7 +215,7 @@ impl<'p> Candidates<'p> {
 }
 
 /// The procedures a frameless body calls.
-fn callees(func: &CalcFunc) -> impl Iterator<Item = usize> + '_ {
+pub(crate) fn callees(func: &CalcFunc) -> impl Iterator<Item = usize> + '_ {
     calls(func).map(|(proc, _)| proc)
 }
 

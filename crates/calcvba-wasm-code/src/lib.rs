@@ -23,6 +23,8 @@ mod flow;
 #[cfg(test)]
 mod instructions_test;
 mod stack;
+mod stored;
+pub use stored::{StoredBody, StoredTypes, patch_address, stack_cell};
 
 pub use body::Body;
 pub use stack::bounds as stack_bounds;
@@ -484,9 +486,9 @@ fn have_signatures(calls: &[(u32, Signature)]) -> ModuleResult<Vec<bool>> {
 
 /// A module of these functions, which puts them into the program's table from `first` on.
 fn module(
-    types: &TypeSection,
+    types: &impl wasm_encoder::Section,
     functions: &FunctionSection,
-    hints: &BranchHints,
+    hints: &impl wasm_encoder::Section,
     code: &CodeSection,
     first: u32,
 ) -> Vec<u8> {

@@ -637,6 +637,7 @@ impl<M: Machine> Checked<'_, M> {
 }
 
 struct Emitter<'e, 'f> {
+    fma: bool,
     builder: &'e mut FunctionBuilder<'f>,
 }
 
@@ -659,7 +660,7 @@ impl Machine for Emitter<'_, '_> {
         self.builder.ins().fdiv(a, b)
     }
     fn has_fma(&self) -> bool {
-        has_fma()
+        self.fma
     }
     fn fused(&mut self, a: Value, b: Value, c: Value) -> Value {
         self.builder.ins().fma(a, b, c)
@@ -744,6 +745,18 @@ struct Loaded {
 }
 
 impl LowerFunc<'_> {
+    // Export may target a smaller feature set than the machine running the writer.
+    fn use_fma(&self, module: &impl Module) -> bool {
+        has_fma()
+            && (!self.literals.export
+                || !cfg!(target_arch = "x86_64")
+                || module
+                    .isa()
+                    .isa_flags()
+                    .iter()
+                    .any(|v| v.name == "has_fma" && v.as_bool() == Some(true)))
+    }
+
     /// The operand a step loads, as a Double, if it is a number in a register or in a slot that
     /// can hold nothing else.
     fn real_operand(
@@ -848,7 +861,10 @@ impl LowerFunc<'_> {
             let exact = self.call_real_helper(builder, module, inst, &loaded);
             return self.emit_finite_or_general(builder, module, *dst, exact);
         }
-        let mut machine = Emitter { builder };
+        let mut machine = Emitter {
+            builder,
+            fma: self.use_fma(module),
+        };
         let mut checked = Checked {
             machine: &mut machine,
             holds: None,
@@ -901,7 +917,10 @@ impl LowerFunc<'_> {
                     .ins()
                     .brif(answer.holds, good, &[answer.value.into()], rare, &[]);
                 self.enter_cold(builder, rare);
-                let mut machine = Emitter { builder };
+                let mut machine = Emitter {
+                    builder,
+                    fma: self.use_fma(module),
+                };
                 let mut checked = Checked {
                     machine: &mut machine,
                     holds: bounds_hold,
@@ -939,7 +958,10 @@ impl LowerFunc<'_> {
         let Some(operand) = self.real_operand(builder, module, step, src)? else {
             return Ok(false);
         };
-        let mut machine = Emitter { builder };
+        let mut machine = Emitter {
+            builder,
+            fma: self.use_fma(module),
+        };
         let answer = Checked {
             machine: &mut machine,
             holds: None,

@@ -393,3 +393,105 @@ fn final_code_rejects_ambiguous_project_names() {
         "{error}"
     );
 }
+
+#[cfg(feature = "jit")]
+#[test]
+fn stored_code_moves_with_the_library_and_mixes_with_new_code() {
+    use std::sync::Arc;
+    let resolver = &CatalogTypeLibResolver;
+    let values = module("Values", sym::ModuleKind::Procedural, VALUES);
+    let counter = module("Counter", sym::ModuleKind::Class, COUNTER);
+    let library =
+        Module::load_project(&project("Lib", vec![values.clone(), counter]), resolver).unwrap();
+    let image = library.to_image().unwrap();
+    let extra = Module::load("Other", "Public Sub Idle()\nEnd Sub\n")
+        .unwrap()
+        .to_image()
+        .unwrap();
+    let app = using(vec![
+        values,
+        module("Counter", sym::ModuleKind::Class, COUNTER_DECLARED),
+    ]);
+    let linked = Module::load_project_with_compiled_references(
+        &app,
+        &[&extra, &image],
+        resolver,
+        Mode::Native,
+    )
+    .unwrap();
+    let keep = |name: &str| name == "Counter.Add";
+    let bytes = library.stored_code("Lib", &keep).unwrap();
+    assert_eq!(bytes, linked.stored_code("Lib", &keep).unwrap());
+    assert!(
+        linked
+            .clone()
+            .with_stored_code(Arc::from(&bytes[..bytes.len() - 1]))
+            .is_err()
+    );
+    let bytes: Arc<[u8]> = bytes.into();
+    let linked = linked.with_stored_code(bytes.clone()).unwrap();
+    assert!(linked.clone().with_stored_code(bytes).is_err());
+    for backend in [Backend::Interpreter, Backend::Jit] {
+        let session = linked.clone().into_session(backend).unwrap();
+        assert!(session.jit_made().is_empty());
+        let total = session.procedures().find(|p| p.name == "Total").unwrap();
+        let bound = session.bind_procedure(total).unwrap();
+        for _ in 0..2 {
+            assert_eq!(
+                session.call_bound(&bound, &[], u64::MAX).unwrap(),
+                calcvba_runtime::Variant::from_i32(207)
+            );
+        }
+        let made = session.jit_made();
+        if backend == Backend::Interpreter {
+            assert!(made.is_empty());
+        } else {
+            assert!(
+                made.iter().any(|m| m.stored
+                    && m.project == "Lib"
+                    && m.procedure == "Counter.Add"
+                    && m.form == "ordinary"),
+                "{made:?}"
+            );
+            assert!(
+                made.iter()
+                    .any(|m| !m.stored && m.procedure == "Values.Extra"),
+                "{made:?}"
+            );
+            assert!(made.iter().all(|m| m.project != "HostProject"));
+        }
+    }
+}
+
+#[cfg(feature = "jit")]
+#[test]
+fn stored_code_checks_the_image_and_runs_in_a_project_with_typed_entries() {
+    let source = "Public Function Product(ByVal X As Double) As Double\n Product = X * X + 0.25\nEnd Function\n";
+    let module = Module::load("Numbers", source).unwrap();
+    let bytes = module.stored_code("HostProject", &|_| true).unwrap();
+    let different = Module::load("Numbers", &source.replace("0.25", "0.5")).unwrap();
+    let Err(error) = different.with_stored_code(bytes.clone().into()) else {
+        panic!("accepted another image");
+    };
+    assert!(error.to_string().contains("image"), "{error}");
+    let session = module
+        .with_stored_code(bytes.into())
+        .unwrap()
+        .into_session(Backend::Jit)
+        .unwrap();
+    let bound = session
+        .bind_procedure(session.procedures().next().unwrap())
+        .unwrap();
+    assert_eq!(
+        session
+            .call_bound(&bound, &[calcvba_runtime::Variant::from_f64(1.5)], u64::MAX)
+            .unwrap(),
+        calcvba_runtime::Variant::from_f64(2.5)
+    );
+    assert!(
+        session
+            .jit_made()
+            .iter()
+            .any(|m| m.stored && m.procedure == "Numbers.Product")
+    );
+}

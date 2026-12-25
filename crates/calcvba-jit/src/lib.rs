@@ -113,7 +113,7 @@ mod texts;
 mod typed;
 mod views;
 pub mod waiting;
-pub use code::ProcedureCode;
+pub use code::{ProcedureCode, StoredCode};
 pub use typed::TypedEntry;
 
 pub use crate::consts::JIT_NOT_IMPLEMENTED_MESSAGE;

@@ -106,6 +106,14 @@ pub(crate) fn native_isa(
     opt_level: &str,
     allocator: &str,
 ) -> Result<std::sync::Arc<dyn cranelift_codegen::isa::TargetIsa>, JitError> {
+    make_isa(opt_level, allocator, false)
+}
+
+pub(crate) fn make_isa(
+    opt_level: &str,
+    allocator: &str,
+    baseline: bool,
+) -> Result<std::sync::Arc<dyn cranelift_codegen::isa::TargetIsa>, JitError> {
     let flags = [
         ("opt_level", opt_level),
         ("regalloc_algorithm", allocator),
@@ -133,8 +141,40 @@ pub(crate) fn native_isa(
             .map_err(|err| JitError::Compile(err.to_string()))?;
     }
     #[cfg(not(target_family = "wasm"))]
-    let isa_builder = cranelift_native::builder()
+    let mut isa_builder = cranelift_native::builder_with_options(!baseline)
         .map_err(|msg| JitError::Compile(format!("native ISA unavailable: {msg}")))?;
+    #[cfg(not(target_family = "wasm"))]
+    if baseline {
+        #[cfg(target_arch = "x86_64")]
+        if !(std::is_x86_feature_detected!("cmpxchg16b")
+            && std::is_x86_feature_detected!("sse3")
+            && std::is_x86_feature_detected!("ssse3")
+            && std::is_x86_feature_detected!("sse4.1")
+            && std::is_x86_feature_detected!("sse4.2")
+            && std::is_x86_feature_detected!("popcnt"))
+        {
+            return Err(JitError::Compile("stored code requires x86-64-v2".into()));
+        }
+        if !cfg!(target_arch = "x86_64") {
+            return Err(JitError::Compile(
+                "native stored code requires x86-64-v2".into(),
+            ));
+        }
+        for feature in [
+            "has_cmpxchg16b",
+            "has_sse3",
+            "has_ssse3",
+            "has_sse41",
+            "has_sse42",
+            "has_popcnt",
+        ] {
+            isa_builder
+                .enable(feature)
+                .map_err(|e| JitError::Compile(e.to_string()))?;
+        }
+    }
+    #[cfg(target_family = "wasm")]
+    let _ = baseline;
     // Any target with 32-bit addresses does: only its description is used.
     #[cfg(target_family = "wasm")]
     let isa_builder = cranelift_codegen::isa::lookup_by_name("pulley32")
@@ -146,252 +186,104 @@ pub(crate) fn native_isa(
 }
 
 pub(crate) fn register_symbols(builder: &mut JITBuilder) {
-    builder.symbol("rt_jit_load_i32", rt_jit_load_i32 as *const u8);
-    builder.symbol("rt_jit_load_i64", rt_jit_load_i64 as *const u8);
-    builder.symbol("rt_jit_load_f32", rt_jit_load_f32 as *const u8);
-    builder.symbol("rt_jit_load_f64", rt_jit_load_f64 as *const u8);
-    builder.symbol("rt_jit_pack_f32_arg", rt_jit_pack_f32_arg as *const u8);
-    builder.symbol("rt_jit_pack_f64_arg", rt_jit_pack_f64_arg as *const u8);
-    builder.symbol("rt_jit_store_i32", rt_jit_store_i32 as *const u8);
-    builder.symbol("rt_jit_store_i64", rt_jit_store_i64 as *const u8);
-    builder.symbol("rt_jit_store_f32", rt_jit_store_f32 as *const u8);
-    builder.symbol("rt_jit_store_f64", rt_jit_store_f64 as *const u8);
-    builder.symbol(
-        "rt_jit_store_currency_i64",
-        rt_jit_store_currency_i64 as *const u8,
-    );
-    builder.symbol("rt_jit_store_date_f64", rt_jit_store_date_f64 as *const u8);
-    builder.symbol("rt_jit_store_u8", rt_jit_store_u8 as *const u8);
-    builder.symbol("rt_jit_store_i16", rt_jit_store_i16 as *const u8);
-    builder.symbol("rt_jit_load_bool", rt_jit_load_bool as *const u8);
-    builder.symbol("rt_jit_store_bool", rt_jit_store_bool as *const u8);
-    builder.symbol("rt_jit_store_proc_ref", rt_jit_store_proc_ref as *const u8);
-    builder.symbol("rt_jit_store_variant", rt_jit_store_variant as *const u8);
-    builder.symbol("rt_jit_stmt_boundary", rt_jit_stmt_boundary as *const u8);
-    builder.symbol("rt_jit_release_ref", rt_jit_release_ref as *const u8);
-    builder.symbol("rt_jit_for_each_end", rt_jit_for_each_end as *const u8);
-    builder.symbol(
-        "rt_jit_drain_terminations",
-        rt_jit_drain_terminations as *const u8,
-    );
-    builder.symbol("rt_jit_add_ref", rt_jit_add_ref as *const u8);
-    builder.symbol("rt_jit_release", rt_jit_release as *const u8);
-    builder.symbol(
-        "rt_jit_as_new_project_class_slot",
-        rt_jit_as_new_project_class_slot as *const u8,
-    );
-    builder.symbol(
-        "rt_jit_as_new_com_class_slot",
-        rt_jit_as_new_com_class_slot as *const u8,
-    );
-    builder.symbol(
-        "rt_jit_as_new_extern_class_slot",
-        rt_jit_as_new_extern_class_slot as *const u8,
-    );
-    builder.symbol(
-        "rt_jit_new_collection_to_slot",
-        rt_jit_new_collection_to_slot as *const u8,
-    );
-    builder.symbol(
-        "rt_jit_new_object_to_slot",
-        rt_jit_new_object_to_slot as *const u8,
-    );
-    builder.symbol(
-        "rt_jit_predeclared_to_slot",
-        rt_jit_predeclared_to_slot as *const u8,
-    );
-    builder.symbol(
-        "rt_jit_predeclared_set",
-        rt_jit_predeclared_set as *const u8,
-    );
-    builder.symbol(
-        "rt_jit_extern_global_get_to_slot",
-        rt_jit_extern_global_get_to_slot as *const u8,
-    );
-    builder.symbol(
-        "rt_jit_extern_global_set",
-        rt_jit_extern_global_set as *const u8,
-    );
-    builder.symbol(
-        "rt_jit_withevents_get_to_slot",
-        rt_jit_withevents_get_to_slot as *const u8,
-    );
-    builder.symbol(
-        "rt_jit_withevents_set_to_slot",
-        rt_jit_withevents_set_to_slot as *const u8,
-    );
-    builder.symbol(
-        "rt_jit_withevents_clear_owner_to_slot",
-        rt_jit_withevents_clear_owner_to_slot as *const u8,
-    );
-    builder.symbol(
-        "rt_jit_withevents_first_owner_to_slot",
-        rt_jit_withevents_first_owner_to_slot as *const u8,
-    );
-    builder.symbol(
-        "rt_jit_withevents_next_owner_to_slot",
-        rt_jit_withevents_next_owner_to_slot as *const u8,
-    );
-    builder.symbol("rt_jit_raise_event", rt_jit_raise_event as *const u8);
-    builder.symbol(
-        "rt_jit_project_member_get_to_slot",
-        rt_jit_project_member_get_to_slot as *const u8,
-    );
-    builder.symbol(
-        "rt_jit_call_by_name_to_slot",
-        rt_jit_call_by_name_to_slot as *const u8,
-    );
-    builder.symbol(
-        "rt_jit_project_type_name_to_slot",
-        rt_jit_project_type_name_to_slot as *const u8,
-    );
-    builder.symbol(
-        "rt_jit_new_record_to_slot",
-        rt_jit_new_record_to_slot as *const u8,
-    );
-    builder.symbol("rt_jit_record_set", rt_jit_record_set as *const u8);
-    builder.symbol("rt_jit_record_lset", rt_jit_record_lset as *const u8);
-    builder.symbol(
-        "rt_jit_record_array_get_to_slot",
-        rt_jit_record_array_get_to_slot as *const u8,
-    );
-    builder.symbol(
-        "rt_jit_record_array_set",
-        rt_jit_record_array_set as *const u8,
-    );
-    builder.symbol(
-        "rt_jit_project_field_array_get_to_slot",
-        rt_jit_project_field_array_get_to_slot as *const u8,
-    );
-    builder.symbol(
-        "rt_jit_project_field_array_set",
-        rt_jit_project_field_array_set as *const u8,
-    );
-    builder.symbol(
-        "rt_jit_validate_assignment",
-        rt_jit_validate_assignment as *const u8,
-    );
-    builder.symbol("rt_err_clear", rt_err_clear as *const u8);
-    builder.symbol("rt_err_clear_on_exit", rt_err_clear_on_exit as *const u8);
-    builder.symbol("rt_err_i32_field", rt_err_i32_field as *const u8);
-    builder.symbol(
-        "rt_err_string_field_utf16",
-        rt_err_string_field_utf16 as *const u8,
-    );
-    builder.symbol("rt_erl_get", rt_erl_get as *const u8);
-    builder.symbol("rt_jit_err_field_set", rt_jit_err_field_set as *const u8);
-    builder.symbol(
-        "rt_jit_set_line_number",
-        rt_jit_set_line_number as *const u8,
-    );
-    builder.symbol("rt_jit_current_line", rt_jit_current_line as *const u8);
-    builder.symbol("rt_resume", rt_resume as *const u8);
-    builder.symbol("rt_set_error_handler", rt_set_error_handler as *const u8);
-    builder.symbol("rt_route_fault", rt_route_fault as *const u8);
-    builder.symbol("rt_jit_gosub_push", rt_jit_gosub_push as *const u8);
-    builder.symbol("rt_jit_gosub_pop", rt_jit_gosub_pop as *const u8);
-    builder.symbol(
-        "rt_jit_direct_exit_noarg_sub",
-        rt_jit_direct_exit_noarg_sub as *const u8,
-    );
-    builder.symbol(
-        "rt_jit_direct_exit_noarg_func",
-        rt_jit_direct_exit_noarg_func as *const u8,
-    );
-    builder.symbol(
-        "rt_jit_direct_enter_proc_i32",
-        rt_jit_direct_enter_proc_i32 as *const u8,
-    );
-    builder.symbol(
-        "rt_jit_expect_proc_ref_i32",
-        rt_jit_expect_proc_ref_i32 as *const u8,
-    );
-    builder.symbol(
-        "rt_jit_array_literal_to_slot",
-        rt_jit_array_literal_to_slot as *const u8,
-    );
-    builder.symbol(
-        "rt_jit_array_redim_to_slot",
-        rt_jit_array_redim_to_slot as *const u8,
-    );
-    builder.symbol(
-        "rt_jit_array_erase_variant_slot",
-        rt_jit_array_erase_variant_slot as *const u8,
-    );
-    builder.symbol(
-        "rt_jit_array_get_variant_to_slot",
-        rt_jit_array_get_variant_to_slot as *const u8,
-    );
-    builder.symbol(
-        "rt_jit_array_get_i32_1d_to_slot",
-        rt_jit_array_get_i32_1d_to_slot as *const u8,
-    );
-    builder.symbol(
-        "rt_jit_array_set_variant_slot",
-        rt_jit_array_set_variant_slot as *const u8,
-    );
-    builder.symbol(
-        "rt_jit_array_set_i32_1d_slot",
-        rt_jit_array_set_i32_1d_slot as *const u8,
-    );
-    builder.symbol("rt_jit_bound_to_slot", rt_jit_bound_to_slot as *const u8);
-    builder.symbol(
-        "rt_jit_for_each_init_variant_array",
-        rt_jit_for_each_init_variant_array as *const u8,
-    );
-    builder.symbol(
-        "rt_jit_for_each_next_variant_array",
-        rt_jit_for_each_next_variant_array as *const u8,
-    );
-    builder.symbol("rt_jit_unbox_to_slot", rt_jit_unbox_to_slot as *const u8);
-    builder.symbol(
-        "rt_jit_call_extern_proc_i32",
-        rt_jit_call_extern_proc_i32 as *const u8,
-    );
-    builder.symbol(
-        "rt_jit_call_proc_ref_i32",
-        rt_jit_call_proc_ref_i32 as *const u8,
-    );
-    builder.symbol(
-        "rt_jit_lib_invoke_to_slot",
-        rt_jit_lib_invoke_to_slot as *const u8,
-    );
-    builder.symbol(
-        "rt_jit_declare_call_to_slot",
-        rt_jit_declare_call_to_slot as *const u8,
-    );
-    builder.symbol(
-        "rt_jit_addr_of_to_slot",
-        rt_jit_addr_of_to_slot as *const u8,
-    );
-    builder.symbol(
-        "rt_jit_compare_object_is_to_bool_slot",
-        rt_jit_compare_object_is_to_bool_slot as *const u8,
-    );
-    builder.symbol(
-        "rt_jit_type_of_is_to_bool_slot",
-        rt_jit_type_of_is_to_bool_slot as *const u8,
-    );
-    builder.symbol(
-        "rt_jit_variant_changed_to_bool_slot",
-        rt_jit_variant_changed_to_bool_slot as *const u8,
-    );
-    builder.symbol(
-        "rt_jit_coerce_fixed_string_v_to_slot",
-        rt_jit_coerce_fixed_string_v_to_slot as *const u8,
-    );
-    builder.symbol(
-        "rt_jit_add_currency_to_slot",
-        rt_jit_add_currency_to_slot as *const u8,
-    );
-    builder.symbol(
-        "rt_jit_sub_currency_to_slot",
-        rt_jit_sub_currency_to_slot as *const u8,
-    );
-    builder.symbol(
-        "rt_jit_mul_currency_to_slot",
-        rt_jit_mul_currency_to_slot as *const u8,
-    );
+    for helper in imports() {
+        builder.symbol(helper.name, helper.address as *const u8);
+    }
+}
+
+pub(crate) fn imports() -> impl IntoIterator<Item = Helper> {
+    [
+        helper!(rt_jit_load_i32),
+        helper!(rt_jit_load_i64),
+        helper!(rt_jit_load_f32),
+        helper!(rt_jit_load_f64),
+        helper!(rt_jit_pack_f32_arg),
+        helper!(rt_jit_pack_f64_arg),
+        helper!(rt_jit_store_i32),
+        helper!(rt_jit_store_i64),
+        helper!(rt_jit_store_f32),
+        helper!(rt_jit_store_f64),
+        helper!(rt_jit_store_currency_i64),
+        helper!(rt_jit_store_date_f64),
+        helper!(rt_jit_store_u8),
+        helper!(rt_jit_store_i16),
+        helper!(rt_jit_load_bool),
+        helper!(rt_jit_store_bool),
+        helper!(rt_jit_store_proc_ref),
+        helper!(rt_jit_store_variant),
+        helper!(rt_jit_stmt_boundary),
+        helper!(rt_jit_release_ref),
+        helper!(rt_jit_for_each_end),
+        helper!(rt_jit_drain_terminations),
+        helper!(rt_jit_add_ref),
+        helper!(rt_jit_release),
+        helper!(rt_jit_as_new_project_class_slot),
+        helper!(rt_jit_as_new_com_class_slot),
+        helper!(rt_jit_as_new_extern_class_slot),
+        helper!(rt_jit_new_collection_to_slot),
+        helper!(rt_jit_new_object_to_slot),
+        helper!(rt_jit_predeclared_to_slot),
+        helper!(rt_jit_predeclared_set),
+        helper!(rt_jit_extern_global_get_to_slot),
+        helper!(rt_jit_extern_global_set),
+        helper!(rt_jit_withevents_get_to_slot),
+        helper!(rt_jit_withevents_set_to_slot),
+        helper!(rt_jit_withevents_clear_owner_to_slot),
+        helper!(rt_jit_withevents_first_owner_to_slot),
+        helper!(rt_jit_withevents_next_owner_to_slot),
+        helper!(rt_jit_raise_event),
+        helper!(rt_jit_project_member_get_to_slot),
+        helper!(rt_jit_call_by_name_to_slot),
+        helper!(rt_jit_project_type_name_to_slot),
+        helper!(rt_jit_new_record_to_slot),
+        helper!(rt_jit_record_set),
+        helper!(rt_jit_record_lset),
+        helper!(rt_jit_record_array_get_to_slot),
+        helper!(rt_jit_record_array_set),
+        helper!(rt_jit_project_field_array_get_to_slot),
+        helper!(rt_jit_project_field_array_set),
+        helper!(rt_jit_validate_assignment),
+        helper!(rt_err_clear),
+        helper!(rt_err_clear_on_exit),
+        helper!(rt_err_i32_field),
+        helper!(rt_err_string_field_utf16),
+        helper!(rt_erl_get),
+        helper!(rt_jit_err_field_set),
+        helper!(rt_jit_set_line_number),
+        helper!(rt_jit_current_line),
+        helper!(rt_resume),
+        helper!(rt_set_error_handler),
+        helper!(rt_route_fault),
+        helper!(rt_jit_gosub_push),
+        helper!(rt_jit_gosub_pop),
+        helper!(rt_jit_direct_exit_noarg_sub),
+        helper!(rt_jit_direct_exit_noarg_func),
+        helper!(rt_jit_direct_enter_proc_i32),
+        helper!(rt_jit_expect_proc_ref_i32),
+        helper!(rt_jit_array_literal_to_slot),
+        helper!(rt_jit_array_redim_to_slot),
+        helper!(rt_jit_array_erase_variant_slot),
+        helper!(rt_jit_array_get_variant_to_slot),
+        helper!(rt_jit_array_get_i32_1d_to_slot),
+        helper!(rt_jit_array_set_variant_slot),
+        helper!(rt_jit_array_set_i32_1d_slot),
+        helper!(rt_jit_bound_to_slot),
+        helper!(rt_jit_for_each_init_variant_array),
+        helper!(rt_jit_for_each_next_variant_array),
+        helper!(rt_jit_unbox_to_slot),
+        helper!(rt_jit_call_extern_proc_i32),
+        helper!(rt_jit_call_proc_ref_i32),
+        helper!(rt_jit_lib_invoke_to_slot),
+        helper!(rt_jit_declare_call_to_slot),
+        helper!(rt_jit_addr_of_to_slot),
+        helper!(rt_jit_compare_object_is_to_bool_slot),
+        helper!(rt_jit_type_of_is_to_bool_slot),
+        helper!(rt_jit_variant_changed_to_bool_slot),
+        helper!(rt_jit_coerce_fixed_string_v_to_slot),
+        helper!(rt_jit_add_currency_to_slot),
+        helper!(rt_jit_sub_currency_to_slot),
+        helper!(rt_jit_mul_currency_to_slot),
+    ]
 }
 
 pub(crate) fn declare_imports(module: &mut impl Module) -> Result<Imports, JitError> {

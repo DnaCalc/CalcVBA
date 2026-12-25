@@ -5,7 +5,7 @@
 //! procedures it reaches ([`ahead`]), quickly at first where they are large ([`large`]).
 
 mod ahead;
-pub use ahead::ProcedureCode;
+pub use ahead::{ProcedureCode, StoredCode};
 
 mod large;
 pub(crate) use large::rt_jit_large;
@@ -205,6 +205,7 @@ pub(crate) enum Waiting {
 
 /// What lowering a procedure at its first call needs.
 pub(crate) struct Later<'p> {
+    pub(crate) stored: Vec<Option<std::sync::Arc<StoredCode>>>,
     pub(crate) export: bool,
     pub(crate) programs: Vec<&'p CalcProgram>,
     pub(crate) imports: Imports,
@@ -239,6 +240,8 @@ struct Snapshot {
 pub(crate) struct NativeCode<'p> {
     /// Freed by the image, when no procedure of it can be running.
     module: RefCell<Option<JITModule>>,
+    helpers: OnceCell<Box<[usize]>>,
+    bindings: RefCell<HashMap<usize, Vec<Option<usize>>>>,
     waiting: RefCell<HashMap<(usize, usize), Waiting>>,
     later: Later<'p>,
     /// By program, one address for each procedure, null until it has machine code.
@@ -285,6 +288,8 @@ impl<'p> NativeCode<'p> {
             .collect();
         Self {
             module: RefCell::new(Some(module)),
+            helpers: OnceCell::new(),
+            bindings: RefCell::default(),
             waiting: RefCell::new(waiting),
             later,
             entries,
@@ -338,7 +343,9 @@ impl<'p> NativeCode<'p> {
         &self,
         (program, proc): (usize, usize),
     ) -> Result<Option<(ClifFuncId, Box<NamedFunction>)>, JitError> {
-        if self.later.candidates[program].get(proc).is_none() {
+        if self.stored((program, proc)).is_some()
+            || self.later.candidates[program].get(proc).is_none()
+        {
             return Ok(None);
         }
         self.lower_frameless(program, proc)?;
@@ -366,6 +373,15 @@ impl<'p> NativeCode<'p> {
         let mut new = Vec::new();
         while let Some(index) = asked.pop() {
             if frameless.contains_key(&(program, index)) {
+                continue;
+            }
+            if let Some(file) = self.stored((program, index)) {
+                let form = if file.has_frameless(index) {
+                    Frameless::Taken
+                } else {
+                    Frameless::None
+                };
+                frameless.insert((program, index), form);
                 continue;
             }
             let lowered = self.with_module(|module| {

@@ -57,13 +57,32 @@ pub fn to_bytes<T: Serialize + ?Sized>(value: &T) -> Result<Vec<u8>> {
 }
 
 pub fn from_bytes<T: DeserializeOwned>(bytes: &[u8]) -> Result<T> {
+    decode(bytes, None).map(|(value, _)| value)
+}
+
+/// Also return the original packed bytes of each occurrence of a named
+/// struct, in completion order. A loader can fingerprint individual programs
+/// without encoding them again or relying on their position in the image.
+pub fn from_bytes_with_structs<'a, T: DeserializeOwned>(
+    bytes: &'a [u8],
+    name: &'static str,
+) -> Result<(T, Vec<&'a [u8]>)> {
+    decode(bytes, Some(name))
+}
+
+fn decode<'a, T: DeserializeOwned>(
+    bytes: &'a [u8],
+    capture: Option<&'static str>,
+) -> Result<(T, Vec<&'a [u8]>)> {
     let mut reader = Reader {
         rest: bytes,
         depth: 0,
+        capture,
+        matched: Vec::new(),
     };
     let value = T::deserialize(&mut reader)?;
     if reader.rest.is_empty() {
-        Ok(value)
+        Ok((value, reader.matched))
     } else {
         fault("more bytes than the value has")
     }
@@ -348,6 +367,8 @@ macro_rules! write_fields {
 write_fields!(SerializeStruct, SerializeStructVariant);
 
 struct Reader<'de> {
+    capture: Option<&'static str>,
+    matched: Vec<&'de [u8]>,
     rest: &'de [u8],
     depth: u32,
 }
@@ -580,11 +601,16 @@ impl<'de> de::Deserializer<'de> for &mut Reader<'de> {
 
     fn deserialize_struct<V: Visitor<'de>>(
         self,
-        _: &'static str,
+        name: &'static str,
         fields: &'static [&'static str],
         visitor: V,
     ) -> Result<V::Value> {
-        self.fields(fields, visitor)
+        let start = self.rest;
+        let value = self.fields(fields, visitor)?;
+        if self.capture == Some(name) {
+            self.matched.push(&start[..start.len() - self.rest.len()]);
+        }
+        Ok(value)
     }
 
     fn deserialize_enum<V: Visitor<'de>>(

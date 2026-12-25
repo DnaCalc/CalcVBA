@@ -33,7 +33,18 @@ impl JitEngine {
     ) -> Result<CompiledImage<'p>, JitError> {
         #[cfg(feature = "test-decline")]
         decline_marked(programs)?;
-        Compiler::compile_image_with_configuration(programs, configuration, None)
+        Compiler::compile_image_with_configuration(programs, configuration, None, &[])
+    }
+
+    pub fn compile_with_stored_code<'p>(
+        &self,
+        programs: &[&'p CalcProgram],
+        configuration: &JitConfiguration,
+        files: &[std::sync::Arc<StoredCode>],
+    ) -> Result<CompiledImage<'p>, JitError> {
+        #[cfg(feature = "test-decline")]
+        decline_marked(programs)?;
+        Compiler::compile_image_with_configuration(programs, configuration, None, files)
     }
 
     /// Everything that keeps these programs off the JIT: one refusal for each procedure, where
@@ -49,6 +60,7 @@ impl JitEngine {
                 programs,
                 &JitConfiguration::native()?,
                 Some(&mut declines),
+                &[],
             )
         });
         match compiled {

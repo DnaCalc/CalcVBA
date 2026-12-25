@@ -189,6 +189,7 @@ impl Solution {
                 }
             },
             SemanticSymbolKind::Project => NameKind::Project,
+            SemanticSymbolKind::Library => NameKind::Library,
             SemanticSymbolKind::ImplicitVariable => NameKind::Variable,
             SemanticSymbolKind::Label => NameKind::Label,
             SemanticSymbolKind::UdtField => NameKind::Field,

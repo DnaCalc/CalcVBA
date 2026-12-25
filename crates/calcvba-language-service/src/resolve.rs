@@ -141,6 +141,8 @@ pub enum NameKind {
     LibraryFunction,
     LibraryObject,
     LibraryConst,
+    /// A referenced library, where it qualifies a name (`Excel.Range`).
+    Library,
 }
 
 /// The receiver a member is looked up on.

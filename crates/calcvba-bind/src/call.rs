@@ -3793,6 +3793,11 @@ impl<'a> ProcLower<'a> {
                     self.note_binding(prefix[end - 1], &qualifier);
                 } else if let Some(target) = self.project_qualifier(prefix) {
                     self.note_link(prefix[end - 1], || target);
+                } else if let [library] = prefix
+                    && let Some(target) =
+                        crate::semantic::LinkTarget::of_library_qualifier(self.g.env, library)
+                {
+                    self.note_link(library, || target);
                 }
             }
         }

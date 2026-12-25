@@ -847,3 +847,133 @@ fn keys_from_an_environment_match_the_analysis() {
     assert_eq!(key.as_str(), "vbaproject.module3.point.x");
     assert!(model.symbol(&key).is_some());
 }
+
+const EXCEL: &str = "{00020813-0000-0000-C000-000000000046}";
+const SCRIPTING: &str = "{420B2830-E718-11CF-893D-00A0C9054228}";
+
+fn library(name: &str, guid: Option<&str>) -> ProjectReference {
+    ProjectReference::TypeLibrary {
+        name: name.into(),
+        guid: guid.map(str::to_string),
+        version_major: Some(1),
+        version_minor: None,
+        lcid: None,
+        import_lib: None,
+    }
+}
+
+/// The key and kind at the `n`th `needle` of `source`, the one module of a
+/// project named `project` with `references`.
+fn qualifier_at(
+    typelibs: &dyn TypeLibResolver,
+    project: &str,
+    references: Vec<ProjectReference>,
+    source: &str,
+    (needle, n): (&str, usize),
+) -> Option<(String, SemanticSymbolKind)> {
+    let manifest = SymbolProjectManifest {
+        project_name: project.into(),
+        project_kind: ProjectKind::Source,
+        modules: vec![module("Module1", ModuleKind::Procedural, source)],
+        references,
+        reference_projects: Vec::new(),
+        conditional_constants: Default::default(),
+        conditional_compilation_target: Default::default(),
+        codepage: None,
+    };
+    let model = analyze_program(&manifest, typelibs, Mode::Native);
+    assert!(model.errors.is_empty(), "{:?}", model.errors);
+    let offset = source.match_indices(needle).nth(n).expect(needle).0 as u32;
+    model
+        .symbol_at(project, "Module1", offset)
+        .map(|s| (s.key.to_string(), s.kind))
+}
+
+const EXCEL_NAMES: &str = "Sub Main()\r\n    Dim r As Excel.Range\r\n    Dim n As Long\r\n    \
+                           n = Excel.xlUp\r\n    n = Excel.XlDirection.xlDown\r\nEnd Sub\r\n";
+
+fn library_names_a_type_and_constants(typelibs: &dyn TypeLibResolver) {
+    let excel = Some(("excel".to_string(), SemanticSymbolKind::Library));
+    for (n, place) in ["the type", "the constant", "the enum's constant"]
+        .iter()
+        .enumerate()
+    {
+        assert_eq!(
+            qualifier_at(
+                typelibs,
+                "VBAProject",
+                vec![library("Excel", Some(EXCEL))],
+                EXCEL_NAMES,
+                ("Excel.", n)
+            ),
+            excel,
+            "{place}"
+        );
+    }
+}
+
+/// `Excel` in `Excel.Range` and `Excel.xlUp` is the referenced library, from
+/// the catalogue CalcVBA ships.
+#[test]
+fn a_library_name_before_a_type_or_a_constant_is_the_library() {
+    library_names_a_type_and_constants(&calcvba_symbol::provider::EmbeddedTypeLibResolver);
+}
+
+/// The same from the library registered on this machine, where Excel is
+/// installed; elsewhere the resolver answers from the catalogue.
+#[test]
+fn a_registered_library_name_is_the_library_too() {
+    library_names_a_type_and_constants(&calcvba_symbol::provider::CatalogTypeLibResolver);
+}
+
+/// A library whose objects CalcVBA has itself is still a library by name.
+#[test]
+fn scripting_before_its_dictionary_is_the_library() {
+    let source = "Sub Main()\r\n    Dim d As Scripting.Dictionary\r\n    \
+                  Set d = New Scripting.Dictionary\r\nEnd Sub\r\n";
+    for n in 0..2 {
+        assert_eq!(
+            qualifier_at(
+                &NullTypeLibs,
+                "VBAProject",
+                vec![library("Scripting", Some(SCRIPTING))],
+                source,
+                ("Scripting", n)
+            ),
+            Some(("scripting".to_string(), SemanticSymbolKind::Library))
+        );
+    }
+}
+
+/// `VBA` qualifies the names of VBA's own library.
+#[test]
+fn vba_before_its_own_function_is_the_library() {
+    let source = "Sub Main()\r\n    Dim s As String\r\n    s = VBA.Trim(s)\r\nEnd Sub\r\n";
+    assert_eq!(
+        qualifier_at(&NullTypeLibs, "VBAProject", Vec::new(), source, ("VBA", 0)),
+        Some(("vba".to_string(), SemanticSymbolKind::Library))
+    );
+}
+
+/// A variable named like the library is the variable, and a project named
+/// like it is the project.
+#[test]
+fn a_variable_or_a_project_shadows_the_library_name() {
+    let source = "Sub Main()\r\n    Dim Excel As Collection\r\n    Dim n As Long\r\n    \
+                  n = Excel.Count\r\nEnd Sub\r\n";
+    let references = || vec![library("Excel", Some(EXCEL))];
+    let typelibs = &calcvba_symbol::provider::EmbeddedTypeLibResolver;
+    assert_eq!(
+        qualifier_at(typelibs, "VBAProject", references(), source, ("Excel", 1)),
+        Some((
+            "vbaproject.module1.main.excel".to_string(),
+            SemanticSymbolKind::Declared(SymbolKind::Local)
+        ))
+    );
+    let source = "Sub Main()\r\n    Excel.Module1.Other\r\nEnd Sub\r\n\
+                  Sub Other()\r\nEnd Sub\r\n";
+    assert_eq!(
+        qualifier_at(typelibs, "Excel", references(), source, ("Excel", 0)),
+        Some(("excel".to_string(), SemanticSymbolKind::Project))
+    );
+}

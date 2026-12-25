@@ -69,6 +69,7 @@ impl NameKind {
             NameKind::LibraryFunction => "library_function",
             NameKind::LibraryObject => "library_object",
             NameKind::LibraryConst => "library_const",
+            NameKind::Library => "library",
         }
     }
 
@@ -101,6 +102,7 @@ const ALL_KINDS: &[NameKind] = &[
     NameKind::LibraryFunction,
     NameKind::LibraryObject,
     NameKind::LibraryConst,
+    NameKind::Library,
 ];
 
 impl Solution {
@@ -193,7 +195,10 @@ impl Solution {
         let kind = id.split_once(':').and_then(|(k, _)| NameKind::parse(k))?;
         matches!(
             kind,
-            NameKind::LibraryFunction | NameKind::LibraryObject | NameKind::LibraryConst
+            NameKind::LibraryFunction
+                | NameKind::LibraryObject
+                | NameKind::LibraryConst
+                | NameKind::Library
         )
         .then(|| {
             let qualified = id.split_once(':').map_or(id, |(_, q)| q);
@@ -303,6 +308,7 @@ impl Solution {
         };
         let type_name = match kind {
             NameKind::Project
+            | NameKind::Library
             | NameKind::Module
             | NameKind::Class
             | NameKind::Type

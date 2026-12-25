@@ -476,3 +476,33 @@ End Sub\r
         }
     }
 }
+
+/// A library's name before one of its names is the library, for hover and as a symbol.
+#[test]
+fn the_name_of_a_library_is_described_as_the_library() {
+    let text = "Sub Main()\r\n    Dim s As String\r\n    s = VBA.Trim(s)\r\nEnd Sub\r\n";
+    let mut ws = Workspace::new();
+    let project = ws
+        .add_project(project(
+            "VBAProject",
+            vec![module("Module1", ModuleKind::Procedural, text)],
+            &[],
+        ))
+        .unwrap();
+    let m1 = module_id(&ws, project, "Module1");
+    let at = find(text, "VBA", 0);
+    let hover = ws.hover(m1, at.start).expect("hover");
+    assert_eq!(
+        (hover.kind, &*hover.text),
+        (NameKind::Library, "Library VBA")
+    );
+    let (range, symbol) = ws.symbol_at(m1, at.start).expect("symbol");
+    assert_eq!((range, &*symbol.id), (at, "library:vba"));
+    assert_eq!(symbol.container, None);
+    assert_eq!(
+        ws.symbol_by_id("library:vba").expect("by id").id,
+        "library:vba"
+    );
+    assert_eq!(ws.symbol_references(&symbol, true).len(), 1);
+    assert!(ws.rename_plan(m1, at.start, "Other").is_err());
+}

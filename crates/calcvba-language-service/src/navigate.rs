@@ -76,9 +76,14 @@ impl Solution {
                     .to_string(),
             )
         };
+        let library = || {
+            (bound.symbol.kind == calcvba_bind::SemanticSymbolKind::Library)
+                .then(|| Some(format!("Library {}", written()?)))?
+        };
         let text = self
             .bound_declaration(&bound.symbol)
             .and_then(|d| self.declaration_text(d.module, d.range))
+            .or_else(library)
             .or_else(written)
             .unwrap_or_else(|| bound.symbol.name.clone());
         Some(Hover {

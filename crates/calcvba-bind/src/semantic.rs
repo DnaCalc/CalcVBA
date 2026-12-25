@@ -133,6 +133,10 @@ pub enum SemanticSymbolKind {
     /// A project, named as the qualifier of one of its members (`Lib` in
     /// `Lib.Util.F`).
     Project,
+    /// A referenced library, named as the qualifier of one of its names
+    /// (`Excel` in `Excel.Range`); its key is its name. A project of the same
+    /// name comes first, and is then what the qualifier names.
+    Library,
 }
 
 /// A symbol of the project or of what it references.
@@ -454,9 +458,19 @@ pub(crate) enum LinkTarget {
     LateBound(String),
     /// The project whose scope this is.
     Project(ScopeId),
+    /// A referenced library, by its name as written.
+    Library(String),
 }
 
 impl LinkTarget {
+    /// The library `name` (as written) names as a qualifier, unless a project
+    /// has that name.
+    pub(crate) fn of_library_qualifier(env: &ResolutionEnvironment, name: &str) -> Option<Self> {
+        let name = crate::unbracket_identifier(name);
+        let library = env.is_library_name(name) || name.eq_ignore_ascii_case("VBA");
+        (library && !env.is_project_name(name)).then(|| Self::Library(name.to_string()))
+    }
+
     /// The target of a resolved name, `name` as written.
     pub(crate) fn of_binding(binding: &Binding, name: &str) -> Option<Self> {
         if let Some(symbol) = binding.symbol {
@@ -825,6 +839,7 @@ impl Collector {
                     LinkTarget::External(_) => (SemanticSymbolKind::External, None),
                     LinkTarget::LateBound(_) => (SemanticSymbolKind::LateBound, None),
                     LinkTarget::Project(_) => (SemanticSymbolKind::Project, None),
+                    LinkTarget::Library(_) => (SemanticSymbolKind::Library, None),
                 };
                 let declared_here =
                     link.declaration || matches!(link.target, LinkTarget::Implicit { .. });
@@ -1078,7 +1093,7 @@ const BUILTIN_TYPE_NAMES: &[&str] = &[
 ];
 
 /// Link each name of every `As` type and `New` class under `node` to the
-/// class, module, Type, Enum or project it names.
+/// class, module, Type, Enum, project or library it names.
 fn link_type_names(
     env: &ResolutionEnvironment,
     scope: ScopeId,
@@ -1116,6 +1131,15 @@ fn link_type_names(
                     None => matches!(binding.route, DispatchRoute::ComObjectRoot { .. }),
                 };
                 let name = names[end - 1].text;
+                // `Excel` in `As Excel.Range`; a library also answers to its name as a type.
+                let library = (end == 1 && names.len() > 1)
+                    .then(|| LinkTarget::of_library_qualifier(env, name))
+                    .flatten()
+                    .filter(|_| binding.as_ref().is_none_or(|b| b.symbol.is_none()));
+                if let Some(library) = library {
+                    collector.link(name, library);
+                    continue;
+                }
                 let target = match binding.filter(names_a_type) {
                     Some(binding) => LinkTarget::of_binding(&binding, name),
                     // A class of a library (`Collection`) or a creatable
@@ -1422,6 +1446,7 @@ impl KeyMaker<'_> {
             LinkTarget::External(path) => SymbolKey(fold_identifier(path)),
             LinkTarget::LateBound(name) => SymbolKey(format!("*.{}", fold_identifier(name))),
             LinkTarget::Project(scope) => SymbolKey(self.scope_path(*scope).join(".")),
+            LinkTarget::Library(name) => SymbolKey(fold_identifier(name)),
         }
     }
 }
@@ -1737,14 +1762,15 @@ impl SemanticModel {
             if kept.iter().any(|r| r.location == location) {
                 continue;
             }
+            let kind = match id.and_then(|id| env.symbols.symbol(id)) {
+                Some(symbol) => SemanticSymbolKind::Declared(symbol.kind),
+                None if key.as_str() == "scripting" => SemanticSymbolKind::Library,
+                None => SemanticSymbolKind::External,
+            };
             self.add_symbol(SemanticSymbol {
                 key: key.clone(),
                 name,
-                kind: id
-                    .and_then(|id| env.symbols.symbol(id))
-                    .map_or(SemanticSymbolKind::External, |s| {
-                        SemanticSymbolKind::Declared(s.kind)
-                    }),
+                kind,
                 declaration: None,
                 ty: None,
             });

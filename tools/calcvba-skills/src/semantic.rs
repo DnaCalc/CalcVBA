@@ -156,7 +156,8 @@ pub(crate) fn is_value(symbol: &SemanticSymbol) -> bool {
         | SemanticSymbolKind::UdtField => true,
         SemanticSymbolKind::External
         | SemanticSymbolKind::LateBound
-        | SemanticSymbolKind::Project => false,
+        | SemanticSymbolKind::Project
+        | SemanticSymbolKind::Library => false,
     }
 }
 
@@ -165,6 +166,7 @@ pub(crate) fn is_type(symbol: &SemanticSymbol) -> bool {
     matches!(
         symbol.kind,
         SemanticSymbolKind::Project
+            | SemanticSymbolKind::Library
             | SemanticSymbolKind::Declared(
                 SymbolKind::Project
                     | SymbolKind::Module
@@ -205,6 +207,7 @@ pub(crate) fn kind_name(symbol: &SemanticSymbol) -> &'static str {
         SemanticSymbolKind::External => "library_member",
         SemanticSymbolKind::LateBound => "late_bound",
         SemanticSymbolKind::Project => "project",
+        SemanticSymbolKind::Library => "library",
     }
 }
 

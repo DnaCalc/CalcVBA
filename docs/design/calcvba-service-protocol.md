@@ -303,7 +303,8 @@ member of a referenced type library).
 - `kind` is one of `project`, `module`, `class`, `sub`, `function`,
   `property`, `event`, `declare`, `type`, `enum`, `enum_member`, `field`,
   `variable`, `parameter`, `const`, `label`, `library_function`,
-  `library_object`, `library_const`.
+  `library_object`, `library_const`, `library` (a referenced library where
+  it qualifies a name, `Excel` in `Excel.Range`; its id is `library:excel`).
 - `declaration` is absent for library members (they have no source).
 - `type` is the declared type (`Variant` when none is written), absent for
   modules, projects, types and labels.

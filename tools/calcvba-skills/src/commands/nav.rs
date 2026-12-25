@@ -76,6 +76,7 @@ pub fn name_kind(kind: NameKind) -> &'static str {
         NameKind::LibraryFunction => "library_function",
         NameKind::LibraryObject => "library_object",
         NameKind::LibraryConst => "library_const",
+        NameKind::Library => "library",
     }
 }
 

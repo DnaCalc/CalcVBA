@@ -2389,6 +2389,7 @@ pub fn load_typelib_from_registry(
     lcid: u32,
 ) -> Result<*mut c_void, String> {
     crate::authorize_native_com("typelib.load.registry", &guid_to_string(libid))?;
+    crate::windows_client::keep_com_running()?;
     let mut ptlib: *mut c_void = std::ptr::null_mut();
     // SAFETY: FFI into oleaut32. `libid` is a live reference for the duration of
     // the call and `ptlib` a live out-slot; on success LoadRegTypeLib writes one
@@ -2412,6 +2413,7 @@ pub fn load_typelib_from_registry(
 #[cfg(target_os = "windows")]
 pub fn load_typelib_from_path(path: &str) -> Result<*mut c_void, String> {
     crate::authorize_native_com("typelib.load.path", path)?;
+    crate::windows_client::keep_com_running()?;
     let wide: Vec<u16> = path.encode_utf16().chain(std::iter::once(0)).collect();
     let mut ptlib: *mut c_void = std::ptr::null_mut();
     // SAFETY: FFI into oleaut32. `wide` is a live NUL-terminated UTF-16 path and
@@ -5213,6 +5215,51 @@ mod tests {
             unsafe { release_typelib(ptlib) };
         }
         // It's OK if this fails on systems without scrrun registered
+    }
+
+    /// The threads that start COM end while this one, which never starts it, reads ProgIDs. COM
+    /// shut down with the last of them, and ProgIDFromCLSID read its freed data.
+    #[test]
+    fn a_library_is_read_while_other_threads_start_and_end_com() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use windows_sys::Win32::System::Com::{
+            COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize,
+        };
+        let guid = windows_sys::core::GUID {
+            data1: 0x420B_2830,
+            data2: 0xE718,
+            data3: 0x11CF,
+            data4: [0x89, 0x3D, 0x00, 0xA0, 0xC9, 0x05, 0x42, 0x28],
+        };
+        let Ok(ptlib) = load_typelib_from_registry(&guid, 1, 0, 0) else {
+            return;
+        };
+        let expected = enumerate_typelib_coclass_prog_ids(ptlib);
+        assert!(!expected.is_empty(), "scrrun should have creatable classes");
+        let done = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                while !done.load(Ordering::Relaxed) {
+                    // SAFETY: a new thread starts COM and ends it before it ends itself.
+                    let started = std::thread::spawn(|| unsafe {
+                        let hr = CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as u32);
+                        if hr >= 0 {
+                            CoUninitialize();
+                        }
+                        hr
+                    });
+                    assert!(started.join().expect("the COM thread") >= 0);
+                }
+            });
+            let read: Vec<_> = (0..300)
+                .map(|_| enumerate_typelib_coclass_prog_ids(ptlib))
+                .collect();
+            done.store(true, Ordering::Relaxed);
+            assert!(read.iter().all(|names| *names == expected));
+        });
+        // SAFETY: `ptlib` came from `load_typelib_from_registry` above and is
+        // released exactly once here, satisfying `release_typelib`'s contract.
+        unsafe { release_typelib(ptlib) };
     }
 
     #[test]

@@ -457,6 +457,26 @@ mod tests {
         });
     }
 
+    /// The first library may be one only the object browser reads. COM then stays up for the
+    /// threads that never started it, as after the compiler's first library. Only a run of
+    /// this test by itself shows that: in a run of them all another test may have read one.
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn com_stays_up_after_a_library_is_read() {
+        use windows_sys::Win32::System::Com::{APTTYPE_MTA, CoGetApartmentType};
+        std::thread::scope(|scope| {
+            let read = scope.spawn(|| {
+                let stdole = request("stdole", Some("{00020430-0000-0000-C000-000000000046}"));
+                crate::windows_typelib_loader::names::read(&stdole)
+            });
+            assert!(read.join().expect("no panic").is_ok());
+        });
+        let (mut apartment, mut qualifier) = (0, 0);
+        // SAFETY: two live out-slots; the call only reads this thread's state.
+        let hr = unsafe { CoGetApartmentType(&mut apartment, &mut qualifier) };
+        assert_eq!((hr, apartment), (0, APTTYPE_MTA));
+    }
+
     /// The reader of the compiler and this one agree on the registered libraries of this
     /// machine: the same types, and for each class the same members, but for hidden ones.
     #[cfg(target_os = "windows")]

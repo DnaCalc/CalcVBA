@@ -18,9 +18,8 @@ const VT_CARRAY_OR_SAFEARRAY: [u16; 2] = [VT_CARRAY, VT_SAFEARRAY];
 
 /// Reads the library `request` names; nothing of COM is in what it returns.
 ///
-/// Type libraries are read without COM initialized, as the compiler's reader does. This runs on
-/// a thread of its own, and when the last thread with COM uninitializes it, COM shuts down for
-/// the process: a call another thread makes meanwhile without having initialized it crashes.
+/// This starts no COM on its thread, as the compiler's reader does not: loading a library keeps
+/// COM running for the process (`keep_com_running`).
 pub(crate) fn read(
     request: &crate::typelib::TypeLibResolveRequest,
 ) -> Result<LibraryNames, String> {

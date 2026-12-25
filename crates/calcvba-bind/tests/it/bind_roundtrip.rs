@@ -5923,6 +5923,8 @@ fn parameterless_com_property_passes_a_named_index_on() {
     pane_by("Index:=position");
 }
 
+/// With the shipped descriptor of Excel, which does not say which member of `Panes` is the default; the
+/// registered library of an installed Excel does.
 fn pane_by(index: &str) {
     let mut project = manifest(&format!(
         "Public Function SelectedPane(ByVal view As Excel.Window, ByVal position As Long) As Object
@@ -5938,7 +5940,8 @@ End Function"
         import_lib: None,
     });
 
-    let program = bind_program(&project, &calcvba_symbol::CatalogTypeLibResolver).unwrap();
+    let program =
+        bind_program(&project, &calcvba_symbol::provider::EmbeddedTypeLibResolver).unwrap();
     let callees = all_value_callees(&program);
     assert!(callees.iter().any(|callee| matches!(
         callee,

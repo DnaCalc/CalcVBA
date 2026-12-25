@@ -9,7 +9,8 @@ use calcvba_bundle::coreir::{
 };
 use calcvba_bundle::native::NativeImplId;
 use calcvba_bundle::{
-    AssignmentIntent, BundleImport, ExportToken, NumericMode, ProjectMemberKind, StringCompareMode,
+    ArrayElementType, AssignmentIntent, BundleImport, ExportToken, NumericMode, ProjectMemberKind,
+    StringCompareMode,
 };
 use calcvba_com::typelib::TypeLibMemberInvokeKind;
 use calcvba_com::{OptionalParamDefault, TypeLibMemberMetadata, TypeLibParamType, TypeLibWireType};
@@ -26,7 +27,7 @@ use crate::error::BindError;
 use crate::expr::{builtin, value_bound};
 use crate::semantic::ComCallSelector;
 use crate::types;
-use crate::{Bound, ProcLower};
+use crate::{Bound, ProcLower, resolve_object_array_element};
 
 /// The argument of a call with exactly one, given by position.
 fn single_positional(arglist: Option<SyntaxNode<'_>>) -> Option<SyntaxNode<'_>> {
@@ -1267,7 +1268,7 @@ impl<'a> ProcLower<'a> {
         let actual = canonical_byref_type(self.g.resolve_udt_type(actual.clone()));
         if expected == actual
             || byref_variant_accepts(&expected, &actual)
-            || self.is_same_library_type(&expected, &actual)
+            || self.is_same_object_type(&expected, &actual)
         {
             return Ok(());
         }
@@ -1280,20 +1281,20 @@ impl<'a> ProcLower<'a> {
         })
     }
 
-    /// Whether two object types are one library type, written with and without its
-    /// library's name (`Excel.Range` and `Range`).
-    fn is_same_library_type(&self, left: &VarTypeRef, right: &VarTypeRef) -> bool {
+    /// Whether two object types are one type, written with and without the name of its library
+    /// or project (`Excel.Range` and `Range`, `MSForms.ComboBox` and `ComboBox`).
+    fn is_same_object_type(&self, left: &VarTypeRef, right: &VarTypeRef) -> bool {
         match (left, right) {
             (VarTypeRef::Array(left), VarTypeRef::Array(right)) => {
-                left == right || self.is_same_library_type(left, right)
+                left == right || self.is_same_object_type(left, right)
             }
             (VarTypeRef::Object(left), VarTypeRef::Object(right)) => {
                 let bare = |name: &str| fold_identifier(name.rsplit('.').next().unwrap_or(name));
-                let iid = |name: &str| self.g.env.object_interface(name)?.iid;
-                // A class of the project hides a library type of the same name.
-                !self.g.ids.class_of.contains_key(&bare(left))
-                    && bare(left) == bare(right)
-                    && iid(left).is_some_and(|id| Some(id) == iid(right))
+                let interface =
+                    |name: &str| resolve_object_array_element(self.g.env, self.g.manifest, name);
+                bare(left) == bare(right)
+                    && matches!(interface(left), ArrayElementType::Interface(iid)
+                        if interface(right) == ArrayElementType::Interface(iid))
             }
             _ => false,
         }

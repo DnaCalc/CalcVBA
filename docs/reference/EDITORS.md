@@ -69,12 +69,18 @@ dap.configurations.vb = {
 A `.cls` or `.bas` file can also be LaTeX or another BASIC. Give the file type
 only in your VBA folders if you use those too.
 
+## VS Code
+
+[tools/calcvba-vscode](../../tools/calcvba-vscode/README.md) is a small extension with the
+language and the debugger. It isn't in the marketplace: build the `.vsix` there and install it.
+If `calcvba-cli` isn't on the PATH, name it in the setting `calcvba.path`. F5 runs the open
+module's `Main`.
+
 ## Other editors
 
 Not tried yet. An editor that lets you name a language server's command needs
 `calcvba-cli lsp`, the file extensions `bas`, `cls` and `frm`, and the folder of
-the `.basproj` file as the root. VS Code takes a language server only from an
-extension, and there is none for CalcVBA yet.
+the `.basproj` file as the root.
 
 ## With DNA Calc, DNA Kode or vbacli open on the same files
 

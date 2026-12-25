@@ -1,0 +1,29 @@
+{
+  "comments": {
+    "lineComment": "'"
+  },
+  "brackets": [
+    [
+      "(",
+      ")"
+    ]
+  ],
+  "autoClosingPairs": [
+    {
+      "open": "(",
+      "close": ")"
+    },
+    {
+      "open": "\"",
+      "close": "\"",
+      "notIn": [
+        "string",
+        "comment"
+      ]
+    }
+  ],
+  "indentationRules": {
+    "increaseIndentPattern": "^\\s*(((public|private|friend|static)\\s+)*(sub|function|property|type|enum|with|do|for|while|select|else|elseif|case)\\b|if\\b.*\\bthen\\s*('.*)?$)",
+    "decreaseIndentPattern": "^\\s*(end\\s+(sub|function|property|type|enum|with|select|if)|loop|next|wend|else|elseif|case)\\b"
+  }
+}

@@ -1,0 +1,106 @@
+{
+  "name": "calcvba",
+  "displayName": "CalcVBA",
+  "description": "VBA with CalcVBA: errors as you type, completion, navigation, rename and debugging",
+  "version": "0.1.0",
+  "publisher": "DnaCalc",
+  "license": "MIT",
+  "private": true,
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/DnaCalc/CalcVBA.git",
+    "directory": "tools/calcvba-vscode"
+  },
+  "engines": { "vscode": "^1.91.0" },
+  "categories": ["Programming Languages", "Debuggers"],
+  "main": "./extension.js",
+  "activationEvents": [
+    "workspaceContains:*.basproj",
+    "onDebugResolve:calcvba"
+  ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": "limited",
+      "description": "Code in a folder you do not trust is checked but not run."
+    },
+    "virtualWorkspaces": false
+  },
+  "contributes": {
+    "languages": [
+      {
+        "id": "vba",
+        "aliases": ["VBA"],
+        "extensions": [".bas", ".cls", ".frm"],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "configurationDefaults": {
+      "[vba]": {
+        "editor.semanticHighlighting.enabled": true,
+        "editor.formatOnType": true
+      }
+    },
+    "configuration": {
+      "title": "CalcVBA",
+      "properties": {
+        "calcvba.path": {
+          "type": "string",
+          "default": "calcvba-cli",
+          "scope": "machine",
+          "description": "The calcvba-cli program: its full path, or its name when it is on the PATH. calcvba-service must be in the same folder."
+        }
+      }
+    },
+    "commands": [
+      { "command": "calcvba.restart", "title": "Restart the language server", "category": "CalcVBA" }
+    ],
+    "breakpoints": [{ "language": "vba" }],
+    "debuggers": [
+      {
+        "type": "calcvba",
+        "label": "CalcVBA",
+        "languages": ["vba"],
+        "configurationAttributes": {
+          "launch": {
+            "required": ["program"],
+            "properties": {
+              "program": {
+                "type": "string",
+                "description": "The .bas file or the .basproj project to run.",
+                "default": "${file}"
+              },
+              "entry": {
+                "type": "string",
+                "description": "The procedure to run: Main or Module1.Main.",
+                "default": "Main"
+              },
+              "stopOnEntry": {
+                "type": "boolean",
+                "description": "Stop at the first statement.",
+                "default": false
+              }
+            }
+          },
+          "attach": {
+            "required": ["processId"],
+            "properties": {
+              "processId": {
+                "type": "number",
+                "description": "The process id of a program that debugs its macros, such as DNA Calc started with --debug-vba."
+              }
+            }
+          }
+        },
+        "initialConfigurations": [
+          { "type": "calcvba", "request": "launch", "name": "Run Main in this file", "program": "${file}", "entry": "Main" }
+        ]
+      }
+    ]
+  },
+  "scripts": {
+    "test": "node test/run.js",
+    "package": "vsce package"
+  },
+  "dependencies": { "vscode-languageclient": "9.0.1" },
+  "devDependencies": { "@vscode/test-electron": "2.5.2", "@vscode/vsce": "3.6.0" }
+}

@@ -11,6 +11,13 @@ use calcvba_ir::{
     GlobalId, ImportId, LocalId, ObjClass, RecordLayoutId, TempId, verify_program,
 };
 
+/// Run `code` with the US formats its expected texts are in, whatever the
+/// computer's own are.
+fn in_us_format<T>(code: impl FnOnce() -> T) -> T {
+    use calcvba_runtime::regional::{RegionalSettings, with_settings};
+    with_settings(RegionalSettings::en_us(), code)
+}
+
 #[test]
 fn stale_typed_address_cannot_execute_after_its_image_is_freed() {
     let program = CalcProgram {
@@ -11548,7 +11555,7 @@ fn jit_call_proc_ref_coerces_unknown_signature_two_string_variant_byval_selected
         let engine = JitEngine;
         let compiled = engine.compile_image(&[&program]).expect("compile");
         let host = NullHostServices::new(HostPolicy::default());
-        let outcome = compiled.run(&host).expect("run");
+        let outcome = in_us_format(|| compiled.run(&host)).expect("run");
         assert!(!outcome.raised, "{label}: sub: {:?}", outcome.err);
         assert_eq!(
             outcome
@@ -11574,7 +11581,7 @@ fn jit_call_proc_ref_coerces_unknown_signature_two_string_variant_byval_selected
             let engine = JitEngine;
             let compiled = engine.compile_image(&[&program]).expect("compile");
             let host = NullHostServices::new(HostPolicy::default());
-            let outcome = compiled.run(&host).expect("run");
+            let outcome = in_us_format(|| compiled.run(&host)).expect("run");
             assert!(!outcome.raised, "{label}: return: {:?}", outcome.err);
             assert_eq!(
                 outcome
@@ -11599,7 +11606,7 @@ fn jit_call_proc_ref_coerces_unknown_signature_two_string_variant_byval_selected
         let engine = JitEngine;
         let compiled = engine.compile_image(&[&program]).expect("compile");
         let host = NullHostServices::new(HostPolicy::default());
-        let outcome = compiled.run(&host).expect("run");
+        let outcome = in_us_format(|| compiled.run(&host)).expect("run");
         assert!(
             !outcome.raised,
             "{label}: variant-return: {:?}",
@@ -11965,7 +11972,7 @@ fn jit_call_proc_ref_coerces_unknown_signature_mixed_string_variant_byval_select
         let engine = JitEngine;
         let compiled = engine.compile_image(&[&program]).expect("compile");
         let host = NullHostServices::new(HostPolicy::default());
-        let outcome = compiled.run(&host).expect("run");
+        let outcome = in_us_format(|| compiled.run(&host)).expect("run");
         assert!(!outcome.raised, "{label}: sub: {:?}", outcome.err);
         assert_eq!(
             outcome
@@ -11991,7 +11998,7 @@ fn jit_call_proc_ref_coerces_unknown_signature_mixed_string_variant_byval_select
             let engine = JitEngine;
             let compiled = engine.compile_image(&[&program]).expect("compile");
             let host = NullHostServices::new(HostPolicy::default());
-            let outcome = compiled.run(&host).expect("run");
+            let outcome = in_us_format(|| compiled.run(&host)).expect("run");
             assert!(!outcome.raised, "{label}: return: {:?}", outcome.err);
             assert_eq!(
                 outcome
@@ -12016,7 +12023,7 @@ fn jit_call_proc_ref_coerces_unknown_signature_mixed_string_variant_byval_select
         let engine = JitEngine;
         let compiled = engine.compile_image(&[&program]).expect("compile");
         let host = NullHostServices::new(HostPolicy::default());
-        let outcome = compiled.run(&host).expect("run");
+        let outcome = in_us_format(|| compiled.run(&host)).expect("run");
         assert!(
             !outcome.raised,
             "{label}: variant-return: {:?}",
@@ -12374,7 +12381,7 @@ fn jit_call_proc_ref_coerces_unknown_signature_string_variant_byval_sub_selected
         let engine = JitEngine;
         let compiled = engine.compile_image(&[&program]).expect("compile");
         let host = NullHostServices::new(HostPolicy::default());
-        let outcome = compiled.run(&host).expect("run");
+        let outcome = in_us_format(|| compiled.run(&host)).expect("run");
         assert!(!outcome.raised, "{label}: {:?}", outcome.err);
         assert_eq!(
             outcome
@@ -12545,7 +12552,7 @@ fn jit_call_proc_ref_coerces_unknown_signature_string_variant_byval_return_selec
             let engine = JitEngine;
             let compiled = engine.compile_image(&[&program]).expect("compile");
             let host = NullHostServices::new(HostPolicy::default());
-            let outcome = compiled.run(&host).expect("run");
+            let outcome = in_us_format(|| compiled.run(&host)).expect("run");
             assert!(!outcome.raised, "{label}: {:?}", outcome.err);
             assert_eq!(
                 outcome
@@ -13420,7 +13427,7 @@ fn jit_call_proc_ref_coerces_unknown_signature_string_byref_variant_byval_functi
             let engine = JitEngine;
             let compiled = engine.compile_image(&[&program]).expect("compile");
             let host = NullHostServices::new(HostPolicy::default());
-            let outcome = compiled.run(&host).expect("run");
+            let outcome = in_us_format(|| compiled.run(&host)).expect("run");
             assert!(!outcome.raised, "{label}: {shape}: {:?}", outcome.err);
             assert_eq!(
                 outcome
@@ -14145,7 +14152,7 @@ fn jit_call_proc_ref_coerces_unknown_signature_mixed_string_variant_byval_functi
             let engine = JitEngine;
             let compiled = engine.compile_image(&[&program]).expect("compile");
             let host = NullHostServices::new(HostPolicy::default());
-            let outcome = compiled.run(&host).expect("run");
+            let outcome = in_us_format(|| compiled.run(&host)).expect("run");
             assert!(!outcome.raised, "{label}: {shape}: {:?}", outcome.err);
             assert_eq!(
                 outcome
@@ -14407,7 +14414,7 @@ fn jit_call_proc_ref_coerces_unknown_signature_two_string_variant_byval_function
             let engine = JitEngine;
             let compiled = engine.compile_image(&[&program]).expect("compile");
             let host = NullHostServices::new(HostPolicy::default());
-            let outcome = compiled.run(&host).expect("run");
+            let outcome = in_us_format(|| compiled.run(&host)).expect("run");
             assert!(!outcome.raised, "{label}: {shape}: {:?}", outcome.err);
             assert_eq!(
                 outcome
@@ -14737,7 +14744,7 @@ fn jit_call_proc_ref_coerces_unknown_signature_string_variant_byval_variant_retu
         let engine = JitEngine;
         let compiled = engine.compile_image(&[&program]).expect("compile");
         let host = NullHostServices::new(HostPolicy::default());
-        let outcome = compiled.run(&host).expect("run");
+        let outcome = in_us_format(|| compiled.run(&host)).expect("run");
         assert!(!outcome.raised, "{label}: {:?}", outcome.err);
         assert_eq!(
             outcome

@@ -33,7 +33,7 @@ impl Server {
         match self {
             Self::Dictionary => ("Scripting", "{420B2830-E718-11CF-893D-00A0C9054228}", 1, 0),
             Self::TestServer => (
-                "CalcVba_TestEventServer",
+                "OxVba_TestEventServer",
                 "{E2A30001-0001-0001-0001-000000000001}",
                 1,
                 0,

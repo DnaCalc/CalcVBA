@@ -446,7 +446,7 @@ impl JitEventExecutor {
         args: &[Variant],
     ) -> Result<Variant, MemberFault> {
         let (state, run) = (self.state, self.run);
-        // The caller's Err state survives the nested call, as for an incoming member callback.
+        // The caller's Err state survives a nested call that ends with an error or `End`.
         let saved_err = {
             // SAFETY: the active run is suspended inside a host call with no live `ExecState` borrow.
             let Some(exec) = (unsafe { jit_exec_state_mut(state) }) else {
@@ -462,10 +462,9 @@ impl JitEventExecutor {
             return Err(MemberFault::from_number(51));
         };
         match result {
-            Ok(value) => {
-                *exec.err_engine = *saved_err;
-                Ok(value)
-            }
+            // What the procedure left in `Err` is there after `Application.Run`, as after a direct
+            // call (Excel 16.0.20625).
+            Ok(value) => Ok(value),
             Err(ST_HALT) => {
                 *exec.err_engine = *saved_err;
                 exec.events

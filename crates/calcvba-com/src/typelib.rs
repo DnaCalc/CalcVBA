@@ -23,6 +23,22 @@ pub struct TypeLibResolveRequest {
     pub lcid_hint: Option<u32>,
 }
 
+/// A type library registered on this computer (`installed_typelibs`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InstalledTypeLib {
+    /// What the library is registered as (`Microsoft Scripting Runtime`); it can be empty.
+    pub description: String,
+    /// `{420B2830-E718-11CF-893D-00A0C9054228}`.
+    pub guid: String,
+    pub major_version: u16,
+    pub minor_version: u16,
+    pub lcid: u32,
+    /// The registered path for programs of this process's kind, else for the other kind.
+    pub path: String,
+    /// The kinds of program it is registered for with a file that exists: `win32`, `win64`.
+    pub platforms: Vec<&'static str>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TypeLibResolvedIdentity {
     pub reference_name: String,

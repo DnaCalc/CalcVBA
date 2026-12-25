@@ -39,8 +39,8 @@ pub use signature::{SignatureHelp, SignatureParameter};
 pub use symbols::Symbol;
 pub use text::{LineIndex, LineRange, Position, TextRange};
 pub use workspace::{
-    ExcludedKind, ExcludedLine, ModuleId, ModuleParse, ProjectId, SharedTypeLibResolver, Solution,
-    Workspace, WorkspaceError,
+    ExcludedKind, ExcludedLine, ModuleId, ModuleParse, NewReference, ProjectId,
+    SharedTypeLibResolver, Solution, Workspace, WorkspaceError,
 };
 
 pub use calcvba_diagnostics::{Diagnostic, DiagnosticSeverity};

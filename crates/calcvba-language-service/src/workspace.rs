@@ -118,6 +118,14 @@ impl std::error::Error for WorkspaceError {}
 /// A type library resolver that snapshots can share between threads.
 pub type SharedTypeLibResolver = Arc<dyn TypeLibResolver + Send + Sync>;
 
+/// A reference to give an open project ([`Solution::with_references`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NewReference {
+    /// The VBA project in a project file (`.basproj` or `.vbp`).
+    ProjectFile(PathBuf),
+    Other(ProjectReference),
+}
+
 /// Snapshot ids are unique within the process.
 static NEXT_SNAPSHOT: AtomicU64 = AtomicU64::new(1);
 
@@ -413,6 +421,64 @@ impl Solution {
             let _ = next.set_module_text(module, &text, version);
         }
         next
+    }
+
+    /// This solution with `references` in place of the project's own, every
+    /// module as it is, unsaved text included. A project file that is not
+    /// open is opened with the projects it references; a project no longer
+    /// referenced stays open. Names are looked up in the order a project
+    /// file's references are: projects, then type libraries, then native
+    /// libraries, each in the order given.
+    pub fn with_references(
+        &self,
+        project: ProjectId,
+        references: Vec<NewReference>,
+    ) -> Result<Solution, WorkspaceError> {
+        let mut next = self.clone();
+        let mut bound = Vec::new();
+        let mut origins = Vec::new();
+        for reference in references {
+            let path = match reference {
+                NewReference::Other(reference) => {
+                    bound.push(reference);
+                    continue;
+                }
+                NewReference::ProjectFile(path) => path,
+            };
+            let ids = next.load_project_file(&path)?;
+            let Some(&referenced) = ids.last() else {
+                continue;
+            };
+            // Through the open projects: their references may not be those of their files.
+            if next.project_closure(referenced).contains(&project) {
+                return Err(WorkspaceError::Load(format!(
+                    "`{}` cannot be referenced: it is this project or references it",
+                    path.display()
+                )));
+            }
+            let name = next.project_name(referenced).to_string();
+            let origin = next.project_origin(referenced).map(Path::to_path_buf);
+            origins.push((fold_identifier(&name), origin));
+            bound.push(ProjectReference::Project {
+                referenced_project_name: name,
+            });
+        }
+        bound.sort_by_key(|reference| match reference {
+            ProjectReference::TypeLibrary { .. } => 1,
+            ProjectReference::Native { .. } => 2,
+            _ => 0,
+        });
+        let state = next
+            .projects
+            .get_mut(project.0 as usize)
+            .filter(|state| !state.closed)
+            .ok_or(WorkspaceError::UnknownProject)?;
+        let state = Arc::make_mut(state);
+        state.manifest.references = bound;
+        state.manifest.reference_projects.clear();
+        state.reference_origins = origins;
+        next.changed();
+        Ok(next)
     }
 
     /// This solution compiling every project in `mode`, or in the host's

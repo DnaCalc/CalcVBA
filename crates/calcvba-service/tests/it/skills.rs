@@ -1467,6 +1467,72 @@ fn an_ide_hears_of_its_own_projects_and_a_close_leaves_others_theirs() {
     assert!(Router::new(Ok(config), "cli").stop_service());
 }
 
+// 1.8: references one IDE gives a project are the other's too: it hears that
+// the project's diagnostics changed, and the project that became referenced
+// stays open for it when the first IDE leaves.
+#[test]
+fn references_one_ide_sets_are_the_other_ides_too() {
+    let config = config("ide-references");
+    let project = shared_project("ide-references-project");
+    let dir = scratch("ide-references-lib");
+    std::fs::write(
+        dir.join("LibCode.bas"),
+        "Attribute VB_Name = \"LibCode\"\r\nPublic Function FromLib() As Long\r\nEnd Function\r\n",
+    )
+    .unwrap();
+    let lib = dir.join("Lib.basproj");
+    std::fs::write(
+        &lib,
+        "<Project><PropertyGroup><ProjectName>Lib</ProjectName><OutputType>Library</OutputType>\
+         </PropertyGroup><ItemGroup><Module Include=\"LibCode.bas\"/></ItemGroup></Project>",
+    )
+    .unwrap();
+    let mut first = Ide::start(&config.endpoint);
+    first.call("initialize", json!({}));
+    first.call("workspace.open", json!({"path": project}));
+    let mut second = Ide::start(&config.endpoint);
+    second.call("initialize", json!({}));
+    second.call("workspace.open", json!({"path": project}));
+    let edited = format!(
+        "{SHARED_MODULE1}Public Function Uses() As Long\r\n    Uses = Lib.LibCode.FromLib()\r\nEnd Function\r\n"
+    );
+    second.call(
+        "module.set_text",
+        json!({"module": "Shared.Module1", "text": edited}),
+    );
+    let errors = |ide: &mut Ide| {
+        let answer = ide.call("diagnostics", json!({"project": "Shared"}));
+        answer["data"]["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|d| d["severity"] == json!("error"))
+            .count()
+    };
+    assert!(errors(&mut second) > 0);
+
+    let set = first.call(
+        "project.set_references",
+        json!({"project": "Shared", "references": [{"kind": "project", "include": lib}]}),
+    );
+    assert_eq!(set["ok"], json!(true), "{set}");
+    assert_eq!(errors(&mut second), 0);
+    let text = second.call("module.text", json!({"module": "Shared.Module1"}));
+    assert_eq!(text["data"]["text"], json!(edited), "{text}");
+
+    first.call("shutdown", json!({}));
+    assert!(first.exit().success());
+    // The service sees the connection end on a thread of its own.
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(errors(&mut second), 0);
+    let closed = second.call("workspace.close", json!({"project": "Lib"}));
+    assert_eq!(closed["data"]["closed"], json!(true), "{closed}");
+
+    second.call("shutdown", json!({}));
+    assert!(second.exit().success());
+    assert!(Router::new(Ok(config), "cli").stop_service());
+}
+
 // cvr1 0249 finding 8: a second DNA Kode window that opens a project the
 // first has edited reads the module files from disk; so right after its
 // `workspace.open` it hears of each module whose text in the service is not

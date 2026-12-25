@@ -4496,20 +4496,19 @@ fn typed_com_receiver_member_call_lowers_to_early_com() {
     );
 }
 
-#[test]
-fn typed_com_byref_method_lowers_lvalue_arg_to_byref() {
-    // A typelib `[in, out]` / `ByRef Long` method argument over an unparenthesized
-    // l-value must lower as `CoreArg::ByRef`; otherwise the COM runtime cannot copy
-    // the mutated value back to the caller, diverging from VBA.
-    let main = "Sub Main()\n    Dim s As OxVba.TestEventServer\n    Dim n As Long\n    s.Increment n\nEnd Sub\n";
-    let manifest = SymbolProjectManifest {
+/// `s.Increment <argument>` on a typed `OxVba.TestEventServer`, whose parameter is a ByRef Long.
+fn increment_manifest(declared: &str, argument: &str) -> SymbolProjectManifest {
+    let main = format!(
+        "Sub Main()\n    Dim s As OxVba.TestEventServer\n    {declared}\n    s.Increment {argument}\nEnd Sub\n"
+    );
+    SymbolProjectManifest {
         project_name: "Proj".into(),
         project_kind: ProjectKind::Source,
         modules: vec![ModuleUnit {
             module_name: "Main".into(),
             module_kind: ModuleKind::Procedural,
             attributes: ModuleAttributes::named("Main"),
-            source: main.into(),
+            source: main,
         }],
         references: vec![ProjectReference::TypeLibrary {
             name: "OxVba_TestEventServer".into(),
@@ -4523,7 +4522,47 @@ fn typed_com_byref_method_lowers_lvalue_arg_to_byref() {
         conditional_constants: BTreeMap::new(),
         conditional_compilation_target: Default::default(),
         codepage: None,
+    }
+}
+
+/// Excel 16.0.20625: `Chart.GetChartElement` with a Variant, an Integer or an undeclared variable for
+/// its ByRef Long is "ByRef argument type mismatch"; a Long and an Integer in brackets compile.
+#[test]
+fn typed_com_byref_argument_has_the_type_of_the_parameter() {
+    let bound = |declared, argument| {
+        bind_program(
+            &increment_manifest(declared, argument),
+            &EventServerTypeLibs,
+        )
+        .map(drop)
+        .map_err(|error| format!("{error:?}"))
     };
+    for (declared, argument) in [
+        ("Dim n As Variant", "n"),
+        ("Dim n As Integer", "n"),
+        ("", "n"),
+    ] {
+        let error = bound(declared, argument).expect_err(declared);
+        assert!(error.contains("ByRefTypeMismatch"), "{declared}: {error}");
+    }
+    for (declared, argument) in [
+        ("Dim n As Long", "n"),
+        ("Dim n(3) As Long", "n(1)"),
+        ("Dim n As Integer", "(n)"),
+        ("Dim n As Variant", "(n)"),
+        ("Dim n As Integer", "n + 1"),
+        ("", "5"),
+    ] {
+        assert_eq!(bound(declared, argument), Ok(()), "{declared}: {argument}");
+    }
+}
+
+#[test]
+fn typed_com_byref_method_lowers_lvalue_arg_to_byref() {
+    // A typelib `[in, out]` / `ByRef Long` method argument over an unparenthesized
+    // l-value must lower as `CoreArg::ByRef`; otherwise the COM runtime cannot copy
+    // the mutated value back to the caller, diverging from VBA.
+    let manifest = increment_manifest("Dim n As Long", "n");
     let env = calcvba_symbol::build_resolution_environment(&manifest, &EventServerTypeLibs)
         .expect("resolution environment");
     assert!(

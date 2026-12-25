@@ -1730,6 +1730,13 @@ impl<'a> ProcLower<'a> {
                 if expects_variant {
                     self.reject_udt_variant_arg(None, &place_ty, false)?;
                 }
+                if let Some(param) = param
+                    && !self.is_object_default_member_index_expr(expr)
+                    && !(expr.kind() == SyntaxKind::MemberExpr
+                        && matches!(place, CorePlace::Field { .. }))
+                {
+                    self.ensure_extern_byref_type(expr, param, &place_ty)?;
+                }
                 return Ok(CoreArg::ByRef(place));
             }
             let bound = self.bind_expr(expr)?;
@@ -1749,6 +1756,33 @@ impl<'a> ProcLower<'a> {
             None => bound.value,
         };
         Ok(CoreArg::ByVal(value))
+    }
+
+    /// A variable passed to a ByRef parameter of a library's member has the parameter's own type, as
+    /// for a procedure of the project: Excel 16.0.20625 refuses a Variant, an Integer or an
+    /// undeclared variable for the ByRef Long of `Chart.GetChartElement`, and takes `(n)`. Objects,
+    /// records and arrays are left to the call: the published type does not name theirs.
+    fn ensure_extern_byref_type(
+        &self,
+        expr: SyntaxNode<'_>,
+        param: &TypeLibParamType,
+        actual: &VarTypeRef,
+    ) -> Result<(), BindError> {
+        // LongPtr is the LongLong of 64-bit VBA.
+        let plain = |ty: VarTypeRef| match canonical_byref_type(ty) {
+            VarTypeRef::Builtin(BuiltinType::LongPtr) => VarTypeRef::Builtin(BuiltinType::LongLong),
+            other => other,
+        };
+        let expected = plain(tlb_param_to_vartype(param));
+        let actual = plain(self.g.resolve_udt_type(actual.clone()));
+        if !param.is_by_ref()
+            || !matches!(expected, VarTypeRef::Builtin(_))
+            || !matches!(actual, VarTypeRef::Builtin(_) | VarTypeRef::Variant)
+        {
+            return Ok(());
+        }
+        self.ensure_byref_type_compatible(&expected, &actual)
+            .inspect_err(|error| self.g.sites.note_node(expr, error))
     }
 
     fn bind_com_one(

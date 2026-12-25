@@ -602,6 +602,30 @@ End Sub
 }
 
 #[test]
+fn portable_array_list_refuses_an_argument_that_is_no_number_as_dotnet_does() {
+    // Excel 16.0.20625, ExcelQuestions3 NetArguments.
+    assert_probe(
+        "array-list-arguments",
+        r#"Option Explicit
+Public Sub Main()
+    Dim o As Object, v As Variant, r
+    On Error Resume Next
+    Set o = CreateObject("System.Collections.ArrayList")
+    o.Add "a": o.Add "b"
+    o.RemoveAt "two": Debug.Print CStr(Err.Number): Err.Clear
+    Set v = o: v.RemoveAt "two": Debug.Print CStr(Err.Number): Err.Clear
+    r = CallByName(o, "RemoveAt", VbMethod, "two"): Debug.Print CStr(Err.Number): Err.Clear
+    o.RemoveAt "1": Debug.Print o.Count & " " & Err.Number: Err.Clear
+    o.RemoveAt Null: Debug.Print CStr(Err.Number): Err.Clear
+    o.RemoveAt 1E+20: Debug.Print CStr(Err.Number): Err.Clear
+    r = o.GetRange("x", 1): Debug.Print CStr(Err.Number)
+End Sub
+"#,
+        "430\n430\n430\n1 0\n430\n6\n430",
+    );
+}
+
+#[test]
 fn faithful_mode_adodb_stream_saves_utf8_and_reads_binary() {
     assert_probe(
         "ado-stream",

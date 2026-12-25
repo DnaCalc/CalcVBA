@@ -1265,7 +1265,10 @@ impl<'a> ProcLower<'a> {
     ) -> Result<(), BindError> {
         let expected = canonical_byref_type(self.g.resolve_udt_type(expected.clone()));
         let actual = canonical_byref_type(self.g.resolve_udt_type(actual.clone()));
-        if expected == actual || byref_variant_accepts(&expected, &actual) {
+        if expected == actual
+            || byref_variant_accepts(&expected, &actual)
+            || self.is_same_library_type(&expected, &actual)
+        {
             return Ok(());
         }
         if matches!(expected, VarTypeRef::Array(_)) {
@@ -1275,6 +1278,25 @@ impl<'a> ProcLower<'a> {
             expected: types::type_name(&expected),
             actual: types::type_name(&actual),
         })
+    }
+
+    /// Whether two object types are one library type, written with and without its
+    /// library's name (`Excel.Range` and `Range`).
+    fn is_same_library_type(&self, left: &VarTypeRef, right: &VarTypeRef) -> bool {
+        match (left, right) {
+            (VarTypeRef::Array(left), VarTypeRef::Array(right)) => {
+                left == right || self.is_same_library_type(left, right)
+            }
+            (VarTypeRef::Object(left), VarTypeRef::Object(right)) => {
+                let bare = |name: &str| fold_identifier(name.rsplit('.').next().unwrap_or(name));
+                let iid = |name: &str| self.g.env.object_interface(name)?.iid;
+                // A class of the project hides a library type of the same name.
+                !self.g.ids.class_of.contains_key(&bare(left))
+                    && bare(left) == bare(right)
+                    && iid(left).is_some_and(|id| Some(id) == iid(right))
+            }
+            _ => false,
+        }
     }
 
     /// Bind one argument given an explicit by-ref flag (COM/`Declare`, where the

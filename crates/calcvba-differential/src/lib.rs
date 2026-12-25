@@ -26877,12 +26877,15 @@ End Sub
                 // CalcVBA's own XML document exists only off Windows, and this deterministic host
                 // doesn't reach Windows's: these programs' lines stay as they are.
                 if cfg!(windows)
-                    && rel.starts_with("conformance/excel-measurements/portable-host-shm1/xml")
+                    && let Some(name) =
+                        rel.strip_prefix("conformance/excel-measurements/portable-host-shm1/")
+                    && ["xml1.bas", "xml2.bas", "xml3.bas", "xmlerr.bas"].contains(&name)
                 {
                     let line = expected
                         .lines()
-                        .find(|line| line.split('\t').next() == Some(rel.as_str()));
-                    lines.extend(line.map(str::to_string));
+                        .find(|line| line.split('\t').next() == Some(rel.as_str()))
+                        .unwrap_or_else(|| panic!("the snapshot has no line for {rel}"));
+                    lines.push(line.to_string());
                     continue;
                 }
                 let rendered = match run_with_timeout(Executor::Vm3, &source, "VBAProject", budget)

@@ -277,6 +277,7 @@ fn main() {
         Some("run-project") => run_project(cli_args),
         Some("debug") => debug::debug(&cli_args[1..]),
         Some("dap") => debug::dap(),
+        Some("lsp") => std::process::exit(calcvba_lsp::serve_stdio()),
         Some("build") => run_build(cli_args),
         Some("run-image") => run_execute(cli_args),
         Some("run") | None => run_execute(cli_args),
@@ -290,7 +291,7 @@ fn main() {
 }
 fn print_usage() {
     eprintln!(
-        "usage:\n  calcvba-cli run <source.bas> [--backend vm3|jit] [--dump-values]\n  calcvba-cli run-project [path] [--entry Module.Procedure] [--backend vm3|jit]\n  calcvba-cli build <project> --target OxImage|NativeLibrary|Exe|ComExe|ComLibrary|ComServer --out-dir <dir>\n  calcvba-cli run-image <project.oxi> [--backend vm3|jit]\n  calcvba-cli debug <module.bas>... [--entry [Module.]Procedure] [--stop-on-entry] (--listen [addr] | --connect addr)\n  calcvba-cli dap   (Debug Adapter Protocol on stdin/stdout)\n  calcvba-cli triage <project|source.bas>   (predicted capabilities as JSON)
+        "usage:\n  calcvba-cli run <source.bas> [--backend vm3|jit] [--dump-values]\n  calcvba-cli run-project [path] [--entry Module.Procedure] [--backend vm3|jit]\n  calcvba-cli build <project> --target OxImage|NativeLibrary|Exe|ComExe|ComLibrary|ComServer --out-dir <dir>\n  calcvba-cli run-image <project.oxi> [--backend vm3|jit]\n  calcvba-cli debug <module.bas>... [--entry [Module.]Procedure] [--stop-on-entry] (--listen [addr] | --connect addr)\n  calcvba-cli dap   (Debug Adapter Protocol on stdin/stdout)\n  calcvba-cli lsp   (Language Server Protocol on stdin/stdout)\n  calcvba-cli triage <project|source.bas>   (predicted capabilities as JSON)
   calcvba-cli check --portability [--host <host>] <project|source.bas|workbook>\n  calcvba-cli inspect-vba <workbook>\n  calcvba-cli export-vba <workbook> --out-dir <new-folder>\n  calcvba-cli write-vba <workbook> --project <project.basproj> --out <new-workbook>\n\n  --profile <id>  --policy safe|full  --portability-mode windows-faithful|strict|native  --pass-env NAME  --dump-bootstrap  --diagnostic-format human|json"
     );
 }

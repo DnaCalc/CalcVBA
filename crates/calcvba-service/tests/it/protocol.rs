@@ -59,7 +59,7 @@ impl Session {
         let response: Value = serde_json::from_str(&reply.line).unwrap();
         assert_eq!(response["id"], json!(self.next));
         assert_eq!(response["command"], json!(command));
-        assert_eq!(response["protocol"], json!("1.8"));
+        assert_eq!(response["protocol"], json!("1.9"));
         assert!(response["timings"]["execute_ms"].as_f64().is_some());
         assert!(response["timings"]["total_ms"].as_f64().is_some());
         response
@@ -111,7 +111,7 @@ fn malformed_lines_and_the_handshake() {
     );
     // An earlier minor version is answered with this one.
     let data = session.ok("initialize", json!({"protocol": "1.3"}));
-    assert_eq!(data["protocol"], json!("1.8"));
+    assert_eq!(data["protocol"], json!("1.9"));
     assert_eq!(data["workspace"], json!("private"));
     assert_eq!(data["server"]["name"], json!("calcvba-service"));
     assert_eq!(data["position_encoding"], json!("utf-16"));
@@ -207,6 +207,32 @@ fn positions_count_utf16_units_by_default_and_bytes_on_request() {
         )["code"],
         json!("position_out_of_range")
     );
+
+    // 1.9: a rejected declaration is named, and hides no other.
+    assert_eq!(
+        session.ok("symbol.declared", json!({"module": "Counter"}))["declaration_errors"],
+        json!([])
+    );
+    let mut rejected = Session::new();
+    rejected.ok("initialize", json!({}));
+    rejected.ok(
+        "workspace.open_inline",
+        json!({"project": {"name": "P", "modules": [{"name": "Module1",
+            "text": "Private WithEvents c As Collection\r\nPublic Sub Main()\r\nEnd Sub\r\n"}]}}),
+    );
+    let declared = rejected.ok("symbol.declared", json!({"module": "Module1"}));
+    assert_eq!(declared["symbols"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        declared["symbols"][0]["symbol_id"],
+        json!("sub:p.module1.main")
+    );
+    let errors = declared["declaration_errors"].as_array().unwrap();
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert_eq!(
+        errors[0]["code"],
+        json!("SYM-E-WITHEVENTS-ONLY-VALID-IN-OBJECT-MODULE")
+    );
+    assert_eq!(errors[0]["range"]["start"]["line"], json!(1));
 
     let mut bytes = Session::new();
     bytes.ok("initialize", json!({"position_encoding": "utf-8"}));
@@ -933,7 +959,7 @@ fn diagnostics_events_follow_the_responses_that_change_them() {
     let events = take_events(&mut session);
     assert_eq!(events.len(), 1, "{events:?}");
     assert_eq!(events[0]["event"], json!("diagnostics"));
-    assert_eq!(events[0]["protocol"], json!("1.8"));
+    assert_eq!(events[0]["protocol"], json!("1.9"));
     assert_eq!(events[0]["data"]["project"], json!("VBAProject"));
     assert_eq!(events[0]["data"]["diagnostics"], json!([]));
     let snapshot = events[0]["snapshot"].as_u64().unwrap();

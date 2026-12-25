@@ -73,6 +73,27 @@ fn names_by_what_they_resolve_to() {
 }
 
 #[test]
+fn names_keep_their_class_beside_a_rejected_declaration() {
+    let bad = format!("Private WithEvents c As Collection\r\n{MODULE1}");
+    let other = "Public Sub Fine(ByVal n As Long)\r\n    n = n + 1\r\nEnd Sub\r\n";
+    let (ws, project) = workspace(&[("Module1", &bad), ("Module2", other)]);
+    let classes = |name: &str| -> Vec<(String, &'static str)> {
+        let module = module_id(&ws, project, name);
+        ws.classify(module, None)
+            .into_iter()
+            .map(|s| (text_of(&ws, module, s.range), s.class.as_str()))
+            .collect()
+    };
+    let first = classes("Module1");
+    assert_eq!(class_of(&first, "Limit"), ["const", "const"]);
+    assert_eq!(class_of(&first, "x"), ["parameter", "parameter"]);
+    assert_eq!(class_of(&first, "MsgBox"), ["library_function"]);
+    let second = classes("Module2");
+    assert_eq!(class_of(&second, "Fine"), ["sub"]);
+    assert_eq!(class_of(&second, "n"), ["parameter"; 3]);
+}
+
+#[test]
 fn a_range_limits_the_spans() {
     let (ws, project) = workspace(&[("Module1", MODULE1)]);
     let m1 = module_id(&ws, project, "Module1");

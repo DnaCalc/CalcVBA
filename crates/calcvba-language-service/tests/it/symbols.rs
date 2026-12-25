@@ -188,6 +188,54 @@ fn declared_symbols_in_text_order() {
 }
 
 #[test]
+fn a_rejected_declaration_leaves_the_others_declared() {
+    let text = "Private WithEvents c As Collection\r\nPrivate total As Long\r\nPublic Function Twice(ByVal n As Long) As Long\r\nEnd Function\r\n";
+    let mut ws = Workspace::new();
+    let project = ws
+        .add_project(project(
+            "Bad",
+            vec![
+                module("Module1", ModuleKind::Procedural, text),
+                module("Module2", ModuleKind::Procedural, MODULE2),
+            ],
+            &[],
+        ))
+        .unwrap();
+    let ids = |name| -> Vec<String> {
+        ws.declared_symbols(module_id(&ws, project, name))
+            .into_iter()
+            .map(|s| s.id)
+            .collect()
+    };
+    assert_eq!(
+        ids("Module1"),
+        [
+            "field:bad.module1.total",
+            "function:bad.module1.twice",
+            "parameter:bad.module1.twice.n"
+        ]
+    );
+    assert_eq!(
+        ids("Module2"),
+        [
+            "sub:bad.module2.helper",
+            "variable:bad.module2.helper.total"
+        ]
+    );
+    assert_eq!(ws.find_symbols("helper").len(), 1);
+    let errors = ws.declaration_errors(module_id(&ws, project, "Module1"));
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert_eq!(
+        errors[0].diagnostic.code.as_str(),
+        "SYM-E-WITHEVENTS-ONLY-VALID-IN-OBJECT-MODULE"
+    );
+    assert!(
+        ws.declaration_errors(module_id(&ws, project, "Module2"))
+            .is_empty()
+    );
+}
+
+#[test]
 fn a_property_with_get_and_let_is_one_symbol() {
     let (ws, project, _, _) = fixture();
     let counter = module_id(&ws, project, "Counter");

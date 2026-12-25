@@ -126,14 +126,12 @@ impl Solution {
             return out;
         };
         let analysis = self.analysis(project);
-        let Some(scanned) = analysis.scanned_name(module) else {
-            return out;
-        };
+        let scanned = self.scanned_module_name(module);
         let project_name = self.project_name(project);
         let model = analysis.semantic(self);
         let here = |location: &calcvba_bind::SourceLocation| {
             location.project.eq_ignore_ascii_case(project_name)
-                && location.module.eq_ignore_ascii_case(scanned)
+                && location.module.eq_ignore_ascii_case(&scanned)
         };
         let mut kinds: HashMap<String, NameKind> = HashMap::new();
         let mut kind_of = |symbol: &calcvba_bind::SemanticSymbol| {

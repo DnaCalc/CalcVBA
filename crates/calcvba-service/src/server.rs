@@ -1529,7 +1529,8 @@ impl Server {
             .iter()
             .map(|s| self.symbol_json(s))
             .collect();
-        Ok(json!({"symbols": symbols}))
+        let errors = self.diagnostics_json(&self.ws.declaration_errors(module));
+        Ok(json!({"symbols": symbols, "declaration_errors": errors}))
     }
 
     fn symbol_find(&self, args: &Value) -> Outcome {

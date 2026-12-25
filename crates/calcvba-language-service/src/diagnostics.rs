@@ -241,6 +241,30 @@ impl Solution {
             .filter(|d| d.module == Some(module))
             .collect()
     }
+
+    /// Why [`Self::declared_symbols`] may lack a declaration of `module`: the
+    /// declarations the compiler rejects and the lines that do not parse, as
+    /// [`Self::module_diagnostics`] reports them.
+    pub fn declaration_errors(&self, module: ModuleId) -> Vec<WorkspaceDiagnostic> {
+        let Some(project) = self.module_project(module) else {
+            return Vec::new();
+        };
+        let analysis = self.analysis(project);
+        let codes: Vec<_> = analysis
+            .semantic(self)
+            .errors
+            .iter()
+            .filter(|error| matches!(error.error, BindError::Symbol(_)))
+            .map(|error| error.to_diagnostic().code)
+            .collect();
+        if codes.is_empty() {
+            return Vec::new();
+        }
+        self.module_diagnostics(module)
+            .into_iter()
+            .filter(|d| codes.contains(&d.diagnostic.code))
+            .collect()
+    }
 }
 
 /// A failed lookup explicitly naming an unavailable reference depends on the

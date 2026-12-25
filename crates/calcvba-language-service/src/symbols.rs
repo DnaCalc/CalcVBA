@@ -113,15 +113,16 @@ impl Solution {
     /// Every declaration in `module`, in text order: its procedures,
     /// variables, constants, parameters, labels, Types and their fields,
     /// Enums and their members, events and Declares, and the implicit
-    /// locals (declared by their first use).
+    /// locals (declared by their first use). A declaration the compiler
+    /// rejects declares nothing; the others are listed all the same.
     pub fn declared_symbols(&self, module: ModuleId) -> Vec<Symbol> {
         let Some(project) = self.module_project(module) else {
             return Vec::new();
         };
         let analysis = self.analysis(project);
-        let Some(scanned) = analysis.scanned_name(module) else {
-            return Vec::new();
-        };
+        // Not the environment's name alone: a rejected declaration leaves a
+        // project without the strict environment, but not without its symbols.
+        let scanned = self.scanned_module_name(module);
         let project_name = self.project_name(project);
         let mut declared: Vec<_> = analysis
             .semantic(self)
@@ -130,7 +131,7 @@ impl Solution {
             .filter(|s| {
                 s.declaration.as_ref().is_some_and(|d| {
                     d.project.eq_ignore_ascii_case(project_name)
-                        && d.module.eq_ignore_ascii_case(scanned)
+                        && d.module.eq_ignore_ascii_case(&scanned)
                         && d.span.start < d.span.end
                 })
             })

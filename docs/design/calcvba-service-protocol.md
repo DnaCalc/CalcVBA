@@ -99,7 +99,7 @@ snake_case keys):
   "id": 7,
   "ok": true,
   "command": "symbol.at",
-  "protocol": "1.8",
+  "protocol": "1.9",
   "snapshot": 12,
   "data": { },
   "errors": [],
@@ -132,7 +132,7 @@ diagnostics are not the ones it last sent, and an empty list for a project
 that closed:
 
 ```json
-{"event": "diagnostics", "protocol": "1.8", "snapshot": 13, "data": {"project": "VBAProject", "diagnostics": [ ]}}
+{"event": "diagnostics", "protocol": "1.9", "snapshot": 13, "data": {"project": "VBAProject", "diagnostics": [ ]}}
 ```
 
 `diagnostics` is what the `diagnostics` command returns for the project at
@@ -156,7 +156,7 @@ carry) make no `module_text` event for it. An IDE on the shared service
 uses it to replace the text of a document another client changed:
 
 ```json
-{"event": "module_text", "protocol": "1.8", "snapshot": 21, "data": {"project": "Shared", "module": "Module2", "text": "Attribute VB_Name = ...", "version": 3}}
+{"event": "module_text", "protocol": "1.9", "snapshot": 21, "data": {"project": "Shared", "module": "Module2", "text": "Attribute VB_Name = ...", "version": 3}}
 ```
 
 A rename from another connection includes `previous_module` with the old
@@ -193,14 +193,14 @@ name and `module` with the new name, along with the updated text.
 The first request on a session is `initialize`:
 
 ```json
-{"id": 1, "command": "initialize", "args": {"protocol": "1.8", "client": {"name": "dnakode", "version": "0.1"}, "position_encoding": "utf-16", "events": ["diagnostics"]}}
+{"id": 1, "command": "initialize", "args": {"protocol": "1.9", "client": {"name": "dnakode", "version": "0.1"}, "position_encoding": "utf-16", "events": ["diagnostics"]}}
 ```
 
 The response data:
 
 ```json
 {
-  "protocol": "1.8",
+  "protocol": "1.9",
   "server": {"name": "calcvba-service", "version": "0.1.0"},
   "position_encoding": "utf-16",
   "commands": ["initialize", "shutdown", "ping", "workspace.open", "..."],
@@ -215,7 +215,8 @@ The response data:
   the module commands, 1.3 the `module_text` event and `module.save`, 1.4
   `workspace`, 1.5 `linked` on `module.set_text` and `module.change`, 1.6
   `watch.check`, 1.7 a disk `path` on `module.add` and `module.rename`, and
-  1.8 `project.set_references` and `reference.available`).
+  1.8 `project.set_references` and `reference.available`, and 1.9
+  `declaration_errors` on `symbol.declared`).
 - `position_encoding` is `utf-16` (the default: C# strings, Roslyn offsets)
   or `utf-8` (byte offsets). It sets what `column` and `offset` count.
 - `events` lists the events the client wants (`diagnostics`,
@@ -520,7 +521,7 @@ of the original text. `message` and `code` are the compiler's own.
 | command | args | data |
 |---|---|---|
 | `symbol.at` | `module`, `position` | `{symbol: Symbol, range}`: the name at the position and what it refers to |
-| `symbol.declared` | `module` | `{symbols: [Symbol]}`: every declaration in the module |
+| `symbol.declared` | `module` | `{symbols: [Symbol], declaration_errors: [Diagnostic]}`: every declaration in the module; `declaration_errors` (1.9) are the declarations the compiler rejects, which are not among the symbols, and the lines that do not parse |
 | `symbol.find` | `name`, `kind?`, `project?` | `{symbols: [Symbol]}`: declarations with that name |
 | `symbol.definition` | `symbol_id` or `module` + `position` | `{symbol: Symbol}` |
 | `symbol.references` | `symbol_id` or `module` + `position`, `include_declaration?` (default `true`) | `{symbol: Symbol, references: [{module, range, is_declaration}]}` |

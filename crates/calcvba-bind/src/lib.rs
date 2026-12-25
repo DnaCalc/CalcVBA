@@ -2510,14 +2510,18 @@ impl<'a> ProcLower<'a> {
 
     fn resolve(&self, name: &str) -> Option<Binding> {
         // Declarations are scanned without their brackets (`[_opMin]` declares `_opMin`).
-        let binding = self
+        let bare = unbracket_identifier(name);
+        let found = self
             .g
             .env
-            .resolve(
-                &ResolutionContext::at(self.info.proc_scope),
-                unbracket_identifier(name),
-            )
-            .or_else(|| self.resolve_document_host_member(unbracket_identifier(name)));
+            .resolve(&ResolutionContext::at(self.info.proc_scope), bare);
+        let binding = match found {
+            Some(global) if matches!(global.route, DispatchRoute::AppObjectMember { .. }) => {
+                self.resolve_document_host_member(bare).or(Some(global))
+            }
+            None => self.resolve_document_host_member(bare),
+            found => found,
+        };
         if let Some(binding) = &binding {
             self.note_binding(name, binding);
         }
@@ -2568,9 +2572,10 @@ impl<'a> ProcLower<'a> {
         }
     }
 
-    /// In a document module (`ThisWorkbook`, a sheet) a bare name that neither the project nor
-    /// the library's global members answer is a member of the document's own host object, as if
-    /// written `Me.<name>` (`PrintOut`, `Shapes("x")` in a sheet's code).
+    /// In a document module (`ThisWorkbook`, a sheet) a bare name that the project does not declare
+    /// is a member of the document's own host object, as if written `Me.<name>`, before it is one of
+    /// the library's global members: `Range("A1")` in a sheet's code is on that sheet, whichever is
+    /// active.
     fn resolve_document_host_member(&self, name: &str) -> Option<Binding> {
         self.me_value()?;
         let class = self.info.class_name.as_deref()?;

@@ -443,6 +443,8 @@ pub(crate) struct World {
     pub(crate) cells: RefCell<BTreeMap<String, Variant>>,
     panel_text: RefCell<String>,
     pub(crate) callbacks: RefCell<Vec<EventCallback>>,
+    /// What `Lookup` was asked for, and of which object.
+    looked_up: std::cell::RefCell<Vec<String>>,
     early_calls: Cell<usize>,
     /// The objects are another program's: the host is asked for their members.
     outside: Cell<bool>,
@@ -623,6 +625,15 @@ impl HostObjectServices for Node {
             (NodeKind::Root, 10, DynamicMemberKind::Get)
             | (NodeKind::Sheet(_), 197, DynamicMemberKind::Get) => {
                 let key = args[0].as_bstr().unwrap().as_str().to_owned();
+                let on = if matches!(self.kind, NodeKind::Root) {
+                    "application"
+                } else {
+                    "sheet"
+                };
+                self.world
+                    .looked_up
+                    .borrow_mut()
+                    .push(format!("{key} {on}"));
                 let item = make_object(self.world.clone(), NodeKind::Item(key));
                 Ok(Variant::from_object_ref(item.object_ref()))
             }
@@ -1502,6 +1513,80 @@ fn typed_interface_slot_accepts_a_document_module() {
             };
             assert_eq!(text.as_str(), "Main", "{backend:?} {name}");
         }
+    }
+}
+
+/// `Range("A1")` in a sheet's own code is on that sheet, and in a standard module on the active one: the
+/// document's members come before the application's global ones, and the project's names before both.
+#[test]
+fn dc_jiaqa_a_bare_name_in_a_document_module_is_the_documents_own_member() {
+    let source = "Public Function Go() As String\n    Go = \"\" & Lookup(\"A1\")\nEnd Function\n";
+    let mut project = api::Project::module(
+        "Api",
+        format!(
+            "{source}Public Function OnDoc1() As String\n    OnDoc1 = Doc1.Go()\nEnd Function\nPublic Function OnDoc2() As String\n    OnDoc2 = Doc2.Go()\nEnd Function\n"
+        ),
+    );
+    for (name, source) in [
+        ("Doc1", source.to_string()),
+        (
+            "Doc2",
+            format!(
+                "{source}Private Function Lookup(ByVal key As String) As String\n    Lookup = key\nEnd Function\n"
+            ),
+        ),
+    ] {
+        project.modules.push(api::SourceModule {
+            name: name.into(),
+            source,
+        });
+    }
+    project.references = vec![
+        api::TypeLibraryReference::named("AlphaLib"),
+        api::TypeLibraryReference::named("BetaLib"),
+    ];
+    for backend in [Backend::Interpreter, Backend::Jit]
+        .into_iter()
+        .filter(|b| *b != Backend::Jit || cfg!(feature = "jit"))
+    {
+        let world = Rc::new(World::default());
+        let root_obj = make_object(world.clone(), NodeKind::Root);
+        let host = Arc::new(TestHost {
+            base: HostBuilder::new().build(),
+            root: std::sync::Mutex::new(Some(Variant::from_object_ref(root_obj.object_ref()))),
+        });
+        let session = Provider::with_host(host)
+            .with_type_libraries(Rc::new(TwoLibResolver))
+            .with_document_modules(vec![
+                ("Doc1".into(), "AlphaLib.SheetDoc".into()),
+                ("Doc2".into(), "AlphaLib.SheetDoc".into()),
+            ])
+            .compile(&project)
+            .unwrap()
+            .into_session(backend)
+            .unwrap();
+        for doc in ["Doc1", "Doc2"] {
+            session
+                .attach_document(
+                    doc,
+                    &make_object(world.clone(), NodeKind::Sheet(doc.into())),
+                )
+                .unwrap();
+        }
+        for name in ["Go", "OnDoc1", "OnDoc2"] {
+            let proc = session.bind("Api", name, ProcedureKind::Function).unwrap();
+            let mut budget = api::TypedContext {
+                remaining_blocks: 100_000,
+            };
+            session
+                .call_values(&proc, &[], &mut budget)
+                .unwrap_or_else(|e| panic!("{backend:?} {name}: {e:?}"));
+        }
+        assert_eq!(
+            *world.looked_up.borrow(),
+            ["A1 application", "A1 sheet"],
+            "{backend:?}"
+        );
     }
 }
 

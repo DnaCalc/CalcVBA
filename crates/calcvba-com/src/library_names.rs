@@ -419,6 +419,44 @@ mod tests {
         assert!(embedded_library_names(&request("Scripting", None)).is_none());
     }
 
+    /// The service reads libraries on threads of their own while its own thread compiles, and
+    /// the compiler's reader asks Windows for ProgIDs without COM initialized on its thread.
+    /// COM that a reading thread shut down as it ended took that call down with it, an access
+    /// violation in `ProgIDFromCLSID`.
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn a_library_is_read_while_the_compiler_reads_another() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let stdole = request("stdole", Some("{00020430-0000-0000-C000-000000000046}"));
+        let scripting = request("Scripting", Some("{420B2830-E718-11CF-893D-00A0C9054228}"));
+        let identity = crate::resolve_known_typelib_identity(&scripting).expect("an identity");
+        let done = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            for _ in 0..3 {
+                scope.spawn(|| {
+                    while !done.load(Ordering::Relaxed) {
+                        // A thread for each, as the service has.
+                        let read = std::thread::scope(|scope| {
+                            scope
+                                .spawn(|| crate::windows_typelib_loader::names::read(&stdole))
+                                .join()
+                        });
+                        assert!(read.expect("no panic").is_ok());
+                    }
+                });
+            }
+            let compiler = scope.spawn(|| {
+                for _ in 0..150 {
+                    let library = crate::build_typelib_metadata(&identity);
+                    assert!(!library.coclass_names.is_empty());
+                }
+            });
+            let compiled = compiler.join();
+            done.store(true, Ordering::Relaxed);
+            compiled.expect("the compiler's reads");
+        });
+    }
+
     /// The reader of the compiler and this one agree on the registered libraries of this
     /// machine: the same types, and for each class the same members, but for hidden ones.
     #[cfg(target_os = "windows")]

@@ -16,12 +16,14 @@ const VAR_DISPATCH: u32 = 3;
 const PARAMFLAG_FRETVAL: u16 = 0x8;
 const VT_CARRAY_OR_SAFEARRAY: [u16; 2] = [VT_CARRAY, VT_SAFEARRAY];
 
-/// Reads the library `request` names. COM is initialized on this thread for as long as that
-/// takes, and nothing of COM is in what it returns.
+/// Reads the library `request` names; nothing of COM is in what it returns.
+///
+/// Type libraries are read without COM initialized, as the compiler's reader does. This runs on
+/// a thread of its own, and when the last thread with COM uninitializes it, COM shuts down for
+/// the process: a call another thread makes meanwhile without having initialized it crashes.
 pub(crate) fn read(
     request: &crate::typelib::TypeLibResolveRequest,
 ) -> Result<LibraryNames, String> {
-    let _apartment = Apartment::enter();
     let identity = resolve_typelib_identity_from_registry(request)?;
     let guid = identity
         .libid
@@ -52,27 +54,6 @@ pub(crate) fn read(
         minor_version: identity.minor_version,
         types,
     })
-}
-
-struct Apartment(bool);
-
-impl Apartment {
-    fn enter() -> Self {
-        // SAFETY: a plain call with no pointers; a success is balanced in `drop`. A thread
-        // with another apartment already can read type libraries as it is.
-        Apartment(unsafe {
-            windows_sys::Win32::System::Com::CoInitializeEx(std::ptr::null(), 0) >= 0
-        })
-    }
-}
-
-impl Drop for Apartment {
-    fn drop(&mut self) {
-        if self.0 {
-            // SAFETY: balances the successful CoInitializeEx of `enter` on this thread.
-            unsafe { windows_sys::Win32::System::Com::CoUninitialize() }
-        }
-    }
 }
 
 /// A COM reference this owns: an ITypeLib or an ITypeInfo, whose `Release` is IUnknown's.

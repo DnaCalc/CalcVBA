@@ -241,9 +241,9 @@ fn parse_date_raw(s: &str, calendar: Calendar) -> Option<(i64, i64, i64)> {
                 DateOrder::DayMonthYear => (*b, *a),
                 _ => (*a, *b),
             };
-            if ymd_is_valid(year, month, day, calendar)
-                || region.date_order == DateOrder::MonthDayYear
-            {
+            // The region's order comes first, and the other one where that gives no date: "13/1/2020"
+            // is 13 January also where the month is written first.
+            if ymd_is_valid(year, month, day, calendar) {
                 Some((year, month, day))
             } else {
                 Some((year, day, month))
@@ -311,6 +311,19 @@ mod tests {
         assert_eq!(read(&digits), Ok(61.0 / 1440.0));
         let digits = format!("1.{}1", "0".repeat(31));
         assert_eq!(read(&digits), Err(DateTextError::NotADate));
+        for text in [
+            "13/1/2020",
+            "1/13/2020",
+            "13-01-2020",
+            "13-1-20",
+            "13-01-2020 0:00",
+        ] {
+            assert_eq!(read(text), Ok(43_843.0), "{text}");
+        }
+        // Text that both orders can read keeps the region's: 6 May here.
+        assert_eq!(read("05-06-2020"), Ok(43_957.0));
+        assert_eq!(read("31/2/2020"), Err(DateTextError::NotADate));
+        assert_eq!(read("2/30/2020"), Err(DateTextError::NotADate));
         assert_eq!(read("1.5e3"), Err(DateTextError::NotADate));
         assert_eq!(read("10000-01-01"), Err(DateTextError::OutOfRange));
     }

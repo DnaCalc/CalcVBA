@@ -128,6 +128,24 @@ impl RegionalSettings {
         }
     }
 
+    /// Whether a short date has points between its parts, as in 05.06.2026.
+    pub fn dates_have_points(&self) -> bool {
+        self.short_date.contains('.')
+    }
+
+    /// The month, 1 to 12, that the region calls by this name, long or short, in any case.
+    pub fn month_of_name(&self, name: &str) -> Option<i64> {
+        let plain = |name: &str| name.trim_end_matches('.').to_lowercase();
+        let name = plain(name);
+        if name.is_empty() || name.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let same = |own: &String| plain(own) == name;
+        (self.months.iter().position(same))
+            .or_else(|| self.abbreviated_months.iter().position(same))
+            .map(|month| month as i64 + 1)
+    }
+
     pub fn expand_year(&self, year: i64) -> i64 {
         if !(0..=99).contains(&year) {
             return year;
@@ -254,13 +272,18 @@ pub fn current() -> Rc<RegionalSettings> {
 
 /// Run with explicit regional settings on the current VBA thread.
 pub fn with_settings<T>(settings: RegionalSettings, run: impl FnOnce() -> T) -> T {
+    with_shared_settings(Rc::new(settings), run)
+}
+
+/// [`with_settings`] for a host that keeps the settings from one call to the next.
+pub fn with_shared_settings<T>(settings: Rc<RegionalSettings>, run: impl FnOnce() -> T) -> T {
     struct Restore(Rc<RegionalSettings>);
     impl Drop for Restore {
         fn drop(&mut self) {
             SETTINGS.with_borrow_mut(|current| *current = Rc::clone(&self.0));
         }
     }
-    let _restore = Restore(SETTINGS.replace(Rc::new(settings)));
+    let _restore = Restore(SETTINGS.replace(settings));
     run()
 }
 

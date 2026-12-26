@@ -69,6 +69,11 @@ pub trait HostObjectServices {
     fn answers_members(&self) -> bool {
         true
     }
+    /// Whether the object has a member of this name, asked by an outside COM object before it calls
+    /// one. An object that cannot tell says yes, and the call itself fails.
+    fn has_member(&self, _name: &str) -> bool {
+        true
+    }
     /// Whether a member ever changes one of its arguments. An object whose members only read them
     /// spares the caller's variables the writing back.
     fn changes_arguments(&self) -> bool {

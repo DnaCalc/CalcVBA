@@ -58,8 +58,15 @@ impl NativeVariant {
             };
             let native = portable
                 .payload()
-                .and_then(|v| v.downcast_ref::<NativeReceiver>())
-                .ok_or_else(|| fault(13))?;
+                .and_then(|v| v.downcast_ref::<NativeReceiver>());
+            let Some(native) = native else {
+                // An object of the host's own library is itself an IDispatch.
+                return if portable.answers_members() {
+                    Ok(Variant::from_object_ref(object))
+                } else {
+                    Err(fault(13))
+                };
+            };
             // A prepared nominal interface need not itself be IDispatch.
             // SAFETY: the wrapper retains its same-apartment native interface; a successful
             // QueryInterface hands one reference, which the ObjectRef takes over.

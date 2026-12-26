@@ -1,11 +1,14 @@
 //! Same-thread host-owned object tables. This ABI is independent of native COM.
 use crate::{ScalarBits, Slot, TypedContext};
-use calcvba_runtime::{Guid, IUnknownVtbl, RUNTIME_GUID_IUNKNOWN, RawRuntimeIUnknown};
+use calcvba_runtime::{
+    Guid, IUnknownVtbl, RUNTIME_GUID_IUNKNOWN, RawRuntimeIUnknown, com::IID_IDISPATCH,
+};
 use std::{
     marker::PhantomData,
     panic::{AssertUnwindSafe, catch_unwind},
     rc::Rc,
 };
+mod dispatch;
 mod iteration;
 pub use iteration::{
     DynamicArgument, DynamicMemberCall, DynamicMemberKind, EarlyMemberCall, HostEnumerator,
@@ -33,7 +36,7 @@ pub struct NativeSlot {
 #[repr(C)]
 pub struct ObjectHeader {
     /// Exact runtime IUnknown prefix; the typed table is a separate, versioned
-    /// host ABI and never masquerades as an Automation/dual COM vtable.
+    /// host ABI. The prefix belongs to a whole `IDispatch` for outside COM objects.
     pub unknown: RawRuntimeIUnknown,
     pub iid: InterfaceId,
     pub slots: *const NativeSlot,
@@ -90,6 +93,8 @@ struct ObjectStorage {
     payload: Option<Rc<dyn std::any::Any>>,
     identity: *const (),
     services: Option<Rc<dyn HostObjectServices>>,
+    /// The thread that made the object, the only one whose calls it takes.
+    thread: u64,
 }
 type InterfaceResolver = dyn Fn(InterfaceId) -> Result<HostObject, i32>;
 struct ResolverService(Box<InterfaceResolver>);
@@ -134,7 +139,7 @@ impl HostObject {
         let raw = object.raw_iunknown();
         // SAFETY: ObjectRef owns a valid IUnknown prefix. The private vtable
         // identity proves the complete allocation came from this factory.
-        if !std::ptr::eq(unsafe { (*raw).vtbl }, &UNKNOWN_VTABLE) {
+        if !std::ptr::eq(unsafe { (*raw).vtbl }, UNKNOWN_VTABLE) {
             return None;
         }
         // SAFETY: object retains a factory-created allocation on this thread.
@@ -243,6 +248,11 @@ impl HostObject {
             .services
             .as_ref()
             .is_some_and(|services| services.answers_members())
+    }
+    /// Whether the object has a member of this name, as far as it can tell without a call.
+    pub fn has_member(&self, name: &str) -> bool {
+        (self.storage.services.as_ref())
+            .is_some_and(|services| services.answers_members() && services.has_member(name))
     }
     pub fn changes_arguments(&self) -> bool {
         (self.storage.services.as_ref()).is_some_and(|services| services.changes_arguments())
@@ -357,7 +367,7 @@ impl HostObject {
             storage: Rc::new(ObjectStorage {
                 header: ObjectHeader {
                     unknown: RawRuntimeIUnknown {
-                        vtbl: &UNKNOWN_VTABLE,
+                        vtbl: UNKNOWN_VTABLE,
                     },
                     iid,
                     slots: native.as_ptr(),
@@ -368,6 +378,7 @@ impl HostObject {
                 payload,
                 identity,
                 services,
+                thread: calcvba_runtime::class_dispatch::current_thread_id(),
             }),
         }
     }
@@ -403,11 +414,8 @@ impl ObjectArg<'_> {
     }
 }
 
-static UNKNOWN_VTABLE: IUnknownVtbl = IUnknownVtbl {
-    query_interface: query_unknown,
-    add_ref,
-    release,
-};
+/// The first three entries of the object's `IDispatch`, which names no other interface.
+static UNKNOWN_VTABLE: &IUnknownVtbl = &dispatch::DISPATCH_VTABLE.unknown;
 // SAFETY CONTRACT: this is the complete-allocation pointer minted by the
 // HostObject factory; native references remain on its creating thread.
 unsafe extern "system" fn query_unknown(
@@ -423,7 +431,13 @@ unsafe extern "system" fn query_unknown(
         output.write(std::ptr::null_mut());
     }
     // SAFETY: a non-null REFIID points at the caller's GUID for the duration of the call.
-    if this.is_null() || riid.is_null() || unsafe { riid.read() } != RUNTIME_GUID_IUNKNOWN {
+    let wanted = (!this.is_null() && !riid.is_null()).then(|| unsafe { riid.read() });
+    let answers = || {
+        // SAFETY: inherited live complete allocation; the services are set once, by the factory.
+        let services = unsafe { &(*this.cast::<ObjectStorage>()).services };
+        (services.as_ref()).is_some_and(|services| services.answers_members())
+    };
+    if wanted != Some(RUNTIME_GUID_IUNKNOWN) && !(wanted == Some(IID_IDISPATCH) && answers()) {
         return 0x8000_4002u32 as i32;
     }
     // SAFETY: inherited retained same-thread allocation contract.

@@ -297,6 +297,15 @@ unsafe extern "system" fn compat_get_type_info(
     S_OK
 }
 
+/// The zero-terminated UTF-16 text COM passes for a name, without the spaces around it.
+///
+/// # Safety
+/// `text` is null or a live zero-terminated text.
+pub unsafe fn read_wide_text(text: *const u16) -> Option<String> {
+    // SAFETY: inherited.
+    unsafe { wide_ptr_to_string(text) }.map(|text| text.trim().to_owned())
+}
+
 unsafe fn wide_ptr_to_string(ptr: *const u16) -> Option<String> {
     if ptr.is_null() {
         return None;
@@ -638,6 +647,60 @@ unsafe fn copy_dispatch_arg_for_param(
     }
 }
 
+/// The value of an `Invoke` argument, read through its references, as the runtime holds it. A record
+/// without a layout known here is a type mismatch.
+///
+/// # Safety
+/// `cell` is a live `VARIANT` of the caller.
+pub unsafe fn read_dispatch_argument(cell: *const VariantCore) -> Result<Variant, HResult> {
+    // SAFETY: inherited.
+    unsafe {
+        calcvba_automation::automation_record::automation_variant_to_runtime_variant(
+            cell.cast::<c_void>(),
+            None,
+            &|_, _| None,
+        )
+    }
+}
+
+/// Whether two arguments of one `Invoke` refer to the same storage.
+///
+/// # Safety
+/// Both are live `VARIANT`s of the caller, as is what they refer to.
+pub unsafe fn same_dispatch_target(left: *const VariantCore, right: *const VariantCore) -> bool {
+    // SAFETY: inherited.
+    let target = |cell: *const VariantCore| unsafe { resolve_byref_target(*cell) }.ok().flatten();
+    target(left).is_some_and(|left| target(right) == Some(left))
+}
+
+/// Write what a member left in an argument to the storage it refers to. An argument passed by value
+/// stays as it is.
+///
+/// # Safety
+/// `cell` is a live `VARIANT` of the caller, as is what it refers to.
+pub unsafe fn write_back_dispatch_argument(
+    cell: *const VariantCore,
+    updated: &Variant,
+) -> Result<(), HResult> {
+    // SAFETY: inherited.
+    let Some((target_vt, target)) = (unsafe { resolve_byref_target(*cell) })? else {
+        return Ok(());
+    };
+    if target_vt == 0x0C {
+        // SAFETY: a `VT_BYREF | VT_VARIANT` refers to a live `VARIANT`.
+        return unsafe {
+            calcvba_automation::automation_record::write_runtime_variant_to_automation_cell(
+                target.cast::<c_void>(),
+                updated,
+            )
+        };
+    }
+    let prepared = coerce_for_byref_writeback(updated, target_vt)?;
+    // SAFETY: a `VT_BYREF` refers to live writable storage of its type for this call.
+    unsafe { Variant::by_ref(target_vt, target).write_through(prepared) }
+        .map_err(|_| DISP_E_TYPEMISMATCH)
+}
+
 unsafe fn copy_dispatch_arg(cell: *const VariantCore) -> Result<Variant, HResult> {
     let mut copied = Variant::empty();
     // SAFETY: `cell` points to a valid caller-owned `VARIANT` cell; `copied` is an empty writable
@@ -779,21 +842,8 @@ unsafe fn write_back_byref_args(
             }
             continue;
         }
-        if target_vt == 0x0C {
-            // SAFETY: `target_ptr` is caller's live `VARIANT` cell (`VT_BYREF | VT_VARIANT`).
-            unsafe {
-                calcvba_automation::automation_record::write_runtime_variant_to_automation_cell(
-                    target_ptr.cast::<c_void>(),
-                    updated,
-                )?;
-            }
-            continue;
-        }
-        // SAFETY: caller's `VT_BYREF` target is live writable storage for this `Invoke` call.
-        let cell = unsafe { Variant::by_ref(target_vt, target_ptr) };
-        let prepared = coerce_for_byref_writeback(updated, target_vt)?;
-        // SAFETY: caller's `VT_BYREF` target is live writable storage for this `Invoke` call.
-        unsafe { cell.write_through(prepared) }.map_err(|_| DISP_E_TYPEMISMATCH)?;
+        // SAFETY: the caller's live cell and its target, as above.
+        unsafe { write_back_dispatch_argument(&raw const raw, updated) }?;
     }
     Ok(())
 }
@@ -861,7 +911,8 @@ fn as_f64_scalar(value: &Variant) -> Option<f64> {
     }
 }
 
-fn vba_error_to_hresult(number: i32) -> HResult {
+/// The status that stands for a VBA error number.
+pub fn vba_error_to_hresult(number: i32) -> HResult {
     if number < 0 {
         number
     } else if (1..=0xFFFF).contains(&number) {
@@ -871,7 +922,11 @@ fn vba_error_to_hresult(number: i32) -> HResult {
     }
 }
 
-unsafe fn write_excep_info(excep_info: *mut ExcepInfo, fault: &MemberFault) {
+/// Fill the caller's `EXCEPINFO`, whose texts become the caller's.
+///
+/// # Safety
+/// `excep_info` is null or writable.
+pub unsafe fn write_excep_info(excep_info: *mut ExcepInfo, fault: &MemberFault) {
     if excep_info.is_null() {
         return;
     }

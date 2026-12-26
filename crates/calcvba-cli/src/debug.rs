@@ -370,13 +370,13 @@ fn run_project(args: &Args, project_file: &Path) -> Result<RunOutcome, String> {
             host: "calcvba-cli".into(),
             program: project_file.display().to_string(),
             paths,
+            texts: documents,
             ..Options::default()
         },
         Launch {
             addr,
             token,
             stop_on_entry: args.stop_on_entry,
-            texts: documents,
         },
     )
     .map_err(|error| error.to_string())?;

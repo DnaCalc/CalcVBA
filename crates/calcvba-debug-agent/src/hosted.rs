@@ -59,6 +59,11 @@ pub struct Options {
     /// `Project.Module`); a module without one is shown by its source reference (a workbook's
     /// modules).
     pub paths: Vec<(String, String)>,
+    /// The text of each module's file where it is not the text that compiled, keyed as
+    /// [`Self::paths`], with the same lines: a class file's export header, which the compiler
+    /// reads as blank lines, or a host's own line ends and lines after the module's. The IDE's
+    /// lines are the file's; an edit's whole text is a file's too.
+    pub texts: Vec<(String, String)>,
     /// Called on a transport thread when an adapter attaches or sends a request: the host
     /// wakes its owner thread, which calls [`SessionDebugger::idle`] when no VBA runs.
     pub wake: Option<Arc<dyn Fn() + Send + Sync>>,
@@ -120,7 +125,39 @@ enum IdleWork {
 /// The agent's compiler: watches, Immediate lines and edits compile against the project.
 struct Compiler<'a> {
     frame: FrameCompiler<'a>,
+    /// What the host compiled below a module's file ([`Options::texts`]), by unit and module: an
+    /// edit is the file's text, and compiles with these lines below it.
+    below: Vec<(usize, String, String)>,
     on_edit: Option<OnEdit>,
+}
+
+impl Compiler<'_> {
+    fn with_below(&self, unit: usize, edits: &[(&str, &str)]) -> Vec<(String, String)> {
+        edits
+            .iter()
+            .map(|&(module, text)| {
+                let mut whole = text.to_owned();
+                if let Some((_, _, below)) = self
+                    .below
+                    .iter()
+                    .find(|(of, name, _)| *of == unit && name == module)
+                {
+                    if !whole.is_empty() && !whole.ends_with('\n') {
+                        whole.push('\n');
+                    }
+                    whole.push_str(below);
+                }
+                (module.to_owned(), whole)
+            })
+            .collect()
+    }
+}
+
+fn pairs(edits: &[(String, String)]) -> Vec<(&str, &str)> {
+    edits
+        .iter()
+        .map(|(module, text)| (module.as_str(), text.as_str()))
+        .collect()
 }
 
 impl DebugCompiler for Compiler<'_> {
@@ -154,11 +191,13 @@ impl DebugCompiler for Compiler<'_> {
         edits: &[(&str, &str)],
         linked: &CalcProgram,
     ) -> Result<(CalcProgram, SourceMap), String> {
-        self.frame.compile_edit(unit, edits, linked)
+        self.frame
+            .compile_edit(unit, &pairs(&self.with_below(unit, edits)), linked)
     }
 
     fn edited(&mut self, unit: usize, edits: &[(&str, &str)]) {
-        self.frame.edited(unit, edits);
+        let whole = self.with_below(unit, edits);
+        self.frame.edited(unit, &pairs(&whole));
         if let Some(on_edit) = self.on_edit.as_mut() {
             for (module, text) in edits {
                 on_edit(module, text);
@@ -237,6 +276,26 @@ fn project_sources(
     sources
 }
 
+/// The lines of each module's compiled source below its last line in `sources`, which
+/// [`project_sources`] made in the same order: none where the two have as many lines.
+fn lines_below(target: &DebugTarget<'_>, sources: &[ModuleSource]) -> Vec<(usize, String, String)> {
+    target
+        .compiler
+        .units()
+        .into_iter()
+        .flat_map(|(_, modules)| modules)
+        .zip(sources)
+        .filter_map(|(compiled, shown)| {
+            let below: String = compiled
+                .source
+                .split_inclusive('\n')
+                .skip(shown.text.lines().count())
+                .collect();
+            (!below.trim().is_empty()).then(|| (shown.unit, shown.name.clone(), below))
+        })
+        .collect()
+}
+
 impl DebugInstaller for Installer {
     fn install<'a>(self: Box<Self>, target: DebugTarget<'a>) -> DebugInstall<'a> {
         let Self {
@@ -251,11 +310,8 @@ impl DebugInstaller for Installer {
         if let Ok(mut pause) = pause.lock() {
             *pause = Some(target.pause.clone());
         }
-        let texts = match &reach {
-            Reach::Listen => &[][..],
-            Reach::Connect(launch) => &launch.texts[..],
-        };
-        let sources = project_sources(&target, &options.paths, texts);
+        let sources = project_sources(&target, &options.paths, &options.texts);
+        let below = lines_below(&target, &sources);
         let mut hello = Hello {
             protocol: PROTOCOL,
             pid: std::process::id(),
@@ -301,6 +357,7 @@ impl DebugInstaller for Installer {
         }
         session.set_compiler(Box::new(Compiler {
             frame: target.compiler,
+            below,
             on_edit: options.on_edit,
         }));
         if let Some((pump, interval)) = options.pump {
@@ -441,10 +498,6 @@ pub struct Launch {
     pub token: String,
     /// Stop at the first statement the run enters.
     pub stop_on_entry: bool,
-    /// The text of each module's document where it is not the text that compiled, keyed as
-    /// [`Options::paths`]: a class file's export header, which the compiler reads as blank
-    /// lines. The IDE's lines are the document's; an edit's whole text is a document too.
-    pub texts: Vec<(String, String)>,
 }
 
 /// The agent installed in the session of a process the adapter launched, connected back to

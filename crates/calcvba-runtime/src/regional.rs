@@ -40,6 +40,8 @@ pub struct RegionalSettings {
     /// The last year of the hundred a two-digit year falls in. Windows' own setting is 2049
     /// (Excel 16.0.20625, P_TwoDigitYear, with no override in the Region dialog).
     pub two_digit_year_max: i64,
+    /// Whether "1.30" is a time. In Thailand it is a number (Excel 16.0.20729, dc-jiaqa).
+    pub points_in_times: bool,
 }
 
 impl RegionalSettings {
@@ -83,6 +85,7 @@ impl RegionalSettings {
             group_separator: ",".into(),
             currency_symbol: "$".into(),
             two_digit_year_max: 2049,
+            points_in_times: true,
         }
     }
 
@@ -136,9 +139,11 @@ impl RegionalSettings {
         }
     }
 
-    /// Whether a short date has points between its parts, as in 05.06.2026.
+    /// Whether a short date has nothing but points between its parts, as in 05.06.2026. Hungary
+    /// writes "2026. 06. 05.", and there "1.2.3" is a time (Excel 16.0.20729, dc-jiaqa).
     pub fn dates_have_points(&self) -> bool {
-        self.short_date.contains('.')
+        let mut pattern = self.short_date.chars();
+        pattern.any(|c| c == '.') && pattern.next().is_some_and(|c| c.is_ascii_alphabetic())
     }
 
     /// The month, 1 to 12, that the region calls by this name, long or short, in any case.
@@ -785,9 +790,9 @@ mod windows {
     }
 
     pub(super) fn settings() -> RegionalSettings {
-        let mut settings = read(LOCALE_SNAME)
-            .and_then(|name| RegionalSettings::by_name(&name))
-            .unwrap_or_else(RegionalSettings::en_us);
+        let name = read(LOCALE_SNAME).unwrap_or_default();
+        let mut settings = RegionalSettings::by_name(&name).unwrap_or_else(RegionalSettings::en_us);
+        settings.points_in_times = !name.starts_with("th");
         for (kind, field) in [
             (LOCALE_SSHORTDATE, &mut settings.short_date),
             (LOCALE_SLONGDATE, &mut settings.long_date),

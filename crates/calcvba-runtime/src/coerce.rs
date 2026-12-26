@@ -236,11 +236,12 @@ fn first_significant_digits(mantissa: &str, count: usize) -> String {
         .collect()
 }
 
-/// Number text as VBA's conversions read it: trimmed, the regional currency symbol dropped from
-/// the front, and spaces and nonbreaking spaces inside the mantissa removed, not in the exponent
+/// Number text as VBA's conversions read it: trimmed, the regional currency symbol dropped,
+/// and spaces and nonbreaking spaces inside the mantissa removed, not in the exponent
 /// (Excel in en-ZA: CDbl("R5") and `d = "R5"` are 5, "$5" is 13, "1 000" is 1000, "1e3 0" 13).
 /// The region's decimal mark comes back as a point, and its marks between thousands, which stand
-/// after a digit of the whole number, are gone: CDbl("1,000") is 1000 in en-US and 1 in de-DE,
+/// after a digit, also in the fraction, are gone: CDbl("1.5,0") is 1.5 in en-US, and CDbl("1,000")
+/// is 1000 there and 1 in de-DE,
 /// where "1.000" is 1000 ("Type conversion functions" in the VBA reference: CDbl and CCur
 /// recognize the decimal and thousand separators of the system's locale setting). Text with a
 /// mark of another region is no number: a `?` stands for it.
@@ -248,22 +249,29 @@ pub fn number_text_body(s: &str) -> String {
     let t = s.trim();
     let region = crate::regional::current();
     let symbol = region.currency_symbol.as_str();
-    let t = match t.strip_prefix(symbol) {
-        Some(rest) if !symbol.is_empty() => rest.trim_start(),
-        _ => t,
-    };
+    // It stands first or last, a sign or a parenthesis outside or inside of it: "-$5", "$-5",
+    // "($5)" and "5 $" (Excel 16.0.20729 in en-US, dc-jiaqa).
+    let without = (!symbol.is_empty())
+        .then(|| t.split_once(symbol))
+        .flatten()
+        .filter(|(before, after)| {
+            let outside = |text: &str| {
+                text.chars()
+                    .all(|c| matches!(c, ' ' | '(' | ')' | '-' | '+'))
+            };
+            outside(before) || outside(after)
+        })
+        .map(|(before, after)| format!("{before}{after}"));
+    let t = without.as_deref().unwrap_or(t).trim();
     let (mantissa, exponent) = t.split_at(t.find(['e', 'E', 'd', 'D']).unwrap_or(t.len()));
     let marks = crate::regional::number_marks();
-    let (mut whole, mut digits) = (true, false);
+    let mut digits = false;
     mantissa
         .chars()
         .filter_map(|c| match c {
             ' ' | '\u{a0}' => None,
-            c if c == marks.decimal => {
-                whole = false;
-                Some('.')
-            }
-            c if Some(c) == marks.group && whole && digits => None,
+            c if c == marks.decimal => Some('.'),
+            c if Some(c) == marks.group && digits => None,
             '.' => Some('?'),
             c => {
                 digits |= c.is_ascii_digit();
@@ -1263,9 +1271,15 @@ mod tests {
             for (text, number) in [
                 ("1,000", Some(1000.0)),
                 ("$1,234,567.89", Some(1_234_567.89)),
+                ("5 $", Some(5.0)),
+                ("-$5", Some(-5.0)),
+                ("$-5", Some(-5.0)),
+                ("($5)", Some(-5.0)),
+                ("5$5", None),
+                ("$5$", None),
                 ("-1,000.5", Some(-1000.5)),
                 (",5", None),
-                ("1.5,0", None),
+                ("1.5,0", Some(1.5)),
                 ("1.234.567", None),
             ] {
                 assert_eq!(read(text), number, "{text}");
@@ -1288,7 +1302,7 @@ mod tests {
                 ("2,5E3", Some(2500.0)),
                 ("€5", Some(5.0)),
                 (".5", None),
-                ("1,5.0", None),
+                ("1,5.0", Some(1.5)),
                 ("1,2,3", None),
             ] {
                 assert_eq!(read(text), number, "{text}");

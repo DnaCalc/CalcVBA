@@ -275,12 +275,13 @@ fn invoke_slot(slot: usize, args: &[isize]) -> isize {
 macro_rules! define_callback_thunks {
     ($($name:ident => $slot:expr),+ $(,)?) => {
         $(
-            extern "system" fn $name(a0: isize, a1: u32, a2: usize, a3: isize) -> isize {
-                invoke_slot($slot, &[a0, a1 as isize, a2 as isize, a3])
+            // Whole registers: only the VBA type of a parameter says how much of one is meant.
+            extern "system" fn $name(a0: isize, a1: isize, a2: isize, a3: isize) -> isize {
+                invoke_slot($slot, &[a0, a1, a2, a3])
             }
         )+
 
-        type CallbackThunk = extern "system" fn(isize, u32, usize, isize) -> isize;
+        type CallbackThunk = extern "system" fn(isize, isize, isize, isize) -> isize;
 
         const THUNKS: [CallbackThunk; MAX_CALLBACK_SLOTS] = [
             $($name),+

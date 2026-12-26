@@ -123,7 +123,7 @@ pub fn argument(raw: isize, ty: &CalcTy) -> Variant {
         CalcTy::Integer => Variant::from_i16(raw as i16),
         CalcTy::Long => Variant::from_i32(raw as i32),
         CalcTy::LongLong => Variant::from_i64(raw as i64),
-        CalcTy::Bool => Variant::from_bool(raw != 0),
+        CalcTy::Bool => Variant::from_bool(raw as i16 != 0),
         _ => Variant::from_i64(raw as i64),
     }
 }

@@ -3598,11 +3598,14 @@ impl<'a> Parser<'a> {
             }
             match k {
                 // `If a Then Note Else b = 1`: the `=` belongs to the statement after `Else`.
-                SyntaxKind::Newline
-                | SyntaxKind::Eof
-                | SyntaxKind::Comment
-                | SyntaxKind::Colon
-                | SyntaxKind::KwElse => {
+                SyntaxKind::Newline | SyntaxKind::Eof | SyntaxKind::Comment | SyntaxKind::Colon => {
+                    return false;
+                }
+                // After `!` or `.` it is a member's name: `!Else = 5`.
+                SyntaxKind::KwElse
+                    if after_whitespace
+                        || !matches!(previous, SyntaxKind::Bang | SyntaxKind::Dot) =>
+                {
                     return false;
                 }
                 SyntaxKind::LParen => paren_depth += 1,
@@ -5128,6 +5131,15 @@ End Property
             assert!(p.errors().is_empty(), "{call}: {:?}", p.errors());
             let calls = collect_nodes(&p.syntax(), SyntaxKind::CallStmt).len();
             assert_eq!(calls, 1, "{call}");
+        }
+    }
+
+    #[test]
+    fn a_member_named_else_is_assigned() {
+        for line in ["!Else = 6", "If ready Then !Else = 5 Else !Then = 6"] {
+            let src = format!("Sub T()\nWith bag\n{line}\nEnd With\nEnd Sub\n");
+            let p = parse(&src);
+            assert!(p.errors().is_empty(), "{line}: {:?}", p.errors());
         }
     }
 

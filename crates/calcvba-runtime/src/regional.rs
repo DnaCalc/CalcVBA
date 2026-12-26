@@ -1,7 +1,7 @@
 //! Host regional settings for VBA date and number text.
 
 use crate::calendar::Calendar;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use crate::vba_date::{days_from_civil, serial_day_and_seconds};
@@ -11,6 +11,14 @@ pub enum DateOrder {
     MonthDayYear,
     DayMonthYear,
     YearMonthDay,
+}
+
+/// What stands in a number between its parts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NumberMarks {
+    pub decimal: char,
+    /// The mark between thousands, if the region has one.
+    pub group: Option<char>,
 }
 
 #[derive(Clone)]
@@ -264,10 +272,24 @@ impl RegionalSettings {
 thread_local! {
     static SETTINGS: RefCell<Rc<RegionalSettings>> =
         RefCell::new(Rc::new(RegionalSettings::host()));
+    /// The marks of the settings in force, once asked for.
+    static MARKS: Cell<Option<NumberMarks>> = const { Cell::new(None) };
 }
 
 pub fn current() -> Rc<RegionalSettings> {
     SETTINGS.with_borrow(Rc::clone)
+}
+
+/// The marks of numbers in the settings in force.
+pub fn number_marks() -> NumberMarks {
+    MARKS.get().unwrap_or_else(|| {
+        let marks = SETTINGS.with_borrow(|settings| NumberMarks {
+            decimal: settings.decimal_separator.chars().next().unwrap_or('.'),
+            group: settings.group_separator.chars().next(),
+        });
+        MARKS.set(Some(marks));
+        marks
+    })
 }
 
 /// Run with explicit regional settings on the current VBA thread.
@@ -281,9 +303,11 @@ pub fn with_shared_settings<T>(settings: Rc<RegionalSettings>, run: impl FnOnce(
     impl Drop for Restore {
         fn drop(&mut self) {
             SETTINGS.with_borrow_mut(|current| *current = Rc::clone(&self.0));
+            MARKS.set(None);
         }
     }
     let _restore = Restore(SETTINGS.replace(settings));
+    MARKS.set(None);
     run()
 }
 

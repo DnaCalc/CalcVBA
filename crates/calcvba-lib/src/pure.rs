@@ -2710,7 +2710,8 @@ pub fn str_fn(args: &[Variant]) -> LibResult<Variant> {
         _ => value.clone(),
     };
     let n = as_f64(&number)?;
-    let body = as_str(&number)?;
+    // Str writes a point in every region ("Str function" in the VBA reference).
+    let body = calcvba_runtime::coerce::plain_display_text(&number);
     let body = if let Some(rest) = body.strip_prefix("0.") {
         format!(".{rest}")
     } else if let Some(rest) = body.strip_prefix("-0.") {
@@ -2942,6 +2943,7 @@ fn conv_f64(value: &Variant) -> LibResult<f64> {
     }
     if value.vtype() == VarType::String {
         if let Some(units) = value.borrowed_string_units()
+            && calcvba_runtime::coerce::region_has_plain_numbers(units)
             && let Some(number) = calcvba_runtime::coerce::plain_number_text(units)
         {
             return Ok(number);
@@ -3112,7 +3114,7 @@ fn parse_decimal96_text(text: &str) -> Option<Decimal96> {
     }
     parse_decimal96_plain(t).or_else(|| {
         // Only strings the other conversions accept are rewritten.
-        parse_vba_numeric_string(t)?;
+        calcvba_runtime::coerce::parse_plain_number(t).ok()?;
         parse_decimal96_plain(&canonical_decimal_text(t)?)
     })
 }
@@ -3249,7 +3251,7 @@ fn decimal96_from_variant(value: &Variant) -> LibResult<Decimal96> {
             .ok_or_else(|| LibError::type_mismatch("invalid Decimal variant payload")),
         VarType::String => {
             let text = as_str(value)?;
-            match parse_decimal96_text(&text) {
+            match parse_decimal96_text(&calcvba_runtime::coerce::number_text_body(&text)) {
                 Some(value) => Ok(value),
                 None if parse_vba_numeric_string(&text).is_some() => {
                     Err(LibError::overflow("value does not fit in Decimal"))

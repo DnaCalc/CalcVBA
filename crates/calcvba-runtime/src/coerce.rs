@@ -71,8 +71,7 @@ impl NumberTextError {
 /// `digits[.digits][(E|D)[sign]digits]`, already checked against that grammar.
 ///
 /// The sign may lead (`-5`, `- 5`), trail (`5-`) or be parentheses (`(5)`), as OLE's
-/// `VarR8FromStr` accepts. Thousands separators and currency symbols are not accepted (Excel
-/// raised 13 on `"1,000"` and `"$5"` on the measuring machine).
+/// `VarR8FromStr` accepts. The region's own marks are gone by now ([`number_text_body`]).
 fn number_text_parts(s: &str) -> Option<(bool, &str)> {
     let t = s.trim();
     let (negative, body) = if t.len() >= 2 && t.starts_with('(') && t.ends_with(')') {
@@ -151,8 +150,11 @@ pub fn plain_number_text(units: &[u16]) -> Option<f64> {
 /// and the Automation radix forms `&HFF` / `&O17`. Rust-only spellings such as `NaN`/`inf` and
 /// the type-suffixed `&HFF&` are rejected.
 pub fn parse_vba_number(s: &str) -> Result<f64, NumberTextError> {
-    let text = number_text_body(s);
-    let t = text.as_str();
+    parse_plain_number(&number_text_body(s))
+}
+
+/// [`parse_vba_number`] of text whose decimal mark is a point, whatever the region.
+pub fn parse_plain_number(t: &str) -> Result<f64, NumberTextError> {
     if let Some(value) = radix_text(t, RadixTarget::Double) {
         return value.map(|value| value as f64);
     }
@@ -237,7 +239,12 @@ fn first_significant_digits(mantissa: &str, count: usize) -> String {
 /// Number text as VBA's conversions read it: trimmed, the regional currency symbol dropped from
 /// the front, and spaces and nonbreaking spaces inside the mantissa removed, not in the exponent
 /// (Excel in en-ZA: CDbl("R5") and `d = "R5"` are 5, "$5" is 13, "1 000" is 1000, "1e3 0" 13).
-fn number_text_body(s: &str) -> String {
+/// The region's decimal mark comes back as a point, and its marks between thousands, which stand
+/// after a digit of the whole number, are gone: CDbl("1,000") is 1000 in en-US and 1 in de-DE,
+/// where "1.000" is 1000 ("Type conversion functions" in the VBA reference: CDbl and CCur
+/// recognize the decimal and thousand separators of the system's locale setting). Text with a
+/// mark of another region is no number: a `?` stands for it.
+pub fn number_text_body(s: &str) -> String {
     let t = s.trim();
     let region = crate::regional::current();
     let symbol = region.currency_symbol.as_str();
@@ -246,11 +253,30 @@ fn number_text_body(s: &str) -> String {
         _ => t,
     };
     let (mantissa, exponent) = t.split_at(t.find(['e', 'E', 'd', 'D']).unwrap_or(t.len()));
+    let marks = crate::regional::number_marks();
+    let (mut whole, mut digits) = (true, false);
     mantissa
         .chars()
-        .filter(|c| !matches!(c, ' ' | '\u{a0}'))
+        .filter_map(|c| match c {
+            ' ' | '\u{a0}' => None,
+            c if c == marks.decimal => {
+                whole = false;
+                Some('.')
+            }
+            c if Some(c) == marks.group && whole && digits => None,
+            '.' => Some('?'),
+            c => {
+                digits |= c.is_ascii_digit();
+                Some(c)
+            }
+        })
         .chain(exponent.chars())
         .collect()
+}
+
+/// Whether [`plain_number_text`] reads these units as the region's conversions do.
+pub fn region_has_plain_numbers(units: &[u16]) -> bool {
+    crate::regional::number_marks().decimal == '.' || !units.contains(&u16::from(b'.'))
 }
 
 /// The exact integer a number string spells when it is plain digits (with any of the sign
@@ -258,7 +284,8 @@ fn number_text_body(s: &str) -> String {
 /// a Double's 53 bits (`"9007199254740993"`), where a fraction rounds half to even
 /// (`"9007199254740993.0000001"`, conv-edges.5749). `None` for other text or outside `i64`.
 pub fn parse_vba_integer_text(s: &str) -> Option<i64> {
-    let t = s.trim();
+    let text = number_text_body(s);
+    let t = text.as_str();
     if let Some(value) = radix_text(t, RadixTarget::LongLong) {
         return value.ok();
     }
@@ -628,7 +655,7 @@ fn string_to_number(text: &str, target: VarType) -> Result<Variant, String> {
         return Ok(Variant::from_date_f64(serial));
     }
     if target == VarType::Decimal
-        && let Some(result) = crate::decimal::Decimal96::parse_text(text)
+        && let Some(result) = crate::decimal::Decimal96::parse_text(&number_text_body(text))
     {
         return result.map(Variant::from_decimal96).map_err(|_| overflow());
     }
@@ -815,8 +842,9 @@ pub fn variant_to_vba_string(value: &Variant) -> Result<BStr, String> {
             whole_text(value.as_u32().unwrap_or(0).into())
         }
         VarType::UnsignedLongLong => BStr::from(format!("{}", value.as_u64().unwrap_or(0))),
-        VarType::Single => BStr::from(format_vba_single(value.as_f32().unwrap_or(0.0))),
-        VarType::Double => BStr::from(format_vba_f64(value.as_f64().unwrap_or(0.0))),
+        VarType::Single | VarType::Double | VarType::Currency => {
+            BStr::from(in_region(plain_display_text(value)))
+        }
         VarType::Date => BStr::from(crate::vba_date::format_general_date(
             value.as_date_f64().unwrap_or(0.0),
         )),
@@ -825,14 +853,11 @@ pub fn variant_to_vba_string(value: &Variant) -> Result<BStr, String> {
         } else {
             "False"
         }),
-        VarType::Decimal => BStr::from(format!(
-            "{}",
+        VarType::Decimal => BStr::from(in_region(
             value
                 .as_decimal96()
                 .ok_or_else(|| "invalid Decimal variant payload".to_string())?
-        )),
-        VarType::Currency => BStr::from(format_vba_currency(
-            value.as_currency_scaled_i64().unwrap_or(0),
+                .to_string(),
         )),
         VarType::Error => BStr::from(format!("Error {}", value.as_error_code().unwrap_or(0))),
         VarType::String => {
@@ -1008,8 +1033,27 @@ fn format_vba_f64(v: f64) -> String {
 /// value. Multiple `Print` arguments are joined by the caller (the host `Print`
 /// intrinsics tab-separate them).
 pub fn print_display_text(value: &Variant) -> String {
+    let text = plain_display_text(value);
     match value.vtype() {
         VarType::ByRef => print_display_text(&value.clone()),
+        VarType::Single | VarType::Double | VarType::Decimal | VarType::Currency => in_region(text),
+        _ => text,
+    }
+}
+
+/// A number's text with the region's decimal mark for its point.
+pub fn in_region(text: String) -> String {
+    match crate::regional::number_marks().decimal {
+        '.' => text,
+        decimal => text.replace('.', decimal.encode_utf8(&mut [0; 4])),
+    }
+}
+
+/// [`print_display_text`] with a point in numbers whatever the region, as `Str` and `Write #`
+/// give them.
+pub fn plain_display_text(value: &Variant) -> String {
+    match value.vtype() {
+        VarType::ByRef => plain_display_text(&value.clone()),
         VarType::String => value
             .borrowed_string_units()
             .map(crate::bstr::text_of_units)
@@ -1068,7 +1112,7 @@ pub fn print_display_text(value: &Variant) -> String {
 /// double-quoted (embedded `"` doubled), `Boolean` becomes `#TRUE#`/`#FALSE#`,
 /// `Null` becomes `#NULL#`, an `Empty` field is written as *nothing* (just the
 /// surrounding commas), and an `Error` becomes `#ERROR <code>#`. Numbers reuse
-/// the locale-independent [`print_display_text`] digits (period decimal, no
+/// the locale-independent [`plain_display_text`] digits (period decimal, no
 /// thousands separators), which also covers `Currency`/`Decimal` exactly.
 ///
 /// FIDELITY: `Date` currently renders as its raw serial (via `print_display_text`)
@@ -1101,7 +1145,7 @@ pub fn write_display_text(value: &Variant) -> String {
         // A Single or Double drops the zero before its decimal point (Excel: `Write #1, 0.1 + 0.2`
         // writes `.3`).
         VarType::Single | VarType::Double => {
-            let text = print_display_text(value);
+            let text = plain_display_text(value);
             if let Some(rest) = text.strip_prefix("0.") {
                 format!(".{rest}")
             } else if let Some(rest) = text.strip_prefix("-0.") {
@@ -1111,7 +1155,7 @@ pub fn write_display_text(value: &Variant) -> String {
             }
         }
         // Other numbers (incl. Currency/Decimal) reuse the canonical locale-independent rendering.
-        _ => print_display_text(value),
+        _ => plain_display_text(value),
     }
 }
 
@@ -1209,6 +1253,63 @@ mod tests {
         }
         assert_eq!(parse_bool_text("#TRUE#"), Some(true));
         assert_eq!(parse_bool_text("#false#"), Some(false));
+    }
+
+    #[test]
+    fn number_text_has_the_marks_of_its_region() {
+        use crate::regional::{RegionalSettings, with_settings};
+        let read = |text: &str| parse_vba_number(text).ok();
+        with_settings(RegionalSettings::en_us(), || {
+            for (text, number) in [
+                ("1,000", Some(1000.0)),
+                ("$1,234,567.89", Some(1_234_567.89)),
+                ("-1,000.5", Some(-1000.5)),
+                (",5", None),
+                ("1.5,0", None),
+                ("1.234.567", None),
+            ] {
+                assert_eq!(read(text), number, "{text}");
+            }
+            assert_eq!(super::parse_vba_integer_text("1,000"), Some(1000));
+            assert_eq!(super::currency_scaled_from_text("1,000.5"), Ok(10_005_000));
+        });
+        let germany = RegionalSettings {
+            decimal_separator: ",".into(),
+            group_separator: ".".into(),
+            currency_symbol: "€".into(),
+            ..RegionalSettings::en_us()
+        };
+        with_settings(germany, || {
+            for (text, number) in [
+                ("2,5", Some(2.5)),
+                ("-0,25", Some(-0.25)),
+                ("1.234,5", Some(1234.5)),
+                ("1.5", Some(15.0)),
+                ("2,5E3", Some(2500.0)),
+                ("€5", Some(5.0)),
+                (".5", None),
+                ("1,5.0", None),
+                ("1,2,3", None),
+            ] {
+                assert_eq!(read(text), number, "{text}");
+            }
+            let units: Vec<u16> = "1.5".encode_utf16().collect();
+            assert!(!super::region_has_plain_numbers(&units));
+            assert_eq!(super::currency_scaled_from_text("1.000,5"), Ok(10_005_000));
+            for (value, text) in [
+                (Variant::from_f64(1.5), "1,5"),
+                (Variant::from_f64(-2.5e-20), "-2,5E-20"),
+                (Variant::from_f32(0.25), "0,25"),
+                (Variant::from_currency_scaled_i64(12_500), "1,25"),
+                (Variant::from_i32(1500), "1500"),
+            ] {
+                assert_eq!(variant_to_vba_string(&value).unwrap().as_str(), text);
+                assert_eq!(print_display_text(&value), text);
+            }
+            assert_eq!(write_display_text(&Variant::from_f64(0.5)), ".5");
+            let decimal = coerce_to(&Variant::from_string("1.000,25"), VarType::Decimal).unwrap();
+            assert_eq!(print_display_text(&decimal), "1000,25");
+        });
     }
 
     #[test]

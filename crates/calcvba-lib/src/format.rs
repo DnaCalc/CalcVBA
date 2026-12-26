@@ -584,7 +584,9 @@ fn serial_of(value: &Variant, calendar: Calendar) -> f64 {
 
 fn named(value: &Variant, mask: &str, calendar: Calendar) -> Option<String> {
     match mask.to_ascii_lowercase().as_str() {
-        "general number" => Some(general_number(num(value))),
+        "general number" => Some(calcvba_runtime::coerce::in_region(general_number(num(
+            value,
+        )))),
         "currency" => {
             let region = regional::current();
             let symbol = &region.currency_symbol;

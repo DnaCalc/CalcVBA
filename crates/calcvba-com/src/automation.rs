@@ -544,3 +544,6 @@ impl crate::call::ComEnumerator for Enumerator {
         Enumerator::next_item(self)
     }
 }
+
+#[cfg(test)]
+mod host_objects;

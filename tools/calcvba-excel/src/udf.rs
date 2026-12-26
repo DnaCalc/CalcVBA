@@ -679,6 +679,7 @@ impl UdfHost {
                 host: HOST.into(),
                 program: options.program,
                 paths: options.paths,
+                texts: Vec::new(),
                 wake: options.wake,
                 pump: options.pump,
                 on_edit: None,

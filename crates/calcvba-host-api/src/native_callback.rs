@@ -96,6 +96,11 @@ pub fn with_native_call<R>(context: &mut TypedContext, call: impl FnOnce() -> R)
     };
     call()
 }
+/// Whether a VBA procedure of this thread waits for a native call and its context is free to take.
+/// An engine that calls out without lending its context leaves the one of an earlier call taken.
+pub(crate) fn waiting() -> bool {
+    !CONTEXT.with(Cell::get).is_null() && !BORROWED.with(Cell::get)
+}
 struct CallbackBorrow;
 impl Drop for CallbackBorrow {
     fn drop(&mut self) {

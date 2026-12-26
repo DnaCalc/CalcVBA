@@ -626,3 +626,84 @@ fn a_watch_context_names_its_project_with_both_linked_copies_on_the_stack() {
     );
     assert_eq!(result.unwrap().as_f64(), Some(42.0));
 }
+
+/// DNA Calc compiles a workbook's module from the workbook, with other line ends and lines of its
+/// own at the end, while the editor has the module's exported file. With the file's text in
+/// `Options::texts` a breakpoint set by the file's path binds and stops, and an edit of the file's
+/// text keeps the host's lines.
+#[test]
+fn a_breakpoint_in_a_modules_exported_file_binds_in_a_host_that_compiled_other_line_ends() {
+    let _one = ONE_ATTACH_POINT
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let session = session();
+    let file =
+        std::env::temp_dir().join(format!("calcvba-agent-export-{}.bas", std::process::id()));
+    // `Calls` is the host's own: the file ends above it.
+    let (authored, _) = UDFS.split_once("Public Function Calls").unwrap();
+    let text = authored.replace("\r\n", "\n");
+    let edit = text.replace("Scale = x * factor", "Scale = x * factor + 100");
+    let (taken, edits) = mpsc::channel();
+    std::fs::write(&file, &text).unwrap();
+    let path = file.to_string_lossy().into_owned();
+    let (wake, woken) = mpsc::channel();
+    let debugger = SessionDebugger::listen(
+        Rc::clone(&session),
+        Options {
+            host: "test-host".into(),
+            program: "Book1.xlsm".into(),
+            paths: vec![("Udfs".into(), path.clone())],
+            texts: vec![("Udfs".into(), text)],
+            wake: Some(Arc::new(move || {
+                let _ = wake.send(());
+            })),
+            pump: Some((Box::new(|| {}), Duration::from_millis(2))),
+            on_edit: Some(Box::new(move |module: &str, text: &str| {
+                taken.send((module.to_owned(), text.to_owned())).unwrap();
+            })),
+        },
+    )
+    .unwrap();
+    let (ready, configured) = mpsc::channel();
+    let new = edit.clone();
+    let ide = std::thread::spawn(move || {
+        let mut ide = Ide::start();
+        ide.request("initialize", json!({"adapterID": "calcvba"}));
+        ide.request("attach", json!({"processId": std::process::id()}));
+        ide.event("initialized");
+        let set = ide.request(
+            "setBreakpoints",
+            json!({"source": {"path": path}, "breakpoints": [{"line": 5}]}),
+        );
+        ide.request("configurationDone", json!({}));
+        ready.send(()).unwrap();
+        ide.event("stopped");
+        let stack = ide.request("stackTrace", json!({"threadId": 1}));
+        ide.request(
+            "applyEdits",
+            json!({"edits": [{"source": stack["stackFrames"][0]["source"], "text": new}]}),
+        );
+        ide.request("disconnect", json!({}));
+        (set, stack["stackFrames"][0].clone(), path)
+    });
+    idle_until(&debugger, &woken, || {
+        configured.try_recv().is_ok() || ide.is_finished()
+    });
+    let result = session.call_bound(
+        &bind(&session, "Scale"),
+        &[Variant::from_f64(7.0)],
+        u64::MAX,
+    );
+    idle_until(&debugger, &woken, || ide.is_finished());
+    let (set, frame, path) = ide.join().unwrap();
+    drop(debugger);
+    let _ = std::fs::remove_file(&file);
+    assert_eq!(set["breakpoints"][0]["verified"], true, "{set}");
+    assert_eq!(frame["line"], 5, "{frame}");
+    assert_eq!(frame["source"]["path"], path, "{frame}");
+    // The run went on in the edited line: 7 * 3 + 100.
+    assert_eq!(result.unwrap().as_f64(), Some(121.0));
+    assert_eq!(edits.try_recv(), Ok(("Udfs".to_owned(), edit)));
+    let calls = session.call_bound(&bind(&session, "Calls"), &[], u64::MAX);
+    assert_eq!(calls.unwrap().as_i32(), Some(1));
+}

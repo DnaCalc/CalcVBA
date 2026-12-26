@@ -74,8 +74,10 @@ fn crosses(value: &Variant) -> bool {
     if value.vtype() == VarType::Object {
         return value.as_object_ref().is_none_or(|object| {
             object.is_nothing_placeholder()
-                || (HostObject::from_object_ref(&object).is_none()
-                    && (object.has_dual_dispatch_vtable() || !object.is_compat_object()))
+                || HostObject::from_object_ref(&object).map_or_else(
+                    || object.has_dual_dispatch_vtable() || !object.is_compat_object(),
+                    |host| host.answers_members(),
+                )
         });
     }
     match value.try_as_safearray() {
@@ -449,6 +451,8 @@ pub unsafe fn invoke(
     }
 }
 
+#[cfg(test)]
+mod host_objects;
 #[cfg(test)]
 #[allow(clippy::undocumented_unsafe_blocks)]
 mod tests {

@@ -3403,15 +3403,12 @@ where
         |member: i32,
          intended_kind: crate::TypeLibMemberInvokeKind,
          _cached_dispid: Option<i32>| {
-            let mut state = com_state.lock().map_err(|_| {
-                "COM-E-STATE-LOCK-POISONED: dispatch_invoke state lock poisoned".to_string()
-            })?;
             // SAFETY: `dispatch` was recovered from a live bindings-map entry
             // (checked non-zero above); the bindings map owns one retained
             // IDispatch reference, keeping the pointer live for this lookup.
             unsafe {
                 crate::resolve_member_dispid_cached(
-                    &mut state,
+                    com_state,
                     dispatch,
                     request.object.clone(),
                     &binding,
@@ -3568,14 +3565,11 @@ where
         |member: i32,
          intended_kind: crate::TypeLibMemberInvokeKind,
          _cached_dispid: Option<i32>| {
-            let mut state = com_state.lock().map_err(|_| {
-                "COM-E-STATE-LOCK-POISONED: dispatch_invoke state lock poisoned".to_string()
-            })?;
             // SAFETY: `dispatch` was recovered from a live bindings-map entry
             // that owns a retained IDispatch reference for this call.
             unsafe {
                 crate::resolve_member_dispid_cached(
-                    &mut state,
+                    com_state,
                     dispatch,
                     request.object.clone(),
                     &binding,

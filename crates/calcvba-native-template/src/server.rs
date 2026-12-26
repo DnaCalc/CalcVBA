@@ -3,7 +3,10 @@ use calcvba_rt_abi::native_export::{E_WRONG_THREAD, NativeComServer};
 use std::{
     ffi::c_void,
     ptr,
-    sync::atomic::{AtomicU32, Ordering},
+    sync::{
+        Mutex, PoisonError,
+        atomic::{AtomicU32, Ordering},
+    },
 };
 use windows_sys::{
     Win32::{
@@ -22,7 +25,11 @@ use windows_sys::{
 const E_NOINTERFACE: i32 = 0x80004002u32 as i32;
 const E_POINTER: i32 = 0x80004003u32 as i32;
 const CLASS_E_NOAGGREGATION: i32 = 0x80040110u32 as i32;
+/// Wakes the owning thread's message loop when [`RELEASED`] holds an object.
 const DISPOSE: u32 = WM_APP + 27;
+/// Objects whose last reference went on another thread, for the owning thread to end. The
+/// message carries nothing, since any process may post one.
+static RELEASED: Mutex<Vec<usize>> = Mutex::new(Vec::new());
 const UNKNOWN: GUID = GUID::from_u128(0x00000000_0000_0000_c000_000000000046);
 const DISPATCH: GUID = GUID::from_u128(0x00020400_0000_0000_c000_000000000046);
 const FACTORY: GUID = GUID::from_u128(0x00000001_0000_0000_c000_000000000046);
@@ -165,6 +172,24 @@ unsafe fn dispose(this: *mut Object) {
         }
     }
 }
+/// Ends the objects that other threads released.
+///
+/// # Safety
+/// On the owning thread, which runs no compiled code now.
+unsafe fn dispose_released() {
+    loop {
+        // Not held while an object ends: that runs VBA, which may release more.
+        let next = RELEASED
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .pop();
+        let Some(object) = next else {
+            return;
+        };
+        // SAFETY: `release` put the object here once, after its last reference went.
+        unsafe { dispose(object as *mut Object) };
+    }
+}
 unsafe extern "system" fn release(this: *mut Object) -> u32 {
     // SAFETY: every caller owns one reference. Foreign final releases enqueue
     // disposal; no VBA body or finalizer can run on that foreign thread.
@@ -175,7 +200,11 @@ unsafe extern "system" fn release(this: *mut Object) -> u32 {
             if GetCurrentThreadId() == owner {
                 dispose(this);
             } else {
-                PostThreadMessageW(owner, DISPOSE, this as usize, 0);
+                RELEASED
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .push(this as usize);
+                PostThreadMessageW(owner, DISPOSE, 0, 0);
             }
         }
         remaining
@@ -406,7 +435,6 @@ pub(super) fn run() -> Result<(), String> {
             "LoadTypeLibEx",
             LoadTypeLibEx(path.as_ptr(), REGKIND_NONE, &mut library),
         )?;
-        let mut classes = Vec::new();
         let load_info = || -> Result<Vec<Box<Class>>, String> {
             let get_info: unsafe extern "system" fn(
                 *mut c_void,
@@ -416,11 +444,9 @@ pub(super) fn run() -> Result<(), String> {
             let mut result = Vec::new();
             for metadata in descriptor.classes {
                 let iid = guid(&metadata.iid)?;
-                let mut type_info = ptr::null_mut();
-                check(
-                    "ITypeLib::GetTypeInfoOfGuid",
-                    get_info(library, &iid, &mut type_info),
-                )?;
+                let clsid = guid(&metadata.clsid)?;
+                let constructor = entry(&metadata.constructor)?;
+                let release_entry = entry(&metadata.release)?;
                 let mut table = vec![
                     query as *const () as usize,
                     add as *const () as usize,
@@ -437,17 +463,19 @@ pub(super) fn run() -> Result<(), String> {
                         .map(|name| entry(name))
                         .collect::<Result<Vec<_>, _>>()?,
                 );
+                // Last, so that every failure above comes before there is one to release.
+                let mut type_info = ptr::null_mut();
+                check(
+                    "ITypeLib::GetTypeInfoOfGuid",
+                    get_info(library, &iid, &mut type_info),
+                )?;
                 result.push(Box::new(Class {
-                    clsid: guid(&metadata.clsid)?,
+                    clsid,
                     iid,
                     table,
                     type_info,
-                    constructor: std::mem::transmute::<usize, Construct>(entry(
-                        &metadata.constructor,
-                    )?),
-                    release: std::mem::transmute::<usize, ReleaseInstance>(entry(
-                        &metadata.release,
-                    )?),
+                    constructor: std::mem::transmute::<usize, Construct>(constructor),
+                    release: std::mem::transmute::<usize, ReleaseInstance>(release_entry),
                     owner,
                     single_use: metadata.single_use,
                 }));
@@ -456,9 +484,11 @@ pub(super) fn run() -> Result<(), String> {
         };
         let loaded = load_info();
         release_raw(library);
-        classes.extend(loaded?);
+        // For the whole process: a client may still hold a factory or an object, and with it
+        // its class, when this function returns.
+        let classes: &'static [Box<Class>] = Vec::leak(loaded?);
         let mut registrations = Registrations(Vec::new());
-        for class in &classes {
+        for class in classes {
             let factory = Box::into_raw(Box::new(ClassFactory {
                 table: &FACTORY_TABLE,
                 references: AtomicU32::new(1),
@@ -493,9 +523,10 @@ pub(super) fn run() -> Result<(), String> {
             if status == 0 {
                 break;
             }
-            if message.message == DISPOSE {
-                dispose(message.wParam as *mut Object);
-            } else {
+            // A posted wake-up can be lost (a full queue, or a modal loop that took it), so
+            // every message looks.
+            dispose_released();
+            if message.message != DISPOSE {
                 TranslateMessage(&message);
                 DispatchMessageW(&message);
             }

@@ -8652,7 +8652,7 @@ impl<'a> LowerFunc<'a> {
             CalcTerminator::GoSub { target, ret } => {
                 let ret = builder.ins().iconst(types::I32, ret.0 as i64);
                 let callee = self.import(builder, module, self.imports.gosub_push);
-                let call = builder.ins().call(callee, &[self.run, ret]);
+                let call = builder.ins().call(callee, &[self.state, self.run, ret]);
                 let status = builder.inst_results(call)[0];
                 self.return_if_not_ok(builder, status);
                 self.steps_to_register(builder);

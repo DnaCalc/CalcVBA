@@ -555,7 +555,10 @@ pub(crate) fn operand_descriptor(operand: &CalcOperand) -> JitVariantOperandDesc
 /// One operation on two Doubles. An infinity or NaN sends the caller to the general helper,
 /// which stores what is to be stored and raises the error.
 pub(crate) extern "C" fn rt_jit_real_pair(op: u32, a: f64, b: f64) -> f64 {
-    settled(calcvba_eval::real::pair(RealStep::ALL[op as usize], a, b))
+    let Some(step) = RealStep::ALL.get(op as usize) else {
+        return f64::NAN;
+    };
+    settled(calcvba_eval::real::pair(*step, a, b))
 }
 
 /// The result, or a NaN where an error is to be raised: `1 / CDbl(1E300 * 1E300)` is 0 and
@@ -864,6 +867,9 @@ pub(crate) unsafe extern "C" fn rt_jit_plain_library(
 ) -> i32 {
     status_guard(|| {
         let count = count as usize;
+        if count > MAX_LIBRARY_ARGUMENTS {
+            return DECLINED;
+        }
         // SAFETY: compiled code writes `count` cell addresses to its stack.
         let args = unsafe { std::slice::from_raw_parts(args, count) };
         let mut views: [std::mem::MaybeUninit<Variant>; MAX_LIBRARY_ARGUMENTS] =
@@ -1288,7 +1294,10 @@ pub(crate) unsafe extern "C" fn rt_jit_plain_reference(
         unsafe {
             let frame = (*run).frames.last_mut()?;
             let slot = frame.temps.get_mut(temp as usize)?;
-            *slot = if layout.is_null() {
+            // Everything that can fail comes before the first change.
+            let locks = [first, second].map(|array| ArrayLock::new(array));
+            frame.ref_locks.reserve(locks.len());
+            let reference = if layout.is_null() {
                 let vartype = u16::try_from(vartype).ok()?;
                 let mut target = address;
                 // An element of a ParamArray may itself name the caller's variable.
@@ -1303,12 +1312,11 @@ pub(crate) unsafe extern "C" fn rt_jit_plain_reference(
                 std::sync::Arc::increment_strong_count(layout);
                 Variant::from_vba_record(VbaRecord::view(address, std::sync::Arc::from_raw(layout)))
             };
+            *slot = reference;
             let temp = temp as usize;
             frame.ref_locks.retain(|(held, _)| *held != temp);
-            for array in [first, second] {
-                if let Some(lock) = ArrayLock::new(array) {
-                    frame.ref_locks.push((temp, lock));
-                }
+            for lock in locks.into_iter().flatten() {
+                frame.ref_locks.push((temp, lock));
             }
         }
         Some(())
@@ -1353,6 +1361,9 @@ pub(crate) unsafe extern "C" fn rt_jit_plain_any_element(
                 position = position * length as usize + offset as usize;
             }
             let data = descriptor.add(layout::DATA).cast::<*const u8>().read();
+            if data.is_null() {
+                return None;
+            }
             *out = element_at(vartype, data, position)?;
         }
         Some(())

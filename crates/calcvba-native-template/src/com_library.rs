@@ -872,7 +872,12 @@ unsafe extern "system" fn factory_lock(_: *mut ClassFactory, lock: i32) -> i32 {
     if lock != 0 {
         LIVE.fetch_add(1, Ordering::AcqRel);
     } else {
-        LIVE.fetch_sub(1, Ordering::AcqRel);
+        // An unlock without its lock must not count a live object as gone.
+        // `try_update` is the newer name, but Rust 1.94, with which DNA Calc builds, lacks it.
+        #[allow(deprecated)]
+        let _ = LIVE.fetch_update(Ordering::AcqRel, Ordering::Acquire, |live| {
+            (live > 0).then(|| live - 1)
+        });
     }
     0
 }
@@ -908,6 +913,9 @@ pub unsafe extern "C" fn cvb_com_class_object(
                 return E_WRONG_THREAD;
             }
             if server().is_none() {
+                if metadata.is_null() {
+                    return E_POINTER;
+                }
                 let metadata = std::slice::from_raw_parts(metadata, len);
                 match build(context, table, count, metadata) {
                     Ok(built) => {

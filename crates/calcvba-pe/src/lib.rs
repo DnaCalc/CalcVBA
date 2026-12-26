@@ -445,6 +445,10 @@ impl Writer {
         if self.sections.iter().any(|s| s.name == name) {
             return Err(refuse("duplicate generated section"));
         }
+        // A section header holds eight bytes of name.
+        if name.len() > 8 || !name.is_ascii() {
+            return Err(refuse("generated section name too long"));
+        }
         if self.table + (self.sections.len() + 1) * 40 > self.header_limit as usize {
             return Err(refuse("template has insufficient section headers"));
         }

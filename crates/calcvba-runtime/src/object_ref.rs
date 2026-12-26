@@ -1058,10 +1058,12 @@ impl ProjectFieldStore {
         Self::default()
     }
 
-    fn clear(&mut self) {
-        self.dense.clear();
-        self.overflow.clear();
+    /// Empties the store. The caller drops what it held after its borrow of the store ended:
+    /// releasing an object can run a `Class_Terminate` that reads a field here.
+    fn take(&mut self) -> Self {
+        let held = core::mem::take(self);
         self.publish();
+        held
     }
 
     /// Call after `dense` changed its length.
@@ -1090,32 +1092,35 @@ impl ProjectFieldStore {
         self.overflow.get_mut(&token).map(Box::as_mut)
     }
 
+    /// Stores `value` and gives back what the field held, for the caller to drop after its
+    /// borrow of the store ended (see [`Self::take`]).
     #[inline]
-    fn set(&mut self, token: i32, value: Variant) {
+    #[must_use = "the old value is dropped after the borrow of the store"]
+    fn set(&mut self, token: i32, value: Variant) -> Option<Variant> {
         if let Ok(index) = usize::try_from(token)
             && index < DENSE_FIELD_LIMIT
         {
             if let Some(Some(cell)) = self.dense.get_mut(index) {
-                **cell = value;
-                return;
+                return Some(core::mem::replace(&mut **cell, value));
             }
             if matches!(value.vtype(), crate::VarType::Empty) {
-                return;
+                return None;
             }
             if self.dense.len() <= index {
                 self.dense.resize_with(index + 1, || None);
                 self.publish();
             }
             self.dense[index] = Some(Box::new(value));
-            return;
+            return None;
         }
         match self.overflow.get_mut(&token) {
-            Some(cell) => **cell = value,
+            Some(cell) => return Some(core::mem::replace(&mut **cell, value)),
             None if matches!(value.vtype(), crate::VarType::Empty) => {}
             None => {
                 self.overflow.insert(token, Box::new(value));
             }
         }
+        None
     }
 
     fn cell_ptr(&mut self, token: i32, default: impl FnOnce() -> Variant) -> *mut Variant {
@@ -1299,15 +1304,26 @@ fn drain_pending_drops(channel: &crate::object_owner::OwnerTerminationChannel) {
 ///
 /// # Safety
 /// The caller owns the sole final reference to `owner` (from `Box::into_raw` in
-/// `from_compat_object`) and runs on the owning thread (or after owner expiry).
+/// `from_compat_object`).
+///
+/// On another thread, which only happens when the owner is gone and nobody will come for the
+/// box, the box is kept for good: its `Rc`s, fields and event sinks belong to the thread that
+/// made them, which may be using the other ends of them.
 unsafe fn free_compat_box_on_owner_thread(owner: *mut CompatObjectBase) {
+    // SAFETY: the box is live and its thread ID never changes.
+    if unsafe { (*owner).owner_thread } != crate::class_dispatch::current_thread_id() {
+        return;
+    }
     // SAFETY: forwarded caller contract; releasing sinks and clearing `invoker`/`fields`/
     // `native_state` before freeing the box ensures child drops never observe a freed parent.
     unsafe {
         crate::class_dispatch::release_all_event_sinks(owner);
-        (*owner).invoker.borrow_mut().take();
-        (*owner).fields.borrow_mut().clear();
-        (*owner).native_state.borrow_mut().take();
+        let invoker = (*owner).invoker.borrow_mut().take();
+        drop(invoker);
+        let fields = (*owner).fields.borrow_mut().take();
+        drop(fields);
+        let native_state = (*owner).native_state.borrow_mut().take();
+        drop(native_state);
         let faces = (*owner).implements_faces;
         drop(Box::from_raw(faces));
         crate::live_counters::object_box_freed();
@@ -1525,10 +1541,14 @@ pub(crate) unsafe extern "system" fn compat_release(this: *mut c_void) -> u32 {
                         identity.bundle_id,
                         identity.route_key,
                     ));
-                    q.parked.insert(
+                    // Executors number their instances without repeats; should two ever share a
+                    // number, the first is freed without its `Class_Terminate`, not lost.
+                    if let Some(displaced) = q.parked.insert(
                         identity.compat_identity,
                         crate::object_owner::SendCompatPtr(owner),
-                    );
+                    ) {
+                        q.pending_drops.push(displaced);
+                    }
                     ch.has_pending.store(true, Ordering::Release);
                     drop(q);
                     if on_owner_thread
@@ -1568,7 +1588,7 @@ pub(crate) unsafe extern "system" fn compat_release(this: *mut c_void) -> u32 {
                 return remaining;
             }
         }
-        // SAFETY: on the owning thread (or after owner expiry), sole final ownership of `owner`.
+        // SAFETY: sole final ownership of `owner`.
         unsafe {
             free_compat_box_on_owner_thread(owner);
         }
@@ -1592,9 +1612,8 @@ fn compat_field_get(owner: *mut CompatObjectBase, token: i32) -> Option<Variant>
 
 fn compat_field_set(owner: *mut CompatObjectBase, token: i32, value: Variant) {
     // SAFETY: caller verified `owner` is a live `CompatObjectBase`.
-    unsafe {
-        (*owner).fields.borrow_mut().set(token, value);
-    }
+    let old = unsafe { (*owner).fields.borrow_mut().set(token, value) };
+    drop(old);
 }
 
 fn event_holds_of(object: &ObjectRef) -> Option<&AtomicU32> {
@@ -1774,13 +1793,22 @@ pub fn borrow_project_field_set_trivial(value: &Variant, token: i32, src: &Varia
     // SAFETY: `owner` is a live `CompatObjectBase` retained by `value`.
     let mut fields = unsafe { (*owner).fields.borrow_mut() };
     if let Some(cell) = fields.get_mut(token) {
+        let old = if Variant::raw_vt_is_trivial_copy(cell.raw_vt()) {
+            None
+        } else {
+            Some(core::mem::replace(cell, Variant::empty()))
+        };
         cell.copy_trivial_from(src);
+        drop(fields);
+        drop(old);
         return true;
     }
     if src.raw_vt() == 0 {
         return true;
     }
-    fields.set(token, src.clone());
+    let old = fields.set(token, src.clone());
+    drop(fields);
+    drop(old);
     true
 }
 
@@ -2453,7 +2481,13 @@ impl ObjectRefExt for ObjectRef {
         let owner = compat_owner_from_unknown(object.raw_iunknown());
         // SAFETY: the object was created here, has the compat vtable, and owner is live
         // on this thread for the duration of object.
-        unsafe { *(*owner).native_state.borrow_mut() = Some(NativeObjectState::Local(state)) };
+        let old = unsafe {
+            (*owner)
+                .native_state
+                .borrow_mut()
+                .replace(NativeObjectState::Local(state))
+        };
+        drop(old);
         object
     }
 

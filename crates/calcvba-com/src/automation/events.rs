@@ -16,6 +16,7 @@ use windows_sys::core::GUID;
 const S_OK: i32 = 0;
 const E_NOINTERFACE: i32 = 0x8000_4002u32 as i32;
 const E_NOTIMPL: i32 = 0x8000_4001u32 as i32;
+const RPC_E_WRONG_THREAD: i32 = 0x8001_010Eu32 as i32;
 const E_POINTER: i32 = 0x8000_4003u32 as i32;
 const DISP_E_EXCEPTION: i32 = 0x8002_0009u32 as i32;
 const DISP_E_PARAMNOTFOUND: i32 = 0x8002_0004u32 as i32;
@@ -28,6 +29,8 @@ struct EventSink {
     references: AtomicU32,
     source: GUID,
     key: u64,
+    /// The thread that runs the subscription's program.
+    owner: std::thread::ThreadId,
 }
 
 static SINK_VTBL: RawIDispatchVtbl = RawIDispatchVtbl {
@@ -138,7 +141,10 @@ unsafe extern "system" fn sink_invoke(
 ) -> i32 {
     let sink = this.cast::<EventSink>();
     // SAFETY: a live sink.
-    let key = unsafe { (*sink).key };
+    let (key, owner) = unsafe { ((*sink).key, (*sink).owner) };
+    if owner != std::thread::current().id() {
+        return RPC_E_WRONG_THREAD;
+    }
     // The arguments in source order (rgvarg is last to first). A reference stays the server's
     // storage; a value is copied, as VBA copies ByVal arguments.
     let mut args = Vec::new();
@@ -181,8 +187,9 @@ unsafe extern "system" fn sink_invoke(
             // layout; the cell is only borrowed here.
             let cell = unsafe { &*params.rgvarg.add(index).cast::<Variant>() };
             let vt = cell.core().raw_vt();
-            if calcvba_runtime::VarType::from_u16(vt).is_none() {
-                // An Automation type VBA has no type for.
+            if calcvba_runtime::VarType::from_u16(vt).is_none() || vt & 0x0FFF == VT_RECORD {
+                // An Automation type VBA has no type for, or a record, whose cell (an
+                // `IRecordInfo` and its data) isn't laid out as the runtime's own.
                 return fail(
                     excepinfo,
                     &calcvba_runtime::events::EventFault {
@@ -289,6 +296,7 @@ pub fn advise_events(
         references: AtomicU32::new(1),
         source: iid,
         key,
+        owner: std::thread::current().id(),
     }));
     let mut cookie = 0u32;
     let raw_point = point.as_ptr().cast::<RawIConnectionPoint>();
@@ -314,6 +322,7 @@ mod tests {
             references: AtomicU32::new(1),
             source: GUID::from_u128(0),
             key: 0,
+            owner: std::thread::current().id(),
         };
         let mut params = DISPPARAMS {
             rgvarg: core::ptr::null_mut(),

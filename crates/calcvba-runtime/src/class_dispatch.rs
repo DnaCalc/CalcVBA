@@ -797,6 +797,7 @@ unsafe fn write_back_byref_args(
     params: *const DispParams,
     slots: &[Option<usize>],
     args: &[Variant],
+    aliases: &[usize],
 ) -> Result<(), HResult> {
     const VT_ARRAY_RECORD: u16 = 0x2000 | 0x0024;
     if params.is_null() {
@@ -809,6 +810,11 @@ unsafe fn write_back_byref_args(
     }
     for (formal, slot) in slots.iter().enumerate() {
         if !member.params.get(formal).is_some_and(|param| param.by_ref) {
+            continue;
+        }
+        // Parameters that share a variable share the first one's value: the others kept theirs
+        // from before the call.
+        if aliases.get(formal).is_some_and(|&first| first != formal) {
             continue;
         }
         let Some(rg_idx) = *slot else {
@@ -1206,8 +1212,16 @@ pub(super) unsafe fn invoke_on_interface(
     let outcome = invoke_object_member(owner, object, member, requested_kind, &mut args, &aliases);
 
     // SAFETY: `params_ptr` and `mapped.slots` are valid for the duration of `Invoke`.
-    let writeback =
-        unsafe { write_back_byref_args(descriptor, member, params_ptr, &mapped.slots, &args) };
+    let writeback = unsafe {
+        write_back_byref_args(
+            descriptor,
+            member,
+            params_ptr,
+            &mapped.slots,
+            &args,
+            &aliases,
+        )
+    };
 
     match outcome {
         Ok(ret_val) => {

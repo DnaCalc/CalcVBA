@@ -56,7 +56,7 @@ pub enum CallbackType {
 }
 
 /// Native types of a synchronous callback, as determined by the compiled procedure.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CallbackSignature {
     pub arguments: Vec<CallbackType>,
     pub result: Option<CallbackType>,
@@ -89,6 +89,7 @@ struct CallbackSlot {
     invoke: unsafe fn(NonNull<()>, usize, &[isize]) -> isize,
     ref_count: u32,
     address: usize,
+    signature: Option<CallbackSignature>,
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     _thunk: linux::Thunk,
 }
@@ -116,7 +117,8 @@ impl CallbackRegistration {
 
 impl Drop for CallbackRegistration {
     fn drop(&mut self) {
-        CALLBACK_SLOTS.with(|slots| {
+        // While the thread ends its slots may be gone already.
+        let _ = CALLBACK_SLOTS.try_with(|slots| {
             let mut slots = slots.borrow_mut();
             let Some(entry) = &mut slots[self.slot] else {
                 return;
@@ -159,8 +161,6 @@ pub unsafe fn register_callback_with_signature<T: CallbackExecutor>(
     executor: NonNull<T>,
     signature: Option<&CallbackSignature>,
 ) -> Result<CallbackRegistration, CallbackThunkError> {
-    #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
-    let _ = signature;
     unsafe fn invoke_executor<T: CallbackExecutor>(
         executor: NonNull<()>,
         proc_token: usize,
@@ -183,6 +183,8 @@ pub unsafe fn register_callback_with_signature<T: CallbackExecutor>(
                 if let Some(entry) = entry
                     && entry.owner == owner
                     && entry.proc_token == proc_token
+                    && entry.executor == executor.cast()
+                    && entry.signature.as_ref() == signature
                 {
                     entry.ref_count = entry.ref_count.saturating_add(1);
                     return Ok(Some((index, entry.address)));
@@ -206,6 +208,7 @@ pub unsafe fn register_callback_with_signature<T: CallbackExecutor>(
                         invoke: invoke_executor::<T>,
                         ref_count: 1,
                         address,
+                        signature: signature.cloned(),
                         #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
                         _thunk: thunk,
                     });
@@ -245,13 +248,18 @@ fn callback_address(_slot: usize) -> Result<usize, CallbackThunkError> {
     all(target_os = "linux", target_arch = "x86_64")
 ))]
 fn invoke_slot(slot: usize, args: &[isize]) -> isize {
-    let entry = CALLBACK_SLOTS.with(|slots| {
-        slots
-            .borrow()
-            .get(slot)?
-            .as_ref()
-            .map(|entry| (entry.executor, entry.proc_token, entry.invoke))
-    });
+    // Native code may call while the thread ends or a slot is being taken: then nothing runs.
+    let entry = CALLBACK_SLOTS
+        .try_with(|slots| {
+            slots
+                .try_borrow()
+                .ok()?
+                .get(slot)?
+                .as_ref()
+                .map(|entry| (entry.executor, entry.proc_token, entry.invoke))
+        })
+        .ok()
+        .flatten();
     let Some((executor, proc_token, invoke)) = entry else {
         return 0;
     };

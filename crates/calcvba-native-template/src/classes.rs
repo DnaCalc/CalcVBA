@@ -2,7 +2,10 @@
 //! source instructions or procedure tokens are evaluated by these helpers.
 use calcvba_rt_abi::native_export::Context;
 use calcvba_runtime::{ObjectRef, object_ref::*};
-use std::{collections::HashMap, ffi::c_void};
+use std::{
+    collections::{HashMap, hash_map::Entry},
+    ffi::c_void,
+};
 
 type Lifecycle = unsafe extern "C" fn(*mut Context, *mut RawRuntimeIUnknown, *mut u8) -> i32;
 
@@ -102,7 +105,12 @@ impl Default for Classes {
     }
 }
 
-unsafe fn definition(metadata: *const u8, initialize: usize, terminate: usize) -> Definition {
+/// Error 51 (Internal error) for metadata of a compiler this runtime does not know.
+unsafe fn definition(
+    metadata: *const u8,
+    initialize: usize,
+    terminate: usize,
+) -> Result<Definition, i32> {
     // SAFETY: the compiler emits this immutable class metadata via `encode_native_class_metadata`,
     // and the shared descriptor builder interns it once for the process lifetime.
     unsafe {
@@ -111,7 +119,8 @@ unsafe fn definition(metadata: *const u8, initialize: usize, terminate: usize) -
             expect(unused_mut)
         )]
         let (fields, mut spec) =
-            calcvba_rt_abi::decode_native_class_metadata(metadata, initialize != 0, terminate != 0);
+            calcvba_rt_abi::decode_native_class_metadata(metadata, initialize != 0, terminate != 0)
+                .map_err(|_| 51)?;
         // A COM library's public class has the interface identities of its COM table (its
         // own and those of the public classes it implements) and its compiled members in
         // their vtables.
@@ -131,11 +140,11 @@ unsafe fn definition(metadata: *const u8, initialize: usize, terminate: usize) -
         if let Some(com) = com {
             com.bind(descriptor);
         }
-        Definition {
+        Ok(Definition {
             descriptor,
             fields,
             terminate: (terminate != 0).then(|| std::mem::transmute::<usize, Lifecycle>(terminate)),
-        }
+        })
     }
 }
 
@@ -162,10 +171,10 @@ pub unsafe extern "C" fn cvb_class_new(
                     // A COM library's objects run their members for any caller.
                     super::com_library::adopt(&classes.owner);
                 }
-                let definition = classes
-                    .definitions
-                    .entry(class)
-                    .or_insert_with(|| definition(metadata, initialize, terminate));
+                let definition = match classes.definitions.entry(class) {
+                    Entry::Occupied(known) => known.into_mut(),
+                    Entry::Vacant(new) => new.insert(definition(metadata, initialize, terminate)?),
+                };
                 let id = classes.next;
                 classes.next = id.checked_add(1).ok_or(7)?;
                 (

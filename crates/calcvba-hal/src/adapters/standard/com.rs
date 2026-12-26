@@ -295,17 +295,20 @@ fn invoke_foreign_request<'a>(
             })
         })
         .collect();
-    let cells: Vec<Variant> = args
+    let mut cells: Vec<Variant> = args
         .iter()
         .map(|(value, _, _)| value.map_or_else(Variant::empty, Variant::clone))
         .collect();
+    // Every access to a cell until the call has returned goes through this pointer: the callee
+    // writes to some of them.
+    let base = cells.as_mut_ptr();
     let references: Vec<Option<Variant>> = args
         .iter()
         .enumerate()
         .map(|(index, (value, _, by_ref))| {
             (by_ref.is_some() && value.is_some()).then(|| {
                 // SAFETY: the cell outlives the call and is not otherwise borrowed during it.
-                unsafe { Variant::by_ref(0x0C, cells[owner[index]].as_variant_cell_ptr().cast()) }
+                unsafe { Variant::by_ref(0x0C, base.add(owner[index]).cast()) }
             })
         })
         .collect();
@@ -316,7 +319,8 @@ fn invoke_foreign_request<'a>(
             value: match (value, &references[index]) {
                 (None, _) => ComArgValue::Missing,
                 (Some(_), Some(reference)) => ComArgValue::Reference(reference),
-                (Some(_), None) => ComArgValue::Value(&cells[index]),
+                // SAFETY: one of the cells, which no reference refers to.
+                (Some(_), None) => ComArgValue::Value(unsafe { &*base.add(index) }),
             },
             name: *name,
         })
@@ -368,6 +372,30 @@ fn invoke_foreign_dynamic(
             )
         }),
     )
+}
+
+/// One reference to a COM object that a caller handed over: released unless something takes it,
+/// so that a refusal costs the caller no object.
+struct GivenDispatch(*mut core::ffi::c_void);
+
+impl GivenDispatch {
+    #[cfg(target_os = "windows")]
+    fn take(self) -> *mut core::ffi::c_void {
+        std::mem::ManuallyDrop::new(self).0
+    }
+}
+
+impl Drop for GivenDispatch {
+    fn drop(&mut self) {
+        // Only Windows hands this host objects of others.
+        #[cfg(target_os = "windows")]
+        // SAFETY: the methods that make this take over one reference, which nobody took.
+        unsafe {
+            calcvba_com::release_dispatch(self.0.cast());
+        }
+        #[cfg(not(target_os = "windows"))]
+        let _ = self.0;
+    }
 }
 
 impl ComHal for StandardHostServices {
@@ -792,6 +820,7 @@ impl ComHal for StandardHostServices {
         dispatch: *mut core::ffi::c_void,
     ) -> HalResult<Variant> {
         let capability = CapabilityId::ComActivationDispatch;
+        let given = GivenDispatch(dispatch);
         if !self.supports(capability) {
             return Err(self.unsupported(capability, "bind_native_dispatch_object"));
         }
@@ -816,7 +845,7 @@ impl ComHal for StandardHostServices {
             // `ensure_thread_com_apartment` above initialized COM on this thread.
             let object = unsafe {
                 self.com_bridge
-                    .bind_host_dispatch_object(prog_id, dispatch.cast::<RawIDispatch>())
+                    .bind_host_dispatch_object(prog_id, given.take().cast::<RawIDispatch>())
             }
             .map_err(|message| {
                 HalError::adapter_fault(
@@ -830,7 +859,7 @@ impl ComHal for StandardHostServices {
         }
         #[cfg(not(target_os = "windows"))]
         {
-            let _ = (prog_id, dispatch);
+            let _ = (prog_id, given);
             Err(self.unsupported(capability, "bind_native_dispatch_object"))
         }
     }
@@ -868,6 +897,7 @@ impl ComHal for StandardHostServices {
     ) -> HalResult<Variant> {
         let capability = CapabilityId::ComActivationDispatch;
         let operation = "bind_native_dispatch_value";
+        let given = GivenDispatch(dispatch);
         if !self.supports(capability) {
             return Err(self.unsupported(capability, operation));
         }
@@ -880,14 +910,14 @@ impl ComHal for StandardHostServices {
             // SAFETY: the caller transfers one same-apartment dispatch reference.
             return unsafe {
                 self.com_bridge
-                    .bind_native_dispatch_result(dispatch.cast(), type_hint)
+                    .bind_native_dispatch_result(given.take().cast(), type_hint)
             }
             .map(Variant::from_object_ref)
             .map_err(|message| {
                 HalError::adapter_fault(self.profile, capability, operation, message)
             });
         }
-        let _ = (type_hint, dispatch);
+        let _ = (type_hint, given);
         Err(self.unsupported(capability, operation))
     }
 

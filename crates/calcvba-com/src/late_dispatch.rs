@@ -29,7 +29,10 @@ const DISPATCH_METHOD: u16 = 1;
 const DISPATCH_PROPERTYGET: u16 = 2;
 const DISPATCH_PROPERTYPUT: u16 = 4;
 const DISPATCH_PROPERTYPUTREF: u16 = 8;
+const VT_BSTR: u16 = 0x0008;
 const VT_VARIANT: u16 = 0x000C;
+const VT_RECORD: u16 = 0x0024;
+const VT_ARRAY: u16 = 0x2000;
 const VT_BYREF: u16 = 0x4000;
 const IID_IENUMVARIANT: Guid = Guid::new(0x0002_0404, 0, 0, [0xC0, 0, 0, 0, 0, 0, 0, 0x46]);
 
@@ -415,8 +418,17 @@ pub unsafe fn invoke(
         Kind::Set => DISPATCH_PROPERTYPUTREF,
     };
     let mut parameters = DispParams {
-        rgvarg: arguments.as_mut_ptr().cast(),
-        rgdispid_named_args: named.as_mut_ptr(),
+        // Null when there are none, as Automation's own callers pass it.
+        rgvarg: if arguments.is_empty() {
+            core::ptr::null_mut()
+        } else {
+            arguments.as_mut_ptr().cast()
+        },
+        rgdispid_named_args: if named.is_empty() {
+            core::ptr::null_mut()
+        } else {
+            named.as_mut_ptr()
+        },
         c_args: arguments.len() as u32,
         c_named_args: named.len() as u32,
     };
@@ -432,7 +444,11 @@ pub unsafe fn invoke(
         // its contents have moved out or been cleared it is left empty for the drop below.
         unsafe {
             let cell = base.add(index);
-            if bits(&*cell) == before[index] {
+            // The same address can hold a new text or array: the callee freed the old one
+            // and its allocator gave the block again. So those are always taken.
+            let vt = (*cell).core().raw_vt();
+            let owned = vt == VT_BSTR || (vt & VT_ARRAY != 0 && vt & 0x0FFF != VT_RECORD);
+            if !owned && bits(&*cell) == before[index] {
                 continue;
             }
             match adopt(cell) {

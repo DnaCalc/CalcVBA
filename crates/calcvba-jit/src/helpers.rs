@@ -1001,6 +1001,7 @@ pub(crate) fn declare_imports(module: &mut impl Module) -> Result<Imports, JitEr
 
     let mut gosub_push_sig = module.make_signature();
     gosub_push_sig.params.push(AbiParam::new(ptr_ty));
+    gosub_push_sig.params.push(AbiParam::new(ptr_ty));
     gosub_push_sig.params.push(AbiParam::new(types::I32));
     gosub_push_sig.returns.push(AbiParam::new(types::I32));
     let gosub_push = module
@@ -7888,9 +7889,13 @@ pub(crate) unsafe extern "C" fn rt_jit_for_each_next_variant_array(
     })
 }
 
-pub(crate) unsafe extern "C" fn rt_jit_gosub_push(run: *mut JitRun, ret: i32) -> i32 {
+pub(crate) unsafe extern "C" fn rt_jit_gosub_push(
+    state: *mut RawExecState,
+    run: *mut JitRun,
+    ret: i32,
+) -> i32 {
     status_guard(|| {
-        if run.is_null() || ret < 0 {
+        if state.is_null() || run.is_null() || ret < 0 {
             return ST_FAULT;
         }
         // SAFETY: null was rejected and this helper owns mutable access for the call.
@@ -7898,6 +7903,10 @@ pub(crate) unsafe extern "C" fn rt_jit_gosub_push(run: *mut JitRun, ret: i32) ->
         let Some(frame) = run.frames.last_mut() else {
             return ST_FAULT;
         };
+        if frame.gosub_stack.len() >= calcvba_rt_abi::stack_budget::GOSUB_LIMIT {
+            // SAFETY: the enclosing JIT boundary validated `state` as the live execution state.
+            return unsafe { rt_raise_out_of_stack(state) };
+        }
         frame.gosub_stack.push(ret as u32);
         ST_OK
     })

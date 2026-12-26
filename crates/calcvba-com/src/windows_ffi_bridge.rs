@@ -246,13 +246,12 @@ static DLL_CACHE: Mutex<Option<DllCache>> = Mutex::new(None);
 
 #[cfg(target_os = "windows")]
 // SAFETY: these declarations transcribe the documented Win32 ABI signatures of the
-// kernel32 exports (LoadLibraryW/GetModuleHandleW/GetProcAddress and the
+// kernel32 exports (LoadLibraryW/GetProcAddress and the
 // WideCharToMultiByte/MultiByteToWideChar code-page converters) exactly.
 unsafe extern "system" {
     fn GetLastError() -> u32;
     fn LoadLibraryW(lp_lib_file_name: *const u16) -> *mut c_void;
     fn FreeLibrary(h_module: *mut c_void) -> i32;
-    fn GetModuleHandleW(lp_module_name: *const u16) -> *mut c_void;
     fn GetProcAddress(h_module: *mut c_void, lp_proc_name: *const u8) -> *mut c_void;
     fn WideCharToMultiByte(
         CodePage: u32,
@@ -331,19 +330,8 @@ pub fn load_library(library: &str) -> Result<usize, String> {
 
     for candidate in windows_library_candidates(library) {
         let wide: Vec<u16> = candidate.encode_utf16().chain(std::iter::once(0)).collect();
-        // SAFETY: `wide` is a NUL-terminated UTF-16 buffer built just above and alive
-        // across the call; GetModuleHandleW only reads it and returns null on failure
-        // (checked below).
-        let existing = unsafe { GetModuleHandleW(wide.as_ptr()) };
-        if !existing.is_null() {
-            let handle_val = existing as usize;
-            cache.modules.insert(key, handle_val);
-            return Ok(handle_val);
-        }
-    }
-
-    for candidate in windows_library_candidates(library) {
-        let wide: Vec<u16> = candidate.encode_utf16().chain(std::iter::once(0)).collect();
+        // The cache keeps its own reference to the module, also when another part of the
+        // process had loaded it already, so that part cannot unload it under a cached call.
         // SAFETY: `wide` is a NUL-terminated UTF-16 buffer built just above and alive
         // across the call; LoadLibraryW only reads it and returns null on failure
         // (checked below).
@@ -494,8 +482,12 @@ pub fn get_proc_address_ordinal(module: usize, ordinal: u16) -> Result<usize, St
 
 /// Invokes a stdcall function and returns (raw value, Win32 LastError).
 /// The x64 path snapshots the error before CIF and argument cleanup.
+///
+/// # Safety
+/// `proc_addr` is a function whose native signature matches `args` and `return_type`, its
+/// library stays loaded, and every pointer among `args` is valid for what it does with them.
 #[cfg(target_os = "windows")]
-pub fn invoke_stdcall_with_last_error(
+pub unsafe fn invoke_stdcall_with_last_error(
     proc_addr: usize,
     args: &[FfiArg],
     return_type: FfiReturnType,
@@ -506,19 +498,22 @@ pub fn invoke_stdcall_with_last_error(
             args.len()
         ));
     }
-    // SAFETY: the Declare binding resolves this export and retains its library and every
-    // argument through the call. The supplied signature must match the native declaration.
+    // SAFETY: forwarded from this function's contract.
     Ok(unsafe { call_via_libffi_with_last_error(proc_addr, args, return_type) })
 }
 
 /// Invoke while discarding the captured OS error, for callers without VBA Err.
+///
+/// # Safety
+/// As [`invoke_stdcall_with_last_error`].
 #[cfg(target_os = "windows")]
-pub fn invoke_stdcall(
+pub unsafe fn invoke_stdcall(
     proc_addr: usize,
     args: &[FfiArg],
     return_type: FfiReturnType,
 ) -> Result<i64, String> {
-    invoke_stdcall_with_last_error(proc_addr, args, return_type).map(|(value, _)| value)
+    // SAFETY: forwarded from this function's contract.
+    unsafe { invoke_stdcall_with_last_error(proc_addr, args, return_type) }.map(|(value, _)| value)
 }
 
 /// Shape guard for the raw (non-libffi) invocation paths: floating-point
@@ -806,8 +801,12 @@ pub fn get_proc_address_ordinal(_module: usize, ordinal: u16) -> Result<usize, S
 /// transmutes over integer-register arguments only; shapes the dispatch cannot express
 /// (floating-point lanes, arity > 6) are rejected deterministically by
 /// [`raw_invoke_shape_error`] rather than miscalled.
+///
+/// # Safety
+/// `proc_addr` is a function whose native signature matches `args` and `return_type`, its
+/// library stays loaded, and every pointer among `args` is valid for what it does with them.
 #[cfg(not(target_os = "windows"))]
-pub fn invoke_stdcall(
+pub unsafe fn invoke_stdcall(
     proc_addr: usize,
     args: &[FfiArg],
     return_type: FfiReturnType,
@@ -1057,7 +1056,9 @@ mod tests {
     fn invoke_get_tick_count_returns_nonzero() {
         let module = load_library("kernel32.dll").expect("kernel32.dll should load");
         let addr = get_proc_address(module, "GetTickCount").expect("GetTickCount should resolve");
-        let result = invoke_stdcall(addr, &[], FfiReturnType::Long).expect("invoke should succeed");
+        // SAFETY: the test's own function, called with its own signature.
+        let result = unsafe { invoke_stdcall(addr, &[], FfiReturnType::Long) }
+            .expect("invoke should succeed");
         // GetTickCount is a DWORD; read as a Long it is negative after ~24.8 days of uptime.
         assert_ne!(
             result as u32, 0,
@@ -1070,8 +1071,10 @@ mod tests {
     fn invoke_msvcrt_sqrt_round_trips_double_argument_and_return() {
         let module = load_library("msvcrt.dll").expect("msvcrt.dll should load");
         let addr = get_proc_address(module, "sqrt").expect("sqrt should resolve");
-        let result = invoke_stdcall(addr, &[FfiArg::Double(156.25)], FfiReturnType::Double)
-            .expect("invoke should succeed");
+        // SAFETY: a function of the C library, or the test's own, called with its signature.
+        let result =
+            unsafe { invoke_stdcall(addr, &[FfiArg::Double(156.25)], FfiReturnType::Double) }
+                .expect("invoke should succeed");
         let value = f64::from_bits(result as u64);
         assert!(
             (value - 12.5).abs() < 1.0e-10,
@@ -1106,14 +1109,17 @@ mod tests {
         let module = load_library("msvcrt.dll").expect("msvcrt.dll should load");
         let addr = get_proc_address(module, "wcstod").expect("wcstod should resolve");
         let text: Vec<u16> = "123.5".encode_utf16().chain(std::iter::once(0)).collect();
-        let result = invoke_stdcall(
-            addr,
-            &[
-                FfiArg::Pointer(text.as_ptr().cast_mut().cast::<c_void>()),
-                FfiArg::Pointer(std::ptr::null_mut()),
-            ],
-            FfiReturnType::Double,
-        )
+        // SAFETY: a function of the C library, or the test's own, called with its signature.
+        let result = unsafe {
+            invoke_stdcall(
+                addr,
+                &[
+                    FfiArg::Pointer(text.as_ptr().cast_mut().cast::<c_void>()),
+                    FfiArg::Pointer(std::ptr::null_mut()),
+                ],
+                FfiReturnType::Double,
+            )
+        }
         .expect("invoke should succeed");
         let value = f64::from_bits(result as u64);
         assert!(
@@ -1129,15 +1135,18 @@ mod tests {
         let addr = get_proc_address(module, "memmove").expect("memmove should resolve");
         let src: i32 = 0x11223344;
         let mut dst: i32 = 0;
-        let result = invoke_stdcall(
-            addr,
-            &[
-                FfiArg::Pointer((&mut dst as *mut i32).cast::<c_void>()),
-                FfiArg::Pointer((&src as *const i32).cast_mut().cast::<c_void>()),
-                FfiArg::LongLong(4),
-            ],
-            FfiReturnType::LongPtr,
-        )
+        // SAFETY: a function of the C library, or the test's own, called with its signature.
+        let result = unsafe {
+            invoke_stdcall(
+                addr,
+                &[
+                    FfiArg::Pointer((&mut dst as *mut i32).cast::<c_void>()),
+                    FfiArg::Pointer((&src as *const i32).cast_mut().cast::<c_void>()),
+                    FfiArg::LongLong(4),
+                ],
+                FfiReturnType::LongPtr,
+            )
+        }
         .expect("invoke should succeed");
         assert_eq!(result as usize, (&mut dst as *mut i32) as usize);
         assert_eq!(dst, 0x11223344);
@@ -1151,15 +1160,18 @@ mod tests {
             f64::from(number) * factor
         }
         let mut dest = 0;
-        let result = invoke_stdcall(
-            mix as *const () as usize,
-            &[
-                FfiArg::Pointer((&raw mut dest).cast()),
-                FfiArg::Long(6),
-                FfiArg::Double(2.5),
-            ],
-            FfiReturnType::Double,
-        )
+        // SAFETY: a function of the C library, or the test's own, called with its signature.
+        let result = unsafe {
+            invoke_stdcall(
+                mix as *const () as usize,
+                &[
+                    FfiArg::Pointer((&raw mut dest).cast()),
+                    FfiArg::Long(6),
+                    FfiArg::Double(2.5),
+                ],
+                FfiReturnType::Double,
+            )
+        }
         .unwrap();
         assert_eq!(dest, 7);
         assert_eq!(f64::from_bits(result as u64), 15.0);
@@ -1273,7 +1285,9 @@ mod tests {
         };
         let module = load_library(libc_name).expect("libc should load");
         let addr = get_proc_address(module, "getpid").expect("getpid should resolve");
-        let result = invoke_stdcall(addr, &[], FfiReturnType::Long).expect("invoke should succeed");
+        // SAFETY: the test's own function, called with its own signature.
+        let result = unsafe { invoke_stdcall(addr, &[], FfiReturnType::Long) }
+            .expect("invoke should succeed");
         assert!(result > 0, "getpid should return positive value");
     }
 

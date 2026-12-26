@@ -199,11 +199,11 @@ pub fn dispatch(
                     let mut out = Vec::new();
                     let mut cursor = 0;
                     for m in matches {
-                        out.extend_from_slice(&source[cursor..m.start()]);
-                        expand_replacement(&mut out, &replacement, &source, &m);
+                        append(&mut out, &source[cursor..m.start()])?;
+                        expand_replacement(&mut out, &replacement, &source, &m)?;
                         cursor = m.end();
                     }
-                    out.extend_from_slice(&source[cursor..]);
+                    append(&mut out, &source[cursor..])?;
                     Ok(Variant::from_utf16_units(&out))
                 }
                 _ => Err(LibError::new(
@@ -411,11 +411,27 @@ fn compile(pattern: &[u16], flags: Flags) -> LibResult<Regex> {
     })
 }
 
-fn expand_replacement(out: &mut Vec<u16>, replacement: &[u16], source: &[u16], m: &Match) {
+/// Adds to a replaced text, which may not outgrow what a BSTR holds (its length is a 32-bit
+/// count of bytes) or the memory there is.
+fn append(out: &mut Vec<u16>, more: &[u16]) -> LibResult<()> {
+    const MOST: usize = i32::MAX as usize / 2;
+    if out.len() + more.len() > MOST || out.try_reserve(more.len()).is_err() {
+        return Err(LibError::new(7, "Out of memory"));
+    }
+    out.extend_from_slice(more);
+    Ok(())
+}
+
+fn expand_replacement(
+    out: &mut Vec<u16>,
+    replacement: &[u16],
+    source: &[u16],
+    m: &Match,
+) -> LibResult<()> {
     let mut i = 0;
     while i < replacement.len() {
         if replacement[i] != b'$' as u16 || i + 1 == replacement.len() {
-            out.push(replacement[i]);
+            append(out, &replacement[i..i + 1])?;
             i += 1;
             continue;
         }
@@ -428,7 +444,7 @@ fn expand_replacement(out: &mut Vec<u16>, replacement: &[u16], source: &[u16], m
             _ => None,
         };
         if let Some(slice) = slice {
-            out.extend_from_slice(slice);
+            append(out, slice)?;
             i += 2;
             continue;
         }
@@ -440,7 +456,7 @@ fn expand_replacement(out: &mut Vec<u16>, replacement: &[u16], source: &[u16], m
                 let group = (d - 48) as usize;
                 if group <= m.captures.len() {
                     if let Some(range) = &m.captures[group - 1] {
-                        out.extend_from_slice(&source[range.clone()]);
+                        append(out, &source[range.clone()])?;
                     }
                     i += 3;
                     continue;
@@ -459,13 +475,14 @@ fn expand_replacement(out: &mut Vec<u16>, replacement: &[u16], source: &[u16], m
             }
             if group <= m.captures.len() {
                 if let Some(range) = &m.captures[group - 1] {
-                    out.extend_from_slice(&source[range.clone()]);
+                    append(out, &source[range.clone()])?;
                 }
                 i += consumed;
                 continue;
             }
         }
-        out.push(replacement[i]);
+        append(out, &replacement[i..i + 1])?;
         i += 1;
     }
+    Ok(())
 }

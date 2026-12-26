@@ -685,7 +685,9 @@ fn invoke_m1_native(
         )
     } else {
         let (raw_result, last_error) =
-            invoke_stdcall_with_last_error(proc_addr, &ffi_args, return_type).map_err(|msg| {
+            // SAFETY: the export of the `Declare`'s own library, which the module cache keeps
+            // loaded; the arguments follow the declaration, whose truth VBA leaves to its author.
+            unsafe { invoke_stdcall_with_last_error(proc_addr, &ffi_args, return_type) }.map_err(|msg| {
                 HalError::adapter_fault(host.profile, capability, "invoke_symbol", msg)
             })?;
         // The bridge captured the OS state before its CIF and argument cleanup.
@@ -857,7 +859,9 @@ fn invoke_m1_native(
         Some(_) => FfiReturnType::Long,
     };
 
-    let raw_result = invoke_stdcall(proc_addr, &ffi_args, return_type)
+    // SAFETY: the symbol of the `Declare`'s own library, which the module cache keeps loaded;
+    // the arguments follow the declaration, whose truth VBA leaves to its author.
+    let raw_result = unsafe { invoke_stdcall(proc_addr, &ffi_args, return_type) }
         .map_err(|msg| HalError::adapter_fault(host.profile, capability, "invoke_symbol", msg))?;
     // Capture `errno` (the Unix analogue of the Win32 last-error) for `Err.LastDllError`.
     host.last_dll_error

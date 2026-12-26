@@ -780,11 +780,32 @@ pub struct Session<'a> {
     automatic: Rc<events::AutomaticEvents>,
     /// The debug agent's hooks while one is installed ([`OwnedSession::attach_debugger`]).
     debugger: RefCell<Option<debug::DebugHooks<'a>>>,
+    /// The agent is to go once no VBA of this session runs.
+    detach_asked: Cell<bool>,
     /// Why the project has no typed entries ([`END_TYPED`], [`OUTSIDE_TYPED`],
     /// [`REFERENCE_TYPED`]), if it has none: its document event handlers then run on the
     /// session's run.
     general_only: Option<&'static str>,
 }
+#[cfg(feature = "jit")]
+impl Drop for Session<'_> {
+    /// A run that still waits ends in what every call of the session runs in: its objects' owner
+    /// and its code page, whatever the thread is in at the moment.
+    fn drop(&mut self) {
+        let Some(parked) = self.parked.take() else {
+            return;
+        };
+        // While the thread ends there is nothing to enter.
+        if !calcvba_runtime::events::thread_lives() {
+            return;
+        }
+        let _codepage =
+            calcvba_runtime::ansi::enter_codepage(effective_codepage(self.host, self.module));
+        let _object_scope = self.object_owner.borrow().enter();
+        drop(parked);
+    }
+}
+
 struct TypedActivation<'a> {
     _codepage: calcvba_runtime::ansi::CodepageGuard,
     _policy: calcvba_hal::capability::HostPolicyScope,
@@ -968,6 +989,7 @@ impl<'a> Session<'a> {
             #[cfg(feature = "jit")]
             parked: RefCell::new(None),
             debugger: RefCell::new(None),
+            detach_asked: Cell::new(false),
             general_only,
         })
     }

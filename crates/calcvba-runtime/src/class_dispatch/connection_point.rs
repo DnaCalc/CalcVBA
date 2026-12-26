@@ -9,6 +9,7 @@
 use core::ffi::c_void;
 use core::sync::atomic::{AtomicU32, Ordering};
 
+use calcvba_automation::automation_record::AutomationVariant;
 use calcvba_automation::com::{
     CONNECT_E_ADVISELIMIT, CONNECT_E_CANNOTCONNECT, CONNECT_E_NOCONNECTION, ConnectData,
     DISPATCH_METHOD, DispParams, E_NOINTERFACE, E_POINTER, ExcepInfo, Guid, HResult,
@@ -19,7 +20,9 @@ use calcvba_automation::com::{
 };
 use calcvba_automation::oleaut;
 
-use crate::object_ref::{CompatObjectBase, compat_add_ref, compat_query_interface, compat_release};
+use crate::object_ref::{
+    CompatObjectBase, ObjectRef, compat_add_ref, compat_query_interface, compat_release,
+};
 use crate::{Variant, VariantCore};
 
 use super::current_thread_id;
@@ -446,6 +449,30 @@ unsafe extern "system" fn cp_unadvise(this: *mut c_void, dw_cookie: u32) -> HRes
     S_OK
 }
 
+/// The advised sinks, each with a reference of its own. A sink's `AddRef` is another
+/// component's code and may advise or unadvise, so no borrow of the list is held across it.
+///
+/// # Safety
+/// `owner` is a live `CompatObjectBase` on its owning thread.
+unsafe fn retained_sinks(owner: *mut CompatObjectBase) -> Vec<ConnectionPointSink> {
+    let mut sinks: Vec<ConnectionPointSink> = Vec::new();
+    let mut index = 0;
+    loop {
+        // SAFETY: forwarded from the caller.
+        let next = unsafe {
+            let advised = (*owner).event_sinks.borrow();
+            advised.get(index).map(|sink| (sink.cookie, sink.dispatch))
+        };
+        let Some((cookie, dispatch)) = next else {
+            return sinks;
+        };
+        // SAFETY: the list holds a reference to the sink, and nothing ran since it was read.
+        unsafe { add_ref_com(dispatch) };
+        sinks.push(ConnectionPointSink { cookie, dispatch });
+        index += 1;
+    }
+}
+
 unsafe extern "system" fn cp_enum_connections(
     this: *mut c_void,
     pp_enum: *mut *mut c_void,
@@ -469,20 +496,7 @@ unsafe extern "system" fn cp_enum_connections(
         return RPC_E_WRONG_THREAD;
     }
     // SAFETY: `owner` is live on its owning thread; snapshots sinks with `AddRef`.
-    let entries: Vec<ConnectionPointSink> = unsafe {
-        (*owner)
-            .event_sinks
-            .borrow()
-            .iter()
-            .map(|sink| {
-                add_ref_com(sink.dispatch);
-                ConnectionPointSink {
-                    cookie: sink.cookie,
-                    dispatch: sink.dispatch,
-                }
-            })
-            .collect()
-    };
+    let entries = unsafe { retained_sinks(owner) };
     // SAFETY: `pp_enum` is non-null writable out-slot.
     unsafe {
         *pp_enum = allocate_enum_connections(entries, 0);
@@ -824,19 +838,26 @@ unsafe extern "system" fn enum_connections_next(
             *pc_fetched = 0;
         }
     }
-    // SAFETY: `this` is a live `EnumConnections`.
-    let enumerator = unsafe { &mut *this.cast::<EnumConnections>() };
     let mut copied = 0u32;
-    while copied < c_connections && enumerator.index < enumerator.entries.len() {
-        let entry = &enumerator.entries[enumerator.index];
-        enumerator.index += 1;
-        // SAFETY: `entry.dispatch` is retained by `enumerator`; `AddRef` for the caller.
+    while copied < c_connections {
+        // SAFETY: `this` is a live `EnumConnections`. The borrow ends before `AddRef`, which is
+        // the sink's code and may come back to this enumerator.
+        let next = unsafe {
+            let enumerator = &mut *this.cast::<EnumConnections>();
+            let next = enumerator
+                .entries
+                .get(enumerator.index)
+                .map(|entry| (entry.cookie, entry.dispatch));
+            enumerator.index += usize::from(next.is_some());
+            next
+        };
+        let Some((dw_cookie, punk)) = next else {
+            break;
+        };
+        // SAFETY: the enumerator retains `punk`; `AddRef` for the caller.
         unsafe {
-            add_ref_com(entry.dispatch);
-            *rgcd.add(copied as usize) = ConnectData {
-                punk: entry.dispatch,
-                dw_cookie: entry.cookie,
-            };
+            add_ref_com(punk);
+            *rgcd.add(copied as usize) = ConnectData { punk, dw_cookie };
         }
         copied += 1;
     }
@@ -949,15 +970,10 @@ pub(crate) unsafe fn fire_connection_point_event_for_owner(
     // Snapshot and `AddRef` all advised sinks before dropping the `RefCell` borrow so sinks can
     // re-entrantly `Advise`, `Unadvise`, or call back into `owner` during delivery.
     // SAFETY: `owner` is live on its owning thread.
-    let sinks: Vec<*mut c_void> = unsafe {
-        (*owner)
-            .event_sinks
-            .borrow()
-            .iter()
-            .map(|sink| {
-                add_ref_com(sink.dispatch);
-                sink.dispatch
-            })
+    let sinks: Vec<ObjectRef> = unsafe {
+        retained_sinks(owner)
+            .into_iter()
+            .filter_map(|sink| ObjectRef::from_raw_iunknown_owned(sink.dispatch.cast()))
             .collect()
     };
     if sinks.is_empty() {
@@ -965,7 +981,14 @@ pub(crate) unsafe fn fire_connection_point_event_for_owner(
     }
 
     // COM `DISPPARAMS.rgvarg` orders arguments right-to-left (last argument at index 0).
-    let mut rgvarg: Vec<Variant> = args.iter().rev().cloned().collect();
+    let mut rgvarg = args
+        .iter()
+        .rev()
+        .map(AutomationVariant::from_runtime)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|hr| {
+            format!("an argument of event {dispid} is no Automation value: {hr:#010X}")
+        })?;
     let mut params = DispParams {
         rgvarg: if rgvarg.is_empty() {
             core::ptr::null_mut()
@@ -978,8 +1001,9 @@ pub(crate) unsafe fn fire_connection_point_event_for_owner(
     };
 
     let mut first_error: Option<String> = None;
-    for sink in sinks {
-        let mut result = Variant::empty();
+    for sink in &sinks {
+        let sink = sink.raw_iunknown().cast::<c_void>();
+        let mut result = AutomationVariant::empty();
         let mut excep = ExcepInfo::default();
         let mut arg_err = 0u32;
         // SAFETY: `sink` is a retained `IDispatch*` pointer; `params`, `result`, `excep`, and
@@ -993,7 +1017,7 @@ pub(crate) unsafe fn fire_connection_point_event_for_owner(
                 0,
                 DISPATCH_METHOD,
                 (&raw mut params).cast::<c_void>(),
-                (&raw mut result).cast::<c_void>(),
+                result.as_mut_ptr(),
                 (&raw mut excep).cast::<c_void>(),
                 &mut arg_err,
             )
@@ -1003,7 +1027,6 @@ pub(crate) unsafe fn fire_connection_point_event_for_owner(
             oleaut::sys_free_string(excep.bstr_source);
             oleaut::sys_free_string(excep.bstr_description);
             oleaut::sys_free_string(excep.bstr_help_file);
-            release_com(sink);
         }
         drop(result);
         if hr < 0 && first_error.is_none() {

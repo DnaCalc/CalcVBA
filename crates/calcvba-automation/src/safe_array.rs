@@ -22,6 +22,7 @@ pub const VT_BOOL_VALUE: u16 = 0x000B;
 pub const VT_VARIANT_VALUE: u16 = 0x000C;
 pub const VT_UNKNOWN_VALUE: u16 = 0x000D;
 pub const VT_DECIMAL_VALUE: u16 = 0x000E;
+pub const VT_ERROR_VALUE: u16 = 0x000A;
 pub const VT_I1_VALUE: u16 = 0x0010;
 pub const VT_UI1_VALUE: u16 = 0x0011;
 pub const VT_UI2_VALUE: u16 = 0x0012;
@@ -174,6 +175,7 @@ enum SafeArrayElementKind {
     Dispatch,
     Unknown,
     Decimal,
+    Error,
 }
 
 impl SafeArrayElementKind {
@@ -199,6 +201,7 @@ impl SafeArrayElementKind {
             VT_DISPATCH_VALUE => Some(Self::Dispatch),
             VT_UNKNOWN_VALUE => Some(Self::Unknown),
             VT_DECIMAL_VALUE => Some(Self::Decimal),
+            VT_ERROR_VALUE => Some(Self::Error),
             _ => None,
         }
     }
@@ -208,7 +211,7 @@ impl SafeArrayElementKind {
             Self::Variant => core::mem::size_of::<Variant>(),
             Self::I1 | Self::Ui1 => 1,
             Self::I2 | Self::Ui2 | Self::Bool => 2,
-            Self::I4 | Self::Ui4 | Self::Int | Self::UInt | Self::R4 => 4,
+            Self::I4 | Self::Ui4 | Self::Int | Self::UInt | Self::R4 | Self::Error => 4,
             Self::I8 | Self::Ui8 | Self::R8 | Self::Currency | Self::Date => 8,
             Self::BStr | Self::Dispatch | Self::Unknown => crate::abi::POINTER_SLOT_SIZE,
             Self::Decimal => core::mem::size_of::<RawDecimalArrayElement>(),
@@ -1204,6 +1207,8 @@ unsafe fn decode_element_variant(
                 Err(_) => Variant::from_u64(value),
             }
         }
+        // SAFETY: kind == Error, so this slot holds a 4-byte `SCODE`.
+        SafeArrayElementKind::Error => Variant::from_scode(unsafe { *ptr.cast::<i32>() }),
         // SAFETY: kind == R4, so encode initialized this slot as an f32.
         SafeArrayElementKind::R4 => Variant::from_f32(unsafe { *ptr.cast::<f32>() }),
         // SAFETY: kind == R8, so encode initialized this slot as an f64.
@@ -1371,6 +1376,15 @@ unsafe fn encode_element_variant(
                     .ok_or_else(|| format!("expected Date SAFEARRAY element, got {value:?}"))?,
             );
         },
+        // SAFETY: kind == Error sized/aligned the slot for the i32 SCODE; plain-data write,
+        // exactly once into the zeroed buffer.
+        SafeArrayElementKind::Error => unsafe {
+            ptr.cast::<i32>().write(
+                value
+                    .as_scode()
+                    .ok_or_else(|| format!("expected Error SAFEARRAY element, got {value:?}"))?,
+            );
+        },
         // SAFETY: kind == Bool sized/aligned the slot for the VARIANT_BOOL i16;
         // plain-data write, exactly once into the zeroed buffer.
         SafeArrayElementKind::Bool => unsafe {
@@ -1495,6 +1509,12 @@ unsafe fn replace_element_variant(
                 .or_else(|| value.as_f64())
                 .ok_or_else(|| format!("expected Date SAFEARRAY element, got {value:?}"))?;
         },
+        // SAFETY: kind == Error, stored as an `i32` SCODE; slot is an aligned `i32`.
+        SafeArrayElementKind::Error => unsafe {
+            *ptr.cast::<i32>() = value
+                .as_scode()
+                .ok_or_else(|| format!("expected Error SAFEARRAY element, got {value:?}"))?;
+        },
         // SAFETY: kind == Bool, stored as a VBA `i16` (-1/0); slot is an aligned `i16`.
         SafeArrayElementKind::Bool => unsafe {
             *ptr.cast::<i16>() = if value
@@ -1594,6 +1614,7 @@ fn kind_vartype(kind: SafeArrayElementKind) -> u16 {
         SafeArrayElementKind::Dispatch => VT_DISPATCH_VALUE,
         SafeArrayElementKind::Unknown => VT_UNKNOWN_VALUE,
         SafeArrayElementKind::Decimal => VT_DECIMAL_VALUE,
+        SafeArrayElementKind::Error => VT_ERROR_VALUE,
     }
 }
 
@@ -1713,6 +1734,9 @@ impl SafeArray {
             return Some(BStr::joined(0, between, |_| &[]));
         }
         let data = self.data();
+        if data.is_null() {
+            return None;
+        }
         // SAFETY: an array with elements has storage for `count` of the type its descriptor
         // names, and nothing changes them while `self` is borrowed.
         unsafe {
@@ -1740,6 +1764,12 @@ impl SafeArray {
                 _ => None,
             }
         }
+    }
+
+    /// Whether a reference into the storage is out ([`lock_raw`]).
+    fn is_locked(&self) -> bool {
+        // SAFETY: `self.header` is this value's live descriptor.
+        unsafe { is_locked_raw(self.header.as_ptr().cast()) }
     }
 
     fn data(&self) -> *mut u8 {
@@ -2272,7 +2302,8 @@ impl SafeArray {
     /// Exchanges this array's bounds and storage with `other`'s, keeping both descriptors where
     /// they are: how `ReDim` and `ReDim Preserve` keep an array's descriptor (VBA's
     /// `SafeArrayRedim`; Excel: `ArrPtr` slot and `SAFEARRAY*` unchanged, `pvData` new). `false`,
-    /// with nothing changed, unless both have the same rank and element layout.
+    /// with nothing changed, unless both have the same rank and element layout and neither is
+    /// locked.
     pub fn swap_storage(&mut self, other: &mut SafeArray) -> bool {
         let same_record = match (&self.record, &other.record) {
             (None, None) => true,
@@ -2284,6 +2315,8 @@ impl SafeArray {
             || self.element_vartype() != other.element_vartype()
             || self.iid() != other.iid()
             || element_size_of(self) != element_size_of(other)
+            || self.is_locked()
+            || other.is_locked()
         {
             return false;
         }
@@ -2309,7 +2342,7 @@ impl SafeArray {
     /// `ReDim Preserve` in place: give the last dimension another upper bound, keeping the
     /// descriptor and moving (not copying) the elements that stay. New elements are zero, or ""
     /// in a String array. `false`, with nothing changed, unless `bounds` differ from the
-    /// array's own in that bound alone, or when it holds VBA UDTs, is fixed-size or not
+    /// array's own in that bound alone, or when it holds VBA UDTs, is fixed-size, locked or not
     /// allocated, or memory for the new storage cannot be had.
     ///
     /// The storage starts with the elements of the smallest last subscript, so those that stay
@@ -2327,6 +2360,8 @@ impl SafeArray {
             || last.lower != old_last.lower
             || self.record.is_some()
             || self.is_fixed_size()
+            || self.is_locked()
+            || self.data().is_null()
         {
             return false;
         }
@@ -2458,7 +2493,7 @@ impl SafeArray {
 
     /// # Safety
     /// As [`Self::clone_from_raw_safearray`].
-    pub(crate) unsafe fn try_clone_from_raw_safearray(
+    pub unsafe fn try_clone_from_raw_safearray(
         raw: *mut core::ffi::c_void,
         record: Option<Arc<VbaRecordLayout>>,
     ) -> Result<Option<Self>, String> {
@@ -3454,11 +3489,7 @@ impl Drop for SafeArray {
         // progress): VBA's `SafeArrayDestroy` refuses it and the storage stays alive, so a
         // record assignment that replaces a locked field array leaves the reference writing to
         // the detached array. The last `unlock_raw` frees it.
-        // SAFETY: this value owns the live descriptor.
-        if unsafe { c_locks_cell(self.header.as_ptr()) }.load(core::sync::atomic::Ordering::Acquire)
-            > 0
-        {
-            orphans::park(self.header.as_ptr().cast(), self.record.take());
+        if self.is_locked() && orphans::park_locked(self.header, &mut self.record) {
             return;
         }
         let len = self.len();
@@ -3500,22 +3531,52 @@ impl Drop for SafeArray {
 /// Locked descriptors whose owner let go of them (see `Drop for SafeArray`), with the record
 /// layout needed to free them.
 mod orphans {
-    use super::VbaRecordLayout;
+    use super::{RawSafeArray, VbaRecordLayout, c_locks_cell};
+    use core::{ptr::NonNull, sync::atomic::Ordering};
     use std::sync::{Arc, Mutex};
 
     type Orphan = (usize, Option<Arc<VbaRecordLayout>>);
 
     static ORPHANS: Mutex<Vec<Orphan>> = Mutex::new(Vec::new());
 
-    pub(super) fn park(raw: *mut core::ffi::c_void, record: Option<Arc<VbaRecordLayout>>) {
+    /// Leaves a descriptor that is still locked to its last [`unlock`]. `false`, with `record`
+    /// left alone, when the last lock went in the meantime: the owner frees it.
+    pub(super) fn park_locked(
+        header: NonNull<RawSafeArray>,
+        record: &mut Option<Arc<VbaRecordLayout>>,
+    ) -> bool {
         let mut orphans = ORPHANS.lock().unwrap_or_else(|poison| poison.into_inner());
-        orphans.push((raw.expose_provenance(), record));
+        // SAFETY: the owner calls this with its live descriptor.
+        if unsafe { c_locks_cell(header.as_ptr()) }.load(Ordering::Acquire) == 0 {
+            return false;
+        }
+        let raw: *mut core::ffi::c_void = header.as_ptr().cast();
+        orphans.push((raw.expose_provenance(), record.take()));
+        true
     }
 
-    /// Takes `raw` out of the orphan list, with its layout; `None` when it was not orphaned.
-    pub(super) fn take(raw: *mut core::ffi::c_void) -> Option<Option<Arc<VbaRecordLayout>>> {
+    /// Takes one lock off, and with the last one takes the descriptor out of the orphan list,
+    /// with its layout; `None` when it is still locked or still has an owner. The count changes
+    /// under the list's lock, so an owner that lets go at the same moment either sees no lock or
+    /// is in the list.
+    ///
+    /// # Safety
+    /// `header` is a live descriptor locked by a matching [`super::lock_raw`].
+    pub(super) unsafe fn unlock(header: *mut RawSafeArray) -> Option<Option<Arc<VbaRecordLayout>>> {
         let mut orphans = ORPHANS.lock().unwrap_or_else(|poison| poison.into_inner());
-        let address = raw.addr();
+        // SAFETY: forwarded from the caller; the lock being released keeps it alive.
+        let cell = unsafe { c_locks_cell(header) };
+        // `try_update` is the newer name, but Rust 1.94, with which DNA Calc builds, lacks it.
+        #[allow(deprecated)]
+        let previous = cell
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |locks| {
+                locks.checked_sub(1)
+            })
+            .unwrap_or(0);
+        if previous > 1 {
+            return None;
+        }
+        let address = header.addr();
         let index = orphans.iter().position(|(at, _)| *at == address)?;
         Some(orphans.swap_remove(index).1)
     }
@@ -3529,7 +3590,11 @@ mod orphans {
 pub unsafe fn lock_raw(raw: *mut core::ffi::c_void) {
     let header = raw.cast::<RawSafeArray>();
     // SAFETY: forwarded from the caller; `cLocks` is accessed only atomically.
-    unsafe { c_locks_cell(header) }.fetch_add(1, core::sync::atomic::Ordering::AcqRel);
+    let before = unsafe { c_locks_cell(header) }.fetch_add(1, core::sync::atomic::Ordering::AcqRel);
+    // A count that wrapped would free the storage under its references.
+    if before == u32::MAX {
+        std::process::abort();
+    }
 }
 
 /// `cLocks` as an atomic: a shared `SafeArray` may be locked from several threads.
@@ -3549,22 +3614,7 @@ unsafe fn c_locks_cell<'a>(header: *mut RawSafeArray) -> &'a core::sync::atomic:
 pub unsafe fn unlock_raw(raw: *mut core::ffi::c_void) {
     let header = raw.cast::<RawSafeArray>();
     // SAFETY: forwarded from the caller.
-    let remaining = unsafe {
-        let cell = c_locks_cell(header);
-        // `try_update` is the newer name, but Rust 1.94, with which DNA Calc builds, lacks it.
-        #[allow(deprecated)]
-        let previous = cell
-            .fetch_update(
-                core::sync::atomic::Ordering::AcqRel,
-                core::sync::atomic::Ordering::Acquire,
-                |locks| Some(locks.saturating_sub(1)),
-            )
-            .unwrap_or(0);
-        previous.saturating_sub(1)
-    };
-    if remaining == 0
-        && let Some(record) = orphans::take(raw)
-    {
+    if let Some(record) = unsafe { orphans::unlock(header) } {
         // SAFETY: an orphan is a live descriptor nothing else owns; this takes ownership once.
         drop(unsafe { SafeArray::from_raw_safearray_owned(raw, record) });
     }

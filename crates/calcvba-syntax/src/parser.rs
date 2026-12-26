@@ -186,6 +186,11 @@ enum FileIoIdent {
 
 // ─── Parser internals ───────────────────────────────────────────────────────
 
+/// How deep expressions and blocks may nest, together. The parser, the binder and everything else
+/// that walks a tree calls itself once a level, and a source from a workbook must not exhaust the
+/// stack of the program that opens it. Each operator of an unbroken `a & b & c` is a level too.
+const MAX_DEPTH: usize = 1000;
+
 struct Parser<'a> {
     tokens: &'a [(SyntaxKind, &'a str)],
     pos: usize,
@@ -197,6 +202,11 @@ struct Parser<'a> {
     pending_multinext_closures: usize,
     /// Active source-level `For` parser nesting.
     for_depth: usize,
+    /// How deep the node being parsed lies below its procedure (see [`MAX_DEPTH`]).
+    depth: usize,
+    /// The nesting passed [`MAX_DEPTH`]: the rest of the source is one error node, and what the
+    /// open constructs then miss is not reported.
+    too_deep: bool,
     /// `Option` statements already seen (bit per kind), for "Duplicate Option statement".
     options_seen: u8,
 }
@@ -211,6 +221,8 @@ impl<'a> Parser<'a> {
             offset: 0,
             pending_multinext_closures: 0,
             for_depth: 0,
+            depth: 0,
+            too_deep: false,
             options_seen: 0,
         }
     }
@@ -359,6 +371,9 @@ impl<'a> Parser<'a> {
 
     /// The current logical line does not parse ("Syntax error").
     fn error(&mut self, message: String) {
+        if self.too_deep {
+            return;
+        }
         self.errors.push(ParseError {
             offset: self.offset,
             message,
@@ -368,6 +383,9 @@ impl<'a> Parser<'a> {
 
     /// An error reported with its own message (see [`ParseErrorKind::Own`]).
     fn error_own(&mut self, message: &str) {
+        if self.too_deep {
+            return;
+        }
         self.errors.push(ParseError {
             offset: self.offset,
             message: message.to_string(),
@@ -584,6 +602,31 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_expr_bp_with_options(&mut self, min_bp: u8, allow_index_postfix: bool) {
+        let depth = self.depth;
+        if self.enter_level() {
+            self.parse_expr_levels(min_bp, allow_index_postfix);
+        }
+        self.depth = depth;
+    }
+
+    /// Goes one level deeper. Past [`MAX_DEPTH`] the rest of the source becomes one error node,
+    /// and the constructs that are open end there.
+    fn enter_level(&mut self) -> bool {
+        self.depth += 1;
+        if self.depth <= MAX_DEPTH {
+            return true;
+        }
+        self.start_node(SyntaxKind::ErrorNode);
+        self.error_own("too many nested expressions or blocks");
+        self.too_deep = true;
+        while self.pos < self.tokens.len() && !self.at_eof() {
+            self.bump();
+        }
+        self.finish_node();
+        false
+    }
+
+    fn parse_expr_levels(&mut self, min_bp: u8, allow_index_postfix: bool) {
         let before = self.pos;
 
         // ── Prefix / primary ───────────────────────────────
@@ -641,6 +684,9 @@ impl<'a> Parser<'a> {
                     if !allow_index_postfix && had_whitespace && !had_continuation {
                         break;
                     }
+                    if !self.enter_level() {
+                        break;
+                    }
                     self.start_node_at(cp, SyntaxKind::MemberExpr);
                     self.bump(); // . or !
                     self.eat_whitespace();
@@ -664,6 +710,9 @@ impl<'a> Parser<'a> {
                     if !allow_index_here || min_bp > 30 {
                         break;
                     }
+                    if !self.enter_level() {
+                        break;
+                    }
                     self.start_node_at(cp, SyntaxKind::IndexExpr);
                     self.parse_arg_list();
                     self.finish_node();
@@ -675,6 +724,9 @@ impl<'a> Parser<'a> {
             // Infix
             if let Some((l_bp, r_bp)) = Self::infix_binding_power(kind) {
                 if l_bp < min_bp {
+                    break;
+                }
+                if !self.enter_level() {
                     break;
                 }
                 self.start_node_at(cp, SyntaxKind::BinaryExpr);
@@ -2101,6 +2153,14 @@ impl<'a> Parser<'a> {
     // ── Statement parsing ───────────────────────────────────
 
     fn parse_statement(&mut self) {
+        let depth = self.depth;
+        if self.enter_level() {
+            self.parse_statement_level();
+        }
+        self.depth = depth;
+    }
+
+    fn parse_statement_level(&mut self) {
         self.eat_trivia();
         if self.at_eof() {
             return;

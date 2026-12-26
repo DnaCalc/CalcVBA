@@ -5,6 +5,7 @@
 use corosensei::stack::{DefaultStack, Stack};
 use corosensei::{CoroutineResult, Yielder};
 use std::cell::Cell;
+use std::mem::ManuallyDrop;
 
 /// As much as the main thread of a program usually has. Only what is used takes memory.
 const STACK_BYTES: usize = 8 << 20;
@@ -21,7 +22,7 @@ struct Current {
 }
 
 pub(crate) struct Coroutine {
-    stack: corosensei::Coroutine<(), (), (), DefaultStack>,
+    stack: ManuallyDrop<corosensei::Coroutine<(), (), (), DefaultStack>>,
 }
 
 /// Whether a coroutine can start here.
@@ -43,7 +44,9 @@ impl Coroutine {
             CURRENT.set(Current { yielder, low });
             body();
         });
-        Some(Self { stack })
+        Some(Self {
+            stack: ManuallyDrop::new(stack),
+        })
     }
 
     /// Run it until it parks (`false`) or ends (`true`). It must not have ended before.
@@ -61,11 +64,12 @@ impl Coroutine {
 
 impl Drop for Coroutine {
     fn drop(&mut self) {
-        if self.stack.started() && !self.stack.done() {
-            // Compiled code cannot be unwound, so `waiting` ends a run before it lets go of it,
-            // except while the thread ends.
-            // SAFETY: nothing outside the stack refers to it.
-            unsafe { self.stack.force_reset() };
+        // Compiled code cannot be unwound, so `waiting` ends a run before it lets go of it,
+        // except while the thread ends. Then the stack is kept for good: the run's state refers
+        // to places on it, and nothing on it was let go.
+        if !self.stack.started() || self.stack.done() {
+            // SAFETY: this is the one place that drops it.
+            unsafe { ManuallyDrop::drop(&mut self.stack) };
         }
     }
 }

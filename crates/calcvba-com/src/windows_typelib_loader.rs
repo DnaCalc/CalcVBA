@@ -2346,7 +2346,11 @@ pub fn audit_typelib_shapes(ptlib: *mut c_void) -> Result<TypeLibShapeAudit, Str
                             &mut audit,
                             Some((&type_name, &member_name, "retval")),
                         );
-                        let cparams = fd.cparams.max(0) as u32;
+                        let cparams = if fd.lprgelemdescparam.is_null() {
+                            0
+                        } else {
+                            fd.cparams.max(0) as u32
+                        };
                         let optional_count = fd.cparams_opt.max(0) as u32;
                         audit.optional_param_count += optional_count;
                         for p in 0..cparams {
@@ -2458,7 +2462,7 @@ pub fn resolve_typelib_identity_from_registry(
         // SAFETY: `ptlib` was loaded and null-checked by the load helper just
         // above and is not released until the block below, so
         // `extract_typelib_identity` operates on a live ITypeLib throughout.
-        let identity = unsafe { extract_typelib_identity(ptlib, request)? };
+        let identity = unsafe { extract_typelib_identity(ptlib, request) };
         // SAFETY: `ptlib` is the live ITypeLib returned by the load helper above;
         // this Release balances the load's retained reference and the pointer is
         // not used afterward.
@@ -2466,7 +2470,7 @@ pub fn resolve_typelib_identity_from_registry(
             let vtbl = *(ptlib as *const *const ITypeLibVtbl);
             ((*vtbl).release)(ptlib);
         }
-        return Ok(identity);
+        return identity;
     }
 
     // Try loading via importlib path hint
@@ -2475,7 +2479,7 @@ pub fn resolve_typelib_identity_from_registry(
         // SAFETY: `ptlib` was loaded and null-checked by the load helper just
         // above and is not released until the block below, so
         // `extract_typelib_identity` operates on a live ITypeLib throughout.
-        let identity = unsafe { extract_typelib_identity(ptlib, request)? };
+        let identity = unsafe { extract_typelib_identity(ptlib, request) };
         // SAFETY: `ptlib` is the live ITypeLib returned by the load helper above;
         // this Release balances the load's retained reference and the pointer is
         // not used afterward.
@@ -2483,7 +2487,7 @@ pub fn resolve_typelib_identity_from_registry(
             let vtbl = *(ptlib as *const *const ITypeLibVtbl);
             ((*vtbl).release)(ptlib);
         }
-        return Ok(identity);
+        return identity;
     }
 
     Err(format!(
@@ -3213,7 +3217,11 @@ unsafe fn read_member_descriptors(
         // Clamp like the audit path: `cParams` is i16 in COM-owned memory, and a
         // corrupt typelib reporting a negative count would sign-extend into a
         // multi-billion ELEMDESC walk / allocation (W1-hal-002).
-        let cparams = fd.cparams.max(0) as u32;
+        let cparams = if fd.lprgelemdescparam.is_null() {
+            0
+        } else {
+            fd.cparams.max(0) as u32
+        };
 
         // Get function name and parameter names
         let max_names = cparams + 1;
@@ -3230,6 +3238,11 @@ unsafe fn read_member_descriptors(
         let func_name = if name_count > 0 && !names[0].is_null() {
             bstr_to_string_and_free(names[0]).unwrap_or_default()
         } else {
+            for name in names.iter().take(name_count as usize) {
+                if !name.is_null() {
+                    SysFreeString(*name);
+                }
+            }
             ((*vtbl).release_func_desc)(ptinfo, pfuncdesc);
             continue;
         };

@@ -10,13 +10,22 @@ use serde_json::Value;
 
 const MAX_BODY: usize = 64 << 20;
 const MAX_HEADER: usize = 4096;
+const MAX_HEADERS: usize = 64;
 
 /// Read one message; `Ok(None)` at end of stream.
 pub fn read_dap(input: &mut impl BufRead) -> io::Result<Option<Value>> {
     let mut length: Option<usize> = None;
     let mut line = String::new();
+    let mut lines = 0;
     loop {
         line.clear();
+        lines += 1;
+        if lines > MAX_HEADERS {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "more than 64 DAP header lines",
+            ));
+        }
         if io::Read::take(&mut *input, MAX_HEADER as u64 + 1).read_line(&mut line)? == 0 {
             return Ok(None);
         }
@@ -42,17 +51,27 @@ pub fn read_dap(input: &mut impl BufRead) -> io::Result<Option<Value>> {
                 })?);
         }
     }
-    let length = length.unwrap_or(0).min(MAX_BODY);
+    let length = length.unwrap_or(0);
+    if length > MAX_BODY {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "a DAP body longer than 64 MiB",
+        ));
+    }
     let mut body = vec![0u8; length];
     input.read_exact(&mut body)?;
     loop {
         match serde_json::from_slice::<Value>(&body) {
             Ok(value) => return Ok(Some(value)),
-            Err(error) if error.is_eof() && body.len() < MAX_BODY => {
+            // A UTF-16 unit is at most three bytes of UTF-8. Only a `}` can complete the object.
+            Err(error) if error.is_eof() && body.len() < length.saturating_mul(3) => loop {
                 let mut byte = [0u8; 1];
                 input.read_exact(&mut byte)?;
                 body.push(byte[0]);
-            }
+                if byte[0] == b'}' || body.len() >= length.saturating_mul(3) {
+                    break;
+                }
+            },
             Err(error) => return Err(io::Error::new(io::ErrorKind::InvalidData, error)),
         }
     }
@@ -110,6 +129,17 @@ mod tests {
         let mut input = std::io::BufReader::new(endless);
         let error = read_dap(&mut input).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn headers_without_end_and_a_body_past_the_limit_are_refused() {
+        for bytes in [
+            "X: y\r\n".repeat(100),
+            format!("Content-Length: {}\r\n\r\n{{}}", MAX_BODY + 1),
+        ] {
+            let error = read_dap(&mut bytes.as_bytes()).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        }
     }
 
     #[test]

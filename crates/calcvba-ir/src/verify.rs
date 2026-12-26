@@ -15,7 +15,9 @@ use crate::inst::{CalcAsNew, CalcInst, ErrorHandler, terminator_operands, termin
 use crate::passes::{assign_repr_preserving, operand_ty, place_ty};
 use crate::program::{CalcFunc, CalcProgram};
 use crate::ty::CalcTy;
-use crate::value::{CalcAddrBase, CalcAddrStep, CalcArg, CalcCallArg, CalcOperand, CalcPlace};
+use crate::value::{
+    CalcAddrBase, CalcAddrStep, CalcArg, CalcCallArg, CalcNativeCallee, CalcOperand, CalcPlace,
+};
 use calcvba_bundle::{ProcedureKind, ProjectMemberKind, REAL_DEPTH, RealStep};
 
 /// A single structural defect found by [`verify_program`].
@@ -85,6 +87,31 @@ pub enum VerifyError {
         func: usize,
         param_count: usize,
         locals: usize,
+    },
+    /// A parameter's local has no parameter metadata.
+    ParamWithoutMetadata {
+        func: usize,
+        local: usize,
+    },
+    /// An external call describes fewer or more parameters than it counts.
+    BadExternalCall {
+        descriptor: usize,
+        param_count: usize,
+    },
+    /// An instruction calls an external procedure the program does not describe.
+    BadDeclareRef {
+        func: usize,
+        block: usize,
+        inst: usize,
+        descriptor_id: u32,
+    },
+    /// A record field index is outside the record's layout.
+    BadRecordField {
+        func: usize,
+        block: usize,
+        inst: usize,
+        index: usize,
+        fields: usize,
     },
     /// The return local index is out of range.
     BadReturnLocal {
@@ -458,6 +485,36 @@ impl std::fmt::Display for VerifyError {
                 f,
                 "func {func}: param_count {param_count} exceeds local count {locals}"
             ),
+            VerifyError::ParamWithoutMetadata { func, local } => write!(
+                f,
+                "func {func}: parameter local {local} has no parameter metadata"
+            ),
+            VerifyError::BadExternalCall {
+                descriptor,
+                param_count,
+            } => write!(
+                f,
+                "external call {descriptor}: its parameter lists do not have its {param_count} parameters"
+            ),
+            VerifyError::BadDeclareRef {
+                func,
+                block,
+                inst,
+                descriptor_id,
+            } => write!(
+                f,
+                "func {func} block {block} inst {inst}: no external call {descriptor_id}"
+            ),
+            VerifyError::BadRecordField {
+                func,
+                block,
+                inst,
+                index,
+                fields,
+            } => write!(
+                f,
+                "func {func} block {block} inst {inst}: field {index} of a record of {fields} fields"
+            ),
             VerifyError::BadReturnLocal {
                 func,
                 local,
@@ -811,6 +868,15 @@ pub fn verify_program(program: &CalcProgram) -> Result<(), Vec<VerifyError>> {
                 class,
                 target,
                 limit,
+            });
+        }
+    }
+    for (descriptor, call) in program.external_calls.iter().enumerate() {
+        if call.param_types.len() != call.param_count || call.param_by_ref.len() != call.param_count
+        {
+            errors.push(VerifyError::BadExternalCall {
+                descriptor,
+                param_count: call.param_count,
             });
         }
     }
@@ -1372,6 +1438,12 @@ fn verify_func(program: &CalcProgram, fi: usize, func: &CalcFunc, errors: &mut V
             locals,
         });
     }
+    for (local, entry) in func.locals.iter().enumerate().take(func.param_count) {
+        if entry.param.is_none() {
+            errors.push(VerifyError::ParamWithoutMetadata { func: fi, local });
+        }
+    }
+    verify_inst_metadata(program, fi, func, errors);
     if let Some(ret) = func.return_local
         && ret.0 >= locals
     {
@@ -1465,6 +1537,72 @@ fn verify_func(program: &CalcProgram, fi: usize, func: &CalcFunc, errors: &mut V
                 func: fi,
                 block: bi,
             });
+        }
+    }
+}
+
+/// Checks what instructions name in the program's external calls and record layouts.
+fn verify_inst_metadata(
+    program: &CalcProgram,
+    fi: usize,
+    func: &CalcFunc,
+    errors: &mut Vec<VerifyError>,
+) {
+    let record_fields = |place: &CalcPlace| {
+        let ty = match *place {
+            CalcPlace::Local(id) => func.locals.get(id.0).map(|local| &local.ty),
+            CalcPlace::Global(id) => program.globals.get(id.0).map(|global| &global.ty),
+            CalcPlace::Temp(id) => func.temps.get(id.0),
+        };
+        match ty {
+            Some(CalcTy::Record(id)) => program.record_layouts.get(id.0).map(|r| r.len()),
+            _ => None,
+        }
+    };
+    for (bi, block) in func.blocks.iter().enumerate() {
+        for (ii, inst) in block.instrs.iter().enumerate() {
+            let (record, index) = match inst {
+                CalcInst::CallNative {
+                    callee: CalcNativeCallee::Declare { descriptor_id, .. },
+                    ..
+                } => {
+                    if !program
+                        .external_calls
+                        .iter()
+                        .any(|call| call.descriptor_id == *descriptor_id)
+                    {
+                        errors.push(VerifyError::BadDeclareRef {
+                            func: fi,
+                            block: bi,
+                            inst: ii,
+                            descriptor_id: *descriptor_id,
+                        });
+                    }
+                    continue;
+                }
+                CalcInst::RecordGet {
+                    record: CalcOperand::Use(record),
+                    index,
+                    ..
+                }
+                | CalcInst::RecordArrayGet {
+                    record: CalcOperand::Use(record),
+                    index,
+                    ..
+                }
+                | CalcInst::RecordSet { record, index, .. }
+                | CalcInst::RecordArraySet { record, index, .. } => (record, *index),
+                _ => continue,
+            };
+            if let Some(fields) = record_fields(record).filter(|fields| index >= *fields) {
+                errors.push(VerifyError::BadRecordField {
+                    func: fi,
+                    block: bi,
+                    inst: ii,
+                    index,
+                    fields,
+                });
+            }
         }
     }
 }

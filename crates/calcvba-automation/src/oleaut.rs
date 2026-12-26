@@ -27,13 +27,20 @@ pub unsafe fn sys_alloc_string_byte_len(source: *const u8, len: u32) -> *mut u16
     }
     #[cfg(any(not(target_os = "windows"), miri))]
     {
+        let zeros;
         let bytes = if source.is_null() {
-            vec![0u8; len as usize]
+            let mut room = Vec::new();
+            if room.try_reserve_exact(len as usize).is_err() {
+                return core::ptr::null_mut();
+            }
+            room.resize(len as usize, 0u8);
+            zeros = room;
+            zeros.as_slice()
         } else {
             // SAFETY: the caller supplies `len` readable bytes at `source`.
-            unsafe { core::slice::from_raw_parts(source, len as usize) }.to_vec()
+            unsafe { core::slice::from_raw_parts(source, len as usize) }
         };
-        crate::bstr::BStr::from_bytes(&bytes)
+        crate::bstr::BStr::from_bytes(bytes)
             .map(crate::bstr::BStr::into_raw_bstr)
             .unwrap_or(core::ptr::null_mut())
     }
@@ -83,7 +90,10 @@ pub unsafe fn co_task_mem_alloc(size: usize) -> *mut c_void {
     }
     #[cfg(not(target_os = "windows"))]
     {
-        let Ok(layout) = std::alloc::Layout::from_size_align(TASK_HEADER + size, 16) else {
+        let Some(Ok(layout)) = TASK_HEADER
+            .checked_add(size)
+            .map(|total| std::alloc::Layout::from_size_align(total, 16))
+        else {
             return core::ptr::null_mut();
         };
         // SAFETY: a non-zero layout.
@@ -569,19 +579,21 @@ impl ThreadErrorInfoSlot {
         }
     }
 
-    unsafe fn replace(&mut self, next: *mut c_void) {
-        let prev = core::mem::replace(&mut self.ptr, next);
-        if !prev.is_null() {
-            // SAFETY: `prev` is a COM `IErrorInfo*` retained by `set_error_info`.
-            unsafe {
-                let vtbl = (*prev.cast::<crate::com::IUnknown>()).vtbl;
-                ((*vtbl).release)(prev);
-            }
-        }
-    }
-
     fn take(&mut self) -> *mut c_void {
         core::mem::replace(&mut self.ptr, core::ptr::null_mut())
+    }
+}
+
+/// Gives back a reference that [`set_error_info`] took (null is allowed). It may run code of
+/// another component that comes back here, so no borrow of the slot may be held.
+#[cfg(not(target_os = "windows"))]
+unsafe fn release_error_info(info: *mut c_void) {
+    if !info.is_null() {
+        // SAFETY: a COM `IErrorInfo*` retained by `set_error_info`.
+        unsafe {
+            let vtbl = (*info.cast::<crate::com::IUnknown>()).vtbl;
+            ((*vtbl).release)(info);
+        }
     }
 }
 
@@ -590,7 +602,7 @@ impl Drop for ThreadErrorInfoSlot {
     fn drop(&mut self) {
         // SAFETY: release any remaining `IErrorInfo*` when the thread exits.
         unsafe {
-            self.replace(core::ptr::null_mut());
+            release_error_info(self.take());
         }
     }
 }
@@ -620,12 +632,12 @@ pub unsafe fn set_error_info(reserved: u32, err_info: *mut c_void) -> i32 {
                 ((*vtbl).add_ref)(err_info);
             }
         }
-        THREAD_ERROR_INFO.with(|slot| {
-            // SAFETY: replaces and releases any previous retained `IErrorInfo*`.
-            unsafe {
-                slot.borrow_mut().replace(err_info);
-            }
-        });
+        // While the thread ends there is no slot left: the new reference goes at once.
+        let old = THREAD_ERROR_INFO
+            .try_with(|slot| core::mem::replace(&mut slot.borrow_mut().ptr, err_info))
+            .unwrap_or(err_info);
+        // SAFETY: a reference taken above or in an earlier call, and the slot's borrow is over.
+        unsafe { release_error_info(old) };
         S_OK
     }
 }
@@ -646,7 +658,9 @@ pub unsafe fn get_error_info(reserved: u32, out: *mut *mut c_void) -> i32 {
         if out.is_null() {
             return E_POINTER;
         }
-        let info = THREAD_ERROR_INFO.with(|slot| slot.borrow_mut().take());
+        let info = THREAD_ERROR_INFO
+            .try_with(|slot| slot.borrow_mut().take())
+            .unwrap_or(core::ptr::null_mut());
         // SAFETY: `out` is non-null writable out-slot.
         unsafe {
             out.write(info);

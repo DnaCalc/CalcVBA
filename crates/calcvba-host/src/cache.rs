@@ -253,7 +253,13 @@ impl OwnedSession {
     }
     /// Build replacement first. On success invalidate generations before old code
     /// can be released. Failed preparation preserves current code and handles.
+    ///
+    /// A run that waits for its host's answer still uses the current code: finish it or call
+    /// `cancel_waiting` first.
     pub fn reload(&mut self, module: Module) -> Result<(), Error> {
+        if self.cell.with_dependent(|_, s| s.waiting.get()) {
+            return Err(Error::Reentry);
+        }
         let (owner, generation) = self.cell.with_dependent(|_, s| {
             (
                 s.owner.clone(),

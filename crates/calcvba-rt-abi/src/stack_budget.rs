@@ -9,6 +9,9 @@ use calcvba_ir::{ArrayShape, CalcConst, CalcFunc, CalcInst, CalcOperand, CalcPla
 const SUB_COST: u64 = 1 << 20;
 const RECURSION_BUDGET: u64 = 2557 * SUB_COST;
 pub const STACK_BUDGET: u64 = RECURSION_BUDGET + SUB_COST;
+/// How many `GoSub`s of one procedure wait for their `Return` before error 28: far more than
+/// VBA's 1 MB stack can hold, whose own limit is not measured.
+pub const GOSUB_LIMIT: usize = 1 << 20;
 const FUNCTION_COST: u64 = RECURSION_BUDGET / 2555;
 // ww32 measured 1918 with 64 Doubles. wh1 saw 1919 for 16 through
 // 256 Doubles. Keep the ww32 calibration independent of the bounds.

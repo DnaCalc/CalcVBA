@@ -1311,7 +1311,7 @@ pub unsafe fn decode_native_class_metadata(
     metadata: *const u8,
     has_initialize: bool,
     has_terminate: bool,
-) -> (Vec<(i32, u32)>, RuntimeClassSpec) {
+) -> Result<(Vec<(i32, u32)>, RuntimeClassSpec), String> {
     // SAFETY: `metadata` was emitted by `encode_native_class_metadata`.
     unsafe {
         let mut cursor = Cursor { at: metadata };
@@ -1331,39 +1331,16 @@ pub unsafe fn decode_native_class_metadata(
             field_kinds.push((token, kind));
         }
 
-        let magic = cursor.bytes(4);
-        let version = if magic == NATIVE_METADATA_MAGIC {
-            cursor.u32()
-        } else {
-            0
-        };
+        // The encoder has always written the magic here.
+        if cursor.bytes(4) != NATIVE_METADATA_MAGIC {
+            return Err("the class metadata has no version".into());
+        }
+        let version = cursor.u32();
         if !(NATIVE_METADATA_VERSION_V1..=NATIVE_METADATA_VERSION).contains(&version) {
-            let (unit, display) = raw_name.rsplit_once('.').unwrap_or(("", &raw_name));
-            return (
-                field_kinds,
-                RuntimeClassSpec {
-                    unit_name: unit.to_string(),
-                    class_index,
-                    name: display.to_string(),
-                    runtime_type_name: None,
-                    default_interface_iid: None,
-                    source_interface_iid: None,
-                    predeclared: false,
-                    lifecycle: RuntimeClassLifecycleDescriptor {
-                        has_initialize,
-                        has_terminate,
-                        hidden_vtable_slots: 0,
-                    },
-                    record_members: Vec::new(),
-                    project_records: Vec::new(),
-                    fields: Vec::new(),
-                    as_new_fields: Vec::new(),
-                    implements,
-                    methods: Vec::new(),
-                    implemented_interfaces: Vec::new(),
-                    events: Vec::new(),
-                },
-            );
+            return Err(format!(
+                "class {raw_name} has metadata of version {version}, and this runtime reads up to \
+                 {NATIVE_METADATA_VERSION}"
+            ));
         }
 
         let unit_name = cursor.str();
@@ -1533,7 +1510,7 @@ pub unsafe fn decode_native_class_metadata(
             0
         };
 
-        (
+        Ok((
             field_kinds,
             RuntimeClassSpec {
                 unit_name,
@@ -1557,7 +1534,7 @@ pub unsafe fn decode_native_class_metadata(
                 implemented_interfaces,
                 events,
             },
-        )
+        ))
     }
 }
 
@@ -1705,7 +1682,7 @@ mod tests {
         let encoded = encode_native_class_metadata(&program, 0, &[3]);
         // SAFETY: `encoded` was just produced by `encode_native_class_metadata`.
         let (field_kinds, decoded_spec) =
-            unsafe { decode_native_class_metadata(encoded.as_ptr(), false, true) };
+            unsafe { decode_native_class_metadata(encoded.as_ptr(), false, true) }.unwrap();
         assert_eq!(field_kinds, vec![(0, 3)]);
         let native = build_runtime_class_descriptor(&decoded_spec);
 
@@ -1826,7 +1803,7 @@ mod tests {
         );
         // SAFETY: `encoded` was just produced by `encode_native_class_metadata`.
         let (_, decoded_spec) =
-            unsafe { decode_native_class_metadata(encoded.as_ptr(), false, false) };
+            unsafe { decode_native_class_metadata(encoded.as_ptr(), false, false) }.unwrap();
         let native = build_runtime_class_descriptor(&decoded_spec);
 
         assert!(

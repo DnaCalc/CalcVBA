@@ -1211,43 +1211,39 @@ fn like_tokens(pattern: &[u16], text: bool) -> LibResult<Vec<LikeToken>> {
     Ok(tokens)
 }
 
-/// Matches `s` against the pattern by simulating every pattern position at once, so
-/// repeated `*` cost O(len(s) * len(p)) rather than backtracking exponentially.
+/// Matches `s` against a compiled pattern, as [`matches_wildcards`] does: only the last `*` met
+/// can still grow. It allocates nothing.
 fn like_match(s: &[u16], p: &[LikeToken]) -> bool {
-    fn close(states: &mut [bool], p: &[LikeToken]) {
-        for i in 0..p.len() {
-            if states[i] && matches!(p[i], LikeToken::Any) {
-                states[i + 1] = true;
-            }
-        }
-    }
-    let mut current = vec![false; p.len() + 1];
-    current[0] = true;
-    close(&mut current, p);
-    for &unit in s {
-        let mut next = vec![false; p.len() + 1];
-        for (i, token) in p.iter().enumerate() {
-            if !current[i] {
+    let (mut at, mut token) = (0, 0);
+    let mut star = None;
+    while let Some(&unit) = s.get(at) {
+        let matches = match p.get(token) {
+            Some(LikeToken::Any) => {
+                token += 1;
+                star = Some((token, at));
                 continue;
             }
-            match token {
-                LikeToken::Any => next[i] = true,
-                LikeToken::One => next[i + 1] = true,
-                LikeToken::Digit => next[i + 1] |= (0x30..=0x39).contains(&unit),
-                LikeToken::Unit(u) => next[i + 1] |= unit == *u,
-                LikeToken::Set { negate, ranges } => {
-                    next[i + 1] |=
-                        ranges.iter().any(|(lo, hi)| (*lo..=*hi).contains(&unit)) != *negate
-                }
+            Some(LikeToken::One) => true,
+            Some(LikeToken::Digit) => (0x30..=0x39).contains(&unit),
+            Some(LikeToken::Unit(wanted)) => *wanted == unit,
+            Some(LikeToken::Set { negate, ranges }) => {
+                ranges.iter().any(|(lo, hi)| (*lo..=*hi).contains(&unit)) != *negate
             }
-        }
-        close(&mut next, p);
-        current = next;
-        if !current.iter().any(|state| *state) {
+            None => false,
+        };
+        if matches {
+            at += 1;
+            token += 1;
+        } else if let Some((after, from)) = star {
+            star = Some((after, from + 1));
+            (at, token) = (from + 1, after);
+        } else {
             return false;
         }
     }
-    current[p.len()]
+    p[token..]
+        .iter()
+        .all(|token| matches!(token, LikeToken::Any))
 }
 
 /// `ChrW(code)` — genuine WIDE: the single UTF-16 CODE UNIT whose value is the

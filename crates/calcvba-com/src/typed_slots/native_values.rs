@@ -85,7 +85,7 @@ impl NativeVariant {
     }
     /// The cell as the `VARIANT*` a native call reads or writes.
     fn as_mut_ptr(&mut self) -> *mut VARIANT {
-        self.0.as_variant_cell_ptr().cast()
+        self.0.as_variant_cell_mut_ptr().cast()
     }
     /// The pointer in the cell's payload (an interface, BSTR or `SAFEARRAY*`), borrowed.
     fn payload_pointer(&self) -> *mut c_void {
@@ -711,8 +711,16 @@ unsafe fn invoke_dispatch_arguments(
 ) -> Option<TypedFault> {
     use windows_sys::Win32::System::Com::*;
     let mut params = DISPPARAMS {
-        rgvarg: arguments.as_mut_ptr(),
-        rgdispidNamedArgs: named.as_mut_ptr(),
+        rgvarg: if arguments.is_empty() {
+            core::ptr::null_mut()
+        } else {
+            arguments.as_mut_ptr()
+        },
+        rgdispidNamedArgs: if named.is_empty() {
+            core::ptr::null_mut()
+        } else {
+            named.as_mut_ptr()
+        },
         cArgs: arguments.len() as u32,
         cNamedArgs: named.len() as u32,
     };

@@ -413,10 +413,17 @@ pub(super) fn file_operation(
                     .is_some_and(is_separator);
             // The first error stops the rest; nothing done before it is undone.
             for from in sources {
-                let mut to = target.clone();
-                if into {
-                    to.push(from.file_name().ok_or_else(|| fault(host, 76))?);
-                }
+                let to = if into {
+                    // The name goes through the path rules like the folder: a link of that name
+                    // must not lead outside the mapped drive.
+                    let name = from.file_name().ok_or_else(|| fault(host, 76))?;
+                    let name: Vec<u16> = name.to_string_lossy().encode_utf16().collect();
+                    let named = child_path(host, &text(host, destination)?, &name);
+                    let named = Variant::from_utf16_units(&named);
+                    com_file_path(host, Some(&named), op, true)?
+                } else {
+                    target.clone()
+                };
                 if folder {
                     transfer_folder(host, op, copy, &from, &to, overwrite)?;
                 } else {
@@ -656,14 +663,14 @@ fn transfer_folder(
     copy_tree(host, op, from, to, overwrite)
 }
 
-/// The bytes of every file below `folder`; linked folders are not followed.
+/// The bytes of every file below `folder`; links are not followed.
 fn tree_size(host: &StandardHostServices, folder: &Path) -> io::Result<u64> {
     let mut total = 0;
     for name in host.files.names(folder)? {
         let item = folder.join(name);
         if host.files.entry_is_dir(&item)? {
             total += tree_size(host, &item)?;
-        } else if host.files.is_file(&item) {
+        } else if !host.files.is_link(&item) && host.files.is_file(&item) {
             total += host.files.len(&item, true)?;
         }
     }

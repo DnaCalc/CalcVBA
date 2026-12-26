@@ -219,8 +219,9 @@ impl XlValue {
                 let items = oper.val[0] as *const Xloper12;
                 let rows = oper.val[1] as u32;
                 let columns = (oper.val[1] >> 32) as u32;
+                // More than a sheet holds is not an array from Excel.
                 let count = rows as usize * columns as usize;
-                if items.is_null() || count == 0 {
+                if items.is_null() || count == 0 || rows > 1 << 20 || columns > 1 << 14 {
                     return Self::Err(XLERR_VALUE);
                 }
                 let values = (0..count)
@@ -350,10 +351,11 @@ impl XlValue {
                 }
             }
             VarType::Error => match value.as_error_code() {
-                Some(code) if XL_ERRORS.contains(&(code - CVERR_BASE)) => {
-                    Self::Err(code - CVERR_BASE)
-                }
-                _ => Self::Err(XLERR_VALUE),
+                Some(code) => match code.checked_sub(CVERR_BASE) {
+                    Some(code) if XL_ERRORS.contains(&code) => Self::Err(code),
+                    _ => Self::Err(XLERR_VALUE),
+                },
+                None => Self::Err(XLERR_VALUE),
             },
             VarType::Integer
             | VarType::Long

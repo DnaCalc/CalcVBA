@@ -42,19 +42,34 @@ pub fn is_synchronous(
 /// and cannot reuse a thunk for a procedure number from the enclosing call.
 pub struct ScopedCallbacks<T> {
     registrations: Vec<CallbackRegistration>,
-    executor: Box<T>,
+    /// A leaked box, freed in `Drop`. A `Box` would claim sole access again each time
+    /// this value moves, while the registrations hold the same pointer.
+    executor: NonNull<T>,
+    owned: core::marker::PhantomData<T>,
+}
+
+impl<T> Drop for ScopedCallbacks<T> {
+    fn drop(&mut self) {
+        // First, so that no native caller can reach the executor any more.
+        self.registrations.clear();
+        // SAFETY: `new` made this box, and nothing else frees it.
+        drop(unsafe { Box::from_raw(self.executor.as_ptr()) });
+    }
 }
 
 impl<T: CallbackExecutor> ScopedCallbacks<T> {
     pub fn new(executor: T) -> Self {
         Self {
             registrations: Vec::new(),
-            executor: Box::new(executor),
+            executor: NonNull::from(Box::leak(Box::new(executor))),
+            owned: core::marker::PhantomData,
         }
     }
 
     pub fn executor_mut(&mut self) -> &mut T {
-        &mut self.executor
+        // SAFETY: the owned box; the borrow of `self` keeps other access out, and no native
+        // call runs meanwhile.
+        unsafe { self.executor.as_mut() }
     }
 
     /// # Safety
@@ -65,9 +80,8 @@ impl<T: CallbackExecutor> ScopedCallbacks<T> {
         proc: usize,
         signature: Option<&CallbackSignature>,
     ) -> Result<Variant, CallbackThunkError> {
-        // SAFETY: the Box is non-null and stays in place for every registered argument.
-        let executor = unsafe { NonNull::new_unchecked(&raw mut *self.executor) };
-        // SAFETY: the executor's Box outlives the registrations, and the caller supplies the
+        let executor = self.executor;
+        // SAFETY: the executor's box outlives the registrations, and the caller supplies the
         // native call's lifetime and ABI contract.
         let registration = unsafe {
             register_callback_with_signature(executor.as_ptr() as usize, proc, executor, signature)?

@@ -143,6 +143,7 @@ impl OleAutEmitter {
         let mut typelib = null_mut();
         let hr = CreateTypeLib2(SYS_WIN64, wide_path.as_ptr(), &mut typelib);
         check_hr("CreateTypeLib2", hr)?;
+        check_made("CreateTypeLib2", typelib)?;
         let typelib = ComPtr::<ICreateTypeLib2Vtbl>::new(typelib);
         let vtbl = typelib.vtbl();
         let libid = parse_guid(&descriptor.libid)?;
@@ -385,6 +386,7 @@ impl OleAutEmitter {
             &mut create_ptr,
         );
         check_hr("ICreateTypeLib2::CreateTypeInfo", hr)?;
+        check_made("ICreateTypeLib2::CreateTypeInfo", create_ptr)?;
         let create = ComPtr::<ICreateTypeInfoVtbl>::new(create_ptr);
         let typeinfo = create.query_interface(&IID_ITYPEINFO)?;
         Ok(CreatedTypeInfo { create, typeinfo })
@@ -496,6 +498,7 @@ impl<V> ComPtr<V> {
         let mut out = null_mut();
         let hr = (vtbl.query_interface)(self.ptr, iid, &mut out);
         check_hr("IUnknown::QueryInterface", hr)?;
+        check_made("IUnknown::QueryInterface", out)?;
         Ok(ComPtr::new(out))
     }
 }
@@ -1097,10 +1100,18 @@ fn wide_path(path: &Path) -> Vec<u16> {
         .collect()
 }
 
+/// A call that succeeded gave its interface.
+fn check_made(operation: &str, pointer: *mut c_void) -> Result<(), ShimCompileError> {
+    if pointer.is_null() {
+        return Err(oleaut_failed(format!("{operation} gave no interface")));
+    }
+    Ok(())
+}
+
 fn parse_guid(text: &str) -> Result<GUID, ShimCompileError> {
     let text = text.trim().trim_start_matches('{').trim_end_matches('}');
     let parts = text.split('-').collect::<Vec<_>>();
-    if parts.len() != 5 || parts[3].len() != 4 || parts[4].len() != 12 {
+    if parts.len() != 5 || parts[3].len() != 4 || parts[4].len() != 12 || !text.is_ascii() {
         return Err(oleaut_failed(format!("invalid GUID `{text}`")));
     }
     let data1 = u32::from_str_radix(parts[0], 16)

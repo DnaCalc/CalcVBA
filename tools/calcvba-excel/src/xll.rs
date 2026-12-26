@@ -60,8 +60,8 @@ use calcvba_hal::model::HostPolicy;
 use calcvba_symbol::manifest as sym;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 use windows_sys::Win32::Foundation::{
     HWND, LPARAM, LRESULT, SysAllocString, SysFreeString, WPARAM,
@@ -71,6 +71,7 @@ use windows_sys::Win32::System::LibraryLoader::{
     GetModuleHandleExW, GetModuleHandleW, GetProcAddress,
 };
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+use windows_sys::Win32::System::Variant::{VARIANT, VT_BSTR, VT_DISPATCH, VariantClear};
 use windows_sys::Win32::UI::Accessibility::AccessibleObjectFromWindow;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -710,6 +711,7 @@ const SERVERCALL_RETRYLATER: u32 = 2;
 const FILTER_LOG_VARIABLE: &str = "CALCVBA_XLL_FILTER_LOG";
 const PENDINGMSG_WAITDEFPROCESS: u32 = 2;
 const S_OK: i32 = 0;
+const E_POINTER: i32 = 0x8000_4003_u32 as i32;
 const E_NOINTERFACE: i32 = 0x8000_4002_u32 as i32;
 const IID_IUNKNOWN: GUID = GUID::from_u128(0x0000_0000_0000_0000_c000_0000_0000_0046);
 const IID_IMESSAGEFILTER: GUID = GUID::from_u128(0x0000_0016_0000_0000_c000_0000_0000_0046);
@@ -765,6 +767,9 @@ unsafe extern "system" fn filter_query_interface(
     iid: *const GUID,
     out: *mut *mut core::ffi::c_void,
 ) -> i32 {
+    if out.is_null() || iid.is_null() {
+        return E_POINTER;
+    }
     // SAFETY: COM passes a live IID and a writable out slot.
     unsafe {
         let iid = &*iid;
@@ -879,7 +884,9 @@ unsafe extern "system" fn filter_message_pending(
 /// A message-only window on the calculation thread: the agent's transport threads post its
 /// wake-up there, and its window procedure lets the agent answer while no VBA runs.
 struct WakeWindow {
-    window: HWND,
+    /// 0 once the window is going: a transport thread must not post to a handle that Windows
+    /// may give to another window.
+    window: Arc<Mutex<isize>>,
     posted: Arc<AtomicBool>,
 }
 
@@ -929,19 +936,27 @@ impl WakeWindow {
             }
             let posted = Arc::new(AtomicBool::new(false));
             WAKE_POSTED.with(|slot| *slot.borrow_mut() = Some(Arc::clone(&posted)));
-            Ok(Self { window, posted })
+            Ok(Self {
+                window: Arc::new(Mutex::new(window as isize)),
+                posted,
+            })
         }
     }
 
     /// The wake-up for the agent's transport threads.
     fn waker(&self) -> Arc<dyn Fn() + Send + Sync> {
-        let window = self.window as isize;
+        let window = Arc::clone(&self.window);
         let posted = Arc::clone(&self.posted);
         Arc::new(move || {
-            if !posted.swap(true, Ordering::AcqRel) {
-                // SAFETY: posting to a window handle is allowed from any thread; a window
-                // destroyed meanwhile makes the post fail.
-                unsafe { PostMessageW(window as HWND, WM_CALCVBA_WAKE, 0, 0) };
+            // Held over the post, so the window is not destroyed in between.
+            let window = window.lock().unwrap_or_else(PoisonError::into_inner);
+            if *window != 0
+                && !posted.swap(true, Ordering::AcqRel)
+                // SAFETY: posting to a live window is allowed from any thread.
+                && unsafe { PostMessageW(*window as HWND, WM_CALCVBA_WAKE, 0, 0) } == 0
+            {
+                // Nothing will take this wake-up (a full queue): the next one tries again.
+                posted.store(false, Ordering::Release);
             }
         })
     }
@@ -950,8 +965,10 @@ impl WakeWindow {
 impl Drop for WakeWindow {
     fn drop(&mut self) {
         WAKE_POSTED.with(|slot| slot.borrow_mut().take());
+        let window =
+            std::mem::take(&mut *self.window.lock().unwrap_or_else(PoisonError::into_inner));
         // SAFETY: this thread's own window.
-        unsafe { DestroyWindow(self.window) };
+        unsafe { DestroyWindow(window as HWND) };
     }
 }
 
@@ -1087,7 +1104,7 @@ fn get(object: &Dispatch, name: &str, argument: Option<&str>) -> Result<Dispatch
         u32,
         u16,
         *mut [usize; 4],
-        *mut [u8; 24],
+        *mut VARIANT,
         *mut core::ffi::c_void,
         *mut u32,
     ) -> i32;
@@ -1109,16 +1126,16 @@ fn get(object: &Dispatch, name: &str, argument: Option<&str>) -> Result<Dispatch
         let bstr = text
             .as_ref()
             .map_or(core::ptr::null(), |text| SysAllocString(text.as_ptr()));
-        let mut variant = [0u8; 24];
-        variant[0..2].copy_from_slice(&8u16.to_le_bytes());
-        variant[8..16].copy_from_slice(&(bstr as usize).to_le_bytes());
+        let mut variant: VARIANT = core::mem::zeroed();
+        variant.Anonymous.Anonymous.vt = VT_BSTR;
+        variant.Anonymous.Anonymous.Anonymous.bstrVal = bstr;
         // DISPPARAMS: rgvarg, rgdispidNamedArgs, cArgs and cNamedArgs.
         let mut params = [0usize; 4];
         if argument.is_some() {
-            params[0] = variant.as_mut_ptr() as usize;
+            params[0] = (&raw mut variant) as usize;
             params[2] = 1;
         }
-        let mut result = [0u8; 24];
+        let mut result: VARIANT = core::mem::zeroed();
         let hr = invoke(
             object.0,
             id,
@@ -1134,12 +1151,14 @@ fn get(object: &Dispatch, name: &str, argument: Option<&str>) -> Result<Dispatch
         if !bstr.is_null() {
             SysFreeString(bstr);
         }
-        let vt = u16::from_le_bytes([result[0], result[1]]);
-        let pointer = usize::from_le_bytes(result[8..16].try_into().expect("8 bytes"));
-        if hr < 0 || vt != 9 || pointer == 0 {
+        let vt = result.Anonymous.Anonymous.vt;
+        let pointer = result.Anonymous.Anonymous.Anonymous.pdispVal;
+        if hr < 0 || vt != VT_DISPATCH || pointer.is_null() {
+            // Whatever else came is ours to release.
+            VariantClear(&mut result);
             return Err(failure(format!("`{name}` returned no object (hr {hr:#x})")));
         }
-        Ok(Dispatch(pointer as *mut core::ffi::c_void))
+        Ok(Dispatch(pointer))
     }
 }
 

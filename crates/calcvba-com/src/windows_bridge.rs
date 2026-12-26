@@ -557,6 +557,8 @@ impl WindowsComBridge {
         if dispatch.is_null() {
             return Ok(ObjectRef::from_compat_identity(0));
         }
+        // SAFETY: one retained reference, taken over by the ObjectRef, also when this fails.
+        let object = unsafe { object_from_owned_dispatch(dispatch) };
         // The host supplies this object for its ProgID: `CreateObject` of it returns this
         // instance until the host releases it. The registry keeps a reference of its own.
         if !prog_id.trim().is_empty() {
@@ -564,8 +566,7 @@ impl WindowsComBridge {
             unsafe { crate::add_ref_dispatch(dispatch) };
             register_app_object_shared(&self.state, &Self::prog_id_object_key(prog_id), dispatch)?;
         }
-        // SAFETY: one retained reference, taken over by the ObjectRef.
-        Ok(unsafe { object_from_owned_dispatch(dispatch) })
+        Ok(object)
     }
 
     fn prog_id_object_key(prog_id: &str) -> String {
@@ -755,7 +756,8 @@ impl WindowsComBridge {
 
     pub fn release_event_callback(&self, callback: ComCallbackToken) -> Result<(), String> {
         let mut state = self.lock_state("release_event_callback")?;
-        release_callback(&mut state, callback)
+        let released = release_callback(&mut state, callback);
+        crate::windows_runtime_state::unlocked(state, released)
     }
 
     /// # Safety

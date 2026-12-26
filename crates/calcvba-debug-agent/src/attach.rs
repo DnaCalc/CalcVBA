@@ -1,7 +1,7 @@
 //! Attach by process id: a host that IDEs may attach to while it runs (DNA Calc, a standalone
 //! host started with `--listen`) opens an [`AttachPoint`]. It listens on a loopback port, writes
-//! the process's rendezvous file (`<temp>/calcvba-debug/<pid>.json`: port and token, readable
-//! only by the user); dropped, it removes the file and closes the port. The adapter's
+//! the process's rendezvous file ([`calcvba_debug_wire::rendezvous_path`]: port and token,
+//! readable only by the user); dropped, it removes the file and closes the port. The adapter's
 //! `attach {processId}` reads that file and connects.
 //!
 //! A host between calls has no VBA running to look at the attention flag, so its waker must

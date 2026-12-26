@@ -94,6 +94,17 @@ Not tried yet. An editor that lets you name a language server's command needs
 `calcvba-cli lsp`, the file extensions `bas`, `cls` and `frm`, and the folder of
 the `.basproj` file as the root.
 
+## Attach to a running program
+
+`calcvba-cli dap` attaches by process id (`"request": "attach"`, `"processId"`) to a program that
+waits for a debugger, such as DNA Calc or `calcvba-cli debug --listen`. If it answers that the
+process is not a CalcVBA host waiting for a debugger although it is:
+
+- Take `calcvba-cli` and the program from the same version of CalcVBA. On Linux and Mac the file
+  through which they meet moved on 26 December 2026.
+- On Linux and Mac both need the same `XDG_RUNTIME_DIR`. An editor in a container or started over
+  ssh may have another.
+
 ## With DNA Calc, DNA Kode or vbacli open on the same files
 
 The language server joins your user's shared `calcvba-service`, which those

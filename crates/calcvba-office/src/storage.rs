@@ -383,7 +383,6 @@ fn extract_project(cfb: &ReadCompound<'_>, root: &str, limit: usize) -> Result<V
         .ok_or(Error::NoProject)
 }
 
-#[cfg(feature = "files")]
 fn check_storage_size(cfb: &ReadCompound<'_>, root: &str, limit: usize) -> Result<()> {
     let root = root.trim_matches('/');
     let prefix = if root.is_empty() {
@@ -830,7 +829,6 @@ pub(crate) fn check_protection(project: &str) -> Result<()> {
     Ok(())
 }
 
-#[cfg(feature = "files")]
 pub(crate) fn export_form(project: &Project, module: &crate::Module) -> Result<(String, Vec<u8>)> {
     let source = ReadCompound::open(&project.original)?;
     let root = format!("{}/{}", project.root.trim_end_matches('/'), module.name);
@@ -865,8 +863,9 @@ pub(crate) fn export_form(project: &Project, module: &crate::Module) -> Result<(
     let mut frx = b"LB\x08\0".to_vec();
     frx.extend_from_slice(&(storage.len() as u32).to_le_bytes());
     frx.extend_from_slice(&[0; 8]);
-    frx.extend_from_slice(&dimension("ClientWidth").to_le_bytes());
-    frx.extend_from_slice(&dimension("ClientHeight").to_le_bytes());
+    // The window with its borders and title, in twips, as Excel writes it.
+    frx.extend_from_slice(&(dimension("ClientWidth") + 240).to_le_bytes());
+    frx.extend_from_slice(&(dimension("ClientHeight") + 585).to_le_bytes());
     frx.extend_from_slice(&storage);
     let mut header = Vec::new();
     for line in frame.lines() {
@@ -884,7 +883,6 @@ pub(crate) fn export_form(project: &Project, module: &crate::Module) -> Result<(
     Ok((header.join("\r\n") + "\r\n" + &module.source, frx))
 }
 
-#[cfg(feature = "files")]
 pub(crate) fn import_form(
     out: &mut Storage,
     name: &str,
@@ -921,7 +919,62 @@ pub(crate) fn import_form(
         return Err(invalid("form must name one OleObjectBlob at offset 0000"));
     }
     form.set_stream("/\u{3}VBFrame", encode(&(frame.join("\r\n") + "\r\n"), cp)?)?;
-    out.set_storage(&format!("/{name}"), form)?;
+    out.set_storage(name, form)?;
+    Ok(())
+}
+
+/// The storage of a form's design in `project`.
+fn design_path(project: &Project, name: &str) -> String {
+    format!("{}/{name}", project.root.trim_end_matches('/'))
+}
+
+/// Give the form `name` the design of a `.frm` and `.frx` pair, in place of the one it has.
+pub(crate) fn put_design(project: &mut Project, name: &str, frm: &str, frx: &[u8]) -> Result<()> {
+    let mut whole = edit_storage(&ReadCompound::open(&project.original)?, "/")?;
+    let path = design_path(project, name);
+    whole.remove_storage(&path)?;
+    import_form(&mut whole, &path, frm, frx, project.properties.codepage)?;
+    project.original = whole.into_bytes()?;
+    Ok(())
+}
+
+/// Take away the design of the form `name`.
+pub(crate) fn remove_design(project: &mut Project, name: &str) -> Result<()> {
+    let mut whole = edit_storage(&ReadCompound::open(&project.original)?, "/")?;
+    if whole.remove_storage(&design_path(project, name))? {
+        project.original = whole.into_bytes()?;
+    }
+    Ok(())
+}
+
+/// The design of the form `from` becomes that of a form `to`, whose name it also holds.
+pub(crate) fn rename_design(project: &mut Project, from: &str, to: &str) -> Result<()> {
+    let source = ReadCompound::open(&project.original)?;
+    let (old, new) = (design_path(project, from), design_path(project, to));
+    let mut design = edit_storage(&source, &old)?;
+    let cp = project.properties.codepage;
+    let frame = decode(
+        &read_stream(
+            &source,
+            &format!("{old}/\u{3}VBFrame"),
+            ReadLimits::default().module_bytes,
+        )?,
+        cp,
+    )?;
+    let mut lines: Vec<String> = frame.lines().map(str::to_owned).collect();
+    if let Some(begin) = lines
+        .iter_mut()
+        .find(|line| line.trim_start().starts_with("Begin "))
+        && let Some(end) = begin.find('}')
+    {
+        begin.truncate(end + 1);
+        begin.push_str(&format!(" {to} "));
+    }
+    design.set_stream("/\u{3}VBFrame", encode(&(lines.join("\r\n") + "\r\n"), cp)?)?;
+    let mut whole = edit_storage(&source, "/")?;
+    whole.remove_storage(&old)?;
+    whole.set_storage(&new, design)?;
+    project.original = whole.into_bytes()?;
     Ok(())
 }
 fn decrypt(hex: &str) -> Result<Vec<u8>> {

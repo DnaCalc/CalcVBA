@@ -252,6 +252,26 @@ impl Reference {
     }
 }
 
+/// `source` with `name` in its `Attribute VB_Name` line, which comes first where there is none.
+fn with_vb_name(source: &str, name: &str) -> String {
+    let own = format!("Attribute VB_Name = \"{name}\"\r\n");
+    let mut out = String::with_capacity(source.len());
+    let mut found = false;
+    for line in source.split_inclusive('\n') {
+        let names = line
+            .trim_start()
+            .get(..17)
+            .is_some_and(|start| start.eq_ignore_ascii_case("Attribute VB_Name"));
+        if names && !found {
+            found = true;
+            out.push_str(&own);
+        } else {
+            out.push_str(line);
+        }
+    }
+    if found { out } else { own + &out }
+}
+
 #[derive(Debug, Clone)]
 pub struct Project {
     pub properties: ProjectProperties,
@@ -297,11 +317,7 @@ impl Project {
     /// Removes the document module `name` with its code, as Excel does when a macro deletes
     /// the sheet (mac1 case 74). The workbook host deletes the sheet itself.
     pub fn remove_document(&mut self, name: &str) -> Result<()> {
-        let index = self
-            .modules
-            .iter()
-            .position(|module| module.name.eq_ignore_ascii_case(name))
-            .ok_or_else(|| invalid(format!("no module {name:?}")))?;
+        let index = self.index_of(name)?;
         if self.modules[index].kind != ModuleKind::Document {
             return Err(Error::Unsupported(format!(
                 "module {} is a {:?} module, not a document",
@@ -313,6 +329,110 @@ impl Project {
         changed.validate()?;
         *self = changed;
         Ok(())
+    }
+
+    /// The `.frm` text and `.frx` bytes the VBE exports for the form `name`.
+    pub fn form_files(&self, name: &str) -> Result<(String, Vec<u8>)> {
+        let form = self
+            .modules
+            .iter()
+            .find(|module| {
+                module.kind == ModuleKind::Form && module.name.eq_ignore_ascii_case(name)
+            })
+            .ok_or_else(|| invalid("no such form"))?;
+        crate::storage::check_protection(&self.project_stream)?;
+        crate::storage::export_form(self, form)
+    }
+
+    /// Adds the form that a `.frm` text and its `.frx` bytes hold, under the name `name`, with the code of the text. A form
+    /// that is there keeps its code and gets the design.
+    pub fn put_form(&mut self, name: &str, frm: &str, frx: &[u8]) -> Result<()> {
+        if !valid_name(name) {
+            return Err(invalid(format!("module name {name:?}")));
+        }
+        let mut changed = self.clone();
+        let own = changed
+            .modules
+            .iter()
+            .find(|module| module.name.eq_ignore_ascii_case(name));
+        let name = match own {
+            Some(own) if own.kind == ModuleKind::Form => own.name.clone(),
+            Some(own) => {
+                return Err(Error::Unsupported(format!(
+                    "module {} is a {:?} module, not a form",
+                    own.name, own.kind
+                )));
+            }
+            None => {
+                let frm = frm.replace("\r\n", "\n").replace('\n', "\r\n");
+                let at = frm
+                    .find("Attribute VB_Name")
+                    .ok_or_else(|| invalid("VB_Name"))?;
+                changed.modules.push(Module {
+                    name: name.into(),
+                    stream_name: name.into(),
+                    kind: ModuleKind::Form,
+                    description: String::new(),
+                    help_context: 0,
+                    read_only: false,
+                    private: false,
+                    source: with_vb_name(&frm[at..], name),
+                    document_version: None,
+                    text_offset: 0,
+                });
+                name.to_owned()
+            }
+        };
+        storage::put_design(&mut changed, &name, frm, frx)?;
+        storage::rename_design(&mut changed, &name, &name)?;
+        changed.validate()?;
+        *self = changed;
+        Ok(())
+    }
+
+    /// Removes the standard module, class or form `name` with its code and design.
+    pub fn remove_module(&mut self, name: &str) -> Result<()> {
+        let index = self.index_of(name)?;
+        if self.modules[index].kind == ModuleKind::Document {
+            return Err(Error::Unsupported(format!(
+                "module {} belongs to a sheet or the workbook",
+                self.modules[index].name
+            )));
+        }
+        let mut changed = self.clone();
+        let gone = changed.modules.remove(index);
+        if gone.kind == ModuleKind::Form {
+            storage::remove_design(&mut changed, &gone.name)?;
+        }
+        changed.validate()?;
+        *self = changed;
+        Ok(())
+    }
+
+    /// Gives the module `name` the name `to`, also in its `Attribute VB_Name` line and in a form's design.
+    pub fn rename_module(&mut self, name: &str, to: &str) -> Result<()> {
+        if !valid_name(to) {
+            return Err(invalid(format!("module name {to:?}")));
+        }
+        let index = self.index_of(name)?;
+        let mut changed = self.clone();
+        let module = &mut changed.modules[index];
+        let was = std::mem::replace(&mut module.name, to.to_owned());
+        module.stream_name = to.to_owned();
+        module.source = with_vb_name(&module.source, to);
+        if module.kind == ModuleKind::Form {
+            storage::rename_design(&mut changed, &was, to)?;
+        }
+        changed.validate()?;
+        *self = changed;
+        Ok(())
+    }
+
+    fn index_of(&self, name: &str) -> Result<usize> {
+        self.modules
+            .iter()
+            .position(|module| module.name.eq_ignore_ascii_case(name))
+            .ok_or_else(|| invalid(format!("no module {name:?}")))
     }
 
     fn add_excel_document(&mut self, name: &str, document: &str, base: &str) -> Result<()> {

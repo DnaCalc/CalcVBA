@@ -398,25 +398,42 @@ pub(super) fn file_operation(
                     .unwrap_or(true),
                 None => true,
             };
-            if text(host, destination)?.into_iter().any(is_wildcard) {
+            let dest_units = text(host, destination)?;
+            if dest_units.iter().copied().any(is_wildcard) {
                 return Err(fault(host, 5));
             }
+            let dest_text = String::from_utf16_lossy(&dest_units);
             let target = com_file_path(host, destination, op, true)?;
             let (sources, wildcards) = matching(host, op, source, folder, !copy)?;
             // With wildcards in the source, or a destination ending in a separator, the
             // destination is the folder that receives each source by name; otherwise it names
             // the copy (VBA reference, CopyFile, MoveFile, CopyFolder, MoveFolder).
-            let into = wildcards
-                || text(host, destination)?
-                    .last()
-                    .copied()
-                    .is_some_and(is_separator);
+            let trailing_sep = dest_units.last().copied().is_some_and(is_separator);
+            let into = wildcards || trailing_sep;
             // The first error stops the rest; nothing done before it is undone.
             for from in sources {
-                let mut to = target.clone();
-                if into {
-                    to.push(from.file_name().ok_or_else(|| fault(host, 76))?);
-                }
+                let to = if into {
+                    let name = from.file_name().ok_or_else(|| fault(host, 76))?;
+                    let name_text = name.to_str().ok_or_else(|| fault(host, 76))?;
+                    let sep = if trailing_sep {
+                        ""
+                    } else if host.uses_mac_paths() {
+                        ":"
+                    } else if dest_text.contains('/') && !dest_text.contains('\\') {
+                        "/"
+                    } else {
+                        "\\"
+                    };
+                    let joined = format!("{dest_text}{sep}{name_text}");
+                    authorize_host_operation(Capability::FsWrite, op, &joined)?;
+                    if host.uses_windows_paths() || host.uses_mac_paths() {
+                        host.map_path(&joined, CapabilityId::FileSystemIo, op, true)?
+                    } else {
+                        target.join(name)
+                    }
+                } else {
+                    target.clone()
+                };
                 if folder {
                     transfer_folder(host, op, copy, &from, &to, overwrite)?;
                 } else {

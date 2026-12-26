@@ -660,11 +660,113 @@ pub struct Rendezvous {
     pub program: String,
 }
 
-/// The rendezvous file of process `pid`, in the user's temporary folder.
+/// Returns the current process UID on Linux without extra dependencies.
+#[cfg(unix)]
+fn current_unix_uid() -> Option<u32> {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::metadata("/proc/self").ok().map(|meta| meta.uid())
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        None
+    }
+}
+
+#[cfg(unix)]
+fn ensure_private_dir(folder: &std::path::Path) -> io::Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+    match std::fs::symlink_metadata(folder) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.is_dir() {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "debug rendezvous directory is not a regular directory",
+                ));
+            }
+            if let Some(uid) = current_unix_uid()
+                && meta.uid() != uid
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "debug rendezvous directory is not owned by the current user",
+                ));
+            }
+            if meta.mode() & 0o077 != 0 {
+                std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o700))?;
+            }
+            Ok(())
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            let mut builder = std::fs::DirBuilder::new();
+            builder.recursive(true).mode(0o700);
+            builder.create(folder)?;
+            std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o700))
+        }
+        Err(error) => Err(error),
+    }
+}
+
+#[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "x86")))]
+const UNIX_O_NOFOLLOW: i32 = 0x20000;
+#[cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm")))]
+const UNIX_O_NOFOLLOW: i32 = 0x8000;
+#[cfg(any(
+    target_os = "macos",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+    target_os = "dragonfly"
+))]
+const UNIX_O_NOFOLLOW: i32 = 0x0100;
+#[cfg(all(
+    unix,
+    not(any(
+        all(target_os = "linux", any(target_arch = "x86_64", target_arch = "x86", target_arch = "aarch64", target_arch = "arm")),
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly"
+    ))
+))]
+const UNIX_O_NOFOLLOW: i32 = 0;
+
+/// The rendezvous file of process `pid`, in a private per-user runtime folder.
 pub fn rendezvous_path(pid: u32) -> std::path::PathBuf {
-    std::env::temp_dir()
-        .join("calcvba-debug")
-        .join(format!("{pid}.json"))
+    #[cfg(unix)]
+    {
+        if let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR") {
+            let runtime = std::path::PathBuf::from(runtime);
+            if !runtime.as_os_str().is_empty() && runtime.is_absolute() {
+                return runtime.join("calcvba-debug").join(format!("{pid}.json"));
+            }
+        }
+        let tag = current_unix_uid().map_or_else(
+            || {
+                std::env::var("USER")
+                    .ok()
+                    .map(|user| {
+                        user.chars()
+                            .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+                            .collect::<String>()
+                    })
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| "user".to_string())
+            },
+            |uid| uid.to_string(),
+        );
+        std::env::temp_dir()
+            .join(format!("calcvba-debug-{tag}"))
+            .join(format!("{pid}.json"))
+    }
+    #[cfg(not(unix))]
+    {
+        std::env::temp_dir()
+            .join("calcvba-debug")
+            .join(format!("{pid}.json"))
+    }
 }
 
 impl Rendezvous {
@@ -672,14 +774,34 @@ impl Rendezvous {
     pub fn write(&self) -> io::Result<std::path::PathBuf> {
         let path = rendezvous_path(self.pid);
         if let Some(folder) = path.parent() {
+            #[cfg(unix)]
+            ensure_private_dir(folder)?;
+            #[cfg(not(unix))]
             std::fs::create_dir_all(folder)?;
         }
         let mut options = std::fs::OpenOptions::new();
-        options.write(true).create(true).truncate(true);
         #[cfg(unix)]
         {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
+            use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+            if let Ok(meta) = std::fs::symlink_metadata(&path) {
+                let owned = current_unix_uid().is_none_or(|uid| meta.uid() == uid);
+                if !owned || meta.file_type().is_dir() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::PermissionDenied,
+                        "existing debug rendezvous path cannot be replaced",
+                    ));
+                }
+                std::fs::remove_file(&path)?;
+            }
+            options
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .custom_flags(UNIX_O_NOFOLLOW);
+        }
+        #[cfg(not(unix))]
+        {
+            options.write(true).create(true).truncate(true);
         }
         let mut file = options.open(&path)?;
         file.write_all(&serde_json::to_vec(self).map_err(io::Error::other)?)?;
@@ -687,28 +809,81 @@ impl Rendezvous {
     }
 
     pub fn read(pid: u32) -> io::Result<Self> {
-        let bytes = std::fs::read(rendezvous_path(pid))?;
-        serde_json::from_slice(&bytes)
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+        let path = rendezvous_path(pid);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            let meta = std::fs::symlink_metadata(&path)?;
+            if meta.file_type().is_symlink() || !meta.is_file() {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "debug rendezvous path is not a regular file",
+                ));
+            }
+            let mut file = std::fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(UNIX_O_NOFOLLOW)
+                .open(&path)?;
+            let mut bytes = Vec::new();
+            io::Read::read_to_end(&mut file, &mut bytes)?;
+            return serde_json::from_slice(&bytes)
+                .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error));
+        }
+        #[cfg(not(unix))]
+        {
+            let bytes = std::fs::read(path)?;
+            serde_json::from_slice(&bytes)
+                .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+        }
     }
 }
 
-/// A fresh session token: 128 bits from the standard library's per-process random hash keys.
-pub fn new_token() -> String {
-    use std::collections::hash_map::RandomState;
-    use std::hash::{BuildHasher, Hasher};
-    let mut words = [0u64; 2];
-    for (index, word) in words.iter_mut().enumerate() {
-        let mut hasher = RandomState::new().build_hasher();
-        hasher.write_usize(index);
-        hasher.write_u128(
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |elapsed| elapsed.as_nanos()),
-        );
-        *word = hasher.finish();
+/// Constant-time comparison for session tokens.
+pub fn tokens_equal(a: &str, b: &str) -> bool {
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    let max = a.len().max(b.len());
+    let mut diff = a.len() ^ b.len();
+    for i in 0..max {
+        let x = a.get(i).copied().unwrap_or(0);
+        let y = b.get(i).copied().unwrap_or(0);
+        diff |= usize::from(x ^ y);
     }
-    format!("{:016x}{:016x}", words[0], words[1])
+    std::hint::black_box(diff) == 0
+}
+
+/// A fresh session token: 128 bits from the OS CSPRNG (`/dev/urandom` on Unix).
+pub fn new_token() -> String {
+    let mut bytes = [0u8; 16];
+    #[cfg(unix)]
+    {
+        use std::io::Read;
+        let mut urandom =
+            std::fs::File::open("/dev/urandom").expect("failed to open /dev/urandom for token");
+        urandom
+            .read_exact(&mut bytes)
+            .expect("failed to read 16 random bytes from /dev/urandom");
+    }
+    #[cfg(not(unix))]
+    {
+        use std::collections::hash_map::RandomState;
+        use std::hash::{BuildHasher, Hasher};
+        for (index, chunk) in bytes.chunks_exact_mut(8).enumerate() {
+            let mut hasher = RandomState::new().build_hasher();
+            hasher.write_usize(index);
+            hasher.write_u128(
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |elapsed| elapsed.as_nanos()),
+            );
+            chunk.copy_from_slice(&hasher.finish().to_le_bytes());
+        }
+    }
+    let mut out = String::with_capacity(32);
+    for byte in bytes {
+        use std::fmt::Write;
+        let _ = write!(&mut out, "{byte:02x}");
+    }
+    out
 }
 
 #[cfg(test)]
@@ -843,5 +1018,34 @@ mod tests {
     fn tokens_differ() {
         assert_ne!(new_token(), new_token());
         assert_eq!(new_token().len(), 32);
+        assert!(tokens_equal("abc123", "abc123"));
+        assert!(!tokens_equal("abc123", "abc124"));
+        assert!(!tokens_equal("abc123", "abc12"));
+    }
+
+    #[test]
+    fn rendezvous_round_trips_in_private_dir() {
+        let r = Rendezvous {
+            pid: std::process::id().wrapping_add(1_000_000),
+            port: 12345,
+            token: new_token(),
+            program: "test.bas".into(),
+        };
+        let path = r.write().expect("write rendezvous");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let file_mode = std::fs::symlink_metadata(&path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(file_mode, 0o600);
+            let dir_mode = std::fs::symlink_metadata(path.parent().unwrap())
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(dir_mode, 0o700);
+        }
+        let read = Rendezvous::read(r.pid).expect("read rendezvous");
+        assert_eq!(read, r);
+        let _ = std::fs::remove_file(&path);
     }
 }

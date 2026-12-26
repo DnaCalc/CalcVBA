@@ -170,6 +170,7 @@ impl AutomaticEvents {
                     calcvba_com::TypeLibParamType::ByRefBoolean => Ok(EventParameter::BooleanByRef),
                     calcvba_com::TypeLibParamType::Boolean => Ok(EventParameter::Boolean),
                     calcvba_com::TypeLibParamType::Integer => Ok(EventParameter::Integer),
+                    calcvba_com::TypeLibParamType::Long => Ok(EventParameter::Long),
                     calcvba_com::TypeLibParamType::Single => Ok(EventParameter::Single),
                     calcvba_com::TypeLibParamType::ByRefInteger => Ok(EventParameter::IntegerByRef),
                     _ => Err(13),

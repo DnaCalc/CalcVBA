@@ -16,6 +16,7 @@ pub enum SynchronousEventArgument {
     Boolean(bool),
     BooleanByRef(Cell<bool>),
     Integer(i16),
+    Long(i32),
     IntegerByRef(Cell<i16>),
     Single(f32),
 }
@@ -26,7 +27,7 @@ pub struct SynchronousEventSinkConfig {
     callback: SynchronousEventCallback,
 }
 impl SynchronousEventSinkConfig {
-    /// Admit Object, Boolean, Integer, and Single values, with ByRef Boolean and Integer.
+    /// Admit Object, Boolean, Integer, Long, and Single values, with ByRef Boolean and Integer.
     /// # Safety
     /// metadata is the unchanged trusted source-interface descriptor selected
     /// by the compiler/host for the source's exact declared event interface.
@@ -45,6 +46,7 @@ impl SynchronousEventSinkConfig {
                         | TypeLibParamType::Boolean
                         | TypeLibParamType::ByRefBoolean
                         | TypeLibParamType::Integer
+                        | TypeLibParamType::Long
                         | TypeLibParamType::ByRefInteger
                         | TypeLibParamType::Single
                 )
@@ -93,7 +95,7 @@ pub(super) unsafe fn invoke(
     arg_error: *mut u32,
 ) -> i32 {
     use windows_sys::Win32::System::Variant::{
-        VT_BOOL, VT_BYREF, VT_DISPATCH, VT_I2, VT_R4, VT_UNKNOWN,
+        VT_BOOL, VT_BYREF, VT_DISPATCH, VT_I2, VT_I4, VT_R4, VT_UNKNOWN,
     };
     let mut values = Vec::with_capacity(indices.len());
     let mut writeback = Vec::new();
@@ -151,6 +153,12 @@ pub(super) unsafe fn invoke(
                     variant.Anonymous.Anonymous.Anonymous.iVal
                 })
             }
+            TypeLibParamType::Long if tag == VT_I4 => {
+                // SAFETY: the checked VT_I4 tag selects the initialized i32 union member.
+                SynchronousEventArgument::Long(unsafe {
+                    variant.Anonymous.Anonymous.Anonymous.lVal
+                })
+            }
             TypeLibParamType::ByRefInteger if tag == (VT_BYREF | VT_I2) => {
                 // SAFETY: the checked BYREF I2 tag selects a borrowed i16 pointer.
                 let pointer = unsafe { variant.Anonymous.Anonymous.Anonymous.piVal };
@@ -206,7 +214,7 @@ pub(super) unsafe fn invoke(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use windows_sys::Win32::System::Variant::{VT_BOOL, VT_BYREF, VT_DISPATCH, VT_I2, VT_R4};
+    use windows_sys::Win32::System::Variant::{VT_BOOL, VT_BYREF, VT_DISPATCH, VT_I2, VT_I4, VT_R4};
 
     fn metadata(parameters: Vec<TypeLibParamType>) -> TypeLibEventMetadata {
         TypeLibEventMetadata {
@@ -314,30 +322,34 @@ mod tests {
                 TypeLibParamType::ByRefInteger,
                 TypeLibParamType::Integer,
                 TypeLibParamType::Single,
+                TypeLibParamType::Long,
             ],
             Rc::new(|args| {
                 let [
                     SynchronousEventArgument::IntegerByRef(cancel),
                     SynchronousEventArgument::Integer(reason),
                     SynchronousEventArgument::Single(position),
+                    SynchronousEventArgument::Long(element),
                 ] = args
                 else {
                     panic!("wrong numeric event shape");
                 };
-                assert_eq!((*reason, *position), (2, 2.5));
+                assert_eq!((*reason, *position, *element), (2, 2.5, 70_000));
                 cancel.set(17);
                 Err(5)
             }),
         );
         let mut cancel = 0i16;
         // SAFETY: zeroed VARIANT is VT_EMPTY; the next writes set each tag and value.
-        let mut arguments: [VARIANT; 3] = unsafe { std::mem::zeroed() };
-        arguments[0].Anonymous.Anonymous.vt = VT_R4;
-        arguments[0].Anonymous.Anonymous.Anonymous.fltVal = 2.5;
-        arguments[1].Anonymous.Anonymous.vt = VT_I2;
-        arguments[1].Anonymous.Anonymous.Anonymous.iVal = 2;
-        arguments[2].Anonymous.Anonymous.vt = VT_BYREF | VT_I2;
-        arguments[2].Anonymous.Anonymous.Anonymous.piVal = &mut cancel;
+        let mut arguments: [VARIANT; 4] = unsafe { std::mem::zeroed() };
+        arguments[0].Anonymous.Anonymous.vt = VT_I4;
+        arguments[0].Anonymous.Anonymous.Anonymous.lVal = 70_000;
+        arguments[1].Anonymous.Anonymous.vt = VT_R4;
+        arguments[1].Anonymous.Anonymous.Anonymous.fltVal = 2.5;
+        arguments[2].Anonymous.Anonymous.vt = VT_I2;
+        arguments[2].Anonymous.Anonymous.Anonymous.iVal = 2;
+        arguments[3].Anonymous.Anonymous.vt = VT_BYREF | VT_I2;
+        arguments[3].Anonymous.Anonymous.Anonymous.piVal = &mut cancel;
         // SAFETY: the source's borrowed Integer cell and sink remain live through Invoke.
         let actual = unsafe { call(sink, &mut arguments) };
         assert_eq!(actual, windows_sys::Win32::Foundation::E_FAIL);

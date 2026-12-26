@@ -214,7 +214,9 @@ pub(super) unsafe fn invoke(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use windows_sys::Win32::System::Variant::{VT_BOOL, VT_BYREF, VT_DISPATCH, VT_I2, VT_I4, VT_R4};
+    use windows_sys::Win32::System::Variant::{
+        VT_BOOL, VT_BYREF, VT_DISPATCH, VT_I2, VT_I4, VT_R4,
+    };
 
     fn metadata(parameters: Vec<TypeLibParamType>) -> TypeLibEventMetadata {
         TypeLibEventMetadata {

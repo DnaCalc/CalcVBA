@@ -3597,7 +3597,12 @@ impl<'a> Parser<'a> {
                 }
             }
             match k {
-                SyntaxKind::Newline | SyntaxKind::Eof | SyntaxKind::Comment | SyntaxKind::Colon => {
+                // `If a Then Note Else b = 1`: the `=` belongs to the statement after `Else`.
+                SyntaxKind::Newline
+                | SyntaxKind::Eof
+                | SyntaxKind::Comment
+                | SyntaxKind::Colon
+                | SyntaxKind::KwElse => {
                     return false;
                 }
                 SyntaxKind::LParen => paren_depth += 1,
@@ -5112,6 +5117,18 @@ End Property
         assert!(p.errors().is_empty(), "unexpected errors: {:?}", p.errors());
         assert!(has_node_kind(&p.syntax(), SyntaxKind::IfStmt));
         assert!(has_node_kind(&p.syntax(), SyntaxKind::AssignStmt));
+    }
+
+    #[test]
+    fn single_line_if_calls_before_an_else_that_assigns() {
+        for call in ["Note", "Err.Clear", "a = 1: Err.Clear", "Note 1, b"] {
+            let src = format!("Sub T()\nIf ready Then {call} Else b = 2\nEnd Sub\n");
+            let p = parse(&src);
+            assert_eq!(p.syntax().text(), src);
+            assert!(p.errors().is_empty(), "{call}: {:?}", p.errors());
+            let calls = collect_nodes(&p.syntax(), SyntaxKind::CallStmt).len();
+            assert_eq!(calls, 1, "{call}");
+        }
     }
 
     #[test]

@@ -3,13 +3,13 @@
 //! thread and calls the waker (which sets the VM's attention flag and, in a host with a message
 //! loop, posts a wake-up to the owning thread); the writer sends what the owning thread queued.
 
-use std::io::{self, BufReader};
+use std::io::{self, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use calcvba_debug_wire::{
     ErrorCode, Event, EventMessage, Hello, Line, Message, PROTOCOL, Reply, Request, Response,
@@ -187,36 +187,79 @@ pub struct Listener {
     listener: TcpListener,
     token: Option<String>,
     handshake: Duration,
-    /// Set when the host stops listening ([`Serving::stop`]): the next connection ends the
-    /// accept loop.
+    /// Set when the host stops listening ([`Serving::stop`]): a handshake under way ends, and
+    /// the next connection ends the accept loop.
     stopped: Arc<AtomicBool>,
-    /// The connection whose handshake is under way.
-    greeting: Arc<Mutex<Option<TcpStream>>>,
 }
 
 /// The thread [`Listener::serve_shared`] accepts adapters on, for its owner to stop.
 pub(crate) struct Serving {
     addr: SocketAddr,
     stopped: Arc<AtomicBool>,
-    greeting: Arc<Mutex<Option<TcpStream>>>,
     thread: Option<JoinHandle<()>>,
 }
 
 impl Serving {
     /// Close the port: the accept loop ends at the next connection, which this makes itself,
-    /// and the thread is joined. A handshake under way ends with its connection, because the owner
-    /// is a host's window thread, which must not wait for a peer.
+    /// and the thread is joined. A handshake under way ends within [`Handshake::PAUSE`], because
+    /// the owner is a host's window thread, which must not wait for a peer.
     pub(crate) fn stop(mut self) {
         self.stopped.store(true, Ordering::Release);
-        if let Some(peer) = held(&self.greeting).take() {
-            let _ = peer.shutdown(std::net::Shutdown::Both);
-        }
         let woken = TcpStream::connect_timeout(&self.addr, Duration::from_secs(1)).is_ok();
         if let Some(thread) = self.thread.take()
             && (woken || thread.is_finished())
         {
             let _ = thread.join();
         }
+    }
+}
+
+/// A connection during its handshake. A read or write waits until the deadline of the whole
+/// handshake, or until the host stops listening. It polls, because on Windows shutting a socket
+/// down does not end a read that waits on it, and a read that timed out may have lost data.
+struct Handshake<'a> {
+    stream: &'a TcpStream,
+    deadline: Instant,
+    stopped: &'a AtomicBool,
+}
+
+impl Handshake<'_> {
+    const PAUSE: Duration = Duration::from_millis(10);
+
+    fn wait<T>(&self, mut attempt: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+        loop {
+            if self.stopped.load(Ordering::Acquire) {
+                return Err(io::ErrorKind::ConnectionAborted.into());
+            }
+            match attempt() {
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
+                done => return done,
+            }
+            if Instant::now() >= self.deadline {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            std::thread::sleep(Self::PAUSE);
+        }
+    }
+}
+
+impl Read for &Handshake<'_> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        // Also for a peer that never stops sending.
+        if Instant::now() >= self.deadline {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        self.wait(|| (&mut &*self.stream).read(buffer))
+    }
+}
+
+impl Write for &Handshake<'_> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.wait(|| (&mut &*self.stream).write(bytes))
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
     }
 }
 
@@ -235,7 +278,6 @@ impl Listener {
             token,
             handshake: Duration::from_secs(10),
             stopped: Arc::default(),
-            greeting: Arc::default(),
         })
     }
 
@@ -279,7 +321,6 @@ impl Listener {
                 Err(error) => return Err(error),
             };
             let greeted = self.greet(&stream, hello);
-            *held(&self.greeting) = None;
             // One that went away meanwhile leaves the port open for the next.
             if let Ok(true) = greeted
                 && let Ok(link) = Link::start(stream, Arc::clone(&waker))
@@ -293,15 +334,13 @@ impl Listener {
     fn greet(&self, stream: &TcpStream, hello: &dyn Fn() -> Hello) -> io::Result<bool> {
         stream.set_nodelay(true)?;
         // A peer that connects and says nothing, or doesn't read, is dropped after the deadline.
-        stream.set_read_timeout(Some(self.handshake))?;
-        stream.set_write_timeout(Some(self.handshake))?;
-        let mut input = BufReader::new(stream.try_clone()?);
-        let mut output = stream.try_clone()?;
-        *held(&self.greeting) = Some(stream.try_clone()?);
-        if self.stopped.load(Ordering::Acquire) {
-            return Ok(false);
-        }
-        let refusal = match read_message(&mut input) {
+        stream.set_nonblocking(true)?;
+        let peer = Handshake {
+            stream,
+            deadline: Instant::now() + self.handshake,
+            stopped: &self.stopped,
+        };
+        let refusal = match read_message(&mut BufReader::new(&peer)) {
             Ok(Some(Message::Attach { protocol, .. })) if protocol != PROTOCOL => Some(format!(
                 "wire protocol {protocol}; this agent speaks {PROTOCOL}"
             )),
@@ -312,14 +351,13 @@ impl Listener {
         };
         if let Some(message) = refusal {
             write_message(
-                &mut output,
+                &mut &peer,
                 &Message::Response(Response::error(0, ErrorCode::Unauthorized, message)),
             )?;
             return Ok(false);
         }
-        write_message(&mut output, &Message::Hello(hello()))?;
-        stream.set_read_timeout(None)?;
-        stream.set_write_timeout(None)?;
+        write_message(&mut &peer, &Message::Hello(hello()))?;
+        stream.set_nonblocking(false)?;
         Ok(true)
     }
 }
@@ -351,7 +389,6 @@ impl Listener {
     ) -> io::Result<(Receiver<Link>, Serving)> {
         let addr = self.local_addr()?;
         let stopped = Arc::clone(&self.stopped);
-        let greeting = Arc::clone(&self.greeting);
         let (links, incoming) = mpsc::channel();
         let thread = std::thread::Builder::new()
             .name("calcvba-debug-listener".into())
@@ -369,7 +406,6 @@ impl Listener {
             Serving {
                 addr,
                 stopped,
-                greeting,
                 thread: Some(thread),
             },
         ))

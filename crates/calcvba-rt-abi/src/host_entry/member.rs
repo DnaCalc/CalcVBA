@@ -12,8 +12,16 @@ use calcvba_ir::{CalcCallArg, CalcInst};
 use calcvba_runtime::ObjectRefExt;
 
 /// Document source instances retain the native host identity in a reserved
-/// compiler field. Untyped host members and Is use that same identity.
-pub(super) use calcvba_hal::host_objects::host_object as host_view;
+/// compiler field. Untyped host members and Is use that same identity. What
+/// stands in for an instance of another project is a host object too.
+pub(super) fn host_view(
+    reference: &calcvba_runtime::ObjectRef,
+) -> Option<calcvba_host_api::HostObject> {
+    match calcvba_runtime::stand_in::stand_in(reference) {
+        Some(stand_in) => calcvba_hal::host_objects::host_object(&stand_in),
+        None => calcvba_hal::host_objects::host_object(reference),
+    }
+}
 
 /// `Load` and `Unload` of a form the host shows (frm1): the form's host object, reached as
 /// the object or as the document attached to its module, loads or unloads itself. `None`

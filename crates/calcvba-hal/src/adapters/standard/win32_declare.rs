@@ -377,13 +377,18 @@ extern "C" fn tick_count64() -> u64 {
 }
 
 unsafe extern "C" fn performance_counter(output: *mut i64) -> i32 {
-    let Some(value) = uptime() else { return 0 };
+    let Some(value) = uptime().filter(|_| !output.is_null()) else {
+        return 0;
+    };
     // SAFETY: the Declare caller supplies a writable LARGE_INTEGER.
     unsafe { output.write_unaligned(value.as_nanos() as i64) };
     1
 }
 
 unsafe extern "C" fn performance_frequency(output: *mut i64) -> i32 {
+    if output.is_null() {
+        return 0;
+    }
     // SAFETY: the Declare caller supplies a writable LARGE_INTEGER.
     unsafe { output.write_unaligned(1_000_000_000) };
     1

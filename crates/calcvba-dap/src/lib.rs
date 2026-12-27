@@ -1492,11 +1492,34 @@ impl<W: Write> Adapter<W> {
         }
         self.child = Some(child);
         self.mode = Some(Mode::Launch);
+        let connected = self
+            .await_agent(&listener, &token)
+            .and_then(|(stream, hello)| {
+                self.start_agent_reader(stream, hello)
+                    .map_err(|e| e.to_string())
+            });
+        if connected.is_err() {
+            self.end_child();
+        }
+        connected
+    }
+
+    /// The connection of the host this adapter launched: the one whose hello has `token`. Another
+    /// local process that finds the port first is dropped.
+    fn await_agent(
+        &mut self,
+        listener: &TcpListener,
+        token: &str,
+    ) -> Result<(TcpStream, Hello), String> {
         listener.set_nonblocking(true).map_err(|e| e.to_string())?;
         let deadline = Instant::now() + Duration::from_secs(60);
-        let stream = loop {
+        let mut refused = None;
+        loop {
             match listener.accept() {
-                Ok((stream, _)) => break stream,
+                Ok((stream, _)) => match Self::agent_hello(&stream, token) {
+                    Ok(hello) => return Ok((stream, hello)),
+                    Err(error) => refused = Some(error),
+                },
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
                     if let Some(Ok(Some(status))) = self.child.as_mut().map(Child::try_wait) {
                         return Err(format!(
@@ -1504,30 +1527,31 @@ impl<W: Write> Adapter<W> {
                         ));
                     }
                     if Instant::now() > deadline {
-                        self.end_child();
-                        return Err("the host's debug agent did not connect".into());
+                        return Err(refused
+                            .unwrap_or_else(|| "the host's debug agent did not connect".into()));
                     }
                     std::thread::sleep(Duration::from_millis(5));
                 }
                 Err(error) => return Err(error.to_string()),
             }
-        };
+        }
+    }
+
+    fn agent_hello(stream: &TcpStream, token: &str) -> Result<Hello, String> {
         stream.set_nonblocking(false).map_err(|e| e.to_string())?;
         stream
-            .set_read_timeout(Some(Duration::from_secs(30)))
+            .set_read_timeout(Some(Duration::from_secs(10)))
             .map_err(|e| e.to_string())?;
         let mut input = BufReader::new(stream.try_clone().map_err(|e| e.to_string())?);
         let hello = match read_message(&mut input) {
             Ok(Some(Message::Hello(hello))) => hello,
             other => return Err(format!("expected the agent's hello, got {other:?}")),
         };
-        if hello.token.as_deref() != Some(token.as_str()) || hello.protocol != PROTOCOL {
+        if hello.token.as_deref() != Some(token) || hello.protocol != PROTOCOL {
             return Err("the connecting agent is not the host this adapter launched".into());
         }
-        drop(input);
         stream.set_read_timeout(None).map_err(|e| e.to_string())?;
-        self.start_agent_reader(stream, hello)
-            .map_err(|e| e.to_string())
+        Ok(hello)
     }
 
     fn attach(&mut self, arguments: &Value) -> Result<(), String> {

@@ -16,20 +16,26 @@ pub fn matches_type(
     if bare.eq_ignore_ascii_case("Object") && !object.is_nothing_placeholder() {
         return Ok(true);
     }
+    // A class of another project is none of this one's, whatever its name.
+    if calcvba_runtime::stand_in::is_foreign(object) {
+        return Ok(false);
+    }
     if object.is_project_instance() || object.native_collection_snapshot().is_some() {
         let descriptor = object.class_descriptor();
         if let Some((unit, _)) = name.rsplit_once('.')
             && let Some(identity) = descriptor.project_identity
         {
-            return Ok(identity.unit_name.eq_ignore_ascii_case(unit)
+            if identity.unit_name.eq_ignore_ascii_case(unit)
                 && descriptor.name.eq_ignore_ascii_case(bare)
                 || descriptor.implements.iter().any(|implemented| {
                     implemented.eq_ignore_ascii_case(name)
                         || identity.unit_name.eq_ignore_ascii_case(unit)
                             && implemented.eq_ignore_ascii_case(bare)
-                }));
-        }
-        if descriptor.name.eq_ignore_ascii_case(bare)
+                })
+            {
+                return Ok(true);
+            }
+        } else if descriptor.name.eq_ignore_ascii_case(bare)
             || descriptor
                 .implements
                 .iter()

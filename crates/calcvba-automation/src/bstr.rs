@@ -692,8 +692,10 @@ unsafe fn alloc_raw_bstr_filled(
             return Err("failed to allocate BSTR payload".to_string());
         }
         crate::live_counters::bstr_allocated();
+        // SAFETY: the new BSTR is this function's own; it is freed if `fill` panics.
+        let owner = unsafe { BStr::from_raw_bstr(raw) };
         fill(raw);
-        Ok(raw)
+        Ok(owner.into_raw_bstr())
     }
     #[cfg(any(not(target_os = "windows"), miri))]
     {
@@ -714,10 +716,12 @@ unsafe fn alloc_raw_bstr_filled(
         unsafe {
             raw.cast::<u32>().write(len_bytes);
             let payload = raw.add(BSTR_PREFIX_BYTES);
-            fill(payload.cast::<u16>());
             payload.add(total_bytes).write(0);
             payload.add(total_bytes + 1).write(0);
-            Ok(payload.cast::<u16>())
+            // Freed if `fill` panics.
+            let owner = BStr::from_raw_bstr(payload.cast::<u16>());
+            fill(payload.cast::<u16>());
+            Ok(owner.into_raw_bstr())
         }
     }
 }

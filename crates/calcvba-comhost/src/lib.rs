@@ -18,7 +18,7 @@ use std::path::PathBuf;
 use std::ptr;
 use std::rc::Rc;
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering, fence};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, Ordering, fence};
 
 use calcvba_build::{ComClassDescriptor, ComServerDescriptor};
 use calcvba_engine::{Engine, ExecBackend, HostConfig, ProjectRuntimeSession, RuntimeProfileId};
@@ -133,7 +133,7 @@ const IID_IERRORINFO: GUID = GUID {
 static GLOBAL_REF_COUNT: AtomicU32 = AtomicU32::new(0);
 static SESSION_ACTIVE: AtomicBool = AtomicBool::new(false);
 static DESCRIPTOR: OnceLock<Result<ComServerDescriptor, String>> = OnceLock::new();
-static mut MODULE_HANDLE: HMODULE = ptr::null_mut();
+static MODULE_HANDLE: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
 
 enum SessionSlot {
     Uninitialized,
@@ -237,7 +237,7 @@ static CLASS_FACTORY_VTBL: IClassFactoryVtbl = IClassFactoryVtbl {
 #[unsafe(no_mangle)]
 unsafe extern "system" fn DllMain(module: HMODULE, reason: u32, _reserved: *mut c_void) -> i32 {
     if reason == DLL_PROCESS_ATTACH {
-        MODULE_HANDLE = module;
+        MODULE_HANDLE.store(module, Ordering::Release);
     }
     1
 }
@@ -334,8 +334,8 @@ unsafe extern "system" fn factory_release(this: *mut c_void) -> u32 {
     let remaining = previous - 1;
     if remaining == 0 {
         fence(Ordering::Acquire);
-        GLOBAL_REF_COUNT.fetch_sub(1, Ordering::AcqRel);
         drop(Box::from_raw(factory));
+        GLOBAL_REF_COUNT.fetch_sub(1, Ordering::AcqRel);
     }
     remaining
 }
@@ -380,7 +380,12 @@ unsafe extern "system" fn factory_lock_server(_this: *mut c_void, lock: i32) -> 
     if lock != 0 {
         GLOBAL_REF_COUNT.fetch_add(1, Ordering::AcqRel);
     } else {
-        GLOBAL_REF_COUNT.fetch_sub(1, Ordering::AcqRel);
+        // An unlock without its lock must not count a live object as gone.
+        // `try_update` is the newer name, but Rust 1.94, with which DNA Calc builds, lacks it.
+        #[allow(deprecated)]
+        let _ = GLOBAL_REF_COUNT.fetch_update(Ordering::AcqRel, Ordering::Acquire, |count| {
+            count.checked_sub(1)
+        });
     }
     S_OK
 }
@@ -445,6 +450,9 @@ fn with_session<R>(
                     SESSION_INVOKER.with(|invoker| {
                         session.set_member_invoker(Rc::downgrade(invoker));
                     });
+                    calcvba_runtime::object_owner::set_parked_termination_hook(Some(
+                        end_released_objects,
+                    ));
                     SESSION_ACTIVE.store(true, Ordering::Release);
                     Ok(Box::new(session))
                 })();
@@ -463,6 +471,21 @@ fn with_session<R>(
     })
 }
 
+/// A client's last `Release` of an object that has a `Class_Terminate`: it runs now when no VBA
+/// runs. During a run the session is out of its slot, and the run ends the object itself.
+fn end_released_objects() {
+    let ready = SESSION.with(|slot| {
+        slot.try_borrow()
+            .is_ok_and(|slot| matches!(*slot, SessionSlot::Ready(_)))
+    });
+    if ready {
+        let _ = with_session(|session| {
+            session.drain_object_terminations();
+            Ok(())
+        });
+    }
+}
+
 fn class_implements_interface_named(class: &ComClassDescriptor, name: &str) -> bool {
     class
         .implemented_interfaces
@@ -470,9 +493,39 @@ fn class_implements_interface_named(class: &ComClassDescriptor, name: &str) -> b
         .any(|interface| interface.name.eq_ignore_ascii_case(name))
 }
 
+/// Whether `prog_id` can be a key of its own under `Software\\Classes`: `Project.Class`, of
+/// letters, digits, `_`, `-` and inner dots. Nothing else may reach a registry path, where an
+/// empty name or a backslash would name (and delete) someone else's key. The names Windows
+/// itself uses there, such as `CLSID`, have no dot.
+fn is_registrable_prog_id(prog_id: &str) -> bool {
+    prog_id.contains('.')
+        && prog_id.split('.').all(|part| {
+            !part.is_empty()
+                && part
+                    .chars()
+                    .all(|ch| ch.is_alphanumeric() || ch == '_' || ch == '-')
+        })
+}
+
+/// Checks every name that `register_server` and `unregister_server` put into a registry path.
+fn check_registry_names(descriptor: &ComServerDescriptor) -> Result<(), i32> {
+    let classes = descriptor.classes.iter().filter(|class| class.creatable);
+    let valid = parse_guid_text(&descriptor.libid).is_some()
+        && classes.clone().all(|class| {
+            is_registrable_prog_id(&class.prog_id) && parse_guid_text(&class.clsid).is_some()
+        })
+        && descriptor
+            .classes
+            .iter()
+            .flat_map(|class| class.implemented_interfaces.iter())
+            .all(|interface| parse_guid_text(&interface.iid).is_some());
+    valid.then_some(()).ok_or(SELFREG_E_CLASS)
+}
+
 unsafe fn register_server() -> Result<(), i32> {
     let module_path = module_path()?;
     let descriptor = descriptor()?;
+    check_registry_names(descriptor)?;
     register_typelib()?;
     cleanup_imported_interface_registration(descriptor);
     for class in descriptor.classes.iter().filter(|class| class.creatable) {
@@ -522,6 +575,7 @@ unsafe fn register_server() -> Result<(), i32> {
 
 unsafe fn unregister_server() -> Result<(), i32> {
     let descriptor = descriptor()?;
+    check_registry_names(descriptor)?;
     for class in descriptor.classes.iter().filter(|class| class.creatable) {
         let clsid_key = format!("Software\\Classes\\CLSID\\{{{}}}", class.clsid);
         delete_tree(&clsid_key);
@@ -671,8 +725,10 @@ unsafe fn delete_tree(path: &str) {
 
 unsafe fn module_path() -> Result<String, i32> {
     let mut buffer = vec![0u16; 32768];
-    let len = GetModuleFileNameW(MODULE_HANDLE, buffer.as_mut_ptr(), buffer.len() as u32);
-    if len == 0 {
+    let module = MODULE_HANDLE.load(Ordering::Acquire);
+    let len = GetModuleFileNameW(module, buffer.as_mut_ptr(), buffer.len() as u32);
+    // The buffer's whole length means a path that was cut off.
+    if len == 0 || len as usize >= buffer.len() {
         return Err(SELFREG_E_CLASS);
     }
     Ok(String::from_utf16_lossy(&buffer[..len as usize]))
@@ -692,7 +748,11 @@ fn guid_matches_text(guid: &GUID, text: &str) -> bool {
 fn parse_guid_text(text: &str) -> Option<GUID> {
     let text = text.trim_matches(|ch| ch == '{' || ch == '}');
     let parts: Vec<&str> = text.split('-').collect();
-    if parts.len() != 5 || parts[3].len() != 4 || parts[4].len() != 12 {
+    if parts.iter().map(|part| part.len()).ne([8, 4, 4, 4, 12])
+        || !parts
+            .iter()
+            .all(|part| part.bytes().all(|byte| byte.is_ascii_hexdigit()))
+    {
         return None;
     }
     let data1 = u32::from_str_radix(parts[0], 16).ok()?;

@@ -216,7 +216,7 @@ pub struct Detached(Vec<ActiveExecutor>);
 
 /// Takes away the registrations made since there were `depth`: their run is about to park.
 pub fn detach(depth: usize) -> Detached {
-    Detached(EXECUTORS.with_borrow_mut(|stack| stack.split_off(depth)))
+    Detached(EXECUTORS.with_borrow_mut(|stack| stack.split_off(depth.min(stack.len()))))
 }
 
 impl Detached {

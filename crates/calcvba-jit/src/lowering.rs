@@ -5942,7 +5942,21 @@ impl<'a> LowerFunc<'a> {
                         (actual, param_ty),
                         (CalcTy::Variant, _) | (CalcTy::Object(_), CalcTy::Object(_))
                     );
-                if actual != param_ty && !same_array_element && !variant_reference && !field_copy {
+                // An object of a type library has one number in each program, so a procedure of the
+                // project referred to knows `Range` by another.
+                let library_object = matches!(
+                    (actual, param_ty),
+                    (
+                        CalcTy::Object(ObjClass::ComIface(_)),
+                        CalcTy::Object(ObjClass::ComIface(_))
+                    )
+                );
+                if actual != param_ty
+                    && !same_array_element
+                    && !variant_reference
+                    && !field_copy
+                    && !library_object
+                {
                     return Err(JitError::unsupported(format!(
                         "M4-4 static call subset requires exact ByRef type match, got {actual:?} for {param_ty:?} at {place:?}"
                     )));
@@ -8652,7 +8666,7 @@ impl<'a> LowerFunc<'a> {
             CalcTerminator::GoSub { target, ret } => {
                 let ret = builder.ins().iconst(types::I32, ret.0 as i64);
                 let callee = self.import(builder, module, self.imports.gosub_push);
-                let call = builder.ins().call(callee, &[self.run, ret]);
+                let call = builder.ins().call(callee, &[self.state, self.run, ret]);
                 let status = builder.inst_results(call)[0];
                 self.return_if_not_ok(builder, status);
                 self.steps_to_register(builder);

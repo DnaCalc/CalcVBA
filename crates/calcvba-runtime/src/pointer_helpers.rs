@@ -12,6 +12,7 @@ mod record_pin {
         Unicode,
         Ansi,
     }
+    use crate::object_ref::{ObjectRef, RawRuntimeIUnknown};
     use crate::safe_array::{SafeArray, SafeArrayBound};
     use crate::{
         Variant as Value,
@@ -114,7 +115,15 @@ mod record_pin {
     /// keep their provenance. Objects and records are refused, as `from_value` refuses them.
     pub(super) unsafe fn value_from_native(input: *const VARIANT) -> Result<Value, String> {
         // SAFETY: the caller's live VARIANT, laid out as the runtime cell.
-        let copy = unsafe { Value::from_trusted_cell(&input.cast::<crate::VariantCore>().read()) }?;
+        let cell = unsafe { input.cast::<crate::VariantCore>().read() };
+        if crate::VarType::from_u16(cell.raw_vt()).is_none() {
+            return Err(format!(
+                "a record's Variant holds the Automation type {:#06x}, which VBA has not",
+                cell.raw_vt()
+            ));
+        }
+        // SAFETY: as above.
+        let copy = unsafe { Value::from_trusted_cell(&cell) }?;
         let copy = if copy.vtype() == crate::VarType::ByRef {
             copy.try_clone()?
         } else {
@@ -326,10 +335,27 @@ mod record_pin {
                         project_field(element, src.add(i * source), dst.add(i * target), from, to)?;
                     }
                 }
-                // The projection borrows object and array pointers: it holds no reference of
-                // its own and never releases them. Direct record passing (dc-yqq0.7) removes it.
-                Field::Object | Field::DynamicArray { .. } => {
-                    ptr::copy_nonoverlapping(src, dst, core::mem::size_of::<*const ()>())
+                // Each side holds a reference and an array of its own, so either can be
+                // released, or replaced by the callee, without the other.
+                Field::Object => {
+                    let object = ObjectRef::from_raw_iunknown_addref(
+                        src.cast::<*mut RawRuntimeIUnknown>().read(),
+                    );
+                    let old = dst
+                        .cast::<*mut RawRuntimeIUnknown>()
+                        .replace(object.map_or(ptr::null_mut(), ObjectRef::into_raw_iunknown));
+                    drop(ObjectRef::from_raw_iunknown_owned(old));
+                }
+                Field::DynamicArray { element } => {
+                    let record = element.array_record_layout();
+                    let array = SafeArray::try_clone_from_raw_safearray(
+                        src.cast::<*mut c_void>().read(),
+                        record.clone(),
+                    )?;
+                    let old = dst
+                        .cast::<*mut c_void>()
+                        .replace(array.map_or(ptr::null_mut(), SafeArray::into_raw_safearray_ptr));
+                    drop(SafeArray::from_raw_safearray_owned(old, record));
                 }
                 _ => ptr::copy_nonoverlapping(src, dst, kind.storage_shape()?.0),
             }
@@ -357,15 +383,36 @@ mod record_pin {
         }
         Ok(())
     }
+    /// A field of a native record that owns what it points at: its `VARTYPE`, and the layout of
+    /// the elements when it is an array of records.
+    #[derive(Debug)]
+    struct Owner {
+        offset: usize,
+        vt: u32,
+        record: Option<Arc<VbaRecordLayout>>,
+    }
+
     fn owners(
         kind: &Field,
         base: usize,
         representation: Representation,
-        result: &mut Vec<(usize, u32)>,
+        result: &mut Vec<Owner>,
     ) -> Result<(), String> {
+        let mut owner = |vt: u32, record| {
+            result.push(Owner {
+                offset: base,
+                vt,
+                record,
+            });
+        };
         match kind {
-            Field::String => result.push((base, 8)),
-            Field::Variant => result.push((base, 12)),
+            Field::String => owner(8, None),
+            Field::Variant => owner(12, None),
+            Field::Object => owner(9, None),
+            Field::DynamicArray { element } => owner(
+                0x2000 | u32::from(element.array_element_vartype()?),
+                element.array_record_layout(),
+            ),
             Field::Record(layout) => {
                 for (i, field) in layout.fields().iter().enumerate() {
                     owners(
@@ -400,7 +447,7 @@ mod record_pin {
     pub struct AutomationRecord {
         pub(super) words: Vec<u64>,
         layout: Arc<VbaRecordLayout>,
-        owners: Vec<(usize, u32)>,
+        owners: Vec<Owner>,
         representation: Representation,
     }
     impl AutomationRecord {
@@ -513,14 +560,22 @@ mod record_pin {
     }
     impl Drop for AutomationRecord {
         fn drop(&mut self) {
-            for (offset, kind) in &self.owners {
+            for owner in &self.owners {
                 // SAFETY: each owner is initialized at its exact native offset.
                 unsafe {
-                    let cell = self.words.as_mut_ptr().cast::<u8>().add(*offset);
-                    if *kind == 8 {
-                        SysFreeString(cell.cast::<*mut u16>().read());
-                    } else {
-                        variant_clear(cell.cast());
+                    let cell = self.words.as_mut_ptr().cast::<u8>().add(owner.offset);
+                    match owner.vt {
+                        8 => SysFreeString(cell.cast::<*mut u16>().read()),
+                        9 => drop(ObjectRef::from_raw_iunknown_owned(
+                            cell.cast::<*mut RawRuntimeIUnknown>().read(),
+                        )),
+                        12 => {
+                            variant_clear(cell.cast());
+                        }
+                        _ => drop(SafeArray::from_raw_safearray_owned(
+                            cell.cast::<*mut c_void>().read(),
+                            owner.record.clone(),
+                        )),
                     }
                 }
             }
@@ -579,8 +634,15 @@ mod record_pin {
                         )?;
                     }
                     let mut descriptor = vec![result.layout.size() as u32, fields.len() as u32];
-                    for (offset, kind) in fields {
-                        descriptor.extend([offset as u32, kind]);
+                    for owner in fields {
+                        // `SafeArrayCopy` cannot copy the records of such an array: its
+                        // descriptor names no `IRecordInfo`.
+                        if owner.record.is_some() {
+                            return Err("an array of records with an array of records in them \
+                                        cannot be passed to a Declare"
+                                .into());
+                        }
+                        descriptor.extend([owner.offset as u32, owner.vt]);
                     }
                     let mut hash = 0xcbf29ce484222325u64;
                     for word in &descriptor {

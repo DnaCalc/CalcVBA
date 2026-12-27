@@ -379,8 +379,10 @@ object per line. The connecting side speaks first.
   `CALCVBA_DEBUG_TOKEN`, not on the command line. It accepts only a hello
   that carries that token.
 - **Attach.** The host listens with `--listen` and writes
-  `<temp>/calcvba-debug/<pid>.json` with the port and token (mode 0600 on
-  Unix). It waits for the first adapter that presents the token, and removes
+  `<pid>.json` with the port and token in `<temp>\calcvba-debug` on Windows
+  and, on Unix, in `$XDG_RUNTIME_DIR/calcvba-debug` or
+  `<temp>/calcvba-debug-<uid>` (folder 0700, file 0600; a folder that another
+  user owns or can open is refused). It waits for the first adapter that presents the token, and removes
   the file when it exits. The adapter attaches by process id through that
   file, or by port and token.
 - **Attach to running VBA.** With `--no-wait` the host runs at once. A

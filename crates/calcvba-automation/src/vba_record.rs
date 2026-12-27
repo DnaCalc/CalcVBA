@@ -644,6 +644,22 @@ impl VbaRecordLayout {
         self.fields.iter().any(|field| text(&field.kind))
     }
 
+    /// Whether the record holds a dynamic array of records, directly or in a nested record or
+    /// array.
+    pub fn holds_record_array(&self) -> bool {
+        fn array(kind: &VbaRecordFieldKind) -> bool {
+            match kind {
+                VbaRecordFieldKind::DynamicArray { element } => {
+                    matches!(**element, VbaRecordFieldKind::Record(_)) || array(element)
+                }
+                VbaRecordFieldKind::Record(layout) => layout.holds_record_array(),
+                VbaRecordFieldKind::FixedArray { element, .. } => array(element),
+                _ => false,
+            }
+        }
+        self.fields.iter().any(|field| array(&field.kind))
+    }
+
     pub fn size(&self) -> usize {
         self.size
     }
@@ -1108,7 +1124,9 @@ impl VbaRecord {
         let buffer_bytes = if self.is_view() {
             self.layout.size
         } else {
-            core::mem::size_of_val(self.data.as_slice())
+            // Not through a slice of the buffer: `start` is written through, and a shared borrow
+            // of the whole would end its right to.
+            self.data.len() * core::mem::size_of::<u64>()
         };
         if self.layout.size > buffer_bytes || end > buffer_bytes {
             return Err(format!(

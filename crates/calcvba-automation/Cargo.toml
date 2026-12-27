@@ -13,7 +13,6 @@ live-counters = []
 
 [dependencies]
 serde.workspace = true
-rkyv.workspace = true
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows-sys = { version = "0.59", features = [

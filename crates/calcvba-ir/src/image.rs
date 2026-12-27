@@ -226,6 +226,13 @@ fn check_record_layout_refs(index: usize, program: &CalcProgram) -> Result<(), C
                 .iter()
                 .map(|local| &local.ty)
                 .chain(func.temps.iter())
+                .chain(func.blocks.iter().flat_map(|block| {
+                    block.instrs.iter().filter_map(|inst| match inst {
+                        crate::inst::CalcInst::Box { from: ty, .. }
+                        | crate::inst::CalcInst::Unbox { to: ty, .. } => Some(ty),
+                        _ => None,
+                    })
+                }))
         }))
         .chain(
             program

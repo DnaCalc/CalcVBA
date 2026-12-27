@@ -10,6 +10,19 @@ pub fn value_helper_signatures() -> &'static [(&'static str, &'static [ir::Type]
 }
 
 /// Dynamic Raise now requires the extended native context's runtime services.
+/// The field `index` of the record held in `slot`.
+fn record_field(
+    layout: &ScalarLayout,
+    slot: usize,
+    index: usize,
+) -> Result<&calcvba_runtime::vba_record::VbaRecordFieldLayout, String> {
+    layout
+        .record_slots
+        .get(&slot)
+        .and_then(|record| record.fields().get(index))
+        .ok_or_else(|| "record operand without its layout".into())
+}
+
 /// Refuse an older template/consumer pairing instead of reading beyond its context.
 pub fn value_helper_version(name: &str) -> u16 {
     if matches!(
@@ -207,7 +220,11 @@ pub fn compile_native_scalars(
         }) {
             return Err(problem(func, "native path does not yet admit this carrier"));
         }
-        for record in layout.record_slots.values() {
+        for record in layout
+            .record_slots
+            .values()
+            .chain(layout.array_record_slots.values().map(|(_, record)| record))
+        {
             values::record_descriptor(record).map_err(|e| problem(func, e))?;
         }
         for (_, proc, _) in &layout.class_calls {
@@ -499,7 +516,18 @@ pub fn compile_native_scalars(
                     | CalcInst::CallNative {
                         callee: CalcNativeCallee::Builtin(_),
                         ..
-                    } => {}
+                    } => {
+                        if let CalcInst::CallNative { args, .. } = inst
+                            && args.iter().any(|arg| {
+                                matches!(
+                                    arg,
+                                    CalcCallArg::Named { .. } | CalcCallArg::ByValOverride(_)
+                                )
+                            })
+                        {
+                            return Err(problem(func, "named or ByVal argument of a built-in"));
+                        }
+                    }
                     CalcInst::MakeRef { .. } | CalcInst::ReleaseRef { .. } => {
                         return Err(problem(
                             func,
@@ -562,13 +590,18 @@ pub fn compile_native_scalars(
                             return Err(problem(func, "record operand"));
                         };
                         let slot = layout.slot(*place).map_err(|e| problem(func, e))?;
-                        let field = &layout.record_slots[&slot].fields()[*index];
+                        let field =
+                            record_field(&layout, slot, *index).map_err(|e| problem(func, e))?;
                         values::field_kind(field.kind()).map_err(|e| problem(func, e))?;
                     }
                     CalcInst::RecordSet { record, index, .. } => {
                         let slot = layout.slot(*record).map_err(|e| problem(func, e))?;
-                        values::field_kind(layout.record_slots[&slot].fields()[*index].kind())
-                            .map_err(|e| problem(func, e))?;
+                        values::field_kind(
+                            record_field(&layout, slot, *index)
+                                .map_err(|e| problem(func, e))?
+                                .kind(),
+                        )
+                        .map_err(|e| problem(func, e))?;
                     }
                     CalcInst::RecordArrayGet {
                         record,
@@ -581,7 +614,9 @@ pub fn compile_native_scalars(
                         };
                         let slot = layout.slot(*place).map_err(|e| problem(func, e))?;
                         values::array_field_kind(
-                            layout.record_slots[&slot].fields()[*index].kind(),
+                            record_field(&layout, slot, *index)
+                                .map_err(|e| problem(func, e))?
+                                .kind(),
                             indices.len(),
                         )
                         .map_err(|e| problem(func, e))?;
@@ -594,7 +629,9 @@ pub fn compile_native_scalars(
                     } => {
                         let slot = layout.slot(*record).map_err(|e| problem(func, e))?;
                         values::array_field_kind(
-                            layout.record_slots[&slot].fields()[*index].kind(),
+                            record_field(&layout, slot, *index)
+                                .map_err(|e| problem(func, e))?
+                                .kind(),
                             indices.len(),
                         )
                         .map_err(|e| problem(func, e))?;

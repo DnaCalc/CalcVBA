@@ -1759,10 +1759,9 @@ unsafe fn put_typed_safe_array_element(
             let object = value
                 .as_object_ref()
                 .ok_or_else(|| format!("expected Object SAFEARRAY element, got {value:?}"))?;
-            let unknown = object
-                .query_iunknown()
-                .raw_iunknown()
-                .cast::<core::ffi::c_void>();
+            // The queried reference lives until the array has its own.
+            let queried = object.query_iunknown();
+            let unknown = queried.raw_iunknown().cast::<core::ffi::c_void>();
             SafeArrayPutElement(psa.cast_const(), indices.as_ptr(), unknown.cast_const())
         }
         VT_DECIMAL_VALUE => {

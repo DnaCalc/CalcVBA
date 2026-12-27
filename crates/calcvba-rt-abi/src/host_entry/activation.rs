@@ -1361,20 +1361,22 @@ pub unsafe extern "C" fn slot_read(
     kind: u32,
     out: *mut ScalarBits,
 ) -> i32 {
-    let Some(ty) = decode_kind(kind) else {
-        return 5;
-    };
-    // SAFETY: inherited checked native-entry contract.
-    match unsafe { read_slot(raw, index, ty) } {
-        Ok(bits) => {
-            // SAFETY: caller supplies one aligned writable output cell.
-            unsafe {
-                out.write(bits);
+    crate::with_status(|| {
+        let Some(ty) = decode_kind(kind) else {
+            return 5;
+        };
+        // SAFETY: inherited checked native-entry contract.
+        match unsafe { read_slot(raw, index, ty) } {
+            Ok(bits) => {
+                // SAFETY: caller supplies one aligned writable output cell.
+                unsafe {
+                    out.write(bits);
+                }
+                0
             }
-            0
+            Err(error) => error,
         }
-        Err(error) => error,
-    }
+    })
 }
 
 /// # Safety
@@ -1385,20 +1387,22 @@ pub unsafe extern "C" fn global_read(
     kind: u32,
     out: *mut ScalarBits,
 ) -> i32 {
-    let Some(ty) = decode_kind(kind) else {
-        return 5;
-    };
-    // SAFETY: inherited generated entry contract.
-    match unsafe { read_global(raw, index, ty) } {
-        Ok(bits) => {
-            // SAFETY: generated entry supplies one aligned writable output cell.
-            unsafe {
-                out.write(bits);
+    crate::with_status(|| {
+        let Some(ty) = decode_kind(kind) else {
+            return 5;
+        };
+        // SAFETY: inherited generated entry contract.
+        match unsafe { read_global(raw, index, ty) } {
+            Ok(bits) => {
+                // SAFETY: generated entry supplies one aligned writable output cell.
+                unsafe {
+                    out.write(bits);
+                }
+                0
             }
-            0
+            Err(error) => error,
         }
-        Err(error) => error,
-    }
+    })
 }
 /// # Safety
 /// Same lease/slot/input contracts as write_slot. No panic may cross this entry.
@@ -1408,11 +1412,13 @@ pub unsafe extern "C" fn slot_write(
     kind: u32,
     value: *const ScalarBits,
 ) -> i32 {
-    let Some(ty) = decode_kind(kind) else {
-        return 5;
-    };
-    // SAFETY: inherited generated entry contract.
-    unsafe { write_slot(raw, index, ty, value) }.map_or_else(|e| e, |()| 0)
+    crate::with_status(|| {
+        let Some(ty) = decode_kind(kind) else {
+            return 5;
+        };
+        // SAFETY: inherited generated entry contract.
+        unsafe { write_slot(raw, index, ty, value) }.map_or_else(|e| e, |()| 0)
+    })
 }
 /// # Safety
 /// raw is a live unique activation outside an instruction's callback.
@@ -1438,8 +1444,10 @@ unsafe fn clear_slot(raw: *mut RawActivation, index: usize, ty: ScalarType) -> R
 /// # Safety
 /// raw/index name a retained initialized actual Variant slot; no entry overlaps.
 pub unsafe extern "C" fn clear_variant(raw: *mut RawActivation, index: usize) -> i32 {
-    // SAFETY: generated caller supplies the checked slot's exact carrier.
-    unsafe { clear_slot(raw, index, ScalarType::Variant) }.map_or_else(|e| e, |()| 0)
+    crate::with_status(|| {
+        // SAFETY: generated caller supplies the checked slot's exact carrier.
+        unsafe { clear_slot(raw, index, ScalarType::Variant) }.map_or_else(|e| e, |()| 0)
+    })
 }
 pub fn kind(ty: ScalarType) -> u32 {
     match ty {
@@ -1487,19 +1495,21 @@ pub unsafe extern "C" fn result_write(
     kind: u32,
     output: *mut ScalarBits,
 ) -> i32 {
-    let Some(ty) = decode_kind(kind) else {
-        return 5;
-    };
-    // SAFETY: success initialized the advertised native output carrier.
-    let value = match unsafe { calcvba_host_api::value::take_result(ty, output) } {
-        Ok(value) => value,
-        Err(e) => return e,
-    };
-    if ty == ScalarType::Void {
-        return 0;
-    }
-    // SAFETY: the successful exact result transfers into this admitted slot.
-    unsafe { write_owned(raw, index, ty, value) }.map_or_else(|e| e, |()| 0)
+    crate::with_status(|| {
+        let Some(ty) = decode_kind(kind) else {
+            return 5;
+        };
+        // SAFETY: success initialized the advertised native output carrier.
+        let value = match unsafe { calcvba_host_api::value::take_result(ty, output) } {
+            Ok(value) => value,
+            Err(e) => return e,
+        };
+        if ty == ScalarType::Void {
+            return 0;
+        }
+        // SAFETY: the successful exact result transfers into this admitted slot.
+        unsafe { write_owned(raw, index, ty, value) }.map_or_else(|e| e, |()| 0)
+    })
 }
 /// # Safety
 /// Same result-transfer contract as result_write; the IID words are a checked
@@ -1513,27 +1523,29 @@ pub unsafe extern "C" fn result_write_checked(
     iid_low: u64,
     iid_high: u64,
 ) -> i32 {
-    let Some(ty) = decode_kind(kind) else {
-        return 5;
-    };
-    // SAFETY: generated success initialized this exact output carrier.
-    let value = match unsafe { calcvba_host_api::value::take_result(ty, output) } {
-        Ok(value) => value,
-        Err(e) => return e,
-    };
-    if iid_low != 0 || iid_high != 0 {
-        let mut iid = [0u8; 16];
-        iid[..8].copy_from_slice(&iid_low.to_le_bytes());
-        iid[8..].copy_from_slice(&iid_high.to_le_bytes());
-        if !value.has_interface(iid) {
-            return 13;
+    crate::with_status(|| {
+        let Some(ty) = decode_kind(kind) else {
+            return 5;
+        };
+        // SAFETY: generated success initialized this exact output carrier.
+        let value = match unsafe { calcvba_host_api::value::take_result(ty, output) } {
+            Ok(value) => value,
+            Err(e) => return e,
+        };
+        if iid_low != 0 || iid_high != 0 {
+            let mut iid = [0u8; 16];
+            iid[..8].copy_from_slice(&iid_low.to_le_bytes());
+            iid[8..].copy_from_slice(&iid_high.to_le_bytes());
+            if !value.has_interface(iid) {
+                return 13;
+            }
         }
-    }
-    if ty == ScalarType::Void {
-        return 0;
-    }
-    // SAFETY: this exact checked result transfers into the admitted destination.
-    unsafe { write_owned(raw, index, ty, value) }.map_or_else(|e| e, |()| 0)
+        if ty == ScalarType::Void {
+            return 0;
+        }
+        // SAFETY: this exact checked result transfers into the admitted destination.
+        unsafe { write_owned(raw, index, ty, value) }.map_or_else(|e| e, |()| 0)
+    })
 }
 
 /// Release an owned native slot result when VBA ignores a Function's value.
@@ -1564,22 +1576,24 @@ pub unsafe extern "C" fn literal_string(
     length: usize,
     output: *mut ScalarBits,
 ) -> i32 {
-    // SAFETY: generated caller retains the complete original literal allocation.
-    let text = match std::str::from_utf8(unsafe { std::slice::from_raw_parts(bytes, length) }) {
-        Ok(text) => text,
-        Err(_) => return 5,
-    };
-    // SAFETY: frame owns the new BSTR until the instruction completes.
-    match unsafe { pin_value(raw, Value::String(text.into())) } {
-        Ok(bits) => {
-            // SAFETY: checked output extent.
-            unsafe {
-                output.write(bits);
+    crate::with_status(|| {
+        // SAFETY: generated caller retains the complete original literal allocation.
+        let text = match std::str::from_utf8(unsafe { std::slice::from_raw_parts(bytes, length) }) {
+            Ok(text) => text,
+            Err(_) => return 5,
+        };
+        // SAFETY: frame owns the new BSTR until the instruction completes.
+        match unsafe { pin_value(raw, Value::String(text.into())) } {
+            Ok(bits) => {
+                // SAFETY: checked output extent.
+                unsafe {
+                    output.write(bits);
+                }
+                0
             }
-            0
+            Err(e) => e,
         }
-        Err(e) => e,
-    }
+    })
 }
 /// # Safety
 /// raw retains Variant scratch storage; output is one aligned writable carrier.
@@ -1588,23 +1602,25 @@ pub unsafe extern "C" fn constant_variant(
     null: u32,
     output: *mut ScalarBits,
 ) -> i32 {
-    // 0 Empty, 1 Null, 2 Missing (DISP_E_PARAMNOTFOUND).
-    let value = match null {
-        0 => Variant::empty(),
-        2 => crate::ox_const_variant(&calcvba_ir::CalcConst::Missing),
-        _ => Variant::null(),
-    };
-    // SAFETY: frame owns the actual inline Variant until instruction completion.
-    match unsafe { pin_value(raw, Value::Variant(value)) } {
-        Ok(bits) => {
-            // SAFETY: checked output extent.
-            unsafe {
-                output.write(bits);
+    crate::with_status(|| {
+        // 0 Empty, 1 Null, 2 Missing (DISP_E_PARAMNOTFOUND).
+        let value = match null {
+            0 => Variant::empty(),
+            2 => crate::ox_const_variant(&calcvba_ir::CalcConst::Missing),
+            _ => Variant::null(),
+        };
+        // SAFETY: frame owns the actual inline Variant until instruction completion.
+        match unsafe { pin_value(raw, Value::Variant(value)) } {
+            Ok(bits) => {
+                // SAFETY: checked output extent.
+                unsafe {
+                    output.write(bits);
+                }
+                0
             }
-            0
+            Err(e) => e,
         }
-        Err(e) => e,
-    }
+    })
 }
 
 /// # Safety
@@ -1615,15 +1631,20 @@ pub unsafe extern "C" fn check_object_interface(
     low: u64,
     high: u64,
 ) -> i32 {
-    let mut iid = [0; 16];
-    iid[..8].copy_from_slice(&low.to_le_bytes());
-    iid[8..].copy_from_slice(&high.to_le_bytes());
-    // SAFETY: inherited canonical IUnknown carrier contract; header inspection
-    // happens only after the factory vtable proof in retain_bits.
-    match unsafe {
-        calcvba_host_api::value::retain_bits(ScalarType::HostObject, ScalarBits::object(pointer))
-    } {
-        Ok(value) if value.has_interface(iid) => 0,
-        _ => 13,
-    }
+    crate::with_status(|| {
+        let mut iid = [0; 16];
+        iid[..8].copy_from_slice(&low.to_le_bytes());
+        iid[8..].copy_from_slice(&high.to_le_bytes());
+        // SAFETY: inherited canonical IUnknown carrier contract; header inspection
+        // happens only after the factory vtable proof in retain_bits.
+        match unsafe {
+            calcvba_host_api::value::retain_bits(
+                ScalarType::HostObject,
+                ScalarBits::object(pointer),
+            )
+        } {
+            Ok(value) if value.has_interface(iid) => 0,
+            _ => 13,
+        }
+    })
 }

@@ -252,6 +252,9 @@ mod dispatch_impl {
         let resolve = |guid: &crate::Guid, size: u32| descriptor.resolve_project_record(guid, size);
         if vt == VT_RECORD {
             let layout = record.ok_or(DISP_E_TYPEMISMATCH)?;
+            if layout.holds_record_array() {
+                return Err(DISP_E_TYPEMISMATCH);
+            }
             // SAFETY: the supplied record layout describes the caller's live record payload.
             let rec = unsafe { VbaRecord::clone_from_raw(target, Arc::clone(layout)) }
                 .map_err(|_| DISP_E_TYPEMISMATCH)?;
@@ -318,7 +321,9 @@ mod dispatch_impl {
         if vt == VT_RECORD {
             let layout = record.ok_or(DISP_E_TYPEMISMATCH)?;
             let new = value.as_vba_record().ok_or(DISP_E_TYPEMISMATCH)?;
-            if !new.layout().matches_nominal(layout) {
+            // A dynamic array of records inside a record has an `IRecordInfo` in Automation
+            // and a layout of our own here; that is not translated yet, so it is refused.
+            if !new.layout().matches_nominal(layout) || layout.holds_record_array() {
                 return Err(DISP_E_TYPEMISMATCH);
             }
             // SAFETY: the target has the declared layout. Dereferenced arguments are live and

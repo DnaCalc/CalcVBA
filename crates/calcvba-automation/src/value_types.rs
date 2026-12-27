@@ -11,9 +11,6 @@ macro_rules! define_i32_handle {
             Ord,
             Hash,
             Default,
-            rkyv::Archive,
-            rkyv::Serialize,
-            rkyv::Deserialize,
             serde::Serialize,
             serde::Deserialize,
         )]
@@ -62,9 +59,6 @@ define_i32_handle!(DynLinkSymbol);
     Ord,
     Hash,
     Default,
-    rkyv::Archive,
-    rkyv::Serialize,
-    rkyv::Deserialize,
     serde::Serialize,
     serde::Deserialize,
 )]
@@ -85,9 +79,6 @@ pub enum F64Subtype {
     Ord,
     Hash,
     Default,
-    rkyv::Archive,
-    rkyv::Serialize,
-    rkyv::Deserialize,
     serde::Serialize,
     serde::Deserialize,
 )]
@@ -150,9 +141,6 @@ impl core::fmt::Display for F64Value {
     Ord,
     Hash,
     Default,
-    rkyv::Archive,
-    rkyv::Serialize,
-    rkyv::Deserialize,
     serde::Serialize,
     serde::Deserialize,
 )]

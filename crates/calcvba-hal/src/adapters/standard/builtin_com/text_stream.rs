@@ -286,7 +286,14 @@ impl TextStream {
                     };
                     let lines = usize::try_from(long_arg(host, Some(lines), 0)?)
                         .map_err(|_| fault(host, 5))?;
-                    [13, 10].repeat(lines)
+                    // In parts: the count is the macro's, and the text can be larger than memory.
+                    const PART: usize = 32_768;
+                    let part = [13, 10].repeat(lines.min(PART));
+                    for _ in 1..lines.div_ceil(PART) {
+                        write_units(host, file, *unicode, &part)?;
+                        *position = position.advance(&part);
+                    }
+                    part[..2 * (lines - lines.saturating_sub(1) / PART * PART)].to_vec()
                 } else {
                     let [arg] = ordered_arguments(host, args, ["text"])?;
                     let mut units = match arg {
@@ -302,25 +309,35 @@ impl TextStream {
                     }
                     units
                 };
-                let bytes = if *unicode {
-                    units.iter().copied().flat_map(u16::to_le_bytes).collect()
-                } else {
-                    ansi_encode_units(&units)
-                };
-                file.write(&bytes, host.file_time()).map_err(|error| {
-                    com_file_error(
-                        host,
-                        "fso_text_stream_write",
-                        std::path::Path::new(""),
-                        error,
-                    )
-                })?;
+                write_units(host, file, *unicode, &units)?;
                 *position = position.advance(&units);
                 Ok(Variant::empty())
             }
             _ => Err(fault(host, 438)),
         }
     }
+}
+
+/// Writes text to an output stream in its encoding.
+fn write_units(
+    host: &StandardHostServices,
+    file: &mut WriteStream,
+    unicode: bool,
+    units: &[u16],
+) -> HalResult<()> {
+    let bytes = if unicode {
+        units.iter().copied().flat_map(u16::to_le_bytes).collect()
+    } else {
+        ansi_encode_units(units)
+    };
+    file.write(&bytes, host.file_time()).map_err(|error| {
+        com_file_error(
+            host,
+            "fso_text_stream_write",
+            std::path::Path::new(""),
+            error,
+        )
+    })
 }
 
 fn bool_arg(

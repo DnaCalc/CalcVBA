@@ -57,6 +57,45 @@ pub struct WindowsComClientState {
     /// braced uppercase IID string so the registry read happens once per IID, not
     /// once per call. Holds no COM references — needs no teardown in `Drop`.
     psoa_interface_iid_cache: BTreeMap<String, bool>,
+    /// What left the state while its lock was held. Releasing a COM reference can run the
+    /// object's own code, which may come back to this state, so the `_shared` functions let
+    /// these go after they unlock (see [`unlocked`]).
+    retired: Retired,
+}
+
+/// References and callback values taken out of the client state, released when dropped.
+#[derive(Debug, Default)]
+struct Retired {
+    /// Interface pointers with one owned reference each (never zero).
+    references: Vec<usize>,
+    callbacks: Vec<crate::ComEventCallback>,
+}
+
+impl Retired {
+    /// Takes over one reference; 0 is nothing.
+    fn reference(&mut self, pointer: usize) {
+        if pointer != 0 {
+            self.references.push(pointer);
+        }
+    }
+}
+
+impl Drop for Retired {
+    fn drop(&mut self) {
+        for pointer in self.references.drain(..) {
+            // SAFETY: each entry is one owned reference that `reference` took over; an
+            // IDispatch pointer releases through the same IUnknown slot.
+            unsafe { release_unknown(pointer as *mut core::ffi::c_void) };
+        }
+    }
+}
+
+/// Unlocks the state, and only then releases what the locked step took out of it.
+pub(crate) fn unlocked<T>(mut state: MutexGuard<'_, WindowsComClientState>, value: T) -> T {
+    let retired = std::mem::take(&mut state.retired);
+    drop(state);
+    drop(retired);
+    value
 }
 
 impl WindowsComClientState {
@@ -172,29 +211,25 @@ fn callback_sink(
             release_unbound_event_dispatches(args);
             return false;
         };
-        let mut state = match com_state.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        if !state.subscriptions.contains_key(&subscription) {
-            release_unbound_event_dispatches(args);
-            return false;
-        }
+        // Made before the lock and dropped after it: releasing an object can run its code.
         let values = args
             .iter()
             .map(|arg| match arg {
                 WindowsEventArg::Value(value) => value.clone(),
                 WindowsEventArg::Dispatch(dispatch) => {
                     // SAFETY: the sink retained this IDispatch reference for transfer to
-                    // the runtime state. `bind_native_dispatch_result` consumes it.
-                    let object = unsafe {
-                        bind_native_dispatch_result(&mut state, *dispatch, "<com-event-arg>")
-                    };
-                    Variant::from_object_ref(object)
+                    // the runtime state. `native_dispatch_object` consumes it.
+                    Variant::from_object_ref(unsafe { native_dispatch_object(*dispatch) })
                 }
             })
             .collect::<Vec<_>>();
-        state.queue_callback_for_subscription(subscription, &values)
+        let mut state = match com_state.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        let queued = state.subscriptions.contains_key(&subscription)
+            && state.queue_callback_for_subscription(subscription, &values);
+        unlocked(state, queued)
     })
 }
 
@@ -339,13 +374,25 @@ pub fn collect_stale_callbacks_for_subscription(
         .collect()
 }
 
+/// The `IDispatch` pointer of a foreign object, borrowed from `object`. An object that a server
+/// returned as `IUnknown` and that does not answer `IDispatch` has no members to call by name.
+fn foreign_native_dispatch(object: &ObjectRef) -> Result<*mut RawIDispatch, String> {
+    let raw = object.raw_iunknown();
+    // SAFETY: the ObjectRef retains a live COM interface; the queried reference is given back.
+    unsafe {
+        let queried = crate::query_dispatch_from_unknown(raw.cast())?;
+        release_dispatch(queried);
+    }
+    Ok(raw.cast())
+}
+
 pub fn resolve_bound_native_dispatch(
     state: &WindowsComClientState,
     object: ObjectRef,
 ) -> Result<*mut RawIDispatch, String> {
     // A foreign object that is its interface pointer needs no binding (step 8a).
     if !object.is_compat_object() {
-        return Ok(object.raw_iunknown().cast());
+        return foreign_native_dispatch(&object);
     }
     let Some(binding) = state.bindings.get(&state.token_for_object(&object)) else {
         return Err(format!(
@@ -456,10 +503,18 @@ pub unsafe fn bind_native_dispatch_result(
     dispatch: *mut RawIDispatch,
     prog_id_hint: &str,
 ) -> ObjectRef {
+    let _ = (state, prog_id_hint);
+    // SAFETY: the caller's one reference, as this function requires.
+    unsafe { native_dispatch_object(dispatch) }
+}
+
+/// # Safety
+///
+/// dispatch must be null or carry one retained IDispatch reference owned by the caller.
+unsafe fn native_dispatch_object(dispatch: *mut RawIDispatch) -> ObjectRef {
     if dispatch.is_null() {
         return ObjectRef::from_compat_identity(0);
     }
-    let _ = (state, prog_id_hint);
     // Project objects carry their own `ClassDualVtbl` (`CompatObjectBase`) and foreign objects
     // are their interface pointers, so both cross as themselves with no wrapper or unwrap:
     // the caller's reference moves directly into `ObjectRef`.
@@ -489,8 +544,7 @@ pub fn release_object_binding(
             .collect();
         for key in bound {
             if let Some(held) = state.app_objects.remove(&key) {
-                // SAFETY: the registry owned exactly this one reference.
-                unsafe { release_dispatch(held as *mut RawIDispatch) };
+                state.retired.reference(held);
             }
         }
         // A foreign object is its interface pointer and has no binding: its references are its
@@ -500,29 +554,29 @@ pub fn release_object_binding(
             stale_callbacks: BTreeSet::new(),
         });
     }
+    let queued: Vec<_> = if state.bindings.contains_key(&token) {
+        let client = &mut state.inner;
+        client
+            .callbacks
+            .values()
+            .filter(|payload| payload.object == token.raw())
+            .cloned()
+            .collect()
+    } else {
+        Vec::new()
+    };
+    // The clones keep the values alive past the removal below, which happens under the lock.
+    state.retired.callbacks.extend(queued);
     let Some((binding, transports, stale_callbacks)) = state.release_object_state(token) else {
         return Err(format!(
             "COM-E-OBJECT-MISSING: unknown COM object token {}",
             object.raw()
         ));
     };
-    if binding.native_dispatch != 0 {
-        // SAFETY: `release_object_state` just removed this binding from the map, so this
-        // frame is the exclusive owner of the map's single retained `IDispatch` reference
-        // (established at bind time); the non-zero check guarantees the reference exists
-        // and the binding is dropped after, so it is released exactly once.
-        unsafe {
-            release_dispatch(binding.native_dispatch as *mut RawIDispatch);
-        }
-    }
-    if binding.native_unknown != 0 {
-        // SAFETY: same exclusivity as the dispatch release above — the binding was removed
-        // from the map, so this frame owns the single retained `IUnknown` identity
-        // reference obtained at bind time, released exactly once here.
-        unsafe {
-            release_unknown(binding.native_unknown as *mut core::ffi::c_void);
-        }
-    }
+    // `release_object_state` removed the binding from the map, which owned one reference to
+    // each pointer.
+    state.retired.reference(binding.native_dispatch);
+    state.retired.reference(binding.native_unknown);
     Ok(ReleasedWindowsComObject {
         transports,
         stale_callbacks,
@@ -602,12 +656,13 @@ pub fn release_callback(
     state: &mut WindowsComClientState,
     callback: ComCallbackToken,
 ) -> Result<(), String> {
-    let Some(_) = state.callbacks.remove(&callback) else {
+    let Some(payload) = state.callbacks.remove(&callback) else {
         return Err(format!(
             "COM-E-EVENT-CALLBACK-MISSING: unknown callback token {}",
             callback.raw()
         ));
     };
+    state.retired.callbacks.push(payload);
     state.pending_callbacks.retain(|token| *token != callback);
     if state.last_pumped_callback == Some(callback) {
         state.last_pumped_callback = None;
@@ -628,7 +683,9 @@ pub fn remove_subscription_callbacks(
     let stale_callbacks =
         collect_stale_callbacks_for_subscription(state, subscription, entry.object);
     for callback in &stale_callbacks {
-        state.callbacks.remove(callback);
+        if let Some(payload) = state.callbacks.remove(callback) {
+            state.retired.callbacks.push(payload);
+        }
     }
     state
         .pending_callbacks
@@ -649,9 +706,9 @@ pub fn insert_bound_object_binding(
     if binding.native_dispatch != 0 {
         // A native object is its interface pointer: the binding's IDispatch reference moves
         // into the ObjectRef, its identity reference is released, and nothing is kept.
-        // SAFETY: the binding owns one retained reference to each pointer.
+        state.retired.reference(binding.native_unknown);
+        // SAFETY: the binding owns one retained reference to the pointer.
         unsafe {
-            release_unknown(binding.native_unknown as *mut core::ffi::c_void);
             if let Some(object) =
                 ObjectRef::from_raw_iunknown_owned(binding.native_dispatch as *mut _)
             {
@@ -677,8 +734,7 @@ pub fn register_app_object(
         .app_objects
         .insert(class_key.to_string(), dispatch as usize)
     {
-        // SAFETY: the registry owned exactly this one reference.
-        unsafe { release_dispatch(previous as *mut RawIDispatch) };
+        state.retired.reference(previous);
     }
 }
 
@@ -738,7 +794,7 @@ pub fn cache_member_dispid(
 ///
 /// `dispatch` must be a valid live `IDispatch` pointer for the duration of the lookup.
 pub unsafe fn resolve_member_dispid_cached(
-    state: &mut WindowsComClientState,
+    com_state: &Arc<Mutex<WindowsComClientState>>,
     dispatch: *mut RawIDispatch,
     object: ObjectRef,
     binding: &ComBinding,
@@ -762,8 +818,10 @@ pub unsafe fn resolve_member_dispid_cached(
     // SAFETY: forwarded caller contract — this function's `# Safety` requires `dispatch` to
     // be a valid live `IDispatch` for the duration of the lookup, which is exactly what
     // `get_dispid_by_name` requires.
+    // The state is not locked here: the object's code may come back to it.
     let dispid = unsafe { get_dispid_by_name(dispatch, &spec.name) }?;
-    cache_member_dispid(state, object, member, dispid);
+    let mut state = lock_state(com_state, "resolve_member_dispid")?;
+    cache_member_dispid(&mut state, object, member, dispid);
     Ok(Some((dispid, spec)))
 }
 
@@ -827,7 +885,8 @@ pub fn insert_bound_object_binding_shared(
     binding: ComBinding,
 ) -> Result<ObjectRef, String> {
     let mut state = lock_state(com_state, "insert_bound_object_binding")?;
-    Ok(insert_bound_object_binding(&mut state, binding))
+    let object = insert_bound_object_binding(&mut state, binding);
+    Ok(unlocked(state, object))
 }
 
 pub fn register_app_object_shared(
@@ -835,8 +894,16 @@ pub fn register_app_object_shared(
     class_key: &str,
     dispatch: *mut RawIDispatch,
 ) -> Result<(), String> {
-    let mut state = lock_state(com_state, "register_app_object")?;
+    let mut state = match lock_state(com_state, "register_app_object") {
+        Ok(state) => state,
+        Err(message) => {
+            // SAFETY: the caller's one reference, which the registry did not take.
+            unsafe { release_dispatch(dispatch) };
+            return Err(message);
+        }
+    };
     register_app_object(&mut state, class_key, dispatch);
+    unlocked(state, ());
     Ok(())
 }
 
@@ -863,6 +930,10 @@ pub fn resolve_bound_native_dispatch_shared(
     com_state: &Arc<Mutex<WindowsComClientState>>,
     object: ObjectRef,
 ) -> Result<*mut RawIDispatch, String> {
+    if !object.is_compat_object() {
+        // No binding to look up, and the query runs the object's code.
+        return foreign_native_dispatch(&object);
+    }
     let state = lock_state(com_state, "resolve_bound_native_dispatch")?;
     resolve_bound_native_dispatch(&state, object)
 }
@@ -891,12 +962,10 @@ pub unsafe fn bind_native_dispatch_result_shared(
     dispatch: *mut RawIDispatch,
     prog_id_hint: &str,
 ) -> Result<ObjectRef, String> {
-    let mut state = lock_state(com_state, "bind_native_dispatch_result")?;
-    Ok(bind_native_dispatch_result(
-        &mut state,
-        dispatch,
-        prog_id_hint,
-    ))
+    // The object is its interface pointer, so no part of the client state is needed.
+    let _ = (com_state, prog_id_hint);
+    // SAFETY: the caller's one reference, as this function requires.
+    Ok(unsafe { native_dispatch_object(dispatch) })
 }
 
 /// # Safety
@@ -925,7 +994,8 @@ pub fn release_object_binding_shared(
     object: ObjectRef,
 ) -> Result<ReleasedWindowsComObject, String> {
     let mut state = lock_state(com_state, "release_object_binding")?;
-    release_object_binding(&mut state, object)
+    let released = release_object_binding(&mut state, object);
+    unlocked(state, released)
 }
 
 pub fn mark_next_callback_pumped_shared(
@@ -945,7 +1015,7 @@ pub unsafe fn subscribe_event_shared(
     event: ComMemberToken,
 ) -> Result<(ComSubscriptionToken, WindowsComSubscriptionTransport, usize), String> {
     let (binding, expected_arity, subscription) = {
-        let mut state = lock_state(com_state, "subscribe_event")?;
+        let state = lock_state(com_state, "subscribe_event")?;
         let token = state.token_for_object(&object);
         if !state.bindings.contains_key(&token) {
             return Err(format!(
@@ -963,41 +1033,46 @@ pub unsafe fn subscribe_event_shared(
             binding.native_dispatch != 0
                 && event_signature_arity_for_binding(binding, event).is_none()
         });
-        if needs_recovery {
-            let (dispatch, prog_id) = {
-                let binding = state.bindings.get(&token).expect("binding present");
-                (binding.native_dispatch, binding.prog_id_name.clone())
-            };
+        let recovery = state
+            .bindings
+            .get(&token)
+            .filter(|_| needs_recovery)
+            .map(|binding| (binding.native_dispatch, binding.prog_id_name.clone()));
+        // Reading the object's type information runs its code, so the state is not locked.
+        drop(state);
+        let recovered = recovery.and_then(|(dispatch, prog_id)| {
             // SAFETY: `dispatch` is the live `IDispatch` this binding retains for its
             // lifetime (released only on the VM thread, which is the thread inside this
             // call); recovery only reads its type information.
-            let recovered = unsafe {
+            unsafe {
                 crate::windows_typelib_loader::build_metadata_blob_from_dispatch(
                     dispatch as *mut RawIDispatch,
                     &prog_id,
                 )
             }
-            .map(|blob| binding_from_typelib_metadata(prog_id, dispatch, Some(&blob)));
-            if let Some(recovered) = recovered
-                && let Some(stored) = state.bindings.get_mut(&token)
-            {
-                // Merge ONLY the recovered event specs. `build_metadata_blob_from_dispatch`
-                // recovers events-only (its `members` is always empty, by design — walking a
-                // marshalled out-of-process typelib per member is catastrophically slow), so
-                // member calls keep going through the independent live-recovery path. There
-                // is deliberately no `member_specs` merge here: it could only ever copy
-                // empty-over-empty, and a real merge would silently route OOP member calls
-                // onto the slow declined-vtable path this whole design avoids.
-                for (event_token, spec) in recovered.event_specs {
-                    stored.event_specs.entry(event_token).or_insert(spec);
-                }
+            .map(|blob| binding_from_typelib_metadata(prog_id, dispatch, Some(&blob)))
+        });
+        let mut state = lock_state(com_state, "subscribe_event")?;
+        if let Some(recovered) = recovered
+            && let Some(stored) = state.bindings.get_mut(&token)
+        {
+            // Merge ONLY the recovered event specs. `build_metadata_blob_from_dispatch`
+            // recovers events-only (its `members` is always empty, by design — walking a
+            // marshalled out-of-process typelib per member is catastrophically slow), so
+            // member calls keep going through the independent live-recovery path. There
+            // is deliberately no `member_specs` merge here: it could only ever copy
+            // empty-over-empty, and a real merge would silently route OOP member calls
+            // onto the slow declined-vtable path this whole design avoids.
+            for (event_token, spec) in recovered.event_specs {
+                stored.event_specs.entry(event_token).or_insert(spec);
             }
         }
-        let binding = state
-            .bindings
-            .get(&token)
-            .cloned()
-            .expect("binding present");
+        let Some(binding) = state.bindings.get(&token).cloned() else {
+            return Err(format!(
+                "COM-E-EVENT-CONNECTIONPOINT-MISSING: unknown COM object token {}",
+                object.raw()
+            ));
+        };
         let Some(expected_arity) = event_signature_arity_for_binding(&binding, event) else {
             return Err(format!(
                 "COM-E-EVENT-CONNECTIONPOINT-MISSING: object `{}` does not expose event token {}",
@@ -1039,6 +1114,8 @@ pub unsafe fn subscribe_event_shared(
         .bindings
         .contains_key(&state.token_for_object(&object))
     {
+        // Unadvise calls the source.
+        drop(state);
         if let WindowsComSubscriptionTransport::NativeConnectionPoint(native) = transport {
             // SAFETY: this transport was just produced by the advise above and was never
             // inserted into the subscriptions map (the binding vanished mid-subscribe), so
@@ -1085,7 +1162,7 @@ pub unsafe fn unsubscribe_event_shared(
         let mut state = lock_state(com_state, "unsubscribe_event_transport")?;
         let transport = resolve_subscription_transport(&state, subscription)?;
         let _ = remove_subscription_callbacks(&mut state, subscription)?;
-        transport
+        unlocked(state, transport)
     };
     // SAFETY: the transport was resolved and removed from the subscriptions map under one
     // lock above, so no other path (release_object, state Drop) can release it again

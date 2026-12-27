@@ -1784,11 +1784,12 @@ pub(crate) fn clear_current_statement_temps(run: &mut JitRun, first_temp: usize)
         return;
     };
     if let Some(frame) = run.frames.get_mut(frame_index) {
+        // An array is let go before it is freed.
+        frame.ref_locks.retain(|(temp, _)| *temp < first_temp);
         for slot in frame.temps.iter_mut().skip(first_temp) {
             *slot = Variant::empty();
         }
         frame.pointer_strings.clear();
-        frame.ref_locks.retain(|(temp, _)| *temp < first_temp);
     }
     prune_for_each_for_cleared_temps(run, frame_index, first_temp);
     prune_as_new_slots_for_cleared_temps(run, frame_index, first_temp);

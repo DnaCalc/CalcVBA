@@ -10,6 +10,8 @@ pub enum EventParameter {
     BooleanByRef,
     /// A signed 16-bit value carried by a Variant.
     Integer,
+    /// A signed 32-bit value carried by a Variant, such as the element that a chart's Select names.
+    Long,
     /// A signed 16-bit Variant cell owned by the event source.
     IntegerByRef,
     /// A 32-bit floating-point value carried by a Variant.

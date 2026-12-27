@@ -11,5 +11,8 @@ description = "The CalcVBA debug wire protocol between the in-process debug agen
 serde.workspace = true
 serde_json.workspace = true
 
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
 [lints]
 workspace = true

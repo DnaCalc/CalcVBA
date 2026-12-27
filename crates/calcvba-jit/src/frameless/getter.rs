@@ -213,7 +213,7 @@ impl Getter {
                         Some(true) => return None,
                         None => {
                             let object = value.as_object_ref()?;
-                            if !object.is_project_instance() || target.mismatch(exec, &object)? {
+                            if !object.is_project_instance() || target.mismatch(exec, &object) {
                                 return None;
                             }
                         }

@@ -1,7 +1,7 @@
 //! Host regional settings for VBA date and number text.
 
 use crate::calendar::Calendar;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use crate::vba_date::{days_from_civil, serial_day_and_seconds};
@@ -11,6 +11,14 @@ pub enum DateOrder {
     MonthDayYear,
     DayMonthYear,
     YearMonthDay,
+}
+
+/// What stands in a number between its parts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NumberMarks {
+    pub decimal: char,
+    /// The mark between thousands, if the region has one.
+    pub group: Option<char>,
 }
 
 #[derive(Clone)]
@@ -32,6 +40,8 @@ pub struct RegionalSettings {
     /// The last year of the hundred a two-digit year falls in. Windows' own setting is 2049
     /// (Excel 16.0.20625, P_TwoDigitYear, with no override in the Region dialog).
     pub two_digit_year_max: i64,
+    /// Whether "1.30" is a time. In Thailand it is a number (Excel 16.0.20729, dc-jiaqa).
+    pub points_in_times: bool,
 }
 
 impl RegionalSettings {
@@ -75,6 +85,7 @@ impl RegionalSettings {
             group_separator: ",".into(),
             currency_symbol: "$".into(),
             two_digit_year_max: 2049,
+            points_in_times: true,
         }
     }
 
@@ -126,6 +137,26 @@ impl RegionalSettings {
                 .and_then(|name| Self::by_name(&name))
                 .unwrap_or_else(Self::en_us)
         }
+    }
+
+    /// Whether a short date has nothing but points between its parts, as in 05.06.2026. Hungary
+    /// writes "2026. 06. 05.", and there "1.2.3" is a time (Excel 16.0.20729, dc-jiaqa).
+    pub fn dates_have_points(&self) -> bool {
+        let mut pattern = self.short_date.chars();
+        pattern.any(|c| c == '.') && pattern.next().is_some_and(|c| c.is_ascii_alphabetic())
+    }
+
+    /// The month, 1 to 12, that the region calls by this name, long or short, in any case.
+    pub fn month_of_name(&self, name: &str) -> Option<i64> {
+        let plain = |name: &str| name.trim_end_matches('.').to_lowercase();
+        let name = plain(name);
+        if name.is_empty() || name.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let same = |own: &String| plain(own) == name;
+        (self.months.iter().position(same))
+            .or_else(|| self.abbreviated_months.iter().position(same))
+            .map(|month| month as i64 + 1)
     }
 
     pub fn expand_year(&self, year: i64) -> i64 {
@@ -246,21 +277,42 @@ impl RegionalSettings {
 thread_local! {
     static SETTINGS: RefCell<Rc<RegionalSettings>> =
         RefCell::new(Rc::new(RegionalSettings::host()));
+    /// The marks of the settings in force, once asked for.
+    static MARKS: Cell<Option<NumberMarks>> = const { Cell::new(None) };
 }
 
 pub fn current() -> Rc<RegionalSettings> {
     SETTINGS.with_borrow(Rc::clone)
 }
 
+/// The marks of numbers in the settings in force.
+pub fn number_marks() -> NumberMarks {
+    MARKS.get().unwrap_or_else(|| {
+        let marks = SETTINGS.with_borrow(|settings| NumberMarks {
+            decimal: settings.decimal_separator.chars().next().unwrap_or('.'),
+            group: settings.group_separator.chars().next(),
+        });
+        MARKS.set(Some(marks));
+        marks
+    })
+}
+
 /// Run with explicit regional settings on the current VBA thread.
 pub fn with_settings<T>(settings: RegionalSettings, run: impl FnOnce() -> T) -> T {
+    with_shared_settings(Rc::new(settings), run)
+}
+
+/// [`with_settings`] for a host that keeps the settings from one call to the next.
+pub fn with_shared_settings<T>(settings: Rc<RegionalSettings>, run: impl FnOnce() -> T) -> T {
     struct Restore(Rc<RegionalSettings>);
     impl Drop for Restore {
         fn drop(&mut self) {
             SETTINGS.with_borrow_mut(|current| *current = Rc::clone(&self.0));
+            MARKS.set(None);
         }
     }
-    let _restore = Restore(SETTINGS.replace(Rc::new(settings)));
+    let _restore = Restore(SETTINGS.replace(settings));
+    MARKS.set(None);
     run()
 }
 
@@ -738,9 +790,9 @@ mod windows {
     }
 
     pub(super) fn settings() -> RegionalSettings {
-        let mut settings = read(LOCALE_SNAME)
-            .and_then(|name| RegionalSettings::by_name(&name))
-            .unwrap_or_else(RegionalSettings::en_us);
+        let name = read(LOCALE_SNAME).unwrap_or_default();
+        let mut settings = RegionalSettings::by_name(&name).unwrap_or_else(RegionalSettings::en_us);
+        settings.points_in_times = !name.starts_with("th");
         for (kind, field) in [
             (LOCALE_SSHORTDATE, &mut settings.short_date),
             (LOCALE_SLONGDATE, &mut settings.long_date),

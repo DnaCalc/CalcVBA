@@ -623,6 +623,9 @@ pub unsafe extern "C" fn cvb_gosub(
         unsafe {
             let stack = &mut (*runtime(context)).frames.last_mut().ok_or(5)?.3;
             if pop == 0 {
+                if stack.len() >= calcvba_rt_abi::stack_budget::GOSUB_LIMIT {
+                    return Err(28);
+                }
                 stack.try_reserve(1).map_err(|_| 7)?;
                 stack.push(value);
             } else {

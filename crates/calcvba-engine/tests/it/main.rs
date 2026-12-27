@@ -37,6 +37,7 @@ mod member_dispatch_by_slot_dispid;
 mod native_declare_lane;
 mod native_declare_lane_vm3;
 mod native_declare_string_marshalling_end_to_end;
+mod nesting_limits;
 mod object_identity;
 mod object_identity_portable;
 mod package_session_events;

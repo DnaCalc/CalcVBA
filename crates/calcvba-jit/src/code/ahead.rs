@@ -158,8 +158,20 @@ impl NativeCode<'_> {
         }
         // The largest first, so that none is left for the end.
         jobs.sort_by_key(|job| std::cmp::Reverse(job.size));
-        self.run(&jobs)?;
-        self.publish(jobs, asked)
+        let places: Vec<Place> = jobs.iter().map(|job| job.at).collect();
+        let made = self.run(&jobs).and_then(|()| self.publish(jobs, asked));
+        if let Err(error) = &made {
+            // What was lowered was taken out of `waiting`. Later calls report why it has no code.
+            let mut waiting = self.waiting.borrow_mut();
+            for at in places {
+                if self.entries[at.0][at.1].get().is_none() {
+                    waiting
+                        .entry(at)
+                        .or_insert_with(|| Waiting::Failed(error.to_string()));
+                }
+            }
+        }
+        made
     }
 
     fn size(&self, (program, proc): Place) -> usize {

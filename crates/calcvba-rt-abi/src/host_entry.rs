@@ -3212,10 +3212,7 @@ fn iid_bytes(iid: calcvba_com::ComInterfaceIid) -> [u8; 16] {
 /// Nominal source class checks never interpret a native/portable host table as
 /// a project allocation, and never route an object through another session.
 pub fn class_matches(object: &calcvba_runtime::ObjectRef, required: &str) -> bool {
-    if !object.is_project_instance()
-        || object.object_owner_id()
-            != Some(calcvba_runtime::object_owner::RuntimeObjectOwner::current().id())
-    {
+    if !object.is_project_instance() || calcvba_runtime::stand_in::of_another_session(object) {
         return false;
     }
     let descriptor = object.class_descriptor();

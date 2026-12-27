@@ -16,7 +16,6 @@ encoding_rs = { version = "0.8.44", default-features = false, features = ["alloc
 foldhash = "0.2"
 thiserror.workspace = true
 serde.workspace = true
-rkyv.workspace = true
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows-sys = { version = "0.59", features = [

@@ -94,12 +94,19 @@ impl CallbackType {
     }
 
     unsafe fn write(self, result: *mut c_void, value: isize) {
-        // SAFETY: libffi gives writable result storage of this CIF type.
+        // SAFETY: libffi gives writable result storage of a whole register: a closure writes a
+        // narrower integer widened to `ffi_arg` (unsigned) or `ffi_sarg` (signed).
         unsafe {
             match self {
-                Self::Byte => result.cast::<u8>().write(value as u8),
-                Self::Integer => result.cast::<i16>().write(value as i16),
-                Self::Long => result.cast::<i32>().write(value as i32),
+                Self::Byte => result
+                    .cast::<raw::ffi_arg>()
+                    .write(raw::ffi_arg::from(value as u8)),
+                Self::Integer => result
+                    .cast::<raw::ffi_sarg>()
+                    .write(raw::ffi_sarg::from(value as i16)),
+                Self::Long => result
+                    .cast::<raw::ffi_sarg>()
+                    .write(raw::ffi_sarg::from(value as i32)),
                 Self::LongLong => result.cast::<i64>().write(value as i64),
             }
         }

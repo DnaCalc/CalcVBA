@@ -660,22 +660,80 @@ pub struct Rendezvous {
     pub program: String,
 }
 
-/// The rendezvous file of process `pid`, in the user's temporary folder.
+/// The rendezvous file of process `pid`, in a folder of this user: `calcvba-debug` in
+/// `$XDG_RUNTIME_DIR`, else `calcvba-debug-<uid>` in the temporary folder. Windows' temporary
+/// folder is the user's own already.
 pub fn rendezvous_path(pid: u32) -> std::path::PathBuf {
-    std::env::temp_dir()
-        .join("calcvba-debug")
-        .join(format!("{pid}.json"))
+    rendezvous_folder().join(format!("{pid}.json"))
+}
+
+#[cfg(not(unix))]
+fn rendezvous_folder() -> std::path::PathBuf {
+    std::env::temp_dir().join("calcvba-debug")
+}
+
+#[cfg(unix)]
+fn rendezvous_folder() -> std::path::PathBuf {
+    match std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from) {
+        Some(runtime) if runtime.is_absolute() => runtime.join("calcvba-debug"),
+        _ => std::env::temp_dir().join(format!("calcvba-debug-{}", user_id())),
+    }
+}
+
+#[cfg(unix)]
+fn user_id() -> u32 {
+    // SAFETY: geteuid has no preconditions and cannot fail.
+    unsafe { libc::geteuid() }
+}
+
+/// Refuses a rendezvous folder that another user made or can open: `/tmp` is shared, and whoever
+/// owns the folder could read the token or name a port of their own.
+#[cfg(unix)]
+fn check_folder(folder: &std::path::Path) -> io::Result<()> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let meta = std::fs::symlink_metadata(folder)?;
+    if !meta.is_dir() || meta.uid() != user_id() || meta.permissions().mode() & 0o077 != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!(
+                "{} is not a folder only this user can open",
+                folder.display()
+            ),
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn check_folder(_folder: &std::path::Path) -> io::Result<()> {
+    Ok(())
 }
 
 impl Rendezvous {
     /// Write this process's rendezvous file; the host removes it when it stops listening.
     pub fn write(&self) -> io::Result<std::path::PathBuf> {
-        let path = rendezvous_path(self.pid);
-        if let Some(folder) = path.parent() {
-            std::fs::create_dir_all(folder)?;
+        self.write_in(&rendezvous_folder())
+    }
+
+    fn write_in(&self, folder: &std::path::Path) -> io::Result<std::path::PathBuf> {
+        let mut builder = std::fs::DirBuilder::new();
+        builder.recursive(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder.create(folder)?;
+        check_folder(folder)?;
+        let path = folder.join(format!("{}.json", self.pid));
+        // A file left by an earlier process of this id; the new one is always made afresh, so it
+        // has its own permissions and is no link.
+        match std::fs::remove_file(&path) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+            _ => {}
         }
         let mut options = std::fs::OpenOptions::new();
-        options.write(true).create(true).truncate(true);
+        options.write(true).create_new(true);
         #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt;
@@ -687,7 +745,11 @@ impl Rendezvous {
     }
 
     pub fn read(pid: u32) -> io::Result<Self> {
-        let bytes = std::fs::read(rendezvous_path(pid))?;
+        let path = rendezvous_path(pid);
+        if let Some(folder) = path.parent() {
+            check_folder(folder)?;
+        }
+        let bytes = std::fs::read(path)?;
         serde_json::from_slice(&bytes)
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
     }
@@ -714,6 +776,32 @@ pub fn new_token() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_rendezvous_folder_that_others_can_open_is_refused() {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = std::env::temp_dir().join(format!("calcvba-wire-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        let meeting = Rendezvous {
+            pid: 1,
+            port: 2,
+            token: "t".into(),
+            program: "p".into(),
+        };
+        let path = meeting.write_in(&folder).unwrap();
+        // A second process of the same id replaces the file.
+        meeting.write_in(&folder).unwrap();
+        let mode =
+            |path: &std::path::Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!((mode(&folder), mode(&path)), (0o700, 0o600));
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(
+            meeting.write_in(&folder).unwrap_err().kind(),
+            io::ErrorKind::PermissionDenied
+        );
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
 
     fn round_trip(message: Message) -> String {
         let mut bytes = Vec::new();

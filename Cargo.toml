@@ -104,7 +104,6 @@ calcvba-service = { path = "crates/calcvba-service" }
 calcvba-lsp = { path = "crates/calcvba-lsp" }
 calcvba-skills = { path = "tools/calcvba-skills" }
 calcvba-differential = { path = "crates/calcvba-differential" }
-rkyv = "0.8"
 quick-xml = "0.37"
 thiserror = "2"
 proptest = { version = "1", default-features = false, features = ["std", "bit-set"] }

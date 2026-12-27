@@ -52,15 +52,34 @@ impl Storage {
         Ok(())
     }
 
+    /// Remove a child storage with everything in it. Whether it was there.
+    pub fn remove_storage(&mut self, path: &str) -> Result<bool, CfbError> {
+        let (parent, children, leaf) = self.parent_mut(path)?;
+        let Some(index) = children
+            .iter()
+            .position(|(name, node)| matches!(node, Node::Storage(_)) && same_path(name, leaf))
+        else {
+            return Ok(false);
+        };
+        let (name, _) = children.remove(index);
+        self.forget(&child_path(&parent, &name));
+        Ok(true)
+    }
+
+    /// Drop the metadata of the storage at `path` and of what it holds.
+    fn forget(&mut self, path: &str) {
+        self.metadata.retain(|entry, _| {
+            entry != path
+                && !entry
+                    .strip_prefix(path)
+                    .is_some_and(|suffix| suffix.starts_with('/'))
+        });
+    }
+
     /// Add or replace a child storage and its directory metadata.
     pub fn set_storage(&mut self, path: &str, storage: Storage) -> Result<(), CfbError> {
         let path = self.replace_node(path, Node::Storage(storage.children))?;
-        self.metadata.retain(|entry, _| {
-            entry != &path
-                && !entry
-                    .strip_prefix(path.as_str())
-                    .is_some_and(|suffix| suffix.starts_with('/'))
-        });
+        self.forget(&path);
         self.metadata.extend(
             storage
                 .metadata

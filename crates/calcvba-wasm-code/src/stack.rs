@@ -119,12 +119,16 @@ thread_local! {
     pub(crate) static RUST: Cell<Option<(usize, usize)>> = const { Cell::new(None) };
 }
 
-/// How much Rust takes of the program's stack in memory, and how much is left.
+/// How much Rust takes of the program's stack in memory, and how much is left: nothing where the
+/// code runs on neither stack.
 #[cfg(target_family = "wasm")]
 fn stack_in_memory() -> (usize, usize) {
     let (low, high) = RUST.get().unwrap_or_else(main_stack);
     let marker = 0u8;
     let here = std::ptr::addr_of!(marker) as usize;
+    if !(low..=high).contains(&here) {
+        return (0, 0);
+    }
     (high - here, here - low)
 }
 

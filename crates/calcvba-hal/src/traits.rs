@@ -714,8 +714,8 @@ pub trait ComHal {
     /// # Safety
     ///
     /// `dispatch` must be null or a valid `IDispatch` pointer carrying one
-    /// retained reference owned by the caller. Implementations that accept the
-    /// pointer take ownership of that reference.
+    /// retained reference owned by the caller. The implementation takes over that
+    /// reference, also when it refuses: a caller never releases it.
     unsafe fn bind_native_dispatch_object_variant(
         &self,
         _prog_id: &str,
@@ -740,7 +740,8 @@ pub trait ComHal {
     /// Bind an incoming argument/result by its COM identity, without assigning
     /// it as a named host root. The type hint does not identify an instance.
     /// # Safety
-    /// dispatch transfers one live same-apartment IDispatch reference.
+    /// dispatch transfers one live same-apartment IDispatch reference, also when
+    /// the call fails.
     unsafe fn bind_native_dispatch_value(
         &self,
         type_hint: &str,

@@ -102,6 +102,10 @@ pub unsafe extern "C" fn calcvba_run_source(
     modules_ptr: *mut u8,
     modules_len: usize,
 ) {
+    if ptr.is_null() {
+        emit(2, "the worker gave no source");
+        return;
+    }
     // SAFETY: the worker hands back each matching, initialized boxed slice exactly once.
     let bytes = unsafe { Box::from_raw(std::ptr::slice_from_raw_parts_mut(ptr, len)) };
     let settings = (!settings_ptr.is_null()).then(|| {

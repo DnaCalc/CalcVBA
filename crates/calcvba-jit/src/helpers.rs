@@ -1001,6 +1001,7 @@ pub(crate) fn declare_imports(module: &mut impl Module) -> Result<Imports, JitEr
 
     let mut gosub_push_sig = module.make_signature();
     gosub_push_sig.params.push(AbiParam::new(ptr_ty));
+    gosub_push_sig.params.push(AbiParam::new(ptr_ty));
     gosub_push_sig.params.push(AbiParam::new(types::I32));
     gosub_push_sig.returns.push(AbiParam::new(types::I32));
     let gosub_push = module
@@ -5354,15 +5355,9 @@ pub(crate) unsafe extern "C" fn rt_jit_project_type_name_to_slot(
             .as_object_ref()
             .is_some_and(|o| o.is_project_instance())
         {
-            // SAFETY: the current compiled-run boundary owns the live unique state handle;
-            // typed references and owned values remain live and nonaliasing for this call.
-            let object = match unsafe { variant_to_project_object_for_jit(state, &value) } {
-                Ok(object) => object,
-                Err(status) => return status,
-            };
-            if !object.is_project_instance() {
+            let Some(object) = value.as_object_ref() else {
                 return ST_FAULT;
-            }
+            };
             Variant::from_string(object.class_descriptor().type_name())
         } else {
             // Ordinary host objects and nonobjects keep the shared library's
@@ -6251,11 +6246,11 @@ pub(crate) unsafe extern "C" fn rt_jit_validate_assignment(
                 let Some(object) = value.as_object_ref() else {
                     return ST_OK;
                 };
-                match target.mismatch(exec, &object) {
-                    Some(false) => ST_OK,
+                if target.mismatch(exec, &object) {
                     // SAFETY: the enclosing JIT boundary owns the live execution state.
-                    Some(true) => unsafe { rt_raise_type_mismatch(state) },
-                    None => ST_FAULT,
+                    unsafe { rt_raise_type_mismatch(state) }
+                } else {
+                    ST_OK
                 }
             }
             JIT_ASSIGN_INTENT_IMPLICIT | JIT_ASSIGN_INTENT_LET | JIT_ASSIGN_INTENT_SET => ST_OK,
@@ -6291,10 +6286,11 @@ impl SetTarget {
         (program == source && route == class).then_some(mismatch)
     }
 
-    pub(crate) fn mismatch(&self, exec: &ExecState<'_>, object: &ObjectRef) -> Option<bool> {
+    pub(crate) fn mismatch(&self, exec: &ExecState<'_>, object: &ObjectRef) -> bool {
         if object.is_nothing_placeholder() {
-            return Some(false);
+            return false;
         }
+        let object = &calcvba_rt_abi::answering_object(object.clone());
         let check = |source| {
             calcvba_rt_abi::object_types::set_type_mismatch(
                 exec.host,
@@ -6305,18 +6301,20 @@ impl SetTarget {
             )
         };
         if !object.is_project_instance() {
-            return Some(check(None));
+            return check(None);
         }
         let program = object.bundle_id() as usize;
-        let source = exec.programs.get(program)?.program;
+        // An object that another session made carries that session's number, so there may be no
+        // such program here. The check then goes on without its class, as the interpreter's does.
+        let source = exec.programs.get(program).map(|loaded| loaded.program);
         let key = (program, object.route_key());
         let mismatch = *self
             .classes
             .borrow_mut()
             .entry(key)
-            .or_insert_with(|| check(Some(source)));
+            .or_insert_with(|| check(source));
         self.last.set(Some((program, key.1, mismatch)));
-        Some(mismatch)
+        mismatch
     }
 }
 
@@ -7705,7 +7703,10 @@ pub(crate) unsafe extern "C" fn rt_jit_for_each_init_variant_array(
             Vec::new()
         } else if let Some(array) = source_value.as_safearray() {
             array.enumeration_elements().unwrap_or_default()
-        } else if let Some(object) = source_value.as_object_ref() {
+        } else if let Some(object) = source_value
+            .as_object_ref()
+            .map(calcvba_rt_abi::answering_object)
+        {
             if object.is_compat_object()
                 && object.route_key() == VBA_COLLECTION_ROUTE_KEY
                 && let Some(cursor) = CollectionCursor::new(&object)
@@ -7888,9 +7889,13 @@ pub(crate) unsafe extern "C" fn rt_jit_for_each_next_variant_array(
     })
 }
 
-pub(crate) unsafe extern "C" fn rt_jit_gosub_push(run: *mut JitRun, ret: i32) -> i32 {
+pub(crate) unsafe extern "C" fn rt_jit_gosub_push(
+    state: *mut RawExecState,
+    run: *mut JitRun,
+    ret: i32,
+) -> i32 {
     status_guard(|| {
-        if run.is_null() || ret < 0 {
+        if state.is_null() || run.is_null() || ret < 0 {
             return ST_FAULT;
         }
         // SAFETY: null was rejected and this helper owns mutable access for the call.
@@ -7898,6 +7903,10 @@ pub(crate) unsafe extern "C" fn rt_jit_gosub_push(run: *mut JitRun, ret: i32) ->
         let Some(frame) = run.frames.last_mut() else {
             return ST_FAULT;
         };
+        if frame.gosub_stack.len() >= calcvba_rt_abi::stack_budget::GOSUB_LIMIT {
+            // SAFETY: the enclosing JIT boundary validated `state` as the live execution state.
+            return unsafe { rt_raise_out_of_stack(state) };
+        }
         frame.gosub_stack.push(ret as u32);
         ST_OK
     })

@@ -126,7 +126,7 @@ impl Parked {
 
 impl Drop for Parked {
     /// Its frames unwind, and none of its code runs. While the thread ends nothing can run any
-    /// more, and what the stack owns is lost. So it is on a page outside `coroutine::enter`.
+    /// more, and the stack stays with what it owns. So it is on a page outside `coroutine::enter`.
     fn drop(&mut self) {
         let lives = || {
             CURRENT.try_with(|_| ()).is_ok()
@@ -136,6 +136,8 @@ impl Drop for Parked {
         };
         if !self.ended && lives() {
             self.shared.given_up.set(true);
+            // A run that was given up only unwinds. One that waits again all the same keeps its
+            // stack, to which its state still refers (`Coroutine::drop`).
             self.step();
             debug_assert!(self.ended, "a run that was given up waits again");
         }
@@ -171,7 +173,13 @@ pub(crate) fn park() -> bool {
     let policies: DetachedPolicies = shared.policies.get().detach();
     let executors = events::detach(shared.executors.get());
     let waits = wait::parked();
+    // Whether this run built a string since its last `Declare` is no other run's affair.
+    let built = calcvba_automation::bstr::take_built_on_thread();
     coroutine::park();
+    calcvba_automation::bstr::take_built_on_thread();
+    if built {
+        calcvba_automation::bstr::record_string_build();
+    }
     waits.attach();
     executors.attach();
     policies.attach();

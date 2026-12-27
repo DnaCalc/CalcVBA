@@ -29,6 +29,7 @@ pub(in crate::typed_slots) fn subscribe(
                 EventParameter::Boolean => crate::TypeLibParamType::Boolean,
                 EventParameter::BooleanByRef => crate::TypeLibParamType::ByRefBoolean,
                 EventParameter::Integer => crate::TypeLibParamType::Integer,
+                EventParameter::Long => crate::TypeLibParamType::Long,
                 EventParameter::Single => crate::TypeLibParamType::Single,
                 EventParameter::IntegerByRef => crate::TypeLibParamType::ByRefInteger,
             })
@@ -81,6 +82,9 @@ pub(in crate::typed_slots) fn subscribe(
                 }
                 (SynchronousEventArgument::Integer(value), EventParameter::Integer) => {
                     Value::Variant(calcvba_host_api::Variant::from_i16(*value))
+                }
+                (SynchronousEventArgument::Long(value), EventParameter::Long) => {
+                    Value::Variant(calcvba_host_api::Variant::from_i32(*value))
                 }
                 (SynchronousEventArgument::IntegerByRef(value), EventParameter::IntegerByRef) => {
                     Value::Variant(calcvba_host_api::Variant::from_i16(value.get()))

@@ -186,6 +186,11 @@ enum FileIoIdent {
 
 // ─── Parser internals ───────────────────────────────────────────────────────
 
+/// How deep expressions and blocks may nest, together. The parser, the binder and everything else
+/// that walks a tree calls itself once a level, and a source from a workbook must not exhaust the
+/// stack of the program that opens it. Each operator of an unbroken `a & b & c` is a level too.
+const MAX_DEPTH: usize = 1000;
+
 struct Parser<'a> {
     tokens: &'a [(SyntaxKind, &'a str)],
     pos: usize,
@@ -197,6 +202,13 @@ struct Parser<'a> {
     pending_multinext_closures: usize,
     /// Active source-level `For` parser nesting.
     for_depth: usize,
+    /// How many single-line `If`s hold the statement being read in their `Then` part.
+    inline_ifs: usize,
+    /// How deep the node being parsed lies below its procedure (see [`MAX_DEPTH`]).
+    depth: usize,
+    /// The nesting passed [`MAX_DEPTH`]: the rest of the source is one error node, and what the
+    /// open constructs then miss is not reported.
+    too_deep: bool,
     /// `Option` statements already seen (bit per kind), for "Duplicate Option statement".
     options_seen: u8,
 }
@@ -211,6 +223,9 @@ impl<'a> Parser<'a> {
             offset: 0,
             pending_multinext_closures: 0,
             for_depth: 0,
+            inline_ifs: 0,
+            depth: 0,
+            too_deep: false,
             options_seen: 0,
         }
     }
@@ -359,6 +374,9 @@ impl<'a> Parser<'a> {
 
     /// The current logical line does not parse ("Syntax error").
     fn error(&mut self, message: String) {
+        if self.too_deep {
+            return;
+        }
         self.errors.push(ParseError {
             offset: self.offset,
             message,
@@ -368,6 +386,9 @@ impl<'a> Parser<'a> {
 
     /// An error reported with its own message (see [`ParseErrorKind::Own`]).
     fn error_own(&mut self, message: &str) {
+        if self.too_deep {
+            return;
+        }
         self.errors.push(ParseError {
             offset: self.offset,
             message: message.to_string(),
@@ -584,6 +605,31 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_expr_bp_with_options(&mut self, min_bp: u8, allow_index_postfix: bool) {
+        let depth = self.depth;
+        if self.enter_level() {
+            self.parse_expr_levels(min_bp, allow_index_postfix);
+        }
+        self.depth = depth;
+    }
+
+    /// Goes one level deeper. Past [`MAX_DEPTH`] the rest of the source becomes one error node,
+    /// and the constructs that are open end there.
+    fn enter_level(&mut self) -> bool {
+        self.depth += 1;
+        if self.depth <= MAX_DEPTH {
+            return true;
+        }
+        self.start_node(SyntaxKind::ErrorNode);
+        self.error_own("too many nested expressions or blocks");
+        self.too_deep = true;
+        while self.pos < self.tokens.len() && !self.at_eof() {
+            self.bump();
+        }
+        self.finish_node();
+        false
+    }
+
+    fn parse_expr_levels(&mut self, min_bp: u8, allow_index_postfix: bool) {
         let before = self.pos;
 
         // ── Prefix / primary ───────────────────────────────
@@ -641,6 +687,9 @@ impl<'a> Parser<'a> {
                     if !allow_index_postfix && had_whitespace && !had_continuation {
                         break;
                     }
+                    if !self.enter_level() {
+                        break;
+                    }
                     self.start_node_at(cp, SyntaxKind::MemberExpr);
                     self.bump(); // . or !
                     self.eat_whitespace();
@@ -664,6 +713,9 @@ impl<'a> Parser<'a> {
                     if !allow_index_here || min_bp > 30 {
                         break;
                     }
+                    if !self.enter_level() {
+                        break;
+                    }
                     self.start_node_at(cp, SyntaxKind::IndexExpr);
                     self.parse_arg_list();
                     self.finish_node();
@@ -675,6 +727,9 @@ impl<'a> Parser<'a> {
             // Infix
             if let Some((l_bp, r_bp)) = Self::infix_binding_power(kind) {
                 if l_bp < min_bp {
+                    break;
+                }
+                if !self.enter_level() {
                     break;
                 }
                 self.start_node_at(cp, SyntaxKind::BinaryExpr);
@@ -1945,6 +2000,8 @@ impl<'a> Parser<'a> {
         } else if self.at(SyntaxKind::Ident)
             || self.at(SyntaxKind::BracketedIdent)
             || self.at(SyntaxKind::IntLiteral)
+            // `On Error GoTo Error`: a word that is no reserved name can be a label.
+            || self.current().is_contextual_name_keyword()
         {
             self.start_node(SyntaxKind::LabelRef);
             self.bump();
@@ -2101,6 +2158,14 @@ impl<'a> Parser<'a> {
     // ── Statement parsing ───────────────────────────────────
 
     fn parse_statement(&mut self) {
+        let depth = self.depth;
+        if self.enter_level() {
+            self.parse_statement_level();
+        }
+        self.depth = depth;
+    }
+
+    fn parse_statement_level(&mut self) {
         self.eat_trivia();
         if self.at_eof() {
             return;
@@ -2137,8 +2202,12 @@ impl<'a> Parser<'a> {
             SyntaxKind::KwOn if self.peek_next_non_trivia_is(SyntaxKind::KwError) => {
                 self.parse_on_error_stmt()
             }
+            SyntaxKind::KwOn if self.at_on_local_error() => self.parse_on_error_stmt(),
             SyntaxKind::KwOn => self.parse_on_computed_stmt(),
-            SyntaxKind::KwError if !self.peek_next_non_trivia_is(SyntaxKind::Eq) => {
+            SyntaxKind::KwError
+                if !self.peek_next_non_trivia_is(SyntaxKind::Eq)
+                    && !(self.peek_is_label_colon() && self.at_label_position()) =>
+            {
                 self.parse_error_stmt()
             }
             SyntaxKind::KwResume => self.parse_resume_stmt(),
@@ -2152,7 +2221,14 @@ impl<'a> Parser<'a> {
             SyntaxKind::KwDebug => self.parse_call_stmt_generic(),
             SyntaxKind::KwStop => self.parse_call_stmt_generic(),
             // ── File-I/O statements led by a keyword ──
-            SyntaxKind::KwOpen if !self.peek_keyword_used_as_name() => self.parse_open_stmt(),
+            // `Open (folder & name) For Output As f`: the path may begin with a parenthesis.
+            SyntaxKind::KwOpen
+                if !self.peek_keyword_used_as_name()
+                    || self.peek_next_non_trivia_is(SyntaxKind::LParen)
+                        && self.peek_top_level_before_stmt_end(SyntaxKind::KwFor) =>
+            {
+                self.parse_open_stmt()
+            }
             SyntaxKind::KwClose if !self.peek_keyword_used_as_name() => self.parse_close_stmt(),
             SyntaxKind::KwWrite if !self.peek_keyword_used_as_name() => {
                 self.parse_print_like_stmt(SyntaxKind::WriteStmt)
@@ -2223,13 +2299,26 @@ impl<'a> Parser<'a> {
         // Check if this is a single-line If
         self.eat_whitespace();
         if !self.at(SyntaxKind::Newline) && !self.at(SyntaxKind::Comment) && !self.at_eof() {
+            self.inline_ifs += 1;
             self.parse_inline_statement_block(&[SyntaxKind::KwElse]);
+            self.inline_ifs -= 1;
             self.eat_whitespace();
             if self.at(SyntaxKind::KwElse) {
                 self.start_node(SyntaxKind::ElseClause);
                 self.bump(); // Else
-                self.parse_inline_statement_block(&[]);
+                // `If a Then If b Then x Else y Else z`: the second `Else` is that of the first `If`.
+                let of_outer: &[SyntaxKind] = if self.inline_ifs > 0 {
+                    &[SyntaxKind::KwElse]
+                } else {
+                    &[]
+                };
+                self.parse_inline_statement_block(of_outer);
                 self.finish_node();
+                self.eat_whitespace();
+                if self.inline_ifs > 0 && self.at(SyntaxKind::KwElse) {
+                    self.finish_node();
+                    return;
+                }
             }
             self.eat_to_eol();
             self.finish_node();
@@ -2786,11 +2875,27 @@ impl<'a> Parser<'a> {
         self.finish_node();
     }
 
+    /// `On Local Error …`, which older Basics wrote, is `On Error …` in VBA.
+    fn at_on_local_error(&self) -> bool {
+        let mut words = self.tokens[self.pos + 1..]
+            .iter()
+            .filter(|(kind, _)| *kind != SyntaxKind::Whitespace);
+        words.next().is_some_and(|(kind, text)| {
+            *kind == SyntaxKind::Ident && text.eq_ignore_ascii_case("local")
+        }) && words
+            .next()
+            .is_some_and(|(kind, _)| *kind == SyntaxKind::KwError)
+    }
+
     fn parse_on_error_stmt(&mut self) {
         self.start_node(SyntaxKind::OnErrorStmt);
         self.eat_trivia();
         self.bump(); // On
         self.eat_whitespace();
+        if !self.at(SyntaxKind::KwError) {
+            self.bump(); // Local
+            self.eat_whitespace();
+        }
         self.eat(SyntaxKind::KwError);
         self.eat_whitespace();
         if self.at(SyntaxKind::KwResume) {
@@ -3537,7 +3642,15 @@ impl<'a> Parser<'a> {
                 }
             }
             match k {
+                // `If a Then Note Else b = 1`: the `=` belongs to the statement after `Else`.
                 SyntaxKind::Newline | SyntaxKind::Eof | SyntaxKind::Comment | SyntaxKind::Colon => {
+                    return false;
+                }
+                // After `!` or `.` it is a member's name: `!Else = 5`.
+                SyntaxKind::KwElse
+                    if after_whitespace
+                        || !matches!(previous, SyntaxKind::Bang | SyntaxKind::Dot) =>
+                {
                     return false;
                 }
                 SyntaxKind::LParen => paren_depth += 1,
@@ -3551,7 +3664,13 @@ impl<'a> Parser<'a> {
             } else {
                 after_whitespace = false;
                 continued = false;
-                previous = k;
+                // A member may have a keyword's name: `book.Close changed = False`.
+                previous =
+                    if k.is_keyword() && matches!(previous, SyntaxKind::Dot | SyntaxKind::Bang) {
+                        SyntaxKind::Ident
+                    } else {
+                        k
+                    };
             }
             j += 1;
         }
@@ -4450,6 +4569,18 @@ End Property
     }
 
     #[test]
+    fn parses_error_as_a_label_and_on_local_error() {
+        let src = "Sub T()\nOn Error GoTo error:\nOn Local Error GoTo Error\nOn Local Error Resume Next\nError 5\nerror:\nEnd Sub\n";
+        let p = parse(src);
+        assert_eq!(p.syntax().text(), src);
+        assert!(p.errors().is_empty(), "unexpected errors: {:?}", p.errors());
+        assert_eq!(collect_nodes(&p.syntax(), SyntaxKind::LabelStmt).len(), 1);
+        assert_eq!(collect_nodes(&p.syntax(), SyntaxKind::LabelRef).len(), 2);
+        assert_eq!(collect_nodes(&p.syntax(), SyntaxKind::OnErrorStmt).len(), 3);
+        assert_eq!(collect_nodes(&p.syntax(), SyntaxKind::ErrorStmt).len(), 1);
+    }
+
+    #[test]
     fn parses_input_function_file_markers_only_in_file_number_arguments() {
         for expression in [
             "Input(2, #f)",
@@ -5055,6 +5186,27 @@ End Property
     }
 
     #[test]
+    fn single_line_if_calls_before_an_else_that_assigns() {
+        for call in ["Note", "Err.Clear", "a = 1: Err.Clear", "Note 1, b"] {
+            let src = format!("Sub T()\nIf ready Then {call} Else b = 2\nEnd Sub\n");
+            let p = parse(&src);
+            assert_eq!(p.syntax().text(), src);
+            assert!(p.errors().is_empty(), "{call}: {:?}", p.errors());
+            let calls = collect_nodes(&p.syntax(), SyntaxKind::CallStmt).len();
+            assert_eq!(calls, 1, "{call}");
+        }
+    }
+
+    #[test]
+    fn a_member_named_else_is_assigned() {
+        for line in ["!Else = 6", "If ready Then !Else = 5 Else !Then = 6"] {
+            let src = format!("Sub T()\nWith bag\n{line}\nEnd With\nEnd Sub\n");
+            let p = parse(&src);
+            assert!(p.errors().is_empty(), "{line}: {:?}", p.errors());
+        }
+    }
+
+    #[test]
     fn single_line_if_accepts_same_line_else_and_empty_segments() {
         let src = "Sub T()\nIf ready Then:: On Error Resume Next: Set cache = New Dictionary Else: Exit Sub\nEnd Sub\n";
         let p = parse(src);
@@ -5116,6 +5268,43 @@ End Property
         assert!(p.errors().is_empty(), "unexpected errors: {:?}", p.errors());
         assert!(has_node_kind(&p.syntax(), SyntaxKind::IfStmt));
         assert!(has_node_kind(&p.syntax(), SyntaxKind::ElseClause));
+    }
+
+    #[test]
+    fn an_if_within_an_if_on_one_line_has_its_own_else() {
+        for (line, clauses) in [
+            ("If a Then If b Then c = 1 Else c = 2 Else c = 3", 2),
+            (
+                "If a Then If b Then If q Then c = 1 Else c = 2 Else c = 3 Else c = 4: d = 1",
+                3,
+            ),
+            ("If a Then If b Then c = 1 Else c = 2", 1),
+        ] {
+            let source = format!("Sub T()\n{line}\nEnd Sub\n");
+            let p = parse(&source);
+            assert_eq!(p.syntax().text(), source);
+            assert!(p.errors().is_empty(), "{line}: {:?}", p.errors());
+            assert_eq!(
+                collect_nodes(&p.syntax(), SyntaxKind::ElseClause).len(),
+                clauses,
+                "{line}"
+            );
+        }
+        assert!(
+            !parse("Sub T()\nIf a Then c = 1 Else c = 2 Else c = 3\nEnd Sub\n")
+                .errors()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_path_in_parentheses_and_a_member_named_close_with_a_comparison() {
+        let source = "Sub T()\nOpen (a & b) For Output As f\nbook.Close changed = False\nbook.Close = 1\nOpen(1) = 2\nEnd Sub\n";
+        let p = parse(source);
+        assert!(p.errors().is_empty(), "{:?}", p.errors());
+        assert_eq!(collect_nodes(&p.syntax(), SyntaxKind::OpenStmt).len(), 1);
+        assert_eq!(collect_nodes(&p.syntax(), SyntaxKind::CallStmt).len(), 1);
+        assert_eq!(collect_nodes(&p.syntax(), SyntaxKind::AssignStmt).len(), 2);
     }
 
     #[test]

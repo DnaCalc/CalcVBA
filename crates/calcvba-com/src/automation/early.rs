@@ -48,6 +48,10 @@ const VT_ERROR: u16 = 0x000A;
 const VT_UNKNOWN: u16 = 0x000D;
 const VT_BYREF: u16 = 0x4000;
 const CC_STDCALL: u32 = 4;
+
+/// One VARIANT of the call frame, aligned as Automation's `VARIANT` is.
+#[repr(C, align(8))]
+struct WireCell([u8; WIRE_SIZE]);
 const E_NOINTERFACE: i32 = 0x8000_4002u32 as i32;
 
 /// `IProxyManager`: every marshaling proxy answers it, a direct object does not.
@@ -312,6 +316,8 @@ unsafe fn call_vtable(
     let count = member.parameter_types.len();
     // Temporaries live in a vector whose storage never moves during the call.
     let mut temps: Vec<Variant> = Vec::with_capacity(count + 1);
+    // Temporaries that hold a typed variable's reference for a `VARIANT*` parameter.
+    let mut reference_temps: Vec<usize> = Vec::new();
     // (temps index, reference) pairs written back after the call.
     let mut writebacks: Vec<(usize, &Variant)> = Vec::new();
     // Heap-stable Automation staging cells for nominal `SAFEARRAY(VT_RECORD)` arguments.
@@ -437,6 +443,7 @@ unsafe fn call_vtable(
                 if vt == VT_VARIANT {
                     // A typed variable to a `VARIANT*`: a cell holding the reference.
                     temps.push(reference.clone_reference());
+                    reference_temps.push(temps.len() - 1);
                     slots.push(Slot::Temp(vt, temps.len() - 1));
                     continue;
                 }
@@ -507,26 +514,30 @@ unsafe fn call_vtable(
         }
         _ => None,
     };
-    let mut result = [0u8; WIRE_SIZE];
+    let mut result = WireCell([0u8; WIRE_SIZE]);
 
     // The frame: one VARIANT per argument, each carrying its value or pointer.
-    let mut cells: Vec<[u8; WIRE_SIZE]> = Vec::with_capacity(slots.len() + 1);
+    let mut cells: Vec<WireCell> = Vec::with_capacity(slots.len() + 1);
     let mut types: Vec<u16> = Vec::with_capacity(slots.len() + 1);
+    // The callee writes through this pointer, so nothing borrows a temporary until it returned.
+    let temp_cells = temps.as_mut_ptr();
     for slot in &slots {
         match *slot {
             Slot::Cell(vt, bytes) => {
                 types.push(vt);
-                cells.push(bytes);
+                cells.push(WireCell(bytes));
             }
             Slot::Temp(VT_RECORD, index) => {
                 // A record's pointer is its `pvRecord`, already the cell's payload.
-                let mut bytes = temps[index].to_wire_bytes();
+                // SAFETY: one of the temporaries.
+                let mut bytes = unsafe { &*temp_cells.add(index) }.to_wire_bytes();
                 bytes[..2].copy_from_slice(&(VT_BYREF | VT_RECORD).to_le_bytes());
                 types.push(VT_BYREF | VT_RECORD);
-                cells.push(bytes);
+                cells.push(WireCell(bytes));
             }
             Slot::Temp(vt, index) => {
-                let cell = temps[index].as_variant_cell_ptr().cast::<u8>();
+                // SAFETY: one of the temporaries.
+                let cell = unsafe { temp_cells.add(index) }.cast::<u8>();
                 // A VARIANT or DECIMAL is the whole cell; other types are its payload.
                 let target = if vt == VT_VARIANT || vt == VT_DECIMAL {
                     cell
@@ -535,7 +546,7 @@ unsafe fn call_vtable(
                     unsafe { cell.add(8) }
                 };
                 types.push(VT_BYREF | vt);
-                cells.push(by_ref_cell(VT_BYREF | vt, target));
+                cells.push(WireCell(by_ref_cell(VT_BYREF | vt, target)));
             }
             Slot::StagedRecordArrayVal(index) => {
                 let mut bytes = [0u8; WIRE_SIZE];
@@ -547,13 +558,13 @@ unsafe fn call_vtable(
                         .to_le_bytes(),
                 );
                 types.push(VT_ARRAY | VT_RECORD);
-                cells.push(bytes);
+                cells.push(WireCell(bytes));
             }
             Slot::StagedRecordArrayByRef(index) => {
                 let vt = VT_BYREF | VT_ARRAY | VT_RECORD;
                 let target = staged_record_arrays[index].slot_ptr().cast::<u8>();
                 types.push(vt);
-                cells.push(by_ref_cell(vt, target));
+                cells.push(WireCell(by_ref_cell(vt, target)));
             }
             Slot::StagedVariantVal(index) => {
                 // SAFETY: `staged_variants[index]` lives until after `DispCallFunc`.
@@ -561,29 +572,29 @@ unsafe fn call_vtable(
                     core::ptr::read(staged_variants[index].as_ptr().cast::<[u8; WIRE_SIZE]>())
                 };
                 types.push(VT_VARIANT);
-                cells.push(bytes);
+                cells.push(WireCell(bytes));
             }
             Slot::StagedVariantByRef(index) => {
                 let vt = VT_BYREF | VT_VARIANT;
                 let target = staged_variants[index].as_mut_ptr().cast::<u8>();
                 types.push(vt);
-                cells.push(by_ref_cell(vt, target));
+                cells.push(WireCell(by_ref_cell(vt, target)));
             }
         }
     }
     if let Some(vt) = result_vt {
         let target = if vt == VT_VARIANT || vt == VT_DECIMAL {
-            result.as_mut_ptr()
+            result.0.as_mut_ptr()
         } else {
             // SAFETY: the payload is 8 bytes into the 16-byte result cell.
-            unsafe { result.as_mut_ptr().add(8) }
+            unsafe { result.0.as_mut_ptr().add(8) }
         };
         types.push(VT_BYREF | vt);
-        cells.push(by_ref_cell(VT_BYREF | vt, target));
+        cells.push(WireCell(by_ref_cell(VT_BYREF | vt, target)));
     }
     let mut pointers: Vec<*mut VARIANT> = cells
         .iter_mut()
-        .map(|cell| cell.as_mut_ptr().cast::<VARIANT>())
+        .map(|cell| (&raw mut *cell).cast::<VARIANT>())
         .collect();
     let slot = usize::from(member.vtable_slot.unwrap_or_default());
     // SAFETY: zero is VT_EMPTY.
@@ -617,6 +628,16 @@ unsafe fn call_vtable(
     // ByRef temporaries go back to the references they stand for, whether or not the call failed
     // (the callee writes the caller's storage directly in the other cases).
     let mut writeback_fault = None;
+    // A callee may put a value of its own in place of a typed variable's reference. That value
+    // is Automation's, so it is taken over (and released) as such.
+    for index in reference_temps {
+        if raw_vt(&temps[index]) & VT_BYREF == 0 {
+            let written = core::mem::replace(&mut temps[index], Variant::empty());
+            let bytes = core::mem::ManuallyDrop::new(written).to_wire_bytes();
+            // SAFETY: the cell's bytes, and what they own, move into `adopt`.
+            let _ = unsafe { adopt(core::mem::transmute::<[u8; WIRE_SIZE], VARIANT>(bytes)) };
+        }
+    }
     for (index, reference) in writebacks {
         if let Err(fault) = write_back(reference, &temps[index], context.coerce) {
             writeback_fault.get_or_insert(fault);
@@ -662,11 +683,11 @@ unsafe fn call_vtable(
     drop(temps);
     let value = result_vt.map(|vt| {
         if vt != VT_VARIANT {
-            result[..2].copy_from_slice(&vt.to_le_bytes());
+            result.0[..2].copy_from_slice(&vt.to_le_bytes());
         }
         // SAFETY: the callee wrote a value of `vt` (or nothing, leaving it zero) into the result
         // cell, which is ours.
-        unsafe { adopt(core::mem::transmute::<[u8; WIRE_SIZE], VARIANT>(result)) }
+        unsafe { adopt(core::mem::transmute::<[u8; WIRE_SIZE], VARIANT>(result.0)) }
     });
     if hr < 0 {
         if let Some(Ok(value)) = value {

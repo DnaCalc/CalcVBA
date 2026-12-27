@@ -710,6 +710,7 @@ impl Writer {
         ro: usize,
         layout: Layout,
     ) -> Result<()> {
+        let text_end = end(layout.text_rva, program.text.len())?;
         let header = section(file, ".eh_frame_hdr")?;
         let old_addr = u32::try_from(self.sections[header].sh_addr.get(LE)).map_err(error)?;
         let original = self.original(file, header)?;
@@ -761,9 +762,7 @@ impl Writer {
                 let length = crate::image::get32(&encoded, field + 4)?;
                 if ip < layout.text_rva
                     || length == 0
-                    || ip
-                        .checked_add(length)
-                        .is_none_or(|last| last > layout.text_rva + program.text.len() as u32)
+                    || ip.checked_add(length).is_none_or(|last| last > text_end)
                 {
                     return Err(error("generated unwind range outside code"));
                 }

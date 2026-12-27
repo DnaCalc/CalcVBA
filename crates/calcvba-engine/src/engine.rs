@@ -464,7 +464,18 @@ impl JitImageSession {
                 // A host passes an omitted argument as Missing; an Optional parameter then starts
                 // as a call that leaves it out starts it, exactly as vm3 binds it.
                 const MISSING: i32 = 0x8002_0004u32 as i32;
-                let locals = &self.programs[program].funcs[func.0].locals;
+                // An object of another session can come back through a host.
+                let locals = &self
+                    .programs
+                    .get(program)
+                    .and_then(|program| program.funcs.get(func.0))
+                    .ok_or_else(|| {
+                        fault_diag(calcvba_rt_abi::Fault::new(
+                            438,
+                            calcvba_runtime::default_error_message(438),
+                        ))
+                    })?
+                    .locals;
                 for (index, arg) in args.iter_mut().enumerate() {
                     if arg.vtype() == calcvba_runtime::VarType::Error
                         && arg.as_error_code() == Some(MISSING)
@@ -607,6 +618,8 @@ impl ProjectRuntimeSession {
         &mut self,
         class_name: &str,
     ) -> Result<ObjectRef, PhaseDiagnostic> {
+        let host = Arc::clone(&self.host_services);
+        let _policy = host.enter_policy();
         let _owner = self.object_owner.enter();
         let value = match &mut self.backend {
             SessionBackend::Vm3(vm) => vm
@@ -650,6 +663,8 @@ impl ProjectRuntimeSession {
         kind_hint: Option<calcvba_bundle::ProjectMemberKind>,
         mut args: Vec<Variant>,
     ) -> Result<Variant, PhaseDiagnostic> {
+        let host = Arc::clone(&self.host_services);
+        let _policy = host.enter_policy();
         let _owner = self.object_owner.enter();
         match &mut self.backend {
             SessionBackend::Vm3(vm) => vm
@@ -672,6 +687,8 @@ impl ProjectRuntimeSession {
         args: &mut [Variant],
         aliases: &[usize],
     ) -> Result<Variant, PhaseDiagnostic> {
+        let host = Arc::clone(&self.host_services);
+        let _policy = host.enter_policy();
         let _owner = self.object_owner.enter();
         match &mut self.backend {
             SessionBackend::Vm3(vm) => vm
@@ -693,6 +710,8 @@ impl ProjectRuntimeSession {
         aliases: &[usize],
     ) -> Result<Variant, PhaseDiagnostic> {
         use calcvba_runtime::ObjectRefExt;
+        let host = Arc::clone(&self.host_services);
+        let _policy = host.enter_policy();
         let _owner = self.object_owner.enter();
         match &mut self.backend {
             SessionBackend::Vm3(vm) => vm
@@ -1280,13 +1299,22 @@ impl Engine {
         &self,
         image: calcvba_ir::CalcImage,
     ) -> Result<ProjectRuntimeSession, PhaseDiagnostic> {
-        image.validate().map_err(|err| {
+        // The runtimes rely on what this checks. An image from bytes had it already.
+        image.verify().map_err(|err| {
             PhaseDiagnostic::from_diagnostic(Diagnostic::error(
                 "VM3-E-IMAGE",
                 SharedDiagnosticPhase::Host,
                 err.to_string(),
             ))
         })?;
+        self.prepare_verified_image_session(image)
+    }
+
+    /// [`Self::prepare_image_session`] for an image whose programs are verified.
+    fn prepare_verified_image_session(
+        &self,
+        image: calcvba_ir::CalcImage,
+    ) -> Result<ProjectRuntimeSession, PhaseDiagnostic> {
         if image.entry + 1 != image.programs.len() {
             return Err(PhaseDiagnostic::from_diagnostic(Diagnostic::error(
                 "VM3-E-IMAGE",
@@ -1349,7 +1377,7 @@ impl Engine {
                 err.to_string(),
             ))
         })?;
-        self.prepare_image_session(image)
+        self.prepare_verified_image_session(image)
     }
 
     /// Execute a **clean-path** project closure (the leaf-first, entry-last output of

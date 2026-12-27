@@ -7,7 +7,7 @@ use std::io::{self, BufReader};
 use std::net::{SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -177,6 +177,11 @@ impl Link {
     }
 }
 
+/// What `shared` holds, also after a thread that held it panicked.
+fn held<T>(shared: &Mutex<T>) -> MutexGuard<'_, T> {
+    shared.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// A listening agent, for attach.
 pub struct Listener {
     listener: TcpListener,
@@ -185,20 +190,27 @@ pub struct Listener {
     /// Set when the host stops listening ([`Serving::stop`]): the next connection ends the
     /// accept loop.
     stopped: Arc<AtomicBool>,
+    /// The connection whose handshake is under way.
+    greeting: Arc<Mutex<Option<TcpStream>>>,
 }
 
 /// The thread [`Listener::serve_shared`] accepts adapters on, for its owner to stop.
 pub(crate) struct Serving {
     addr: SocketAddr,
     stopped: Arc<AtomicBool>,
+    greeting: Arc<Mutex<Option<TcpStream>>>,
     thread: Option<JoinHandle<()>>,
 }
 
 impl Serving {
     /// Close the port: the accept loop ends at the next connection, which this makes itself,
-    /// and the thread is joined (a handshake under way finishes first).
+    /// and the thread is joined. A handshake under way ends with its connection, because the owner
+    /// is a host's window thread, which must not wait for a peer.
     pub(crate) fn stop(mut self) {
         self.stopped.store(true, Ordering::Release);
+        if let Some(peer) = held(&self.greeting).take() {
+            let _ = peer.shutdown(std::net::Shutdown::Both);
+        }
         let woken = TcpStream::connect_timeout(&self.addr, Duration::from_secs(1)).is_ok();
         if let Some(thread) = self.thread.take()
             && (woken || thread.is_finished())
@@ -223,6 +235,7 @@ impl Listener {
             token,
             handshake: Duration::from_secs(10),
             stopped: Arc::default(),
+            greeting: Arc::default(),
         })
     }
 
@@ -243,40 +256,71 @@ impl Listener {
     /// [`Self::accept`], greeting the adapter with what `hello` gives after its handshake.
     fn accept_with(&self, hello: &dyn Fn() -> Hello, waker: Waker) -> io::Result<Link> {
         loop {
-            let (stream, _) = self.listener.accept()?;
+            let accepted = self.listener.accept();
             if self.stopped.load(Ordering::Acquire) {
                 return Err(io::Error::new(
                     io::ErrorKind::Interrupted,
                     "the agent stopped listening",
                 ));
             }
-            stream.set_nodelay(true)?;
-            // A peer that connects and says nothing is dropped after the deadline.
-            stream.set_read_timeout(Some(self.handshake))?;
-            let mut input = BufReader::new(stream.try_clone()?);
-            let mut output = stream.try_clone()?;
-            let attach = read_message(&mut input);
-            let refusal = match attach {
-                Ok(Some(Message::Attach { protocol, .. })) if protocol != PROTOCOL => Some(
-                    format!("wire protocol {protocol}; this agent speaks {PROTOCOL}"),
-                ),
-                Ok(Some(Message::Attach { token, .. })) => (self.token.is_some()
-                    && token != self.token)
-                    .then(|| "the token does not match".to_string()),
-                _ => Some("expected an attach message".to_string()),
+            let stream = match accepted {
+                Ok((stream, _)) => stream,
+                // The peer went away before it was accepted.
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::ConnectionAborted
+                            | io::ErrorKind::ConnectionReset
+                            | io::ErrorKind::Interrupted
+                    ) =>
+                {
+                    continue;
+                }
+                Err(error) => return Err(error),
             };
-            if let Some(message) = refusal {
-                let _ = write_message(
-                    &mut output,
-                    &Message::Response(Response::error(0, ErrorCode::Unauthorized, message)),
-                );
-                continue;
+            let greeted = self.greet(&stream, hello);
+            *held(&self.greeting) = None;
+            // One that went away meanwhile leaves the port open for the next.
+            if let Ok(true) = greeted
+                && let Ok(link) = Link::start(stream, Arc::clone(&waker))
+            {
+                return Ok(link);
             }
-            write_message(&mut output, &Message::Hello(hello()))?;
-            drop(input);
-            stream.set_read_timeout(None)?;
-            return Link::start(stream, waker);
         }
+    }
+
+    /// The handshake with a peer: whether it may attach.
+    fn greet(&self, stream: &TcpStream, hello: &dyn Fn() -> Hello) -> io::Result<bool> {
+        stream.set_nodelay(true)?;
+        // A peer that connects and says nothing, or doesn't read, is dropped after the deadline.
+        stream.set_read_timeout(Some(self.handshake))?;
+        stream.set_write_timeout(Some(self.handshake))?;
+        let mut input = BufReader::new(stream.try_clone()?);
+        let mut output = stream.try_clone()?;
+        *held(&self.greeting) = Some(stream.try_clone()?);
+        if self.stopped.load(Ordering::Acquire) {
+            return Ok(false);
+        }
+        let refusal = match read_message(&mut input) {
+            Ok(Some(Message::Attach { protocol, .. })) if protocol != PROTOCOL => Some(format!(
+                "wire protocol {protocol}; this agent speaks {PROTOCOL}"
+            )),
+            Ok(Some(Message::Attach { token, .. })) => (self.token.is_some()
+                && token != self.token)
+                .then(|| "the token does not match".to_string()),
+            _ => Some("expected an attach message".to_string()),
+        };
+        if let Some(message) = refusal {
+            write_message(
+                &mut output,
+                &Message::Response(Response::error(0, ErrorCode::Unauthorized, message)),
+            )?;
+            return Ok(false);
+        }
+        write_message(&mut output, &Message::Hello(hello()))?;
+        stream.set_read_timeout(None)?;
+        stream.set_write_timeout(None)?;
+        Ok(true)
     }
 }
 
@@ -307,14 +351,12 @@ impl Listener {
     ) -> io::Result<(Receiver<Link>, Serving)> {
         let addr = self.local_addr()?;
         let stopped = Arc::clone(&self.stopped);
+        let greeting = Arc::clone(&self.greeting);
         let (links, incoming) = mpsc::channel();
         let thread = std::thread::Builder::new()
             .name("calcvba-debug-listener".into())
             .spawn(move || {
-                let greeting = || match hello.lock() {
-                    Ok(hello) => hello.clone(),
-                    Err(poisoned) => poisoned.into_inner().clone(),
-                };
+                let greeting = || held(&hello).clone();
                 while let Ok(link) = self.accept_with(&greeting, Arc::clone(&waker)) {
                     if links.send(link).is_err() {
                         return;
@@ -327,6 +369,7 @@ impl Listener {
             Serving {
                 addr,
                 stopped,
+                greeting,
                 thread: Some(thread),
             },
         ))

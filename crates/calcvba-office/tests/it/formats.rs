@@ -93,6 +93,7 @@ fn generated_form_pair_preserves_the_vbe_designer_storage_and_source() {
     let native = cfb::CompoundFile::open(Cursor::new(original[24..].to_vec())).unwrap();
     let mut written = cfb::CompoundFile::open(Cursor::new(generated[24..].to_vec())).unwrap();
     assert_eq!(native.root_entry().clsid(), written.root_entry().clsid());
+    assert_eq!(original[8..24], generated[8..24]);
     // VBE Export reserializes the form. The folder must preserve the exact
     // designer streams from the saved workbook, including their padding.
     let mut package = zip::ZipArchive::new(Cursor::new(
@@ -150,4 +151,59 @@ fn a_form_whose_project_line_differs_in_case_is_still_a_form() {
         .find(|module| module.name == "ExampleForm")
         .unwrap();
     assert_eq!(form.kind, ModuleKind::Form);
+}
+
+#[test]
+fn a_form_is_added_renamed_and_removed_with_its_design() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/formats");
+    let mut project = OfficeFile::open(root.join("FormsWorkbook.xlsm"))
+        .unwrap()
+        .project;
+    let (frm, frx) = project.form_files("ExampleForm").unwrap();
+    let saved = |project: &Project| {
+        let bin = project.to_bin().unwrap();
+        let storages = cfb::CompoundFile::open(Cursor::new(bin.clone()))
+            .unwrap()
+            .walk()
+            .filter(|entry| entry.is_storage() && !entry.is_root())
+            .map(|entry| entry.name().to_owned())
+            .collect::<Vec<_>>();
+        (Project::read_bin(&bin).unwrap(), storages)
+    };
+    project.put_form("Second", &frm, &frx).unwrap();
+    project.rename_module("ExampleForm", "First").unwrap();
+    assert!(project.put_form("ThisWorkbook", &frm, &frx).is_err());
+    let (mut project, storages) = saved(&project);
+    assert_eq!(storages, ["VBA", "First", "Second"]);
+    for name in ["First", "Second"] {
+        let own = project
+            .modules
+            .iter()
+            .find(|module| module.name == name)
+            .unwrap();
+        assert_eq!(own.kind, ModuleKind::Form);
+        assert!(
+            own.source
+                .starts_with(&format!("Attribute VB_Name = \"{name}\"\r\n"))
+                && own.source.contains("Answer = 42")
+        );
+        let (text, data) = project.form_files(name).unwrap();
+        assert!(
+            text.contains(&format!("}} {name} \r\n"))
+                && text.contains(&format!("\"{name}.frx\":0000")),
+            "{text}"
+        );
+        let own = |data: &[u8]| {
+            stream(
+                &mut cfb::CompoundFile::open(Cursor::new(data[24..].to_vec())).unwrap(),
+                "/o",
+            )
+        };
+        assert_eq!(own(&data), own(&frx));
+    }
+    project.remove_module("first").unwrap();
+    assert!(project.remove_module("ThisWorkbook").is_err());
+    let (project, storages) = saved(&project);
+    assert_eq!(storages, ["VBA", "Second"]);
+    assert!(project.modules.iter().all(|module| module.name != "First"));
 }

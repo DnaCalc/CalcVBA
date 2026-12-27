@@ -18,6 +18,8 @@ const E_FAIL: i32 = 0x8000_4005_u32 as i32;
 const E_INVALIDARG: i32 = 0x8007_0057_u32 as i32;
 const E_POINTER: i32 = 0x8000_4003_u32 as i32;
 const E_HANDLE: i32 = 0x8007_0006_u32 as i32;
+/// The project is in the middle of a call.
+const RPC_E_CALL_REJECTED: i32 = 0x8001_0001_u32 as i32;
 const RPC_E_WRONG_THREAD: i32 = 0x8001_010E_u32 as i32;
 
 /// The driver module `calcvba_run` adds: its `Main` is the engine's entry.
@@ -79,32 +81,45 @@ pub(crate) struct Entry {
 static NEXT_HANDLE: AtomicIsize = AtomicIsize::new(1);
 
 thread_local! {
-    static ENTRIES: RefCell<HashMap<isize, Entry>> = RefCell::new(HashMap::new());
+    /// `None` while a call on the project runs: it may come back here through Excel or COM.
+    static ENTRIES: RefCell<HashMap<isize, Option<Entry>>> = RefCell::new(HashMap::new());
 }
 
 /// Runs `f` on project `handle`, recording a failure as its last error.
 fn with_entry(handle: isize, f: impl FnOnce(&mut Entry) -> Result<(), (i32, String)>) -> i32 {
-    ENTRIES.with(|entries| {
-        let mut entries = entries.borrow_mut();
-        let Some(entry) = entries.get_mut(&handle) else {
-            // A project of another thread is not in this thread's table.
-            return if handle > 0 && handle < NEXT_HANDLE.load(Ordering::Relaxed) {
-                RPC_E_WRONG_THREAD
-            } else {
-                E_HANDLE
-            };
-        };
-        match f(entry) {
-            Ok(()) => {
-                entry.error = (0, String::new());
-                S_OK
-            }
-            Err(error) => {
-                entry.error = error;
-                E_FAIL
-            }
+    let mut entry = match take_entry(handle) {
+        Ok(entry) => entry,
+        Err(status) => return status,
+    };
+    let status = match f(&mut entry) {
+        Ok(()) => {
+            entry.error = (0, String::new());
+            S_OK
         }
+        Err(error) => {
+            entry.error = error;
+            E_FAIL
+        }
+    };
+    ENTRIES.with(|entries| entries.borrow_mut().insert(handle, Some(entry)));
+    status
+}
+
+/// Takes project `handle` out of the table for one call, or says why there is none to take.
+fn take_entry(handle: isize) -> Result<Entry, i32> {
+    ENTRIES.with(|entries| match entries.borrow_mut().get_mut(&handle) {
+        Some(entry) => entry.take().ok_or(RPC_E_CALL_REJECTED),
+        None => Err(no_entry(handle)),
     })
+}
+
+/// The status for a handle that is not in this thread's table: another thread's project, or none.
+fn no_entry(handle: isize) -> i32 {
+    if handle > 0 && handle < NEXT_HANDLE.load(Ordering::Relaxed) {
+        RPC_E_WRONG_THREAD
+    } else {
+        E_HANDLE
+    }
 }
 
 /// The text of a `BSTR` argument (null is "").
@@ -151,7 +166,10 @@ unsafe fn store_variant(target: *mut VARIANT, value: Variant) {
     // SAFETY: clearing releases the old contents; the cell's bytes (and what they own) then
     // move into it.
     unsafe {
-        VariantClear(target);
+        if VariantClear(target) < 0 {
+            // A locked array stays the caller's: writing over it would lose it.
+            return;
+        }
         let value = core::mem::ManuallyDrop::new(value);
         let bytes = value.to_wire_bytes();
         core::ptr::copy_nonoverlapping(bytes.as_ptr(), target.cast::<u8>(), bytes.len());
@@ -176,7 +194,7 @@ pub unsafe extern "system" fn calcvba_new(handle: *mut isize) -> i32 {
         engine: None,
         error: (0, String::new()),
     };
-    ENTRIES.with(|entries| entries.borrow_mut().insert(id, entry));
+    ENTRIES.with(|entries| entries.borrow_mut().insert(id, Some(entry)));
     // SAFETY: checked writable above.
     unsafe { handle.write(id) };
     S_OK
@@ -404,12 +422,33 @@ pub unsafe extern "system" fn calcvba_run(
     status
 }
 
+/// Whether `name` is a VBA name, which is all that may go into the driver module's code: a
+/// letter, then letters, digits and underscores, or anything but brackets and line ends in
+/// brackets.
+fn is_identifier(name: &str) -> bool {
+    if let Some(inner) = name
+        .strip_prefix('[')
+        .and_then(|name| name.strip_suffix(']'))
+    {
+        return !inner.is_empty()
+            && !inner.contains(['[', ']', '\r', '\n', '\u{2028}', '\u{2029}']);
+    }
+    let mut chars = name.chars();
+    chars.next().is_some_and(char::is_alphabetic)
+        && chars.all(|ch| ch.is_alphanumeric() || ch == '_')
+}
+
 /// Runs `module.entry_name()` with the project's modules, on its compiled backend.
 pub(crate) fn run(entry: &Entry, module: &str, entry_name: &str) -> Result<Variant, (i32, String)> {
     let (engine, jit) = entry
         .engine
         .as_ref()
         .ok_or_else(|| failure("the project is not compiled"))?;
+    for name in [module, entry_name] {
+        if !is_identifier(name) {
+            return Err(failure(format!("`{name}` is not a VBA name")));
+        }
+    }
     let driver = format!(
         "Public CalcVBAResult As Variant\r\nPublic Sub Main()\r\n    CalcVBAResult = {module}.{entry_name}()\r\nEnd Sub\r\n"
     );
@@ -471,8 +510,10 @@ pub unsafe extern "system" fn calcvba_last_error(
 ) -> i32 {
     ENTRIES.with(|entries| {
         let entries = entries.borrow();
-        let Some(entry) = entries.get(&handle) else {
-            return E_HANDLE;
+        let entry = match entries.get(&handle) {
+            Some(Some(entry)) => entry,
+            Some(None) => return RPC_E_CALL_REJECTED,
+            None => return no_entry(handle),
         };
         // SAFETY: the caller's writable slots; the description cell moves into the VARIANT.
         unsafe {
@@ -490,11 +531,12 @@ pub unsafe extern "system" fn calcvba_last_error(
 /// Closes project `handle`, releasing its engine and objects (application objects included).
 #[unsafe(no_mangle)]
 pub extern "system" fn calcvba_close(handle: isize) -> i32 {
-    ENTRIES.with(|entries| match entries.borrow_mut().remove(&handle) {
-        Some(entry) => {
-            drop(entry);
-            S_OK
-        }
-        None => E_HANDLE,
-    })
+    let entry = match take_entry(handle) {
+        Ok(entry) => entry,
+        Err(status) => return status,
+    };
+    ENTRIES.with(|entries| entries.borrow_mut().remove(&handle));
+    // Its objects' last releases can run code that comes back here.
+    drop(entry);
+    S_OK
 }

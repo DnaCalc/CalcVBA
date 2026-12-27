@@ -39,9 +39,10 @@ pub fn to_decimal(v: &Variant) -> Result<Decimal96, DecimalError> {
         VarType::Date => Decimal96::from_f64(v.as_date_f64().unwrap_or(0.0)),
         VarType::String => {
             let text = v.as_bstr().map(|b| b.as_str()).unwrap_or_default();
+            let text = crate::coerce::number_text_body(&text);
             match Decimal96::parse_text(&text) {
                 Some(result) => result,
-                None => crate::coerce::parse_vba_number(&text)
+                None => crate::coerce::parse_plain_number(&text)
                     .map_err(|e| e.decimal_error())
                     .and_then(Decimal96::from_f64),
             }

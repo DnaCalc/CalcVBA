@@ -22,6 +22,33 @@ pub(crate) struct JitEventExecutor {
     run: *mut JitRun,
 }
 
+/// Takes a host call's frames off the run when a panic passes the handler or member it runs: an
+/// event's name the source's argument storage, which is gone once the source has its error.
+struct UnwindTo {
+    run: *mut JitRun,
+    depth: usize,
+}
+
+impl UnwindTo {
+    /// A guard for the frame `run` has just pushed.
+    fn before_last(run: *mut JitRun) -> Self {
+        // SAFETY: the caller pushed onto this live run, and that borrow has ended.
+        let depth = unsafe { &*run }.frames.len() - 1;
+        Self { run, depth }
+    }
+}
+
+impl Drop for UnwindTo {
+    fn drop(&mut self) {
+        // SAFETY: the run outlives the delivery that made this guard, and no borrow of it is
+        // held while the handler's panic unwinds.
+        let run = unsafe { &mut *self.run };
+        while run.frames.len() > self.depth {
+            drop(run.pop_frame());
+        }
+    }
+}
+
 impl EventExecutor for JitEventExecutor {
     fn deliver_event(
         &mut self,
@@ -92,6 +119,7 @@ impl EventExecutor for JitEventExecutor {
         };
         // SAFETY: as above; this push borrow ends before the handler is entered.
         unsafe { &mut *run }.push_frame(frame);
+        let unwinding = UnwindTo::before_last(run);
         // SAFETY: the temporary frame owns the arguments for this synchronous call; no run borrow
         // spans the handler.
         let result = unsafe {
@@ -105,6 +133,7 @@ impl EventExecutor for JitEventExecutor {
                 &names,
             )
         };
+        std::mem::forget(unwinding);
         // SAFETY: the handler returned and the temporary frame is topmost again.
         let run_ref = unsafe { &mut *run };
         if run_ref.pop_frame().is_some() {
@@ -316,6 +345,7 @@ impl EventExecutor for JitEventExecutor {
                 };
                 // SAFETY: bounded push borrow ends before compiled entry.
                 unsafe { &mut *run }.push_frame(frame);
+                let unwinding = UnwindTo::before_last(run);
                 // SAFETY: temporary frame owns the argument cells for this synchronous call; no
                 // run borrow spans the member body.
                 let result = unsafe {
@@ -329,6 +359,7 @@ impl EventExecutor for JitEventExecutor {
                         &names,
                     )
                 };
+                std::mem::forget(unwinding);
                 // SAFETY: member returned; temporary frame is topmost again.
                 let run_ref = unsafe { &mut *run };
                 if let Some(frame) = run_ref.pop_frame() {
@@ -565,11 +596,13 @@ impl JitEventExecutor {
         };
         // SAFETY: as in `deliver_event`; this push borrow ends before the handler is entered.
         unsafe { &mut *run }.push_frame(frame);
+        let unwinding = UnwindTo::before_last(run);
         // SAFETY: the temporary frame owns the arguments for this synchronous call; no run borrow
         // spans the handler.
         let result = unsafe {
             invoke_project_member_with_me(run, state, unit, proc, me, &descriptors, &names)
         };
+        std::mem::forget(unwinding);
         // SAFETY: the handler returned and the temporary frame is topmost again.
         let run_ref = unsafe { &mut *run };
         if let Some(frame) = run_ref.pop_frame() {

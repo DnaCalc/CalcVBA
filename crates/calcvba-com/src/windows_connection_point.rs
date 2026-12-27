@@ -326,11 +326,16 @@ unsafe extern "system" fn windows_dispatch_event_sink_add_ref(this: *mut c_void)
 unsafe extern "system" fn windows_dispatch_event_sink_release(this: *mut c_void) -> u32 {
     let sink = as_windows_dispatch_event_sink(this);
     let prev = (*sink).ref_count.fetch_sub(1, Ordering::AcqRel);
-    let next = prev.saturating_sub(1);
-    if next == 0 {
+    if prev == 1 {
+        // A synchronous sink's callback belongs to the thread that made it. A source that lets
+        // the last reference go on another thread leaves the box allocated: freeing it there
+        // would drop that thread's values from here.
+        if (*sink).synchronous.is_some() && (*sink).owner_thread != std::thread::current().id() {
+            return 0;
+        }
         drop(Box::from_raw(sink));
     }
-    next
+    prev.saturating_sub(1)
 }
 
 #[allow(unsafe_op_in_unsafe_fn)]
@@ -493,6 +498,12 @@ unsafe extern "system" fn windows_dispatch_event_sink_invoke(
             Err(_) => {
                 if !puargerr.is_null() {
                     *puargerr = u32::try_from(raw_index).unwrap_or(u32::MAX);
+                }
+                for arg in &args {
+                    if let WindowsEventArg::Dispatch(dispatch) = arg {
+                        // Retained above and not handed over.
+                        crate::release_dispatch(*dispatch);
+                    }
                 }
                 return COM_DISP_E_TYPEMISMATCH;
             }
@@ -673,11 +684,10 @@ unsafe extern "system" fn windows_single_i32_source_event_sink_add_ref(this: *mu
 unsafe extern "system" fn windows_single_i32_source_event_sink_release(this: *mut c_void) -> u32 {
     let sink = as_windows_single_i32_source_event_sink(this);
     let prev = (*sink).ref_count.fetch_sub(1, Ordering::AcqRel);
-    let next = prev.saturating_sub(1);
-    if next == 0 {
+    if prev == 1 {
         drop(Box::from_raw(sink));
     }
-    next
+    prev.saturating_sub(1)
 }
 
 #[allow(unsafe_op_in_unsafe_fn)]
@@ -690,7 +700,9 @@ unsafe extern "system" fn windows_single_i32_source_event_sink_changed(
         return COM_DISP_E_BADPARAMCOUNT;
     }
     let args = [WindowsEventArg::Value(Variant::from_i32(value))];
-    let _ = ((*sink).on_event)(&args);
+    // The callback may remove the subscription, which holds the sink's last reference.
+    let on_event = Arc::clone(&(*sink).on_event);
+    let _ = on_event(&args);
     COM_S_OK
 }
 

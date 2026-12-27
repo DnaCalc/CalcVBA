@@ -3191,8 +3191,19 @@ fn dropping_the_attach_point_closes_its_port() {
     };
     let (point, incoming) = AttachPoint::open(hello, std::sync::Arc::new(|| {})).unwrap();
     let addr = point.local_addr();
+    // Peers that hang up before or during their handshake leave the port open for the next.
+    for said in ["", "{\n"] {
+        let mut gone = std::net::TcpStream::connect(addr).unwrap();
+        std::io::Write::write_all(&mut gone, said.as_bytes()).unwrap();
+    }
+    // One that says nothing doesn't hold up the host's thread, which closes the port.
+    let silent = std::net::TcpStream::connect(addr).unwrap();
+    std::thread::sleep(Duration::from_millis(100));
     drop(incoming);
+    let started = std::time::Instant::now();
     drop(point);
+    assert!(started.elapsed() < Duration::from_secs(5));
+    drop(silent);
     let connected = std::net::TcpStream::connect_timeout(&addr, Duration::from_secs(2));
     assert!(
         connected.is_err(),

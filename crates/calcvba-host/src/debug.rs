@@ -303,6 +303,7 @@ impl<'a> Session<'a> {
             compiler: FrameCompiler { units },
         });
         vm.set_debug_host(Some(install.host)).map_err(vm_error)?;
+        self.detach_asked.set(false);
         *self.debugger.borrow_mut() = Some(DebugHooks {
             idle: install.idle,
             take_reset: install.take_reset,
@@ -310,15 +311,19 @@ impl<'a> Session<'a> {
         Ok(())
     }
 
+    /// Removes the debug agent. While VBA runs (a host may close its debugger from the message
+    /// loop of a stop) this is `Reentry`, and the agent goes when the outermost call returns.
     pub(crate) fn detach_debugger(&self) -> Result<(), Error> {
         let Executable::Interpreter(state) = &self.executable else {
             return Ok(());
         };
+        self.detach_asked.set(true);
         let _executing = self
             .executing
             .try_borrow_mut()
             .map_err(|_| Error::Reentry)?;
         let mut vm = state.try_borrow_mut().map_err(|_| Error::Reentry)?;
+        self.detach_asked.set(false);
         if self.debugger.borrow_mut().take().is_some() {
             vm.clear_breakpoints();
             vm.clear_break_watches();
@@ -338,6 +343,9 @@ impl<'a> Session<'a> {
         if self.suspended.get() != 0 || self.executing.try_borrow_mut().is_err() {
             // Still running: the outermost call asks when it returns.
             return Ok(());
+        }
+        if self.detach_asked.get() {
+            self.detach_debugger()?;
         }
         let asked = self
             .debugger

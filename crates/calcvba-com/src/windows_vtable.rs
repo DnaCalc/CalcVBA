@@ -35,7 +35,9 @@ use calcvba_runtime::{
 use std::ffi::c_void;
 use windows_sys::Win32::Foundation::{DECIMAL, SysAllocString, SysFreeString};
 use windows_sys::Win32::System::Com::SAFEARRAY;
-use windows_sys::Win32::System::Ole::{GetRecordInfoFromGuids, SafeArrayGetVartype};
+use windows_sys::Win32::System::Ole::{
+    GetRecordInfoFromGuids, SafeArrayDestroy, SafeArrayGetVartype,
+};
 use windows_sys::Win32::System::Variant::{
     VARIANT, VT_ARRAY, VT_DISPATCH, VT_UNKNOWN, VariantClear,
 };
@@ -940,7 +942,16 @@ where
         }
         return Err("vtable SAFEARRAY parameter lowered to null SAFEARRAY".to_string());
     }
-    let actual_element_vt = safearray_vartype(psa)?;
+    let actual_element_vt = match safearray_vartype(psa) {
+        Ok(vt) => vt,
+        Err(message) => {
+            // SAFETY: `cell` owns the array; clearing releases it once.
+            unsafe {
+                let _ = VariantClear(cell.as_mut());
+            }
+            return Err(message);
+        }
+    };
     if actual_element_vt != element_vt {
         // SAFETY: `cell` owns the SAFEARRAY payload produced by
         // set_variant_from_com_value; clearing releases it before returning the
@@ -1359,18 +1370,10 @@ where
                 // matching the OutCell::Interface ownership contract) and let VariantClear
                 // below release the callee's original — net-balanced.
                 //
-                // KNOWN LATENT AV (VT_UNKNOWN only, narrow, deferred — see code review): the
-                // `add_ref_dispatch` cast and `bind_dispatch_result` store the raw pointer as
-                // the binding's `native_dispatch` WITHOUT QI'ing it for IDispatch (unlike the
-                // proven IDispatch result path's `query_dispatch_from_unknown`). Object
-                // IDENTITY is fine (`native_unknown` is derived via `QI(IUnknown)`, valid on a
-                // bare IUnknown), but a LATER late-bound member call on a VT_UNKNOWN payload
-                // that does NOT implement IDispatch would invoke IDispatch vtable slots on a
-                // 3-slot IUnknown vtable → host AV. Automation duals alias IUnknown==IDispatch
-                // so the common path is safe. The correct fix is to carry an "is-dispatchable"
-                // flag on the binding and raise a clean runtime error (not an AV) at the
-                // member-dispatch boundary — binding-model work pending live verification, NOT
-                // a blind QI-or-Nothing here (that would regress pure-IUnknown identity).
+                // A VT_UNKNOWN payload is asked for IDispatch, and that pointer is the object
+                // from here on. One that does not answer stays its IUnknown, so `Is` and
+                // passing it on still work; a member call on it is refused where the call
+                // resolves its IDispatch (`foreign_native_dispatch`).
                 // SAFETY: the VARIANT's payload pointer is the object the callee wrote.
                 let object_ptr = unsafe {
                     if vt == VT_DISPATCH {
@@ -1379,13 +1382,26 @@ where
                         b.Anonymous.Anonymous.Anonymous.punkVal.cast::<c_void>()
                     }
                 };
-                if !object_ptr.is_null() {
-                    // SAFETY: `object_ptr` is the live object the callee placed in the
-                    // VARIANT; AddRef gives us the reference we hand to the binding map.
-                    unsafe {
-                        let _ = crate::add_ref_dispatch(object_ptr.cast::<crate::RawIDispatch>());
+                let queried = if vt == VT_UNKNOWN && !object_ptr.is_null() {
+                    // SAFETY: `object_ptr` is the live object the callee placed in the VARIANT.
+                    unsafe { crate::query_dispatch_from_unknown(object_ptr.cast()) }.ok()
+                } else {
+                    None
+                };
+                let object_ptr = if let Some(dispatch) = queried {
+                    // The query gave the reference that goes to the binding.
+                    dispatch.cast::<c_void>()
+                } else {
+                    if !object_ptr.is_null() {
+                        // SAFETY: as above; AddRef gives the reference that goes to the
+                        // binding, through the slot every interface has.
+                        unsafe {
+                            let _ =
+                                crate::add_ref_dispatch(object_ptr.cast::<crate::RawIDispatch>());
+                        }
                     }
-                }
+                    object_ptr
+                };
                 // A null object pointer binds to Nothing, exactly as the OutCell::Interface
                 // path handles a null `[out,retval]` interface.
                 let bound = bind_dispatch_result(object_ptr)
@@ -1421,9 +1437,22 @@ where
                     "vtable SAFEARRAY retval returned null SAFEARRAY",
                 ));
             }
-            let actual_element_vt = safearray_vartype(*cell)
-                .map_err(|detail| validation_failure(label, dispid, detail))?;
+            // The callee's array is ours; `cell` was found not null above.
+            let destroy = |psa: *mut SAFEARRAY| {
+                // SAFETY: an owned array that nothing else holds, destroyed once.
+                unsafe {
+                    let _ = SafeArrayDestroy(psa);
+                }
+            };
+            let actual_element_vt = match safearray_vartype(*cell) {
+                Ok(vt) => vt,
+                Err(detail) => {
+                    destroy(*cell);
+                    return Err(validation_failure(label, dispid, detail));
+                }
+            };
             if actual_element_vt != element_vt {
+                destroy(*cell);
                 return Err(validation_failure(
                     label,
                     dispid,

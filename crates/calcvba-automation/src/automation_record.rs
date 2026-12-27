@@ -790,8 +790,12 @@ impl SafeArrayRollbackGuard {
 impl Drop for SafeArrayRollbackGuard {
     fn drop(&mut self) {
         if !self.0.is_null() {
-            // SAFETY: owns this `SAFEARRAY*` until `into_raw` disarms it.
-            let _ = unsafe { SafeArrayDestroy(self.0) };
+            // SAFETY: owns this `SAFEARRAY*` until `into_raw` disarms it. A fixed-size array
+            // refuses to be destroyed.
+            unsafe {
+                crate::oleaut::safe_array_set_fixed_size(self.0, false);
+                let _ = SafeArrayDestroy(self.0);
+            }
         }
     }
 }
@@ -1636,6 +1640,26 @@ unsafe fn recover_variant_safearray_from_automation(
         .map_err(|_| E_OUTOFMEMORY)
 }
 
+/// `VariantClear` for a cell that owns an array, also one of a fixed size, which
+/// `SafeArrayDestroy` refuses.
+///
+/// # Safety
+/// `cell` is a live `VARIANT` whose payload is an owned `SAFEARRAY*` (or null).
+unsafe fn clear_array_cell(cell: *mut c_void) -> HResult {
+    // SAFETY: forwarded from the caller.
+    unsafe {
+        let psa = cell
+            .cast::<u8>()
+            .add(PAYLOAD_OFFSET)
+            .cast::<*mut c_void>()
+            .read_unaligned();
+        if !psa.is_null() {
+            crate::oleaut::safe_array_set_fixed_size(psa, false);
+        }
+        VariantClear(cell)
+    }
+}
+
 /// Clear a live `VARIANT` cell that may hold either an Automation `0x2024` (or `0x200C` holding
 /// Automation `0x2024`) or an ordinary runtime `Variant`.
 ///
@@ -1650,6 +1674,12 @@ pub unsafe fn clear_automation_variant_cell(cell: *mut c_void) -> Result<(), HRe
     // SAFETY: `cell` is a live `VARIANT`.
     if vt == VT_ARRAY_RECORD && unsafe { is_automation_record_array_cell(cell) } {
         // SAFETY: Automation `0x2024` clears through `oleaut::variant_clear`.
+        let hr = unsafe { clear_array_cell(cell) };
+        return if hr < 0 { Err(hr) } else { Ok(()) };
+    }
+    // A type the runtime cell cannot hold (`VT_FILETIME`, `VT_LPWSTR`) came from outside.
+    if crate::VarType::from_u16(vt).is_none() {
+        // SAFETY: `cell` is a live `VARIANT`.
         let hr = unsafe { VariantClear(cell) };
         return if hr < 0 { Err(hr) } else { Ok(()) };
     }
@@ -1684,7 +1714,7 @@ pub unsafe fn clear_automation_variant_cell(cell: *mut c_void) -> Result<(), HRe
             }
             // SAFETY: all inner Automation `0x2024` elements are now `VT_EMPTY`; clear the outer
             // cell via `Variant::drop` or `VariantClear`.
-            let hr = unsafe { VariantClear(cell) };
+            let hr = unsafe { clear_array_cell(cell) };
             return if hr < 0 { Err(hr) } else { Ok(()) };
         }
     }
@@ -1694,6 +1724,23 @@ pub unsafe fn clear_automation_variant_cell(cell: *mut c_void) -> Result<(), HRe
         drop(old);
     }
     Ok(())
+}
+
+/// A copy of a VBA record as an Automation record, with an `IRecordInfo` that names its type.
+fn vba_record_to_com_record(record: &VbaRecord) -> Result<crate::ComRecord, HResult> {
+    let layout = record.layout();
+    // Arrays of records in it would need their own `IRecordInfo`.
+    if layout.contains_variant_or_record_dynamic_array() {
+        return Err(DISP_E_TYPEMISMATCH);
+    }
+    let info = RecordInfoGuard(create_record_info_for_layout(
+        layout,
+        "CalcVBA record",
+        GUID::default(),
+    )?);
+    // SAFETY: a live `IRecordInfo` made for this record's layout, and a live record of it.
+    unsafe { crate::ComRecord::copy_from(info.as_ptr(), record.data_ptr().cast()) }
+        .map_err(|_| E_OUTOFMEMORY)
 }
 
 /// Write a runtime `Variant` into an initialized Automation `VARIANT` cell (e.g., `pVarResult`, a
@@ -1748,7 +1795,16 @@ pub unsafe fn write_runtime_variant_to_automation_cell(
             return Ok(());
         }
     }
-    let mut cloned = value.clone();
+    let mut cloned = match value.vtype() {
+        // A procedure is no Automation value.
+        crate::VarType::ProcRef => return Err(DISP_E_TYPEMISMATCH),
+        // The runtime's own record is no Automation record until it has an `IRecordInfo`.
+        crate::VarType::Record if value.as_vba_record().is_some() => {
+            let record = value.as_vba_record().ok_or(DISP_E_TYPEMISMATCH)?;
+            Variant::from_com_record(vba_record_to_com_record(&record)?)
+        }
+        _ => value.try_clone().map_err(|_| E_OUTOFMEMORY)?,
+    };
     cloned.clear_observation_tag();
     // SAFETY: `dst` is a live initialized cell; clearing handles any prior Automation `0x2024`.
     unsafe { clear_automation_variant_cell(dst) }?;
@@ -1882,12 +1938,42 @@ pub unsafe fn automation_variant_to_runtime_variant(
                 return Ok(Variant::from_safearray(recovered));
             }
         }
-        let mut copied = Variant::empty();
-        // SAFETY: `cur` is a live non-record-array Automation `VARIANT`; `copied` is `VT_EMPTY`.
-        let hr = unsafe { VariantCopyInd((&raw mut copied).cast::<c_void>(), cur) };
+        if vt == VT_RECORD_VALUE {
+            // SAFETY: `cur` is a live `VT_RECORD` cell: `pvRecord`, then `pRecInfo`.
+            let (data, info) = unsafe {
+                let cell = cur.cast::<u8>();
+                (
+                    cell.add(PAYLOAD_OFFSET).cast::<*mut u8>().read_unaligned(),
+                    cell.add(RECINFO_OFFSET)
+                        .cast::<*mut c_void>()
+                        .read_unaligned(),
+                )
+            };
+            // SAFETY: a record's `pRecInfo` is null or a live `IRecordInfo`; when it is ours,
+            // `pvRecord` is a live record of the layout it carries.
+            if let Some(layout) = unsafe { layout_from_record_info(info) }
+                && !data.is_null()
+            {
+                // SAFETY: as above.
+                return unsafe { VbaRecord::clone_from_raw(data, layout) }
+                    .map(Variant::from_vba_record)
+                    .map_err(|_| E_OUTOFMEMORY);
+            }
+        }
+        let mut cell = VariantCore::from_bytes(crate::VarType::Empty, [0; 8]);
+        // SAFETY: `cur` is a live non-record-array Automation `VARIANT`; `cell` is `VT_EMPTY`.
+        let hr = unsafe { VariantCopyInd((&raw mut cell).cast::<c_void>(), cur) };
         if hr < 0 {
             return Err(hr);
         }
+        if crate::VarType::from_u16(cell.raw_vt()).is_none() {
+            // SAFETY: the copy made above, of a type VBA has not.
+            let _ = unsafe { VariantClear((&raw mut cell).cast()) };
+            return Err(DISP_E_TYPEMISMATCH);
+        }
+        // SAFETY: a `VARIANT` of a type the runtime cell holds, with its layout; this takes over
+        // what the copy owns.
+        let mut copied = unsafe { (&raw const cell).cast::<Variant>().read() };
         copied.clear_observation_tag();
         return Ok(copied);
     }

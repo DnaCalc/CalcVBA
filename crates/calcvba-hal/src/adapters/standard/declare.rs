@@ -545,9 +545,52 @@ fn string_units(value: &Variant) -> (Vec<u16>, bool) {
     )
 }
 
-/// A boxed ANSI BSTR temporary. It frees what it still holds when dropped, so an early
+/// A value on the heap whose address the callee gets. It is a raw box: moving a `Box` (into
+/// `After`, or as that vector grows) would claim sole access to what the callee points at.
+struct HeapCell<T>(core::ptr::NonNull<T>, core::marker::PhantomData<T>);
+
+impl<T> HeapCell<T> {
+    fn new(value: T) -> Self {
+        let pointer = core::ptr::NonNull::from(Box::leak(Box::new(value)));
+        Self(pointer, core::marker::PhantomData)
+    }
+
+    fn as_ptr(&self) -> *mut T {
+        self.0.as_ptr()
+    }
+
+    fn into_inner(self) -> T {
+        let cell = core::mem::ManuallyDrop::new(self);
+        // SAFETY: `new`'s box, taken back once: the wrapper is not dropped.
+        *unsafe { Box::from_raw(cell.0.as_ptr()) }
+    }
+}
+
+impl<T> core::ops::Deref for HeapCell<T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        // SAFETY: `new`'s box, live while this owns it.
+        unsafe { self.0.as_ref() }
+    }
+}
+
+impl<T> core::ops::DerefMut for HeapCell<T> {
+    fn deref_mut(&mut self) -> &mut T {
+        // SAFETY: as for `deref`, and `self` is borrowed alone.
+        unsafe { self.0.as_mut() }
+    }
+}
+
+impl<T> Drop for HeapCell<T> {
+    fn drop(&mut self) {
+        // SAFETY: `new`'s box, freed once (`into_inner` forgets the wrapper).
+        drop(unsafe { Box::from_raw(self.0.as_ptr()) });
+    }
+}
+
+/// A heap-held ANSI BSTR temporary. It frees what it still holds when dropped, so an early
 /// return between marshalling and the copy-backs does not leak it.
-struct AnsiCell(Box<*mut u16>);
+struct AnsiCell(HeapCell<*mut u16>);
 
 impl AnsiCell {
     /// The BSTR now held (the callee may have replaced it), leaving the cell empty.
@@ -574,7 +617,7 @@ enum After<'a> {
     /// A temporary cell of the parameter's type, written back through `target`; `before` is
     /// what it owned before the call (the callee may take that over).
     Temp {
-        cell: Box<Variant>,
+        cell: HeapCell<Variant>,
         target: Option<&'a Variant>,
         before: calcvba_runtime::live_counters::OwnedPayload,
     },
@@ -590,11 +633,11 @@ enum After<'a> {
     },
     /// A String array whose elements were made ANSI, converted back through `target`.
     AnsiArray {
-        cell: Box<Variant>,
+        cell: HeapCell<Variant>,
         target: Option<&'a Variant>,
     },
     /// A cell kept alive for the call (a ByVal Variant copy, a project object's IDispatch).
-    Keep(Box<Variant>),
+    Keep(HeapCell<Variant>),
     /// Caller storage passed directly (a Variant cell or an array's `SAFEARRAY*` slot), which the
     /// callee may take over: what it owned before the call, for the live-handle accounting.
     Watch {
@@ -693,9 +736,9 @@ fn marshal<'a>(
         } else {
             ansi_bstr(&units).map_err(|message| fault(host, message))?
         };
-        let mut cell = Box::new(bstr);
+        let cell = HeapCell::new(bstr);
         let word = if by_ref {
-            address((&mut *cell as *mut *mut u16).cast())
+            address(cell.as_ptr().cast())
         } else {
             bstr.expose_provenance() as u64
         };
@@ -709,15 +752,15 @@ fn marshal<'a>(
     if !by_ref {
         return match param_type {
             "Variant" => {
-                let mut cell = Box::new(value);
-                let ptr = &raw mut *cell;
+                let cell = HeapCell::new(value);
+                let ptr = cell.as_ptr();
                 after.push(After::Keep(cell));
                 Ok(MarshalledSlot::ByValVariant(ptr))
             }
             "Any" | "Array" => {
                 // The pointer refers into this copy (an array descriptor), which must
                 // outlive the call.
-                let cell = Box::new(value);
+                let cell = HeapCell::new(value);
                 let word = byval_any(&cell);
                 after.push(After::Keep(cell));
                 Ok(MarshalledSlot::Word(word))
@@ -750,8 +793,8 @@ fn marshal<'a>(
             return Ok(MarshalledSlot::Word(word));
         }
         if array_element_vt(&value) == Some(VT_BSTR) {
-            let mut cell = Box::new(ansi_array(host, value)?);
-            let word = address(Variant::payload_ptr(&mut *cell));
+            let cell = HeapCell::new(ansi_array(host, value)?);
+            let word = address(Variant::payload_ptr(cell.as_ptr()));
             after.push(After::AnsiArray {
                 cell,
                 target: reference,
@@ -771,8 +814,8 @@ fn marshal<'a>(
                 ))))
             }
             _ => {
-                let mut cell = Box::new(value);
-                let word = address(Variant::payload_ptr(&mut *cell));
+                let cell = HeapCell::new(value);
+                let word = address(Variant::payload_ptr(cell.as_ptr()));
                 // The callee may take over what the temporary owns (VariantClear): watched.
                 let before = temp_payload(&cell);
                 after.push(After::Temp {
@@ -831,15 +874,15 @@ fn marshal<'a>(
         }
     }
     // A temporary of the parameter's type.
-    let mut cell = Box::new(match wanted {
+    let cell = HeapCell::new(match wanted {
         Some(VT_VARIANT) => value,
         Some(vt) => coerce(host, &value, vt)?,
         None => value,
     });
     let pointer = if wanted == Some(VT_VARIANT) {
-        (&mut *cell as *mut Variant).cast::<u8>()
+        cell.as_ptr().cast::<u8>()
     } else {
-        Variant::payload_ptr(&mut *cell)
+        Variant::payload_ptr(cell.as_ptr())
     };
     let word = address(pointer);
     // The callee may take over what the temporary owns (VariantClear): watched.
@@ -954,7 +997,8 @@ unsafe fn set_string_array_vartype(pointer: *mut core::ffi::c_void, vartype: u16
     }
 }
 
-/// The element count of a raw SAFEARRAY (0 for null).
+/// The element count of a raw SAFEARRAY: 0 for null, and for a descriptor with no dimension, no
+/// data or bounds past the address space, as a callee may leave.
 fn raw_len(pointer: *mut core::ffi::c_void) -> usize {
     if pointer.is_null() {
         return 0;
@@ -963,9 +1007,14 @@ fn raw_len(pointer: *mut core::ffi::c_void) -> usize {
     unsafe {
         let base = pointer.cast::<u8>();
         let dims = base.cast::<u16>().read_unaligned() as usize;
+        let data = base.add(SA_PV_DATA).cast::<*mut u8>().read_unaligned();
+        if dims == 0 || data.is_null() {
+            return 0;
+        }
         (0..dims)
             .map(|d| base.add(SA_BOUNDS + d * 8).cast::<u32>().read_unaligned() as usize)
-            .product()
+            .try_fold(1usize, usize::checked_mul)
+            .unwrap_or(0)
     }
 }
 
@@ -1155,6 +1204,11 @@ pub(super) fn invoke(
             match unsafe { Variant::adopt_automation_cell(result.as_ptr().cast()) } {
                 Ok(value) => value,
                 Err(vt) => {
+                    // SAFETY: nothing took the callee's VARIANT, which this frame owns and
+                    // does not read again.
+                    unsafe {
+                        calcvba_runtime::oleaut::variant_clear(result.as_mut_ptr().cast());
+                    }
                     return Err(vba_fault(
                         host,
                         i32::from(Variant::adoption_error_number(vt)),
@@ -1222,7 +1276,7 @@ pub(super) fn invoke(
             After::AnsiArray { mut cell, target } => {
                 unicode_array(&mut cell);
                 match target {
-                    Some(target) => write_back(host, target, *cell),
+                    Some(target) => write_back(host, target, cell.into_inner()),
                     None => Ok(()),
                 }
             }
@@ -1265,7 +1319,7 @@ impl std::fmt::Debug for DeclarePlan {
 #[cfg(test)]
 mod tests {
     use super::{
-        After, AnsiCell, ComArgValue, MarshalledSlot, ansi_bstr, byval_any, marshal,
+        After, AnsiCell, ComArgValue, HeapCell, MarshalledSlot, ansi_bstr, byval_any, marshal,
         supports_faithful_native_declare,
     };
     use crate::adapters::standard::StandardHostServices;
@@ -1296,7 +1350,7 @@ mod tests {
     fn unconsumed_ansi_cell_frees_its_bstr() {
         // Review row 87: an early return before the copy-backs leaked the BSTR.
         let before = calcvba_runtime::live_counters::current_thread_live_handle_counts();
-        let cell = AnsiCell(Box::new(ansi_bstr(&[104, 105]).expect("bstr")));
+        let cell = AnsiCell(HeapCell::new(ansi_bstr(&[104, 105]).expect("bstr")));
         let held = calcvba_runtime::live_counters::current_thread_live_handle_counts();
         assert_eq!(before.balance_to(held).bstrs, 1, "live-counters not active");
         drop(cell);

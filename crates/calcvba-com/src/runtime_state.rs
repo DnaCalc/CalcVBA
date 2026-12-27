@@ -349,10 +349,6 @@ impl ComEventCallbackValue {
 // documented above and mitigated since W1-com-008 by sinks holding the client
 // state weakly.
 unsafe impl Send for ComEventCallbackValue {}
-// SAFETY: same ownership argument as the Send impl above; shared references only
-// expose read access to the owned VARIANT (`variant()`/`to_com_value` never
-// mutate), so concurrent shared reads cannot race.
-unsafe impl Sync for ComEventCallbackValue {}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ComEventCallback {

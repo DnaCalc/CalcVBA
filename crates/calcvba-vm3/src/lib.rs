@@ -3233,7 +3233,7 @@ impl<'h> Vm3<'h> {
                         if self.frames.len() == base + 1 {
                             break 'dispatch;
                         }
-                        self.do_return()?;
+                        self.return_to_caller()?;
                         continue 'dispatch;
                     }
                     VmOp::SlowInst(iref) => {
@@ -3867,7 +3867,7 @@ impl<'h> Vm3<'h> {
                 if self.frames.len() == base + 1 {
                     return Ok(true);
                 }
-                self.do_return()?;
+                self.return_to_caller()?;
             }
             CalcTerminator::Halt => {
                 if self.run_depth > 1 {
@@ -3930,8 +3930,13 @@ impl<'h> Vm3<'h> {
                 self.route_fault(fault)?;
             }
             CalcTerminator::GoSub { target, ret } => {
-                self.frames[top].gosub_stack.push(*ret);
-                self.goto(top, *target);
+                let returns = &mut self.frames[top].gosub_stack;
+                if returns.len() >= calcvba_rt_abi::stack_budget::GOSUB_LIMIT {
+                    self.raise_runtime_error(28)?;
+                } else {
+                    returns.push(*ret);
+                    self.goto(top, *target);
+                }
             }
             CalcTerminator::GoSubReturn => match self.frames[top].gosub_stack.pop() {
                 Some(ret) => self.goto(top, ret),
@@ -4997,6 +5002,14 @@ impl<'h> Vm3<'h> {
         }
         // The caller's `CallProc` faulted: route to *its* block's fault pad.
         self.route_fault_from(fault, true)
+    }
+
+    /// [`Self::do_return`], where storing the value in the caller raises in the caller.
+    fn return_to_caller(&mut self) -> Result<(), Vm3Error> {
+        match self.do_return() {
+            Err(Vm3Error::Fault(fault)) => self.route_fault_from(fault, true),
+            returned => returned,
+        }
     }
 
     /// Pop a returning callee: restore the caller's error mode and copy out the
@@ -7980,7 +7993,7 @@ impl<'h> Vm3<'h> {
                 "Object variable or With block variable not set",
             )));
         }
-        let obj = variant_to_object(&v)?;
+        let obj = calcvba_rt_abi::held_object(&v).map_err(Vm3Error::Fault)?;
         calcvba_rt_abi::object_types::matches_type(
             self.exec.host,
             &obj,
@@ -8000,6 +8013,9 @@ impl<'h> Vm3<'h> {
         }
         if calcvba_lib::objects::is_object(object) {
             return Some(object.class_descriptor().type_name().to_string());
+        }
+        if calcvba_runtime::stand_in::is_foreign(object) {
+            return Some(object.class_descriptor().type_name().to_owned());
         }
         if object.is_project_instance() {
             return self
@@ -8841,6 +8857,7 @@ impl<'h> Vm3<'h> {
                 default_error_message(number),
             )));
         };
+        let obj = calcvba_rt_abi::answering_object(obj);
         if depth == 0
             && obj.is_compat_object()
             && obj.route_key() == VBA_COLLECTION_ROUTE_KEY

@@ -17,6 +17,13 @@ pub enum DateTextError {
 /// numeric fallback is the caller's).
 pub fn date_time_text_serial(s: &str, calendar: Calendar) -> Result<f64, DateTextError> {
     let s = s.trim();
+    // Where the region writes 05.06.2026 a point stands in dates; elsewhere "1.2.3" is a time.
+    if s.contains('.')
+        && crate::regional::current().dates_have_points()
+        && let Some((y, m, d)) = parse_date(s, calendar)
+    {
+        return in_date_range(calendar.serial(y, m, d));
+    }
     if let Some(time) = parse_time_only(s) {
         return Ok(time);
     }
@@ -65,7 +72,10 @@ pub fn time_value_text(s: &str) -> Option<f64> {
         return parse_time_only(&time_part);
     }
     if let Some(time) = parse_time_only(s) {
-        return Some(time);
+        let date = s.contains('.')
+            && crate::regional::current().dates_have_points()
+            && parse_date(s, crate::calendar::current()).is_some();
+        return Some(if date { 0.0 } else { time });
     }
     if let Some((date_part, time_part)) = split_leading_time(s) {
         parse_date(date_part, Calendar::Gregorian)?;
@@ -119,6 +129,9 @@ fn is_designator(s: &str) -> bool {
 /// A time of day alone ("13:30", "1.2.3", "3 PM", "1:30 a") as a fraction of a day.
 pub fn parse_time_only(s: &str) -> Option<f64> {
     let mut text = s.trim();
+    if text.contains('.') && !crate::regional::current().points_in_times {
+        return None;
+    }
     let mut meridian = None;
     let lower = text.to_ascii_lowercase();
     if lower.ends_with("am") || lower.ends_with("pm") {
@@ -196,17 +209,26 @@ fn parse_date_raw(s: &str, calendar: Calendar) -> Option<(i64, i64, i64)> {
     let mut nums: Vec<i64> = Vec::new();
     let mut first_token_len = 0;
     let mut last_token_len = 0;
+    // Where dates have points the months have the region's names alone: "13. March 2026" is a
+    // type mismatch in de-DE, cs-CZ, pl-PL and tr-TR. Thailand, whose times have no points, reads
+    // it (Excel 16.0.20729, dc-jiaqa).
+    let points = region.dates_have_points();
+    let day_point = !region.points_in_times;
     for tok in s
-        .split([' ', ',', '\t', '/', '-'])
+        .split(|c| matches!(c, ' ' | ',' | '\t' | '/' | '-') || points && c == '.')
         .filter(|t| !t.is_empty())
     {
         if calendar == Calendar::Gregorian
-            && let Some(m) = month_from_name(tok)
+            && let Some(m) = region
+                .month_of_name(tok)
+                .or_else(|| (!points).then(|| month_from_name(tok)).flatten())
         {
             if month.replace(m).is_some() {
                 return None;
             }
-        } else if is_number(tok) {
+        } else if let tok = tok.strip_suffix('.').filter(|_| day_point).unwrap_or(tok)
+            && is_number(tok)
+        {
             if nums.is_empty() && month.is_none() {
                 first_token_len = tok.len();
             }
@@ -241,9 +263,9 @@ fn parse_date_raw(s: &str, calendar: Calendar) -> Option<(i64, i64, i64)> {
                 DateOrder::DayMonthYear => (*b, *a),
                 _ => (*a, *b),
             };
-            if ymd_is_valid(year, month, day, calendar)
-                || region.date_order == DateOrder::MonthDayYear
-            {
+            // The region's order comes first, and the other one where that gives no date: "13/1/2020"
+            // is 13 January also where the month is written first.
+            if ymd_is_valid(year, month, day, calendar) {
                 Some((year, month, day))
             } else {
                 Some((year, day, month))
@@ -258,8 +280,11 @@ fn parse_date_raw(s: &str, calendar: Calendar) -> Option<(i64, i64, i64)> {
                 DateOrder::DayMonthYear => (*b, *a),
                 _ => (*a, *b),
             };
+            // "1.30" is 30 January also where the day is written first (Excel 16.0.20729 in de-DE).
             if ymd_is_valid(year, month, day, calendar) {
                 Some((year, month, day))
+            } else if ymd_is_valid(year, day, month, calendar) {
+                Some((year, day, month))
             } else {
                 Some((window(*b), *a, 1))
             }
@@ -311,7 +336,80 @@ mod tests {
         assert_eq!(read(&digits), Ok(61.0 / 1440.0));
         let digits = format!("1.{}1", "0".repeat(31));
         assert_eq!(read(&digits), Err(DateTextError::NotADate));
+        for text in [
+            "13/1/2020",
+            "1/13/2020",
+            "13-01-2020",
+            "13-1-20",
+            "13-01-2020 0:00",
+        ] {
+            assert_eq!(read(text), Ok(43_843.0), "{text}");
+        }
+        // Text that both orders can read keeps the region's: 6 May here.
+        assert_eq!(read("05-06-2020"), Ok(43_957.0));
+        assert_eq!(read("31/2/2020"), Err(DateTextError::NotADate));
+        assert_eq!(read("2/30/2020"), Err(DateTextError::NotADate));
         assert_eq!(read("1.5e3"), Err(DateTextError::NotADate));
+        // Another region's point and names are none here.
+        assert_eq!(read("13.01.2020"), Err(DateTextError::NotADate));
+        assert_eq!(read("13 März 2020"), Err(DateTextError::NotADate));
         assert_eq!(read("10000-01-01"), Err(DateTextError::OutOfRange));
+    }
+
+    #[test]
+    fn dates_have_points_and_month_names_where_the_region_writes_them() {
+        use crate::regional::{DateOrder, RegionalSettings, with_settings};
+        let mut germany = RegionalSettings {
+            date_order: DateOrder::DayMonthYear,
+            short_date: "dd.MM.yyyy".into(),
+            decimal_separator: ",".into(),
+            group_separator: ".".into(),
+            ..RegionalSettings::en_us()
+        };
+        germany.months[2] = "März".into();
+        germany.abbreviated_months[2] = "Mrz".into();
+        with_settings(germany, || {
+            let read = |s: &str| date_time_text_serial(s, Calendar::Gregorian);
+            for text in [
+                "13.03.2020",
+                "13.3.20",
+                "13. März 2020",
+                "13-mrz-2020",
+                "13/3/2020",
+                "2020-03-13",
+            ] {
+                assert_eq!(read(text), Ok(43_903.0), "{text}");
+            }
+            assert_eq!(read("05.06.20"), Ok(43_987.0));
+            assert_eq!(read("1.30"), read("30.1"));
+            assert_eq!(read("13.03.2020 12:00"), Ok(43_903.5));
+            assert_eq!(read("13:30"), Ok(0.5625));
+            assert_eq!(super::time_value_text("05.06.20"), Some(0.0));
+            assert_eq!(super::time_value_text("13.03.2020 12:00"), Some(0.5));
+            assert_eq!(read("31.02.2020"), Err(DateTextError::NotADate));
+            assert_eq!(read("13. March 2020"), Err(DateTextError::NotADate));
+        });
+        let hungary = RegionalSettings {
+            date_order: DateOrder::YearMonthDay,
+            short_date: "yyyy. MM. dd.".into(),
+            ..RegionalSettings::en_us()
+        };
+        with_settings(hungary, || {
+            let read = |s: &str| date_time_text_serial(s, Calendar::Gregorian);
+            assert_eq!(read("5.6.2026"), Err(DateTextError::NotADate));
+            assert_eq!(read("12.0"), Ok(0.5));
+        });
+        let thailand = RegionalSettings {
+            date_order: DateOrder::DayMonthYear,
+            short_date: "d/M/yyyy".into(),
+            points_in_times: false,
+            ..RegionalSettings::en_us()
+        };
+        with_settings(thailand, || {
+            let read = |s: &str| date_time_text_serial(s, Calendar::Gregorian);
+            assert_eq!(read("1.30"), Err(DateTextError::NotADate));
+            assert_eq!(read("12:00"), Ok(0.5));
+            assert_eq!(read("13. March 2020"), Ok(43_903.0));
+        });
     }
 }

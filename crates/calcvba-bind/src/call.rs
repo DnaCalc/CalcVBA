@@ -1134,8 +1134,9 @@ impl<'a> ProcLower<'a> {
             && !self.is_default_instance_of_another_type(param, &place, &place_ty)
             // `obj.field` reaches the field through the object's interface: passed ByRef it
             // is a copy the callee's writes never reach (Excel: `IncL kk.n` leaves `kk.n`).
+            // A form's control is such a field too: `Read(Form1.TextBox1)` gives a String its text.
             && !(expr.kind() == SyntaxKind::MemberExpr
-                && matches!(place, CorePlace::Field { .. }))
+                && matches!(place, CorePlace::Field { .. } | CorePlace::WithEvents { .. }))
         {
             self.reject_udt_variant_arg(param, &place_ty, udt_ok)?;
             if let Some(param) = param {
@@ -1323,7 +1324,7 @@ impl<'a> ProcLower<'a> {
             // `obj.field` is a property's value, as for a project call (Excel 16.0.20625,
             // dc-titv0: a late call leaves it alone).
             && !(expr.kind() == SyntaxKind::MemberExpr
-                && matches!(place, CorePlace::Field { .. }))
+                && matches!(place, CorePlace::Field { .. } | CorePlace::WithEvents { .. }))
         {
             return Ok(CoreArg::ByRef(place));
         }
@@ -1733,7 +1734,10 @@ impl<'a> ProcLower<'a> {
                 if let Some(param) = param
                     && !self.is_object_default_member_index_expr(expr)
                     && !(expr.kind() == SyntaxKind::MemberExpr
-                        && matches!(place, CorePlace::Field { .. }))
+                        && matches!(
+                            place,
+                            CorePlace::Field { .. } | CorePlace::WithEvents { .. }
+                        ))
                 {
                     self.ensure_extern_byref_type(expr, param, &place_ty)?;
                 }
@@ -2200,6 +2204,9 @@ impl<'a> ProcLower<'a> {
         if base.kind() == SyntaxKind::MemberExpr {
             return self.bind_member_indexed_property_let(target, base, kind, (rhs, passed));
         }
+        if base.kind() == SyntaxKind::IndexExpr {
+            return self.bind_member_result_indexed_let(target, base, kind, (rhs, passed));
+        }
         if base.kind() != SyntaxKind::IdentExpr {
             return Ok(None); // any other base shape is a place store path
         }
@@ -2269,6 +2276,11 @@ impl<'a> ProcLower<'a> {
                 self.late_default_member_call(name, kind, recv, args),
             )]));
         }
+        if let Some(stmts) =
+            self.bind_extern_module_property_put(&binding, target.index_arg_list(), kind, rhs)?
+        {
+            return Ok(Some(stmts));
+        }
         // A global library function (`Range("B2") = 50`, `Cells(1, 1) = x`): the call
         // returns an object and the assignment is a Let of that object's default member.
         if matches!(
@@ -2293,6 +2305,119 @@ impl<'a> ProcLower<'a> {
             return Ok(None); // not a property (e.g. an array → place store)
         }
         self.bind_project_property_put(name, &binding, target, kind, rhs)
+    }
+
+    /// `sheet.Range("A1:B2")(1, 1) = rhs`: a put of the default member, with the arguments, on the object that the
+    /// member gives. `None` when `base` is an element of an array.
+    fn bind_member_result_indexed_let(
+        &mut self,
+        target: SyntaxNode<'_>,
+        base: SyntaxNode<'_>,
+        kind: ProjectMemberKind,
+        (rhs, passed): (&CoreValue, &CoreValue),
+    ) -> Result<Option<Vec<CoreStmt>>, BindError> {
+        let mut inner = base;
+        while inner.kind() == SyntaxKind::IndexExpr
+            && let Some(own) = inner.index_base()
+        {
+            inner = own;
+        }
+        if inner.kind() != SyntaxKind::MemberExpr || self.bind_place(base).is_ok() {
+            return Ok(None);
+        }
+        self.g.sites.clear();
+        let object = self.bind_expr(base)?;
+        let label = base.text().trim().to_string();
+        if let Some(writer) = self.resolve_default_member_kind(&object.ty, Some(kind)) {
+            return self.bind_default_member_indexed_property_let_on(
+                object.value,
+                &label,
+                &object.ty,
+                writer,
+                target.index_arg_list(),
+                kind,
+                (rhs, passed),
+            );
+        }
+        if !matches!(object.ty, VarTypeRef::Variant) && !self.binds_unknown_member_late(&object.ty)
+        {
+            return Ok(None);
+        }
+        let mut args = self.bind_args(target.index_arg_list(), None)?;
+        args.push(CoreArg::ByVal(passed.clone()));
+        let call = self.late_default_member_call(&label, kind, object.value, args);
+        Ok(Some(vec![CoreStmt::Eval(call)]))
+    }
+
+    /// `Prop = rhs` or `Prop(index…) = rhs` where `binding` is a property of a standard module of a referenced
+    /// project: a call of its Property Let/Set. `None` when it is something else.
+    pub(crate) fn bind_extern_module_property_put(
+        &mut self,
+        binding: &Binding,
+        arglist: Option<SyntaxNode<'_>>,
+        kind: ProjectMemberKind,
+        rhs: &CoreValue,
+    ) -> Result<Option<Vec<CoreStmt>>, BindError> {
+        let DispatchRoute::ExternMember {
+            unit,
+            owner,
+            member,
+            kind: read,
+            has_receiver: false,
+            ..
+        } = &binding.route
+        else {
+            return Ok(None);
+        };
+        if unit.eq_ignore_ascii_case("VBA") || *read == ProjectMemberKind::Method {
+            return Ok(None);
+        }
+        let module = VarTypeRef::Object(format!("{unit}.{owner}"));
+        let Some(Binding {
+            route:
+                DispatchRoute::ExternMember {
+                    param_types,
+                    param_names,
+                    param_optional,
+                    param_optional_defaults,
+                    ..
+                },
+            ..
+        }) = self.resolve_member(&module, member, Some(kind))
+        else {
+            // Without one, a Let goes to the default member of the object that the property gives.
+            return if kind == ProjectMemberKind::PropertyLet {
+                Ok(None)
+            } else {
+                Err(missing_project_property_accessor(member, kind))
+            };
+        };
+        let mut args = self.bind_extern_property_put_index_args(
+            arglist,
+            &param_types,
+            &param_names,
+            &param_optional,
+            &param_optional_defaults,
+        )?;
+        let value = match param_types.last() {
+            Some(param) if kind == ProjectMemberKind::PropertyLet => self
+                .g
+                .coerce_store(rhs.clone(), &tlb_param_to_vartype(param)),
+            _ => rhs.clone(),
+        };
+        args.push(CoreArg::ByVal(value));
+        let import = self.g.intern_import(BundleImport {
+            unit: unit.clone(),
+            token: ExportToken::ModuleFunc {
+                module: owner.clone(),
+                member: member.clone(),
+                kind,
+            },
+        });
+        Ok(Some(vec![CoreStmt::Eval(CoreValue::Call {
+            callee: CoreCallee::ExternProc { import },
+            args,
+        })]))
     }
 
     /// The accessor call for `Prop(index…) = rhs` once `binding` is known to be a project property.
@@ -2381,6 +2506,12 @@ impl<'a> ProcLower<'a> {
             )
         {
             return self.bind_project_property_put(member, &binding, target, kind, rhs);
+        }
+        if let Some(binding) = self.qualified_namespace_member_binding(base, member)
+            && let Some(stmts) =
+                self.bind_extern_module_property_put(&binding, target.index_arg_list(), kind, rhs)?
+        {
+            return Ok(Some(stmts));
         }
         let recv = self.member_receiver_bound(base)?;
         let recv = self.document_member_receiver(recv, member, Some(kind));
@@ -4065,17 +4196,23 @@ impl<'a> ProcLower<'a> {
             && !self.resolves_to_local_value(name)
     }
 
-    /// True if `name` resolves to a local or parameter variable in the current scope
-    /// (which shadows a same-named module qualifier).
+    /// True if `name` resolves to a local or parameter variable in the current scope, or to a
+    /// variable of the procedure's own module (each shadows a same-named module qualifier:
+    /// MS-VBAL §5.6.10 searches the enclosing module before the project). A sheet's control may
+    /// be called as a standard module is.
     fn resolves_to_local_value(&self, name: &str) -> bool {
+        let symbols = &self.g.env.symbols;
         self.resolve(name)
             .and_then(|b| b.symbol)
-            .and_then(|s| self.g.env.symbols.symbol(s))
+            .and_then(|s| symbols.symbol(s))
             .is_some_and(|s| {
                 matches!(
                     s.namespace,
                     SymbolNamespace::Local | SymbolNamespace::Parameter
-                )
+                ) || matches!(s.kind, SymbolKind::Field | SymbolKind::WithEventsField)
+                    && symbols
+                        .scope(self.info.proc_scope)
+                        .is_ok_and(|own| own.parent == Some(s.scope))
             })
     }
 

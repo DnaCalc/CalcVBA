@@ -10,7 +10,9 @@
 //!
 //! Output goes to a connection through a bounded queue, so a client that
 //! stops reading never holds up the others: once [`QUEUE_LINES`] lines wait
-//! for it, the service closes that connection.
+//! for it, the service closes that connection. Requests wait in a queue of
+//! that length too, and a line past [`MAX_LINE`] or a connection past
+//! [`MAX_CONNECTIONS`] is closed.
 //!
 //! With an idle time ([`listen_until_idle`]) the service exits once it has
 //! had no connection and no request for that long: it first stops taking
@@ -18,7 +20,9 @@
 
 use std::collections::BTreeMap;
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
 use std::thread;
 use std::time::Duration;
 
@@ -40,6 +44,12 @@ pub fn connect(endpoint: &str) -> io::Result<(Box<dyn Read + Send>, Box<dyn Writ
 /// many responses and events wait unread has stopped reading, and the
 /// service closes its connection.
 const QUEUE_LINES: usize = 1024;
+
+/// The longest request line. Texts of whole projects travel in one line.
+const MAX_LINE: u64 = 64 << 20;
+
+/// The connections open at one time; each has two threads.
+const MAX_CONNECTIONS: usize = 256;
 
 /// How long the service waits, when it shuts down, for the response to
 /// `shutdown` to reach the client that asked.
@@ -67,18 +77,18 @@ struct Output {
 }
 
 impl Output {
-    fn new(writer: Writer, closer: platform::Closer) -> Self {
+    fn new(writer: Writer, closer: platform::Closer) -> io::Result<Self> {
         let (queue, lines) = mpsc::sync_channel(QUEUE_LINES);
         let (finished, done) = mpsc::channel::<()>();
-        thread::spawn(move || {
+        thread::Builder::new().spawn(move || {
             write_lines(writer, &lines);
             drop(finished);
-        });
-        Self {
+        })?;
+        Ok(Self {
             queue,
             closer,
             done,
-        }
+        })
     }
 
     /// Queue `line`; false when the connection is gone or has stopped
@@ -117,7 +127,7 @@ pub fn listen_until_idle(
     server.serve_shared();
     let mut bound = Some(endpoint_guard);
     eprintln!("calcvba-service: listening on {endpoint}");
-    let (tx, rx) = mpsc::channel();
+    let (tx, rx) = mpsc::sync_channel(QUEUE_LINES);
     thread::spawn(move || accept(listener, tx));
     let mut connections: BTreeMap<u64, Connection> = BTreeMap::new();
     loop {
@@ -229,21 +239,36 @@ fn write_lines(mut writer: Writer, lines: &Receiver<String>) {
     }
 }
 
-fn accept(mut listener: platform::Listener, tx: Sender<Message>) {
+fn accept(mut listener: platform::Listener, tx: SyncSender<Message>) {
+    let open = Arc::new(AtomicUsize::new(0));
     let mut next = 0;
     loop {
         match listener.accept() {
             Ok((reader, writer, closer)) => {
+                if open.load(Ordering::Acquire) >= MAX_CONNECTIONS {
+                    continue;
+                }
+                // No thread to be had closes this connection, not the service.
+                let Ok(output) = Output::new(writer, closer) else {
+                    continue;
+                };
                 next += 1;
                 let id = next;
-                if tx
-                    .send(Message::Connected(id, Output::new(writer, closer)))
-                    .is_err()
-                {
+                if tx.send(Message::Connected(id, output)).is_err() {
                     return;
                 }
-                let tx = tx.clone();
-                thread::spawn(move || read_lines(id, reader, tx));
+                open.fetch_add(1, Ordering::AcqRel);
+                let (lines, count) = (tx.clone(), Arc::clone(&open));
+                let reading = thread::Builder::new().spawn(move || {
+                    read_lines(id, reader, lines);
+                    count.fetch_sub(1, Ordering::AcqRel);
+                });
+                if reading.is_err() {
+                    open.fetch_sub(1, Ordering::AcqRel);
+                    if tx.send(Message::Closed(id)).is_err() {
+                        return;
+                    }
+                }
             }
             Err(error) => {
                 let _ = tx.send(Message::Failed(error));
@@ -253,11 +278,14 @@ fn accept(mut listener: platform::Listener, tx: Sender<Message>) {
     }
 }
 
-fn read_lines(id: u64, reader: Reader, tx: Sender<Message>) {
-    for line in BufReader::new(reader).lines() {
-        let Ok(line) = line else {
-            break;
-        };
+fn read_lines(id: u64, reader: Reader, tx: SyncSender<Message>) {
+    let mut reader = BufReader::new(reader);
+    loop {
+        let mut line = String::new();
+        match reader.by_ref().take(MAX_LINE).read_line(&mut line) {
+            Ok(read) if read > 0 && (line.ends_with('\n') || (read as u64) < MAX_LINE) => {}
+            _ => break,
+        }
         if tx.send(Message::Line(id, line)).is_err() {
             return;
         }
@@ -268,6 +296,7 @@ fn read_lines(id: u64, reader: Reader, tx: Sender<Message>) {
 #[cfg(unix)]
 mod platform {
     use std::io;
+    use std::os::fd::AsRawFd;
     use std::os::unix::fs::PermissionsExt;
     use std::os::unix::net::{UnixListener, UnixStream};
     use std::path::PathBuf;
@@ -309,7 +338,14 @@ mod platform {
 
     impl Listener {
         pub(super) fn accept(&mut self) -> io::Result<(Reader, Writer, Closer)> {
-            let (stream, _) = self.0.accept()?;
+            // The socket's permissions follow its creation, and a folder of the caller's choice
+            // may be open to others: the kernel says who connected.
+            let stream = loop {
+                let (stream, _) = self.0.accept()?;
+                if is_this_user(&stream) {
+                    break stream;
+                }
+            };
             let writer = stream.try_clone()?;
             let closer = Closer(stream.try_clone()?);
             Ok((Box::new(stream), Box::new(writer), closer))
@@ -320,7 +356,55 @@ mod platform {
     /// a socket do not wait for each other.
     pub(super) fn client(endpoint: &str) -> io::Result<(Reader, Writer)> {
         let stream = UnixStream::connect(endpoint)?;
+        if !is_this_user(&stream) {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "another user serves this socket",
+            ));
+        }
         Ok((Box::new(stream.try_clone()?), Box::new(stream)))
+    }
+
+    /// Whether the process at the other end runs as this user.
+    fn is_this_user(stream: &UnixStream) -> bool {
+        // SAFETY: geteuid has no preconditions and cannot fail.
+        peer_uid(stream).is_ok_and(|uid| uid == unsafe { libc::geteuid() })
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    fn peer_uid(stream: &UnixStream) -> io::Result<libc::uid_t> {
+        let mut peer = libc::ucred {
+            pid: 0,
+            uid: 0,
+            gid: 0,
+        };
+        let mut len = size_of::<libc::ucred>() as libc::socklen_t;
+        // SAFETY: the socket is open, and `peer` and `len` describe one writable `ucred`.
+        let read = unsafe {
+            libc::getsockopt(
+                stream.as_raw_fd(),
+                libc::SOL_SOCKET,
+                libc::SO_PEERCRED,
+                (&raw mut peer).cast(),
+                &raw mut len,
+            )
+        };
+        if read == 0 {
+            Ok(peer.uid)
+        } else {
+            Err(io::Error::last_os_error())
+        }
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    fn peer_uid(stream: &UnixStream) -> io::Result<libc::uid_t> {
+        let (mut uid, mut gid) = (0, 0);
+        // SAFETY: the socket is open and both ids are writable.
+        if unsafe { libc::getpeereid(stream.as_raw_fd(), &raw mut uid, &raw mut gid) } == 0 {
+            Ok(uid)
+        } else {
+            Err(io::Error::last_os_error())
+        }
     }
 }
 

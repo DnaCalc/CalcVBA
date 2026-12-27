@@ -377,7 +377,7 @@ struct BreakWatch {
     kind: WatchBreak,
     code: FrameCode,
     /// `code.program` lives here while the watch exists.
-    program: Box<CalcProgram>,
+    program: Arc<CalcProgram>,
     value: usize,
     /// The value at the last evaluation in context.
     last: Option<Variant>,
@@ -1870,7 +1870,15 @@ impl<'h> Vm3<'h> {
             debugger.immediate += usize::from(breaks);
             (in_host, outer)
         });
-        let outcome = self.run_frame_code(paused, unit, aliases, func, entry, value);
+        // A panic is held until the VM is as it was: the caller frees `program` and the nested
+        // host's session while it unwinds, and a host may catch the panic and use the VM again.
+        let depth = self.frames.len();
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.run_frame_code(paused, unit, aliases, func, entry, value)
+        }));
+        if outcome.is_err() {
+            self.frames.truncate(depth);
+        }
         if let (Some(debugger), Some((in_host, outer))) = (self.debugger.as_mut(), saved) {
             debugger.in_host = in_host;
             debugger.immediate -= usize::from(breaks);
@@ -1891,7 +1899,7 @@ impl<'h> Vm3<'h> {
         if watch_budget.is_some() {
             self.exec.steps = calcvba_rt_abi::StepBudget::new(None);
         }
-        outcome
+        outcome.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
     }
 
     fn run_frame_code(
@@ -1997,7 +2005,7 @@ impl<'h> Vm3<'h> {
         if module {
             code.aliases.clear();
         }
-        let program = Box::new(std::mem::take(&mut code.program));
+        let program = Arc::new(std::mem::take(&mut code.program));
         let debugger = self.debugger.as_mut().expect("checked above");
         debugger.next_watch += 1;
         let id = debugger.next_watch;
@@ -2090,11 +2098,10 @@ impl<'h> Vm3<'h> {
                 continue;
             };
             ran = true;
-            // SAFETY: the watch's program box stays in the debugger while it runs: watches
+            // SAFETY: the watch's program stays in the debugger while it runs: watches
             // change only through the VM's API, which no VBA code reaches, and `run_in_frame`
             // keeps no reference afterwards.
-            let program: &'h CalcProgram =
-                unsafe { &*std::ptr::from_ref::<CalcProgram>(&*watch.program) };
+            let program: &'h CalcProgram = unsafe { &*Arc::as_ptr(&watch.program) };
             let (appended, entry, aliases, value) = (
                 watch.code.func,
                 watch.code.entry,

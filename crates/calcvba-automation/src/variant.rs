@@ -1020,8 +1020,14 @@ impl Variant {
         self.core.value_reserved()
     }
 
-    pub fn as_variant_cell_ptr(&self) -> *mut core::ffi::c_void {
-        (self as *const Self).cast_mut().cast()
+    /// This cell as the `VARIANT` a native call reads.
+    pub fn as_variant_cell_ptr(&self) -> *const core::ffi::c_void {
+        (&raw const *self).cast()
+    }
+
+    /// This cell as the `VARIANT` a native call reads and writes.
+    pub fn as_variant_cell_mut_ptr(&mut self) -> *mut core::ffi::c_void {
+        (&raw mut *self).cast()
     }
 
     pub fn to_wire_bytes(&self) -> [u8; WIRE_SIZE] {
@@ -1657,13 +1663,29 @@ impl Variant {
     /// Whether this cell holds an object, directly or through a `VT_BYREF` reference (a typed
     /// object variable or a Variant holding one, passed ByRef).
     pub fn holds_object_through_ref(&self) -> bool {
-        match self.byref_target() {
-            None => self.vtype() == VarType::Object,
-            Some((0x09 | 0x0D, _)) => true,
-            // SAFETY: a VT_BYREF | VT_VARIANT cell refers to a live Variant (`by_ref`'s contract).
-            Some((0x0C, ptr)) => unsafe { (*ptr.cast::<Variant>()).holds_object_through_ref() },
-            Some(_) => false,
+        let Some(cell) = self.end_of_references() else {
+            return false;
+        };
+        match cell.byref_target() {
+            None => cell.vtype() == VarType::Object,
+            Some((target, _)) => matches!(target, 0x09 | 0x0D),
         }
+    }
+
+    /// The Variant at the end of a chain of `VT_BYREF | VT_VARIANT` cells, this one when it is
+    /// none. `None` for a chain longer than any call makes, such as one that runs in a circle.
+    fn end_of_references(&self) -> Option<&Variant> {
+        const MOST_REFERENCES: usize = 32;
+        let mut cell = self;
+        for _ in 0..=MOST_REFERENCES {
+            let Some((0x0C, target)) = cell.byref_target() else {
+                return Some(cell);
+            };
+            // SAFETY: a VT_BYREF | VT_VARIANT cell refers to a live Variant (`by_ref`'s
+            // contract), which outlives the cell that refers to it.
+            cell = unsafe { &*target.cast::<Variant>() };
+        }
+        None
     }
 
     /// The target type (`vt` without `VT_BYREF`, `VT_ARRAY` kept) and address of a `VT_BYREF`
@@ -1710,12 +1732,15 @@ impl Variant {
                     let raw = ptr.cast::<*mut RawRuntimeIUnknown>().read_unaligned();
                     match ObjectRef::from_raw_iunknown_addref(raw) {
                         Some(object) => Self::from_object_ref_with_vt(object, vt),
-                        None => Self::nothing(),
+                        None => Self::null_object_with_vt(vt),
                     }
                 }
                 0x0A => Self::from_scode(ptr.cast::<i32>().read_unaligned()),
                 0x0B => Self::from_bool(ptr.cast::<i16>().read_unaligned() != 0),
-                0x0C => (*ptr.cast::<Variant>()).try_clone()?,
+                0x0C => self
+                    .end_of_references()
+                    .ok_or("a VT_BYREF Variant refers to itself")?
+                    .try_clone()?,
                 0x0E => {
                     // DECIMAL: wReserved(2) scale+sign(2) Hi32(4) Lo32(4) Mid32(4).
                     let scale_sign = ptr.add(2).cast::<u16>().read_unaligned();
@@ -2157,12 +2182,9 @@ impl Variant {
     /// [`Self::safearray_bounds_len`], also for a reference to a Variant that holds an array (a
     /// ByRef parameter bound to an element of an array of arrays).
     pub fn array_bounds(&self) -> Option<Vec<SafeArrayBound>> {
-        const VT_VARIANT: u16 = 0x000C;
-        if let Some((VT_VARIANT, target)) = self.byref_target() {
-            // SAFETY: a `VT_BYREF | VT_VARIANT` reference targets a live Variant.
-            return unsafe { &*target.cast::<Variant>() }.array_bounds();
-        }
-        self.safearray_bounds_len().map(|(bounds, _)| bounds)
+        self.end_of_references()?
+            .safearray_bounds_len()
+            .map(|(bounds, _)| bounds)
     }
 
     /// Reads one element of a 1D array without allocating a bounds `Vec`.

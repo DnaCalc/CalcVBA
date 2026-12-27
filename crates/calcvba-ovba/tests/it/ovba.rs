@@ -217,6 +217,9 @@ fn writer_refuses_bad_names_and_attributes() {
         write_project(&[module("A", "Attribute VB_Name = \"x\"")]),
         Err(WriteError::Source("A".into()))
     );
+    // A member's own attribute, as a default member and an enumerator have.
+    let member = "Attribute Value.VB_UserMemId = 0";
+    assert!(write_project(&[module("A", member)]).is_ok());
 }
 
 #[test]

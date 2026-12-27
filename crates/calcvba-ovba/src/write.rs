@@ -121,10 +121,15 @@ fn encoded_source(module: &SourceModule<'_>) -> Result<Vec<u8>, WriteError> {
     let normalized = module.source.replace("\r\n", "\n").replace('\r', "\n");
     if normalized.contains('\0')
         || normalized.lines().any(|line| {
-            line.trim_start()
-                .split_ascii_whitespace()
+            let mut words = line.split_ascii_whitespace();
+            // `Attribute Value.VB_UserMemId = 0` belongs to a member; the module's own are written here.
+            words
                 .next()
                 .is_some_and(|word| word.eq_ignore_ascii_case("Attribute"))
+                && !words.next().is_some_and(|name| {
+                    name.split_once('.')
+                        .is_some_and(|(_, own)| own.to_ascii_uppercase().starts_with("VB_"))
+                })
         })
     {
         return Err(WriteError::Source(module.name.to_owned()));

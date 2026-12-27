@@ -2471,8 +2471,16 @@ pub(super) fn validate_declare(
         .iter()
         .find(|d| d.descriptor_id == id)
         .ok_or("absent native Declare descriptor")?;
+    if descriptor.param_types.len() != descriptor.param_count
+        || descriptor.param_by_ref.len() != descriptor.param_count
+    {
+        return Err("native Declare describes other parameters than it counts".into());
+    }
     if descriptor.ordinal_alias || args.len() != descriptor.param_count || args.len() > 32 {
         return Err("native Declare ordinal or argument shape is not yet admitted".into());
+    }
+    if let Some(fields) = &descriptor.return_record_fields {
+        vba_record_layout_for_fields(fields).map_err(|e| e.to_string())?;
     }
     let system_v_scalar = |kind| matches!(kind, 2..=7 | 11 | 17 | 20);
     if system_v
@@ -2615,6 +2623,8 @@ pub(super) fn record_descriptor(
     layout: &calcvba_runtime::vba_record::VbaRecordLayout,
 ) -> Result<Vec<u8>, String> {
     use calcvba_runtime::vba_record::VbaRecordFieldKind as F;
+    /// The program's static data holds eight bytes for each.
+    const MOST_OWNERS: usize = 1 << 16;
     fn fields(
         layout: &calcvba_runtime::vba_record::VbaRecordLayout,
         base: usize,
@@ -2632,6 +2642,9 @@ pub(super) fn record_descriptor(
                         .ok_or("record array extent overflow")?;
                     let (width, align) = element.storage_shape()?;
                     for index in 0..count {
+                        if owners.len() > MOST_OWNERS {
+                            return Err("native record with too many owned elements".into());
+                        }
                         field(
                             element,
                             offset + index * width.next_multiple_of(align),

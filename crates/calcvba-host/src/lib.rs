@@ -780,11 +780,34 @@ pub struct Session<'a> {
     automatic: Rc<events::AutomaticEvents>,
     /// The debug agent's hooks while one is installed ([`OwnedSession::attach_debugger`]).
     debugger: RefCell<Option<debug::DebugHooks<'a>>>,
+    /// The agent is to go once no VBA of this session runs.
+    detach_asked: Cell<bool>,
     /// Why the project has no typed entries ([`END_TYPED`], [`OUTSIDE_TYPED`],
     /// [`REFERENCE_TYPED`]), if it has none: its document event handlers then run on the
     /// session's run.
     general_only: Option<&'static str>,
+    /// [`runs_by_name`].
+    runs_by_name: bool,
 }
+#[cfg(feature = "jit")]
+impl Drop for Session<'_> {
+    /// A run that still waits ends in what every call of the session runs in: its objects' owner
+    /// and its code page, whatever the thread is in at the moment.
+    fn drop(&mut self) {
+        let Some(parked) = self.parked.take() else {
+            return;
+        };
+        // While the thread ends there is nothing to enter.
+        if !calcvba_runtime::events::thread_lives() {
+            return;
+        }
+        let _codepage =
+            calcvba_runtime::ansi::enter_codepage(effective_codepage(self.host, self.module));
+        let _object_scope = self.object_owner.borrow().enter();
+        drop(parked);
+    }
+}
+
 struct TypedActivation<'a> {
     _codepage: calcvba_runtime::ansi::CodepageGuard,
     _policy: calcvba_hal::capability::HostPolicyScope,
@@ -837,6 +860,24 @@ fn uses_outside_objects(module: &Module, host: &dyn HostServices) -> bool {
                     !host.is_host_class(class) && !class.eq_ignore_ascii_case("VBScript.RegExp")
                 })
             })
+}
+/// Whether the code calls a member named `Run`, as `Application.Run` is.
+fn runs_by_name(module: &Module) -> bool {
+    module.programs().iter().any(|program| {
+        let early = |method: &calcvba_ir::ComMethodRef| {
+            let interface = program.com_interfaces.get(method.iface.0);
+            let member = interface.and_then(|own| own.com_members()?.get(method.member));
+            member.is_some_and(|member| member.name.eq_ignore_ascii_case("Run"))
+        };
+        let blocks = program.funcs.iter().flat_map(|func| &func.blocks);
+        blocks
+            .flat_map(|block| &block.instrs)
+            .any(|inst| match inst {
+                calcvba_ir::CalcInst::ComCallEarly { method, .. } => early(method),
+                calcvba_ir::CalcInst::ComCallLate { name, .. } => name.eq_ignore_ascii_case("Run"),
+                _ => false,
+            })
+    })
 }
 impl<'a> Session<'a> {
     fn new(module: &'a Module, backend: Backend) -> Result<Self, Error> {
@@ -968,7 +1009,9 @@ impl<'a> Session<'a> {
             #[cfg(feature = "jit")]
             parked: RefCell::new(None),
             debugger: RefCell::new(None),
+            detach_asked: Cell::new(false),
             general_only,
+            runs_by_name: runs_by_name(module),
         })
     }
     /// Reinitialize globals/Static/Err using retained code. Bound handles stay valid, and a
@@ -1063,6 +1106,11 @@ impl<'a> Session<'a> {
             #[cfg(feature = "jit")]
             Executable::Jit(..) => Backend::Jit,
         }
+    }
+    /// Who owns the instances that this session makes ([`calcvba_runtime::ObjectRefExt::object_owner_id`]).
+    /// Another one after `End`.
+    pub fn object_owner(&self) -> u64 {
+        self.object_owner.borrow().id()
     }
     pub fn procedures(&self) -> impl ExactSizeIterator<Item = &Procedure> {
         self.module.procedures()
@@ -1682,6 +1730,8 @@ impl<'a> Session<'a> {
         self.validate(handle)?;
         let args = self.dynamic_arguments(handle, args)?;
         let unit = self.module.programs().len() - 1;
+        // Another project may be running, called by this one.
+        let _owner_scope = self.object_owner.borrow().enter();
         match calcvba_runtime::events::call_project_procedure_for(
             self.object_owner.borrow().id(),
             unit,
@@ -1716,7 +1766,15 @@ impl<'a> Session<'a> {
             || args.iter().zip(&procedure.parameters).any(|(value, p)| {
                 !prepared_argument_matches(value, &p.ty)
                     || value.as_object_ref().is_some_and(|object| {
-                        object.is_project_instance() && object.object_owner_id() != Some(owner)
+                        object.is_project_instance()
+                            && object.object_owner_id() != Some(owner)
+                            // One of another project goes where any object may.
+                            && !(calcvba_runtime::stand_in::has_stand_ins()
+                                && matches!(
+                                    p.ty,
+                                    CalcTy::Variant
+                                        | CalcTy::Object(calcvba_ir::ObjClass::Untyped)
+                                ))
                     })
             })
         {

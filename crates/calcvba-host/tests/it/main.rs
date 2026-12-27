@@ -26,6 +26,7 @@ mod library_qualified;
 mod module_level_enum;
 mod native_host;
 mod object_default_arithmetic;
+mod objects_of_another_project;
 mod office_projects;
 mod portability_references;
 mod portability_report;

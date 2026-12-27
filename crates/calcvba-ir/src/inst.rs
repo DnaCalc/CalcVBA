@@ -702,13 +702,14 @@ impl CalcTerminator {
     /// Whether ending a block with this terminator can raise a VBA run-time error and
     /// must therefore route through the enclosing statement's fault pad (so `On Error`
     /// can catch it). `Branch` is a pure transfer (its condition is a pre-computed
-    /// operand) and `Jump`/`Return`/`GoSub`/`FaultDispatch`/… are control moves; the
+    /// operand) and `Jump`/`Return`/`FaultDispatch`/… are control moves; the
     /// fallible terminators are the raises plus the resume/return forms that can fail:
     /// - `Raise` — `Err.Raise` / `Error n`;
     /// - `Resume`/`ResumeNext`/`ResumeLabel` — error 20 ("Resume without error") when
     ///   there is no active error (MS-VBAL §5.4.4.2);
     /// - `GoSubReturn` — error 3 ("Return without GoSub") on an empty resumption list
-    ///   (MS-VBAL §5.4.2.15).
+    ///   (MS-VBAL §5.4.2.15);
+    /// - `GoSub` — error 28 ("Out of stack space") when too many wait for their `Return`.
     pub fn is_fallible(&self) -> bool {
         matches!(
             self,
@@ -716,6 +717,7 @@ impl CalcTerminator {
                 | CalcTerminator::Resume
                 | CalcTerminator::ResumeNext
                 | CalcTerminator::ResumeLabel(_)
+                | CalcTerminator::GoSub { .. }
                 | CalcTerminator::GoSubReturn
         )
     }

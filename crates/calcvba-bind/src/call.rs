@@ -4191,17 +4191,23 @@ impl<'a> ProcLower<'a> {
             && !self.resolves_to_local_value(name)
     }
 
-    /// True if `name` resolves to a local or parameter variable in the current scope
-    /// (which shadows a same-named module qualifier).
+    /// True if `name` resolves to a local or parameter variable in the current scope, or to a
+    /// variable of the procedure's own module (each shadows a same-named module qualifier:
+    /// MS-VBAL §5.6.10 searches the enclosing module before the project). A sheet's control may
+    /// be called as a standard module is.
     fn resolves_to_local_value(&self, name: &str) -> bool {
+        let symbols = &self.g.env.symbols;
         self.resolve(name)
             .and_then(|b| b.symbol)
-            .and_then(|s| self.g.env.symbols.symbol(s))
+            .and_then(|s| symbols.symbol(s))
             .is_some_and(|s| {
                 matches!(
                     s.namespace,
                     SymbolNamespace::Local | SymbolNamespace::Parameter
-                )
+                ) || matches!(s.kind, SymbolKind::Field | SymbolKind::WithEventsField)
+                    && symbols
+                        .scope(self.info.proc_scope)
+                        .is_ok_and(|own| own.parent == Some(s.scope))
             })
     }
 

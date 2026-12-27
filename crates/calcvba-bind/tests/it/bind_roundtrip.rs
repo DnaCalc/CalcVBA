@@ -562,6 +562,38 @@ fn module_qualified_object_global_can_receive_member_calls() {
     assert_eq!(vm.slot(oxp.globals.len()).and_then(|v| v.as_i32()), Some(1));
 }
 
+/// A variable of a module hides another module of its name inside that module, as a control on a
+/// sheet does that is called as a standard module is (a public workbook, 27 December 2026). From
+/// elsewhere the name is still the module's.
+#[test]
+fn an_own_variable_hides_a_module_of_its_name() {
+    let manifest = manifest_modules(&[
+        (
+            "Totals",
+            ModuleKind::Procedural,
+            "Public Count As Long\nPublic Sub Fill()\n    Count = 40\nEnd Sub\n",
+        ),
+        (
+            "Sheet",
+            ModuleKind::Procedural,
+            "Private Totals As Collection\nPublic Function Held() As Long\n    Set Totals = New Collection\n    Totals.Add 1\n    Totals.Add 2\n    Held = Totals.Count\nEnd Function\n",
+        ),
+        (
+            "Main",
+            ModuleKind::Procedural,
+            "Sub Main()\n    Dim r As Long\n    Totals.Fill\n    r = Totals.Count + Sheet.Held\nEnd Sub\n",
+        ),
+    ]);
+    let program = bind_program(&manifest, &NullTypeLibs).expect("bind");
+    let oxp = calcvba_ir::elaborate::elaborate(&program).expect("elaborate");
+    let host = NullHostServices::new(HostPolicy::default());
+    let vm = calcvba_vm3::Vm3::run(&oxp, &host).expect("run");
+    assert_eq!(
+        vm.slot(oxp.globals.len()).and_then(|v| v.as_i32()),
+        Some(42)
+    );
+}
+
 #[test]
 fn vba_qualified_intrinsic_and_constant_resolve_through_library_namespace() {
     assert_eq!(

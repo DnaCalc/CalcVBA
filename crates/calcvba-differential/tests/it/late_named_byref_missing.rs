@@ -494,3 +494,21 @@ fn call_by_name_hands_a_property_its_new_value_as_a_value() {
         "Integer7|7 Integer7|7 1Integer7|87 1Integer7|87 Collection|Collection Collection|Collection",
     );
 }
+
+/// An empty name is the default member. A `Collection` has one for `VbMethod` only, and does not know it by `_Default`.
+#[test]
+fn call_by_name_with_an_empty_name_calls_the_default_member() {
+    let class = "Private held As Long\n\
+         Public Property Get Amount() As Long\nAttribute Amount.VB_UserMemId = 0\n    Amount = held\nEnd Property\n\
+         Public Property Let Amount(ByVal n As Long)\n    held = n\nEnd Property\n";
+    let main = "Public result As String\n\
+         Private Function Failed(o As Object, name As String, kind As Long) As String\n    \
+         On Error Resume Next\n    CallByName o, name, kind\n    Failed = \" \" & Err.Number\nEnd Function\n\
+         Sub Main()\n    Dim o As Object, c As Collection, d As Object\n    \
+         Set o = New Held: Set c = New Collection: c.Add \"one\"\n    \
+         CallByName o, \"\", VbLet, 7: result = CallByName(o, \"\", VbGet)\n    \
+         result = result & \" \" & CallByName(c, \"\", VbMethod, 1) & Failed(c, \"\", VbGet) & Failed(c, \"_Default\", VbMethod)\n    \
+         Set d = CreateObject(\"Scripting.Dictionary\")\n    \
+         CallByName d, \"\", VbLet, \"key\", 5: result = result & \" \" & CallByName(d, \"\", VbGet, \"key\")\nEnd Sub\n";
+    both_with_class(main, ("Held", class), "7 one 438 438 5");
+}

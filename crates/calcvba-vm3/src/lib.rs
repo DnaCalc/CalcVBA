@@ -6372,13 +6372,23 @@ impl<'h> Vm3<'h> {
                 }
                 let err_object = recv_v.as_object_ref();
                 let args = CalcCallArg::of_call_by_name(args, matches!(ct, 4 | 8));
+                let member_name = match &err_object {
+                    Some(object) => calcvba_rt_abi::call_by_name_member(
+                        object,
+                        &member_name,
+                        matches!(ct, 4 | 8),
+                        args.len(),
+                    )
+                    .map_err(Vm3Error::Fault)?,
+                    None => &member_name,
+                };
                 let ret = self
-                    .dispatch_member_by_name(recv_v, &member_name, invoke_kind, &args, true)
+                    .dispatch_member_by_name(recv_v, member_name, invoke_kind, &args, true)
                     .map_err(|err| match (err, err_object.as_ref()) {
                         (Vm3Error::Fault(fault), Some(obj)) => {
                             Vm3Error::Fault(calcvba_rt_abi::normalize_call_by_name_err_fault(
                                 obj,
-                                &member_name,
+                                member_name,
                                 fault,
                             ))
                         }
@@ -9113,12 +9123,12 @@ impl<'h> Vm3<'h> {
         if object.is_project_instance() {
             self.dispatch_project_method(object, recv_v, name, invoke_kind, args, public_only)
         } else {
-            self.dispatch_com_method(
-                object,
-                calcvba_com::call::ComMember::Name(name),
-                invoke_kind,
-                args,
-            )
+            let member = if name.is_empty() {
+                calcvba_com::call::ComMember::Id(0)
+            } else {
+                calcvba_com::call::ComMember::Name(name)
+            };
+            self.dispatch_com_method(object, member, invoke_kind, args)
         }
     }
 

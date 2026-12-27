@@ -92,6 +92,22 @@ pub fn invoke_library_object(
     }
 }
 
+/// The member that `CallByName` calls on `object`. An empty name is its default member, which a `Collection` knows as
+/// `Item`. `VbLet` and `VbSet` without a value are error 446 before an outside object is asked for the member (measured in
+/// Excel on `Application`).
+pub fn call_by_name_member<'a>(
+    object: &ObjectRef,
+    member_name: &'a str,
+    writes: bool,
+    arguments: usize,
+) -> Result<&'a str, Fault> {
+    match crate::object_member_route(object) {
+        crate::ObjectMemberRoute::Foreign if writes && arguments == 0 => Err(Fault::standard(446)),
+        crate::ObjectMemberRoute::Collection if member_name.is_empty() => Ok("Item"),
+        _ => Ok(member_name),
+    }
+}
+
 /// Normalize a fault raised by `CallByName` on `ErrObject.Raise`: Excel's
 /// `CallByName` does not preserve custom `Source`/`Description`/help fields
 /// from `ErrObject.Raise` and surfaces the standard default error for `code`.

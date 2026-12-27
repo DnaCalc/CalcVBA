@@ -5297,6 +5297,23 @@ pub(crate) unsafe extern "C" fn rt_jit_call_by_name_to_slot(
             // SAFETY: the active JIT entry owns this same-thread error state.
             return unsafe { rt_raise_runtime_error_number(state, 438) };
         }
+        let member_name = match object.as_object_ref() {
+            Some(object) => {
+                let writes = matches!(
+                    kind,
+                    ProjectMemberKind::PropertyLet | ProjectMemberKind::PropertySet
+                );
+                match calcvba_rt_abi::call_by_name_member(&object, &member_name, writes, args.len())
+                {
+                    Ok(name) => name.to_owned(),
+                    Err(fault) => {
+                        // SAFETY: the active JIT entry owns this same-thread error state.
+                        return unsafe { rt_raise_runtime_error_number(state, fault.code) };
+                    }
+                }
+            }
+            None => member_name,
+        };
         // The last argument of `VbLet` and `VbSet` is the property's new value, as
         // `CalcCallArg::of_call_by_name` has it.
         let mut args = args.to_vec();

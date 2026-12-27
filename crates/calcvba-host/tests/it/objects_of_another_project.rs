@@ -251,13 +251,31 @@ fn load(main: &str, classes: &[(&str, &str)], backend: Backend) -> Rc<OwnedSessi
     Rc::new(module.into_session(backend).unwrap())
 }
 
-fn both(backend: Backend) -> Rc<OwnedSession> {
+/// The session of the project that uses instances of the other one. When it goes, nothing answers for them any more: as
+/// WebAssembly every test runs on the same thread.
+struct User(Rc<OwnedSession>);
+
+impl std::ops::Deref for User {
+    type Target = OwnedSession;
+    fn deref(&self) -> &OwnedSession {
+        &self.0
+    }
+}
+
+impl Drop for User {
+    fn drop(&mut self) {
+        stand_in::set_stand_ins(None);
+        MAKER_SESSION.set(None);
+    }
+}
+
+fn both(backend: Backend) -> User {
     stand_in::set_stand_ins(Some(answers));
     let maker = load(MAKER, &[("Thing", THING)], backend);
     MAKER_SESSION.set(Some(maker));
     // The other project has classes too, in another order.
     let other = "Public Name As String\n";
-    load(USER, &[("Other", other), ("Thing", other)], backend)
+    User(load(USER, &[("Other", other), ("Thing", other)], backend))
 }
 
 fn text(session: &OwnedSession, name: &str, args: &[Variant]) -> String {

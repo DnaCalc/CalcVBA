@@ -235,6 +235,8 @@ fn assert_probe_matches_excel(
         let output = command
             .args(["--backend", backend, "--profile", "linux-stdio"])
             .args(["--portability-mode", "windows-faithful"])
+            // The answers have the dates of the United States.
+            .env("CALCVBA_LOCALE", "en-US")
             .current_dir(&root)
             .output()
             .unwrap();

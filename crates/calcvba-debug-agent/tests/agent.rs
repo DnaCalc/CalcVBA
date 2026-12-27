@@ -3163,6 +3163,59 @@ fn a_silent_connection_does_not_hold_up_the_next_adapter() {
     ));
 }
 
+/// The deadline is the whole handshake's, not each read's, and an attach message may come in
+/// pieces.
+#[test]
+fn a_slow_peer_has_until_the_deadline_to_attach() {
+    use calcvba_debug_agent::Listener;
+    use calcvba_debug_wire::{Hello, Message, PROTOCOL, RunState, read_message, write_message};
+    use std::io::{BufReader, Write};
+    use std::net::TcpStream;
+    let mut listener = Listener::bind("127.0.0.1:0", None).unwrap();
+    listener.set_handshake_timeout(Duration::from_secs(1));
+    let addr = listener.local_addr().unwrap();
+    let hello = Hello {
+        protocol: PROTOCOL,
+        pid: std::process::id(),
+        host: "test".into(),
+        program: "p".into(),
+        token: None,
+        state: RunState::Configuring,
+        modules: Vec::new(),
+        supports_watch_context: false,
+    };
+    let (done, accepted) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let link = listener.accept(hello, std::sync::Arc::new(|| {}));
+        let _ = done.send(link.is_ok());
+        link
+    });
+    // Sends empty lines without a pause, never a message.
+    let mut endless = TcpStream::connect(addr).unwrap();
+    std::thread::spawn(move || while endless.write_all(&[b'\n'; 1024]).is_ok() {});
+    std::thread::sleep(Duration::from_millis(20));
+    let mut adapter = TcpStream::connect(addr).unwrap();
+    let mut attach = Vec::new();
+    write_message(
+        &mut attach,
+        &Message::Attach {
+            protocol: PROTOCOL,
+            token: None,
+        },
+    )
+    .unwrap();
+    // The first piece waits for the endless one's deadline, the second is read later.
+    let (first, second) = attach.split_at(attach.len() / 2);
+    adapter.write_all(first).unwrap();
+    assert!(accepted.recv_timeout(Duration::from_millis(1300)).is_err());
+    adapter.write_all(second).unwrap();
+    assert_eq!(accepted.recv_timeout(Duration::from_secs(5)), Ok(true));
+    assert!(matches!(
+        read_message(&mut BufReader::new(adapter)).unwrap(),
+        Some(Message::Hello(_))
+    ));
+}
+
 #[path = "agent/hosted.rs"]
 mod hosted;
 

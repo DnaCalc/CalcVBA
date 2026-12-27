@@ -1086,6 +1086,11 @@ impl<'a> Session<'a> {
             Executable::Jit(..) => Backend::Jit,
         }
     }
+    /// Who owns the instances that this session makes ([`calcvba_runtime::ObjectRefExt::object_owner_id`]).
+    /// Another one after `End`.
+    pub fn object_owner(&self) -> u64 {
+        self.object_owner.borrow().id()
+    }
     pub fn procedures(&self) -> impl ExactSizeIterator<Item = &Procedure> {
         self.module.procedures()
     }
@@ -1704,6 +1709,8 @@ impl<'a> Session<'a> {
         self.validate(handle)?;
         let args = self.dynamic_arguments(handle, args)?;
         let unit = self.module.programs().len() - 1;
+        // Another project may be running, called by this one.
+        let _owner_scope = self.object_owner.borrow().enter();
         match calcvba_runtime::events::call_project_procedure_for(
             self.object_owner.borrow().id(),
             unit,
@@ -1738,7 +1745,15 @@ impl<'a> Session<'a> {
             || args.iter().zip(&procedure.parameters).any(|(value, p)| {
                 !prepared_argument_matches(value, &p.ty)
                     || value.as_object_ref().is_some_and(|object| {
-                        object.is_project_instance() && object.object_owner_id() != Some(owner)
+                        object.is_project_instance()
+                            && object.object_owner_id() != Some(owner)
+                            // One of another project goes where any object may.
+                            && !(calcvba_runtime::stand_in::has_stand_ins()
+                                && matches!(
+                                    p.ty,
+                                    CalcTy::Variant
+                                        | CalcTy::Object(calcvba_ir::ObjClass::Untyped)
+                                ))
                     })
             })
         {

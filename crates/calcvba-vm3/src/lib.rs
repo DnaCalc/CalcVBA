@@ -7993,7 +7993,7 @@ impl<'h> Vm3<'h> {
                 "Object variable or With block variable not set",
             )));
         }
-        let obj = variant_to_object(&v)?;
+        let obj = calcvba_rt_abi::held_object(&v).map_err(Vm3Error::Fault)?;
         calcvba_rt_abi::object_types::matches_type(
             self.exec.host,
             &obj,
@@ -8013,6 +8013,9 @@ impl<'h> Vm3<'h> {
         }
         if calcvba_lib::objects::is_object(object) {
             return Some(object.class_descriptor().type_name().to_string());
+        }
+        if calcvba_runtime::stand_in::is_foreign(object) {
+            return Some(object.class_descriptor().type_name().to_owned());
         }
         if object.is_project_instance() {
             return self
@@ -8854,6 +8857,7 @@ impl<'h> Vm3<'h> {
                 default_error_message(number),
             )));
         };
+        let obj = calcvba_rt_abi::answering_object(obj);
         if depth == 0
             && obj.is_compat_object()
             && obj.route_key() == VBA_COLLECTION_ROUTE_KEY

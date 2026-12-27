@@ -92,6 +92,10 @@ impl OwnedSession {
             }
         })
     }
+    /// [`Session::object_owner`].
+    pub fn object_owner(&self) -> u64 {
+        self.cell.with_dependent(|_, s| s.object_owner())
+    }
     pub fn backend(&self) -> Backend {
         self.cell.with_dependent(|_, s| s.backend())
     }

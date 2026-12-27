@@ -197,6 +197,12 @@ impl RuntimeObjectOwner {
         })
     }
 
+    /// The [`id`](Self::id) of the current owner.
+    #[inline]
+    pub fn current_id() -> u64 {
+        CURRENT_OWNER.with_borrow(|owner| owner.as_ref().map_or(0, |owner| owner.id))
+    }
+
     pub fn id(&self) -> u64 {
         self.id
     }

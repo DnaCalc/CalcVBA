@@ -5355,15 +5355,9 @@ pub(crate) unsafe extern "C" fn rt_jit_project_type_name_to_slot(
             .as_object_ref()
             .is_some_and(|o| o.is_project_instance())
         {
-            // SAFETY: the current compiled-run boundary owns the live unique state handle;
-            // typed references and owned values remain live and nonaliasing for this call.
-            let object = match unsafe { variant_to_project_object_for_jit(state, &value) } {
-                Ok(object) => object,
-                Err(status) => return status,
-            };
-            if !object.is_project_instance() {
+            let Some(object) = value.as_object_ref() else {
                 return ST_FAULT;
-            }
+            };
             Variant::from_string(object.class_descriptor().type_name())
         } else {
             // Ordinary host objects and nonobjects keep the shared library's
@@ -6296,6 +6290,7 @@ impl SetTarget {
         if object.is_nothing_placeholder() {
             return Some(false);
         }
+        let object = &calcvba_rt_abi::answering_object(object.clone());
         let check = |source| {
             calcvba_rt_abi::object_types::set_type_mismatch(
                 exec.host,
@@ -7706,7 +7701,10 @@ pub(crate) unsafe extern "C" fn rt_jit_for_each_init_variant_array(
             Vec::new()
         } else if let Some(array) = source_value.as_safearray() {
             array.enumeration_elements().unwrap_or_default()
-        } else if let Some(object) = source_value.as_object_ref() {
+        } else if let Some(object) = source_value
+            .as_object_ref()
+            .map(calcvba_rt_abi::answering_object)
+        {
             if object.is_compat_object()
                 && object.route_key() == VBA_COLLECTION_ROUTE_KEY
                 && let Some(cursor) = CollectionCursor::new(&object)

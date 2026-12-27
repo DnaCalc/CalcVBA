@@ -1813,7 +1813,8 @@ pub fn borrow_project_field_set_trivial(value: &Variant, token: i32, src: &Varia
 }
 
 /// Inspect a borrowed `Variant` for a non-null project instance without AddRef/Release,
-/// returning `(bundle_id, route_key, class_descriptor)`.
+/// returning `(bundle_id, route_key, class_descriptor)`. `None` for one that another project made:
+/// its bundle and route key mean nothing here ([`crate::stand_in`]).
 #[inline]
 pub fn borrow_project_instance_info(
     value: &Variant,
@@ -1821,6 +1822,11 @@ pub fn borrow_project_instance_info(
     let owner = borrowed_project_owner(value)?;
     // SAFETY: `owner` is a live `CompatObjectBase` retained by `value`.
     unsafe {
+        if (*owner).identity.route_key >= 0
+            && crate::stand_in::is_foreign_owner((*owner).object_owner.id)
+        {
+            return None;
+        }
         Some((
             (*owner).identity.bundle_id as usize,
             (*owner).identity.route_key,

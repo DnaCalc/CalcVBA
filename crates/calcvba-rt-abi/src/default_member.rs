@@ -39,7 +39,18 @@ pub fn document_member_object(document: &ObjectRef, name: &str) -> Option<Object
         .filter(|object| !object.is_nothing_placeholder())
 }
 
+pub fn answering_object(object: ObjectRef) -> ObjectRef {
+    calcvba_runtime::stand_in::stand_in(&object).unwrap_or(object)
+}
+
+/// The object that answers a call on `value`: the one it holds, or what stands in for an instance of
+/// another project.
 pub fn object_receiver(value: &Variant) -> Result<ObjectRef, Fault> {
+    held_object(value).map(answering_object)
+}
+
+/// The object that `value` holds.
+pub fn held_object(value: &Variant) -> Result<ObjectRef, Fault> {
     value.as_object_ref().ok_or_else(|| {
         Fault::standard(if value.vtype() == VarType::Object {
             91

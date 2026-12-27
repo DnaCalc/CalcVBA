@@ -3708,6 +3708,35 @@ fn withevents_raise_event_routes_to_handler() {
     );
 }
 
+/// Of two `Else` on one line the first belongs to the inner `If`.
+#[test]
+fn an_if_within_an_if_on_one_line_runs_its_own_else() {
+    let src = "Sub Main()\n    Dim r As Long\n    Dim a As Long\n    For a = 0 To 2\n        \
+               If a > 0 Then If a > 1 Then r = r + 1 Else r = r + 10 Else r = r + 100\n    Next\nEnd Sub\n";
+    assert_eq!(
+        run_multi_main_local0(&[("Main", ModuleKind::Procedural, src)]),
+        Some(111.0)
+    );
+}
+
+/// `Read(Form1.TextBox1)`, whose parameter is a ByRef String: a public macro workbook runs it in Excel.
+#[test]
+fn an_object_with_events_gives_its_default_value_to_a_byref_scalar() {
+    let main = "Sub Main()\n    Dim r As Long\n    Dim k As Sink\n    Set k = New Sink\n    Set k.Watched = New Source\n    r = Twice(k.Watched)\nEnd Sub\n\n\
+                Function Twice(n As Long) As Long\n    Twice = n * 2: n = 0\nEnd Function\n";
+    let sink = "Public WithEvents Watched As Source\n";
+    let source = "Public Event Fired()\n\n\
+                  Public Property Get Value() As Long\nAttribute Value.VB_UserMemId = 0\n    Value = 21\nEnd Property\n";
+    assert_eq!(
+        run_multi_main_local0(&[
+            ("Main", ModuleKind::Procedural, main),
+            ("Sink", ModuleKind::Class, sink),
+            ("Source", ModuleKind::Class, source),
+        ]),
+        Some(42.0)
+    );
+}
+
 #[test]
 fn raise_event_outside_class_module_is_bind_error() {
     let err = bind_error("Sub Main()\n    RaiseEvent Tick\nEnd Sub\n");
@@ -6619,4 +6648,21 @@ fn put_writes_the_value_of_any_expression() {
         r = Space(6)\n    Get #1, 1, r\n    Close #1\n\
     End Sub\n";
     assert_eq!(run_main_local0_string_std(src), Some("abcdef".to_string()));
+}
+
+#[test]
+fn a_value_goes_to_an_item_of_the_object_that_a_member_gives() {
+    for body in [
+        "Dim o As Object\nWith o\n.Range(\"a\")(1, 1) = 2\nEnd With",
+        "Dim o As Object\no.Range(\"a\")(1, 1) = 2",
+        "Dim o As Object\no.Range(\"a\")(1) = 2",
+        "Dim o As Object\no.Sheet.Range(\"a\")(1, 1) = 2",
+    ] {
+        let source = format!("Sub Main()\n{body}\nEnd Sub\n");
+        assert_eq!(
+            bind_with_range_library(&source, "Other"),
+            Ok(()),
+            "{source}"
+        );
+    }
 }

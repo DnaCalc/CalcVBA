@@ -1134,8 +1134,9 @@ impl<'a> ProcLower<'a> {
             && !self.is_default_instance_of_another_type(param, &place, &place_ty)
             // `obj.field` reaches the field through the object's interface: passed ByRef it
             // is a copy the callee's writes never reach (Excel: `IncL kk.n` leaves `kk.n`).
+            // A form's control is such a field too: `Read(Form1.TextBox1)` gives a String its text.
             && !(expr.kind() == SyntaxKind::MemberExpr
-                && matches!(place, CorePlace::Field { .. }))
+                && matches!(place, CorePlace::Field { .. } | CorePlace::WithEvents { .. }))
         {
             self.reject_udt_variant_arg(param, &place_ty, udt_ok)?;
             if let Some(param) = param {
@@ -1323,7 +1324,7 @@ impl<'a> ProcLower<'a> {
             // `obj.field` is a property's value, as for a project call (Excel 16.0.20625,
             // dc-titv0: a late call leaves it alone).
             && !(expr.kind() == SyntaxKind::MemberExpr
-                && matches!(place, CorePlace::Field { .. }))
+                && matches!(place, CorePlace::Field { .. } | CorePlace::WithEvents { .. }))
         {
             return Ok(CoreArg::ByRef(place));
         }
@@ -1733,7 +1734,10 @@ impl<'a> ProcLower<'a> {
                 if let Some(param) = param
                     && !self.is_object_default_member_index_expr(expr)
                     && !(expr.kind() == SyntaxKind::MemberExpr
-                        && matches!(place, CorePlace::Field { .. }))
+                        && matches!(
+                            place,
+                            CorePlace::Field { .. } | CorePlace::WithEvents { .. }
+                        ))
                 {
                     self.ensure_extern_byref_type(expr, param, &place_ty)?;
                 }
@@ -2200,6 +2204,9 @@ impl<'a> ProcLower<'a> {
         if base.kind() == SyntaxKind::MemberExpr {
             return self.bind_member_indexed_property_let(target, base, kind, (rhs, passed));
         }
+        if base.kind() == SyntaxKind::IndexExpr {
+            return self.bind_member_result_indexed_let(target, base, kind, (rhs, passed));
+        }
         if base.kind() != SyntaxKind::IdentExpr {
             return Ok(None); // any other base shape is a place store path
         }
@@ -2298,6 +2305,48 @@ impl<'a> ProcLower<'a> {
             return Ok(None); // not a property (e.g. an array → place store)
         }
         self.bind_project_property_put(name, &binding, target, kind, rhs)
+    }
+
+    /// `sheet.Range("A1:B2")(1, 1) = rhs`: a put of the default member, with the arguments, on the object that the
+    /// member gives. `None` when `base` is an element of an array.
+    fn bind_member_result_indexed_let(
+        &mut self,
+        target: SyntaxNode<'_>,
+        base: SyntaxNode<'_>,
+        kind: ProjectMemberKind,
+        (rhs, passed): (&CoreValue, &CoreValue),
+    ) -> Result<Option<Vec<CoreStmt>>, BindError> {
+        let mut inner = base;
+        while inner.kind() == SyntaxKind::IndexExpr
+            && let Some(own) = inner.index_base()
+        {
+            inner = own;
+        }
+        if inner.kind() != SyntaxKind::MemberExpr || self.bind_place(base).is_ok() {
+            return Ok(None);
+        }
+        self.g.sites.clear();
+        let object = self.bind_expr(base)?;
+        let label = base.text().trim().to_string();
+        if let Some(writer) = self.resolve_default_member_kind(&object.ty, Some(kind)) {
+            return self.bind_default_member_indexed_property_let_on(
+                object.value,
+                &label,
+                &object.ty,
+                writer,
+                target.index_arg_list(),
+                kind,
+                (rhs, passed),
+            );
+        }
+        if !matches!(object.ty, VarTypeRef::Variant) && !self.binds_unknown_member_late(&object.ty)
+        {
+            return Ok(None);
+        }
+        let mut args = self.bind_args(target.index_arg_list(), None)?;
+        args.push(CoreArg::ByVal(passed.clone()));
+        let call = self.late_default_member_call(&label, kind, object.value, args);
+        Ok(Some(vec![CoreStmt::Eval(call)]))
     }
 
     /// `Prop = rhs` or `Prop(index…) = rhs` where `binding` is a property of a standard module of a referenced

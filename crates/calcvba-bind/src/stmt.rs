@@ -789,6 +789,21 @@ impl<'a> ProcLower<'a> {
                 if matches!(binding.route, DispatchRoute::ComMember { .. }) {
                     return self.bind_call_result_default_let(target, kind, &rhs);
                 }
+                if let Some(stmts) =
+                    self.bind_extern_module_property_put(&binding, None, kind, &rhs)?
+                {
+                    return Ok(Some(stmts));
+                }
+                if matches!(
+                    binding.route,
+                    DispatchRoute::ExternMember {
+                        has_receiver: false,
+                        kind: ProjectMemberKind::PropertyGet,
+                        ..
+                    }
+                ) {
+                    return self.bind_call_result_default_let(target, kind, &rhs);
+                }
                 if !is_property_route(&binding.route) {
                     return Ok(None);
                 }
@@ -838,6 +853,11 @@ impl<'a> ProcLower<'a> {
                     return Ok(None);
                 };
                 if let Some(binding) = self.qualified_namespace_member_binding(target, member) {
+                    if let Some(stmts) =
+                        self.bind_extern_module_property_put(&binding, None, kind, &rhs)?
+                    {
+                        return Ok(Some(stmts));
+                    }
                     if !is_property_route(&binding.route) {
                         return Ok(None);
                     }

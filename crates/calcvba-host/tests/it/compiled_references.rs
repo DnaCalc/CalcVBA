@@ -261,6 +261,124 @@ End Function
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// A project sets the properties and variables of a standard module of the project it refers to.
+#[test]
+fn properties_and_variables_of_a_module_of_the_project_it_refers_to() {
+    const STATE: &str = "Private mSum As Long
+Private mItems(3) As Long
+Private mHolder As Collection
+Private mAny As Variant
+Public Loose As Long
+Public Property Get Anything() As Variant
+    If IsObject(mAny) Then Set Anything = mAny Else Anything = mAny
+End Property
+Public Property Let Anything(ByVal V As Variant)
+    mAny = V
+End Property
+Public Property Set Anything(ByVal V As Variant)
+    Set mAny = V
+End Property
+Public Sub Change(C As Collection, N As Long)
+    Set C = New Collection
+    C.Add N
+    N = N + 1
+End Sub
+Public Property Get Sum() As Long
+    Sum = mSum
+End Property
+Public Property Let Sum(ByVal N As Long)
+    mSum = N * 2
+End Property
+Public Property Get Item(ByVal I As Long) As Long
+    Item = mItems(I)
+End Property
+Public Property Let Item(ByVal I As Long, ByVal N As Long)
+    mItems(I) = N
+End Property
+Public Property Get Holder() As Collection
+    Set Holder = mHolder
+End Property
+Public Property Set Holder(ByVal C As Collection)
+    Set mHolder = C
+End Property
+";
+    let resolver = &CatalogTypeLibResolver;
+    let library = project(
+        "Lib",
+        vec![module("State", sym::ModuleKind::Procedural, STATE)],
+    );
+    let image = Module::load_project(&library, resolver)
+        .unwrap()
+        .to_image()
+        .unwrap();
+    let mut wrong = Vec::new();
+    for (code, expected) in [
+        ("Sum = 4\nTotal = Sum", 8),
+        ("State.Sum = 5\nTotal = State.Sum", 10),
+        (
+            "Lib.State.Sum = 6\nLib.State.Sum = Lib.State.Sum + 1\nTotal = Sum",
+            26,
+        ),
+        ("Let Sum = \"7\"\nTotal = Sum", 14),
+        (
+            "Item(2) = 3\nState.Item(1) = 4\nTotal = Item(2) * 10 + Item(1)",
+            34,
+        ),
+        (
+            "Set Holder = New Collection\nHolder.Add 5\nSet State.Holder = Holder\nTotal = Holder(1)",
+            5,
+        ),
+        ("Anything = 5\nAnything = Anything + 1\nTotal = Anything", 6),
+        ("Anything = \"7\"\nTotal = State.Anything", 7),
+        (
+            "Dim C As New Collection\nC.Add 8\nSet Anything = C\nTotal = Anything.Item(1)",
+            8,
+        ),
+        (
+            "Dim C As Collection, N As Long\nN = 3\nChange C, N\nTotal = C(1) * 10 + N",
+            34,
+        ),
+        ("Loose = 3\nState.Loose = State.Loose + 1\nTotal = Loose", 4),
+    ] {
+        let mut main = using(library.modules.clone());
+        main.modules = vec![module(
+            "Main",
+            sym::ModuleKind::Procedural,
+            &format!("Public Function Total() As Long\n{code}\nEnd Function\n"),
+        )];
+        let compiled =
+            Module::load_project_with_compiled_references(&main, &[&image], resolver, Mode::Native);
+        let sources = Module::load_project_graph_with_portability(
+            &[library.clone(), main],
+            resolver,
+            Mode::Native,
+        );
+        for (from, module) in [("sources", sources), ("image", compiled)] {
+            let module = match module {
+                Ok(module) => module,
+                Err(error) => {
+                    wrong.push(format!("{from}: {code}: {error}"));
+                    continue;
+                }
+            };
+            for backend in [Backend::Interpreter, Backend::Jit] {
+                if backend == Backend::Jit && !calcvba_host::jit_available() {
+                    continue;
+                }
+                let session = module.clone().into_session(backend).unwrap();
+                let total = session.procedures().find(|p| p.name == "Total").unwrap();
+                let bound = session.bind_procedure(total).unwrap();
+                let value = session.call_bound(&bound, &[], u64::MAX);
+                if value.as_ref().ok() != Some(&calcvba_runtime::Variant::from_i32(expected)) {
+                    let value = value.map_err(|error| error.to_string());
+                    wrong.push(format!("{backend:?}, {from}: {code}: {value:?}"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 #[cfg(feature = "jit")]
 #[test]
 fn final_code_names_the_linked_project_and_literal_contents() {

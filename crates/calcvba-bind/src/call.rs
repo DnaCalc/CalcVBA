@@ -2269,6 +2269,11 @@ impl<'a> ProcLower<'a> {
                 self.late_default_member_call(name, kind, recv, args),
             )]));
         }
+        if let Some(stmts) =
+            self.bind_extern_module_property_put(&binding, target.index_arg_list(), kind, rhs)?
+        {
+            return Ok(Some(stmts));
+        }
         // A global library function (`Range("B2") = 50`, `Cells(1, 1) = x`): the call
         // returns an object and the assignment is a Let of that object's default member.
         if matches!(
@@ -2293,6 +2298,77 @@ impl<'a> ProcLower<'a> {
             return Ok(None); // not a property (e.g. an array → place store)
         }
         self.bind_project_property_put(name, &binding, target, kind, rhs)
+    }
+
+    /// `Prop = rhs` or `Prop(index…) = rhs` where `binding` is a property of a standard module of a referenced
+    /// project: a call of its Property Let/Set. `None` when it is something else.
+    pub(crate) fn bind_extern_module_property_put(
+        &mut self,
+        binding: &Binding,
+        arglist: Option<SyntaxNode<'_>>,
+        kind: ProjectMemberKind,
+        rhs: &CoreValue,
+    ) -> Result<Option<Vec<CoreStmt>>, BindError> {
+        let DispatchRoute::ExternMember {
+            unit,
+            owner,
+            member,
+            kind: read,
+            has_receiver: false,
+            ..
+        } = &binding.route
+        else {
+            return Ok(None);
+        };
+        if unit.eq_ignore_ascii_case("VBA") || *read == ProjectMemberKind::Method {
+            return Ok(None);
+        }
+        let module = VarTypeRef::Object(format!("{unit}.{owner}"));
+        let Some(Binding {
+            route:
+                DispatchRoute::ExternMember {
+                    param_types,
+                    param_names,
+                    param_optional,
+                    param_optional_defaults,
+                    ..
+                },
+            ..
+        }) = self.resolve_member(&module, member, Some(kind))
+        else {
+            // Without one, a Let goes to the default member of the object that the property gives.
+            return if kind == ProjectMemberKind::PropertyLet {
+                Ok(None)
+            } else {
+                Err(missing_project_property_accessor(member, kind))
+            };
+        };
+        let mut args = self.bind_extern_property_put_index_args(
+            arglist,
+            &param_types,
+            &param_names,
+            &param_optional,
+            &param_optional_defaults,
+        )?;
+        let value = match param_types.last() {
+            Some(param) if kind == ProjectMemberKind::PropertyLet => self
+                .g
+                .coerce_store(rhs.clone(), &tlb_param_to_vartype(param)),
+            _ => rhs.clone(),
+        };
+        args.push(CoreArg::ByVal(value));
+        let import = self.g.intern_import(BundleImport {
+            unit: unit.clone(),
+            token: ExportToken::ModuleFunc {
+                module: owner.clone(),
+                member: member.clone(),
+                kind,
+            },
+        });
+        Ok(Some(vec![CoreStmt::Eval(CoreValue::Call {
+            callee: CoreCallee::ExternProc { import },
+            args,
+        })]))
     }
 
     /// The accessor call for `Prop(index…) = rhs` once `binding` is known to be a project property.
@@ -2381,6 +2457,12 @@ impl<'a> ProcLower<'a> {
             )
         {
             return self.bind_project_property_put(member, &binding, target, kind, rhs);
+        }
+        if let Some(binding) = self.qualified_namespace_member_binding(base, member)
+            && let Some(stmts) =
+                self.bind_extern_module_property_put(&binding, target.index_arg_list(), kind, rhs)?
+        {
+            return Ok(Some(stmts));
         }
         let recv = self.member_receiver_bound(base)?;
         let recv = self.document_member_receiver(recv, member, Some(kind));

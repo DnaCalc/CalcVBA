@@ -217,7 +217,11 @@ unsafe extern "system" fn invoke(
         if (*iid).data1 != 0 || (*iid).data2 != 0 || (*iid).data3 != 0 || (*iid).data4 != [0; 8] {
             return 0x80070057u32 as i32;
         }
-        let args = std::slice::from_raw_parts((*params).rgvarg, (*params).cArgs as usize);
+        // A call without arguments may give a null array.
+        let args = match (*params).cArgs {
+            0 => &[][..],
+            count => std::slice::from_raw_parts((*params).rgvarg, count as usize),
+        };
         let tag = |i: usize| args[i].Anonymous.Anonymous.vt;
         match (dispid, flags, args.len()) {
             (0, flags, 0)

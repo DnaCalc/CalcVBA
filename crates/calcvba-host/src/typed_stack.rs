@@ -168,14 +168,14 @@ impl TypedStack {
         let Some(object) = reference.as_object_ref().filter(|o| {
             o.is_project_instance()
                 && !calcvba_lib::objects::is_object(o)
+                && o.route_key() != calcvba_rt_abi::VBA_COLLECTION_ROUTE_KEY
                 && !calcvba_runtime::stand_in::is_foreign(o)
         }) else {
             return Ok(false);
         };
         let current = self.frames.last().ok_or(5)?.program;
         if object.bundle_id() != current as i32
-            || object.object_owner_id()
-                != Some(calcvba_runtime::object_owner::RuntimeObjectOwner::current().id())
+            || calcvba_runtime::stand_in::of_another_session(&object)
         {
             return Err(13);
         }
@@ -495,10 +495,7 @@ impl TypedStack {
             return Err(424);
         }
         let object = value.as_object_ref().ok_or(91)?;
-        if !object.is_project_instance()
-            || object.object_owner_id()
-                != Some(calcvba_runtime::object_owner::RuntimeObjectOwner::current().id())
-        {
+        if !object.is_project_instance() || calcvba_runtime::stand_in::of_another_session(&object) {
             return Err(13);
         }
         Ok(object)
@@ -578,9 +575,7 @@ impl TypedStack {
                 value = default_value_of(&host, parent.activation.layout(), context)?;
                 continue;
             }
-            if object.object_owner_id()
-                != Some(calcvba_runtime::object_owner::RuntimeObjectOwner::current().id())
-            {
+            if calcvba_runtime::stand_in::of_another_session(&object) {
                 return Err(13);
             }
             let unit = object.bundle_id() as usize;

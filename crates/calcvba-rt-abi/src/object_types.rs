@@ -25,15 +25,17 @@ pub fn matches_type(
         if let Some((unit, _)) = name.rsplit_once('.')
             && let Some(identity) = descriptor.project_identity
         {
-            return Ok(identity.unit_name.eq_ignore_ascii_case(unit)
+            if identity.unit_name.eq_ignore_ascii_case(unit)
                 && descriptor.name.eq_ignore_ascii_case(bare)
                 || descriptor.implements.iter().any(|implemented| {
                     implemented.eq_ignore_ascii_case(name)
                         || identity.unit_name.eq_ignore_ascii_case(unit)
                             && implemented.eq_ignore_ascii_case(bare)
-                }));
-        }
-        if descriptor.name.eq_ignore_ascii_case(bare)
+                })
+            {
+                return Ok(true);
+            }
+        } else if descriptor.name.eq_ignore_ascii_case(bare)
             || descriptor
                 .implements
                 .iter()

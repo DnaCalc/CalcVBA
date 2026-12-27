@@ -31,6 +31,13 @@ pub(crate) fn is_foreign_owner(owner: u64) -> bool {
     STAND_INS.get().is_some() && owner != crate::object_owner::RuntimeObjectOwner::current_id()
 }
 
+/// Whether another session than the current one made `object`, an instance of a project's class, whether or not
+/// something stands in for it. A `Collection` belongs to nobody.
+pub fn of_another_session(object: &ObjectRef) -> bool {
+    object.route_key() >= 0
+        && object.object_owner_id() != Some(crate::object_owner::RuntimeObjectOwner::current_id())
+}
+
 /// Whether `object` is an instance that another project made. A `Collection` and the library's own
 /// objects, whose route keys are negative, belong to nobody.
 pub fn is_foreign(object: &ObjectRef) -> bool {

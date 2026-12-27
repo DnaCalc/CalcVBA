@@ -786,6 +786,8 @@ pub struct Session<'a> {
     /// [`REFERENCE_TYPED`]), if it has none: its document event handlers then run on the
     /// session's run.
     general_only: Option<&'static str>,
+    /// [`runs_by_name`].
+    runs_by_name: bool,
 }
 #[cfg(feature = "jit")]
 impl Drop for Session<'_> {
@@ -858,6 +860,24 @@ fn uses_outside_objects(module: &Module, host: &dyn HostServices) -> bool {
                     !host.is_host_class(class) && !class.eq_ignore_ascii_case("VBScript.RegExp")
                 })
             })
+}
+/// Whether the code calls a member named `Run`, as `Application.Run` is.
+fn runs_by_name(module: &Module) -> bool {
+    module.programs().iter().any(|program| {
+        let early = |method: &calcvba_ir::ComMethodRef| {
+            let interface = program.com_interfaces.get(method.iface.0);
+            let member = interface.and_then(|own| own.com_members()?.get(method.member));
+            member.is_some_and(|member| member.name.eq_ignore_ascii_case("Run"))
+        };
+        let blocks = program.funcs.iter().flat_map(|func| &func.blocks);
+        blocks
+            .flat_map(|block| &block.instrs)
+            .any(|inst| match inst {
+                calcvba_ir::CalcInst::ComCallEarly { method, .. } => early(method),
+                calcvba_ir::CalcInst::ComCallLate { name, .. } => name.eq_ignore_ascii_case("Run"),
+                _ => false,
+            })
+    })
 }
 impl<'a> Session<'a> {
     fn new(module: &'a Module, backend: Backend) -> Result<Self, Error> {
@@ -991,6 +1011,7 @@ impl<'a> Session<'a> {
             debugger: RefCell::new(None),
             detach_asked: Cell::new(false),
             general_only,
+            runs_by_name: runs_by_name(module),
         })
     }
     /// Reinitialize globals/Static/Err using retained code. Bound handles stay valid, and a

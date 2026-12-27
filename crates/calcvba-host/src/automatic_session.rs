@@ -464,8 +464,13 @@ impl Session<'_> {
     /// Whether document handlers run on the session's run instead of typed stacks: under the
     /// debugger (in VM3 frames, where a handler stops at a breakpoint like any call), and in a
     /// project without typed entries (it uses `End`, or outside objects the host keeps off them).
+    /// Also where a handler may run a procedure by its name, or call an object of another project,
+    /// which may call back: only a run takes a call of its session from within.
     fn handlers_on_run(&self) -> bool {
-        self.module.debuggable() || self.general_only.is_some()
+        self.module.debuggable()
+            || self.general_only.is_some()
+            || self.runs_by_name
+            || calcvba_runtime::stand_in::has_stand_ins()
     }
     /// [`Self::call_event`] on the session's run. With no call of this session running the
     /// handler is the run (a host edit's event); from a host call of a running procedure it runs

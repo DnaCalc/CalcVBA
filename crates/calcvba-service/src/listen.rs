@@ -341,9 +341,12 @@ mod platform {
             // The socket's permissions follow its creation, and a folder of the caller's choice
             // may be open to others: the kernel says who connected.
             let stream = loop {
-                let (stream, _) = self.0.accept()?;
-                if is_this_user(&stream) {
-                    break stream;
+                match self.0.accept() {
+                    Ok((stream, _)) if is_this_user(&stream) => break stream,
+                    Ok(_) => {}
+                    // The client left before it was accepted.
+                    Err(error) if error.kind() == io::ErrorKind::ConnectionAborted => {}
+                    Err(error) => return Err(error),
                 }
             };
             let writer = stream.try_clone()?;
@@ -416,7 +419,8 @@ mod platform {
 
     use windows_sys::Win32::Foundation::{
         CloseHandle, DUPLICATE_SAME_ACCESS, DuplicateHandle, ERROR_BROKEN_PIPE, ERROR_IO_PENDING,
-        ERROR_PIPE_CONNECTED, GetLastError, HANDLE, INVALID_HANDLE_VALUE, LocalFree,
+        ERROR_NO_DATA, ERROR_PIPE_CONNECTED, ERROR_PIPE_NOT_CONNECTED, GetLastError, HANDLE,
+        INVALID_HANDLE_VALUE, LocalFree,
     };
     use windows_sys::Win32::Security::Authorization::{
         ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
@@ -630,25 +634,41 @@ mod platform {
         Ok(Handle(handle))
     }
 
+    /// Wait for a client on the instance `pipe`.
+    fn connect(pipe: &Handle) -> io::Result<()> {
+        let mut overlapped = Overlapped::new()?;
+        // SAFETY: `pipe` is an open overlapped pipe instance and
+        // `overlapped` stays alive and in place until `wait` returns.
+        if unsafe { ConnectNamedPipe(pipe.0, overlapped.as_mut_ptr()) } != 0 {
+            return Ok(());
+        }
+        // SAFETY: reads this thread's last error; no preconditions.
+        match unsafe { GetLastError() } {
+            ERROR_PIPE_CONNECTED => Ok(()),
+            ERROR_IO_PENDING => overlapped.wait(pipe).map(drop),
+            error => Err(io::Error::from_raw_os_error(error as i32)),
+        }
+    }
+
+    /// Whether `error` says that a client opened the pipe and closed it
+    /// again before it was accepted, which is no fault of the pipe's.
+    fn client_left(error: &io::Error) -> bool {
+        let gone = [ERROR_NO_DATA, ERROR_BROKEN_PIPE, ERROR_PIPE_NOT_CONNECTED];
+        (error.raw_os_error()).is_some_and(|code| gone.contains(&(code as u32)))
+    }
+
     impl Listener {
         pub(super) fn accept(&mut self) -> io::Result<(Reader, Writer, Closer)> {
-            let pipe = match self.first.take() {
+            let mut pipe = match self.first.take() {
                 Some(pipe) => pipe,
                 None => instance(&self.name, &self.security, false)?,
             };
-            let mut overlapped = Overlapped::new()?;
-            // SAFETY: `pipe` is an open overlapped pipe instance and
-            // `overlapped` stays alive and in place until `wait` returns.
-            let connected = unsafe { ConnectNamedPipe(pipe.0, overlapped.as_mut_ptr()) };
-            if connected == 0 {
-                // SAFETY: reads this thread's last error; no preconditions.
-                match unsafe { GetLastError() } {
-                    ERROR_PIPE_CONNECTED => {}
-                    ERROR_IO_PENDING => {
-                        overlapped.wait(&pipe)?;
-                    }
-                    error => return Err(io::Error::from_raw_os_error(error as i32)),
+            while let Err(error) = connect(&pipe) {
+                if !client_left(&error) {
+                    return Err(error);
                 }
+                // Made before the old one closes, so that the name stays this process's.
+                pipe = instance(&self.name, &self.security, false)?;
             }
             // The next client's instance, made now so that the name always
             // has one waiting.
@@ -830,6 +850,7 @@ mod platform {
 
     #[cfg(test)]
     mod tests {
+        use std::io::{Read, Write};
         use std::ptr;
 
         use windows_sys::Win32::Foundation::LocalFree;
@@ -883,6 +904,37 @@ mod platform {
                 LocalFree(descriptor);
                 sddl
             }
+        }
+
+        /// A client that opens the pipe and closes it before the service has accepted it leaves
+        /// Windows' error 232 to the accept. It is that client's alone: the next is served.
+        #[test]
+        fn a_client_that_leaves_at_once_does_not_end_the_service() {
+            let name = format!(r"\\.\pipe\calcvba-service-gone-{}", std::process::id());
+            let (mut listener, _endpoint) = bind(&name).unwrap();
+            let open = || {
+                std::fs::OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .open(&name)
+            };
+            drop(open().unwrap());
+            std::thread::scope(|scope| {
+                let accepted = scope.spawn(move || {
+                    let (mut reader, _writer, _closer) = listener.accept()?;
+                    let mut said = [0; 5];
+                    reader.read_exact(&mut said).map(|()| said)
+                });
+                let mut next = loop {
+                    match open() {
+                        Ok(pipe) => break pipe,
+                        Err(error) => assert!(!accepted.is_finished(), "{error}"),
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                };
+                next.write_all(b"hello").unwrap();
+                assert_eq!(accepted.join().unwrap().unwrap(), *b"hello");
+            });
         }
 
         #[test]

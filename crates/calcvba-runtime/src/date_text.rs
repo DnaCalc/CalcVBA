@@ -316,49 +316,65 @@ fn month_from_name(tok: &str) -> Option<i64> {
 #[cfg(test)]
 mod tests {
     use super::{Calendar, DateTextError, date_time_text_serial};
+    use crate::regional::{DateOrder, RegionalSettings, with_settings};
 
     #[test]
     fn times_dates_and_dates_with_times_read_as_serials() {
-        let read = |s: &str| date_time_text_serial(s, Calendar::Gregorian);
-        assert_eq!(read("13:30"), Ok(0.5625));
-        assert_eq!(read("1.5"), Ok(65.0 / 1440.0));
-        assert_eq!(read(" 2026-02-28 "), Ok(46_081.0));
-        assert_eq!(read("February 28, 2026"), Ok(46_081.0));
-        assert_eq!(read("2026-02-28 12:00"), Ok(46_081.5));
-        assert_eq!(read("1:30 a 2020/01/02"), Ok(43_832.062_5));
-        assert_eq!(read("1:30 a b"), Err(DateTextError::NotADate));
-        // wfx1's numtext-shape.
-        assert_eq!(read("1 p 2020/01/02"), Ok(43_832.0 + 13.0 / 24.0));
-        assert_eq!(read("1.30 2020/01/02"), Ok(43_832.062_5));
-        assert_eq!(read("1.30 p 2020/01/02"), Ok(43_832.562_5));
-        assert_eq!(read("Jan. 5, 2020"), Ok(43_835.0));
-        let digits = format!("1.{}1", "0".repeat(30));
-        assert_eq!(read(&digits), Ok(61.0 / 1440.0));
-        let digits = format!("1.{}1", "0".repeat(31));
-        assert_eq!(read(&digits), Err(DateTextError::NotADate));
-        for text in [
-            "13/1/2020",
-            "1/13/2020",
-            "13-01-2020",
-            "13-1-20",
-            "13-01-2020 0:00",
-        ] {
-            assert_eq!(read(text), Ok(43_843.0), "{text}");
-        }
-        // Text that both orders can read keeps the region's: 6 May here.
-        assert_eq!(read("05-06-2020"), Ok(43_957.0));
-        assert_eq!(read("31/2/2020"), Err(DateTextError::NotADate));
-        assert_eq!(read("2/30/2020"), Err(DateTextError::NotADate));
-        assert_eq!(read("1.5e3"), Err(DateTextError::NotADate));
-        // Another region's point and names are none here.
-        assert_eq!(read("13.01.2020"), Err(DateTextError::NotADate));
-        assert_eq!(read("13 März 2020"), Err(DateTextError::NotADate));
-        assert_eq!(read("10000-01-01"), Err(DateTextError::OutOfRange));
+        with_settings(RegionalSettings::en_us(), || {
+            let read = |s: &str| date_time_text_serial(s, Calendar::Gregorian);
+            assert_eq!(read("13:30"), Ok(0.5625));
+            assert_eq!(read("1.5"), Ok(65.0 / 1440.0));
+            assert_eq!(read(" 2026-02-28 "), Ok(46_081.0));
+            assert_eq!(read("February 28, 2026"), Ok(46_081.0));
+            assert_eq!(read("2026-02-28 12:00"), Ok(46_081.5));
+            assert_eq!(read("1:30 a 2020/01/02"), Ok(43_832.062_5));
+            assert_eq!(read("1:30 a b"), Err(DateTextError::NotADate));
+            // wfx1's numtext-shape.
+            assert_eq!(read("1 p 2020/01/02"), Ok(43_832.0 + 13.0 / 24.0));
+            assert_eq!(read("1.30 2020/01/02"), Ok(43_832.062_5));
+            assert_eq!(read("1.30 p 2020/01/02"), Ok(43_832.562_5));
+            assert_eq!(read("Jan. 5, 2020"), Ok(43_835.0));
+            let digits = format!("1.{}1", "0".repeat(30));
+            assert_eq!(read(&digits), Ok(61.0 / 1440.0));
+            let digits = format!("1.{}1", "0".repeat(31));
+            assert_eq!(read(&digits), Err(DateTextError::NotADate));
+            for text in [
+                "13/1/2020",
+                "1/13/2020",
+                "13-01-2020",
+                "13-1-20",
+                "13-01-2020 0:00",
+            ] {
+                assert_eq!(read(text), Ok(43_843.0), "{text}");
+            }
+            // Text that both orders can read keeps the region's: 6 May here.
+            assert_eq!(read("05-06-2020"), Ok(43_957.0));
+            assert_eq!(read("31/2/2020"), Err(DateTextError::NotADate));
+            assert_eq!(read("2/30/2020"), Err(DateTextError::NotADate));
+            assert_eq!(read("1.5e3"), Err(DateTextError::NotADate));
+            // Another region's point and names are none here.
+            assert_eq!(read("13.01.2020"), Err(DateTextError::NotADate));
+            assert_eq!(read("13 März 2020"), Err(DateTextError::NotADate));
+            assert_eq!(read("10000-01-01"), Err(DateTextError::OutOfRange));
+        });
+    }
+
+    /// The year comes first in South Africa's dates, also a year of two digits. CDate read
+    /// "1/1/29" and "13/1/2020" this way in Excel 16.0 (P_CDate.39 and .22), and DATEVALUE
+    /// "13/02/01".
+    #[test]
+    fn a_two_digit_year_comes_first_where_the_region_writes_it_first() {
+        with_settings(RegionalSettings::en_za(), || {
+            let read = |s: &str| date_time_text_serial(s, Calendar::Gregorian);
+            assert_eq!(read("1/1/29"), Ok(36_920.0));
+            assert_eq!(read("13/02/01"), Ok(41_306.0));
+            assert_eq!(read("13-1-20"), Ok(41_294.0));
+            assert_eq!(read("13/1/2020"), Ok(43_843.0));
+        });
     }
 
     #[test]
     fn dates_have_points_and_month_names_where_the_region_writes_them() {
-        use crate::regional::{DateOrder, RegionalSettings, with_settings};
         let mut germany = RegionalSettings {
             date_order: DateOrder::DayMonthYear,
             short_date: "dd.MM.yyyy".into(),

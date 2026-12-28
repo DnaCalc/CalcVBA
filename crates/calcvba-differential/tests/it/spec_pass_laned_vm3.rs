@@ -24,18 +24,18 @@ fn run_native(executor: Executor, modules: &[(&str, &str)]) -> Result<Vec<Canon>
         references: Vec::new(),
         reference_projects: Vec::new(),
         conditional_constants: std::collections::BTreeMap::new(),
-        conditional_compilation_target: Default::default(),
+        // Excel's answers are those of Windows, and a Mac's own target has `Mac` and not `Win64`.
+        conditional_compilation_target:
+            calcvba_symbol::cond_comp::ConditionalCompilationTarget::windows_64_vba7(),
         codepage: None,
     };
     let config = match executor {
         Executor::Vm3 => HostConfig::vm3(),
         Executor::Jit => HostConfig::jit(),
     };
-    let profile = if cfg!(windows) {
-        RuntimeProfileId::WindowsHeadless
-    } else {
-        RuntimeProfileId::LinuxStdio
-    };
+    // The host's own profile: the probe writes and reads real files.
+    let profile =
+        RuntimeProfileId::default_for_hal_profile(calcvba_hal::model::native_host_profile());
     let mut engine = Engine::new(config).with_runtime_profile(profile);
     engine.set_host_policy(HostPolicy::native());
     let outcome = match executor {

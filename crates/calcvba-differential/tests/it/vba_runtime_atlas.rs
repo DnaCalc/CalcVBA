@@ -243,7 +243,9 @@ fn run_native(executor: Executor, modules: &[(&str, &str)]) -> Result<String, St
         references: Vec::new(),
         reference_projects: Vec::new(),
         conditional_constants: BTreeMap::new(),
-        conditional_compilation_target: Default::default(),
+        // Excel's answers are those of Windows, and a Mac's own target has `Mac` and not `Win64`.
+        conditional_compilation_target:
+            calcvba_symbol::cond_comp::ConditionalCompilationTarget::windows_64_vba7(),
         codepage: None,
     };
     let config = match executor {

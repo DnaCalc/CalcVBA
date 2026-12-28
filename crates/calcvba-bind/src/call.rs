@@ -1153,12 +1153,15 @@ impl<'a> ProcLower<'a> {
             return Ok(CoreArg::ByRef(place));
         }
         let mut bound = self.bind_expr(expr)?;
-        // A parenthesised object passed to an object-typed parameter is evaluated: it reads
-        // the object's default member (438 when the class has none, as in Excel).
+        // A parenthesised object passed to an object or a Variant is evaluated: it reads the
+        // object's default member (438 when the class has none, as in Excel).
         if forced_by_val
-            && let Some(p) = param
-            && matches!(self.g.resolve_udt_type(p.ty.clone()), VarTypeRef::Object(_))
-            && !self.g.is_project_udt(&p.ty)
+            && param.is_none_or(|p| {
+                matches!(
+                    self.g.resolve_udt_type(p.ty.clone()),
+                    VarTypeRef::Object(_) | VarTypeRef::Variant
+                ) && !self.g.is_project_udt(&p.ty)
+            })
         {
             bound = self.object_operand_value(bound, expr);
         }
@@ -1328,7 +1331,18 @@ impl<'a> ProcLower<'a> {
         {
             return Ok(CoreArg::ByRef(place));
         }
-        Ok(CoreArg::ByVal(self.bind_expr(expr)?.value))
+        Ok(CoreArg::ByVal(self.bind_argument_value(expr)?.value))
+    }
+
+    /// An argument passed by its value. An object in brackets is its default member, 438 where it
+    /// has none: `Worksheets((cell))` is the sheet that the cell names (Excel 16.0.20729).
+    fn bind_argument_value(&mut self, expr: SyntaxNode<'_>) -> Result<Bound, BindError> {
+        let bound = self.bind_expr(expr)?;
+        Ok(if expr.kind() == SyntaxKind::ParenExpr {
+            self.object_operand_value(bound, expr)
+        } else {
+            bound
+        })
     }
 
     fn is_object_default_member_index_expr(&mut self, expr: SyntaxNode<'_>) -> bool {
@@ -1743,13 +1757,13 @@ impl<'a> ProcLower<'a> {
                 }
                 return Ok(CoreArg::ByRef(place));
             }
-            let bound = self.bind_expr(expr)?;
+            let bound = self.bind_argument_value(expr)?;
             if expects_variant {
                 self.reject_udt_variant_arg(None, &bound.ty, false)?;
             }
             return Ok(CoreArg::ByVal(bound.value));
         }
-        let bound = self.bind_expr(expr)?;
+        let bound = self.bind_argument_value(expr)?;
         if expects_variant {
             self.reject_udt_variant_arg(None, &bound.ty, false)?;
         }

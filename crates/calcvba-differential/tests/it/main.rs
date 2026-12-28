@@ -115,6 +115,7 @@ mod numeric_string_coercion_residuals_vm3;
 mod numeric_suffix_literals_vm3;
 mod object_assignment_excel;
 mod object_creation;
+mod object_in_brackets;
 mod object_operators_excel;
 mod omitted_optional_missing;
 mod option_base_vm3;

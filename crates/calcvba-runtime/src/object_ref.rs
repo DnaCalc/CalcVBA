@@ -1186,6 +1186,18 @@ pub(crate) static COMPAT_OBJECT_VTBL: IUnknownVtbl = IUnknownVtbl {
     release: compat_release,
 };
 
+/// The hidden field in which a document module's instance (`Sheet1`, `ThisWorkbook`) keeps the
+/// host's object that it stands for.
+pub const HOST_DOCUMENT_FIELD: i32 = i32::MIN;
+
+/// The host's object behind a document module's instance.
+fn host_document(owner: *mut CompatObjectBase) -> Option<ObjectRef> {
+    // SAFETY: the caller passes a live `CompatObjectBase`, on its own thread.
+    let fields = unsafe { (*owner).fields.try_borrow() }.ok()?;
+    let document = fields.get(HOST_DOCUMENT_FIELD)?.as_object_ref()?;
+    (!document.is_nothing_placeholder() && !document.is_compat_object()).then_some(document)
+}
+
 pub(crate) unsafe extern "system" fn compat_query_interface(
     this: *mut c_void,
     riid: *const Guid,
@@ -1220,6 +1232,17 @@ pub(crate) unsafe extern "system" fn compat_query_interface(
     // any implemented interface IID with its dedicated face on `owner.implements_faces`
     // (dc-yqq0.23 / dc-yqq0.27). All faces share one COM identity (`QI(IUnknown) == &primary`)
     // and one atomic refcount.
+    //
+    // A document module's instance is its host's object to every other program: `Sheet1` and
+    // `Worksheets(1)` are one key of a `Scripting.Dictionary`, which compares their `IUnknown`.
+    if iid == RUNTIME_GUID_IUNKNOWN
+        && let Some(document) = host_document(owner)
+    {
+        let document = document.raw_iunknown();
+        // SAFETY: `document` is a live COM object that `owner`'s field retains, and `ppv` is the
+        // caller's checked out-slot.
+        return unsafe { ((*(*document).vtbl).query_interface)(document.cast(), riid, ppv) };
+    }
     let target: *mut c_void = if iid == RUNTIME_GUID_IUNKNOWN
         || (has_dual && (iid == RUNTIME_GUID_IDISPATCH || default_iid == Some(iid)))
     {
@@ -2733,7 +2756,7 @@ fn from_compat_object(
 #[cfg(test)]
 // Test-support code exercising the documented production vtable paths above.
 #[allow(clippy::undocumented_unsafe_blocks)]
-mod tests {
+pub(crate) mod tests {
     use core::ffi::c_void;
     use core::sync::atomic::{AtomicU32, Ordering};
 
@@ -3929,16 +3952,22 @@ mod tests {
     };
 
     unsafe extern "system" fn fake_foreign_query_interface(
-        _this: *mut c_void,
-        _iid: *const Guid,
+        this: *mut c_void,
+        iid: *const Guid,
         ppv: *mut *mut c_void,
     ) -> i32 {
-        if !ppv.is_null() {
-            unsafe {
-                *ppv = core::ptr::null_mut();
-            }
+        if ppv.is_null() {
+            return RUNTIME_E_NOINTERFACE;
         }
-        RUNTIME_E_NOINTERFACE
+        unsafe {
+            *ppv = core::ptr::null_mut();
+            if *iid != RUNTIME_GUID_IUNKNOWN {
+                return RUNTIME_E_NOINTERFACE;
+            }
+            fake_foreign_add_ref(this);
+            *ppv = this;
+        }
+        RUNTIME_S_OK
     }
 
     unsafe extern "system" fn fake_foreign_add_ref(this: *mut c_void) -> u32 {
@@ -3958,7 +3987,7 @@ mod tests {
         remaining
     }
 
-    fn fake_foreign_object() -> ObjectRef {
+    pub(crate) fn fake_foreign_object() -> ObjectRef {
         let boxed = Box::new(FakeForeignObject {
             unknown: RawRuntimeIUnknown {
                 vtbl: &FAKE_FOREIGN_VTBL,

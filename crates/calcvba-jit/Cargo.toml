@@ -33,6 +33,12 @@ cranelift-native.workspace = true
 [target.'cfg(target_family = "wasm")'.dependencies]
 calcvba-wasm-code.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_System_LibraryLoader",
+] }
+
 [features]
 default = []
 # On WebAssembly: the program imports what instantiates compiled code (`calcvba-wasm-code`).

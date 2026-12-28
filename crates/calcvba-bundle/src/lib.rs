@@ -39,6 +39,7 @@ pub use coreir::{
 };
 
 use calcvba_runtime::DynLinkSymbol;
+pub use calcvba_runtime::object_ref::HOST_DOCUMENT_FIELD;
 
 // ── Shared scalar enums (the bundle's own clean copies) ──────────────────────
 
@@ -440,8 +441,6 @@ pub struct ClassDescriptor {
 /// sink binding is `binding`, run the sink's handler procedure `handler` (with
 /// the sink instance as `Me`). `binding` matches the token a `WithEventsSet`
 /// stores; `event` is the source class's stable id for that event.
-pub const HOST_DOCUMENT_FIELD: i32 = i32::MIN;
-
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct EventRoute {
     pub binding: i32,

@@ -1504,6 +1504,40 @@ mod tests {
         s.encode_utf16().chain(core::iter::once(0)).collect()
     }
 
+    /// `Sheet1` is the host's sheet to every other program, so both are one key of a
+    /// `Scripting.Dictionary`. Its other interfaces are its own.
+    #[test]
+    fn a_document_module_has_the_identity_of_the_hosts_object() {
+        let descriptor = sample_widget_descriptor();
+        let class_iid = descriptor.default_interface_iid.expect("default IID");
+        let object = ObjectRef::from_project_instance(1, 0, 0, false, descriptor);
+        let host = crate::object_ref::tests::fake_foreign_object();
+        assert!(!host.is_compat_object());
+        let field = Variant::from_object_ref(host.clone());
+        object.project_field_set(crate::object_ref::HOST_DOCUMENT_FIELD, field);
+        let raw = object.raw_iunknown();
+        let vtbl = unsafe { &*((*raw).vtbl.cast::<IDispatchVtbl>()) };
+        for (iid, of, left) in [
+            (&RUNTIME_GUID_IUNKNOWN, &host, 2),
+            (&RUNTIME_GUID_IDISPATCH, &object, 1),
+            (&class_iid, &object, 1),
+        ] {
+            let mut out = core::ptr::null_mut();
+            let hr = unsafe { (vtbl.unknown.query_interface)(raw.cast(), iid, &mut out) };
+            assert_eq!(hr, S_OK);
+            assert_eq!(out, of.raw_iunknown().cast::<c_void>());
+            let of = unsafe { &*(*of.raw_iunknown()).vtbl };
+            assert_eq!(unsafe { (of.release)(out) }, left);
+        }
+        // Without the host's object it is itself.
+        object.project_field_set(crate::object_ref::HOST_DOCUMENT_FIELD, Variant::nothing());
+        let mut out = core::ptr::null_mut();
+        let iid = &RUNTIME_GUID_IUNKNOWN;
+        let hr = unsafe { (vtbl.unknown.query_interface)(raw.cast(), iid, &mut out) };
+        assert_eq!((hr, out), (S_OK, raw.cast::<c_void>()));
+        unsafe { (vtbl.unknown.release)(out) };
+    }
+
     #[test]
     #[cfg_attr(target_family = "wasm", ignore = "needs a thread")]
     fn dual_vtable_qi_identity_get_ids_invoke_byref_exception_and_wrong_thread() {

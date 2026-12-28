@@ -12,6 +12,7 @@
 
 use super::ahead::{Code, compile};
 use super::*;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 
 /// The instructions and values of a function in Cranelift's form that make it large. Below it the
@@ -33,21 +34,73 @@ pub(super) struct Large {
 enum Optimized {
     /// The function to optimize, and whether the procedure was called yet.
     Waiting(Box<NamedFunction>, bool),
-    Making(ClifFuncId, std::thread::JoinHandle<Result<Code, String>>),
+    Making(ClifFuncId, Job),
     Made(JitEntryFn),
     /// Every call reports why.
     Failed(String),
 }
 
 impl Large {
-    /// Wait for the thread that optimizes it. Nothing of this crate's code may be running when
-    /// the library that holds it is unloaded.
+    /// Its code goes, so what a thread still makes of it is of no use any more.
     pub(super) fn finish(self) {
-        if let Optimized::Making(_, thread) = self.optimized {
-            // Its code, or why there is none, is of no use any more.
-            let _ = thread.join();
+        if let Optimized::Making(_, job) = self.optimized {
+            job.abandon();
         }
     }
+}
+
+/// The thread that optimizes a procedure. It owns all it works on.
+struct Job {
+    thread: std::thread::JoinHandle<Result<Code, String>>,
+    abandoned: Arc<AtomicBool>,
+}
+
+impl Job {
+    fn start(
+        make: impl FnOnce() -> Result<Code, String> + Send + 'static,
+    ) -> std::io::Result<Self> {
+        #[cfg(windows)]
+        keep_library_loaded()?;
+        let abandoned = Arc::new(AtomicBool::new(false));
+        let unwanted = abandoned.clone();
+        let thread = std::thread::Builder::new()
+            .name("calcvba-jit".into())
+            .spawn(move || {
+                if unwanted.load(Ordering::Relaxed) {
+                    return Err("no longer wanted".into());
+                }
+                make()
+            })?;
+        Ok(Self { thread, abandoned })
+    }
+
+    /// Nothing of this crate's code may run when the library that holds it is unloaded, so this
+    /// waits for the thread. Not on Windows, where a thread that ends runs the destructors of its
+    /// thread-locals, and so perhaps this, under the loader's lock: every other thread needs that
+    /// lock to begin and to end, so waiting for one would never end. There the library stays
+    /// loaded ([`keep_library_loaded`]).
+    fn abandon(self) {
+        self.abandoned.store(true, Ordering::Relaxed);
+        if !cfg!(windows) {
+            let _ = self.thread.join();
+        }
+    }
+}
+
+/// Keep the library that holds this code in the process until it ends.
+#[cfg(windows)]
+fn keep_library_loaded() -> std::io::Result<()> {
+    use windows_sys::Win32::System::LibraryLoader::{
+        GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_PIN, GetModuleHandleExW,
+    };
+    let flags = GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN;
+    let mut module = std::ptr::null_mut();
+    let within = keep_library_loaded as *const () as *const u16;
+    // SAFETY: with this flag the name is any address inside the library, and `module` is writable.
+    if unsafe { GetModuleHandleExW(flags, within, &mut module) } == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 /// The code to begin with, and the function to optimize later; `None` for a procedure that gets
@@ -146,7 +199,7 @@ impl NativeCode<'_> {
                     *called = true;
                     return Ok(*quick);
                 }
-                Optimized::Making(_, thread) if room && !thread.is_finished() => {
+                Optimized::Making(_, job) if room && !job.thread.is_finished() => {
                     return Ok(*quick);
                 }
                 Optimized::Made(entry) => {
@@ -178,14 +231,12 @@ impl NativeCode<'_> {
                     .map_err(|why| failed(&why))?;
                 let made =
                     move || compile(&*isa, id, *function, false).map_err(|why| format!("{why:?}"));
-                std::thread::Builder::new()
-                    .name("calcvba-jit".into())
-                    .spawn(made)
-                    .map(|thread| Optimized::Making(id, thread))
+                Job::start(made)
+                    .map(|job| Optimized::Making(id, job))
                     .map_err(|why| failed(&why))
             }
-            Optimized::Making(id, thread) => {
-                let code = match thread.join() {
+            Optimized::Making(id, job) => {
+                let code = match job.thread.join() {
                     Ok(code) => code.map_err(|why| failed(&why))?,
                     Err(panic) => std::panic::resume_unwind(panic),
                 };
@@ -207,7 +258,7 @@ impl NativeCode<'_> {
     #[cfg(all(test, not(target_family = "wasm")))]
     pub(crate) fn wait_for_optimized(&self) {
         while self.large.borrow().values().any(|large| {
-            matches!(&large.optimized, Optimized::Making(_, thread) if !thread.is_finished())
+            matches!(&large.optimized, Optimized::Making(_, job) if !job.thread.is_finished())
         }) {
             std::thread::yield_now();
         }

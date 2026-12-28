@@ -2332,17 +2332,49 @@ fn a_large_procedure_without_room_for_its_quick_code_is_optimized_at_once() {
 /// An image can go while a thread still optimizes one of its procedures.
 #[cfg(not(target_family = "wasm"))] // No quick code without threads.
 #[test]
-fn an_image_waits_for_the_thread_that_optimizes_its_code() {
+fn an_image_can_go_while_its_code_is_optimized() {
+    drop(image_being_optimized());
+}
+
+/// It can go with the thread that kept it, too. Windows ends that thread under a lock which the
+/// optimizing thread needs to begin and to end.
+#[cfg(not(target_family = "wasm"))] // No quick code without threads.
+#[test]
+fn a_thread_can_end_with_an_image_whose_code_is_optimized() {
+    use std::cell::RefCell;
+    use std::sync::mpsc::{RecvTimeoutError, channel};
+    thread_local!(static KEPT: RefCell<Option<Box<dyn std::any::Any>>> = const { RefCell::new(None) });
+    let (running, ended) = channel::<()>();
+    let thread = std::thread::spawn(move || {
+        KEPT.with(|kept| *kept.borrow_mut() = Some(Box::new(image_being_optimized())));
+        drop(running);
+    });
+    assert_eq!(ended.recv(), Err(std::sync::mpsc::RecvError));
+    let (joined, waits) = channel::<()>();
+    std::thread::spawn(move || {
+        thread.join().expect("the thread");
+        drop(joined);
+    });
+    let limit = std::time::Duration::from_secs(60);
+    assert_eq!(
+        waits.recv_timeout(limit),
+        Err(RecvTimeoutError::Disconnected)
+    );
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn image_being_optimized() -> impl Sized + 'static {
     let mut program = straight_line_program();
     let body = &mut program.funcs[0].blocks[0].instrs;
     *body = body.iter().cycle().take(900).cloned().collect();
-    let compiled = JitEngine.compile_image(&[&program]).expect("compile");
+    let program: &'static CalcProgram = Box::leak(Box::new(program));
+    let compiled = JitEngine.compile_image(&[program]).expect("compile");
     let host = NullHostServices::new(HostPolicy::default());
     for _ in 0..2 {
         compiled.run(&host).expect("run");
     }
     assert_eq!(compiled.code.is_optimized(0, 0), Some(false));
-    drop(compiled);
+    compiled
 }
 
 #[test]

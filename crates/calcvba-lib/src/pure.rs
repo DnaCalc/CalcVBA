@@ -4073,7 +4073,7 @@ fn exp_dd(a: Dd) -> Dd {
 
 /// `ln(x)` for finite `x > 0` in double-double: two Newton steps `y += x e^-y - 1`.
 fn ln_dd(x: f64) -> Dd {
-    let mut y = Dd(x.ln(), 0.0);
+    let mut y = Dd(crate::math::ln(x), 0.0);
     for _ in 0..2 {
         let t = exp_dd(Dd(-y.0, -y.1)).mul(Dd(x, 0.0));
         y = y.add(t.add(Dd(-1.0, 0.0)));

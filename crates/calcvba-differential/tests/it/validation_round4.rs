@@ -314,6 +314,35 @@ End Sub",
     );
 }
 
+/// A `Case` compares a Variant with the rules of `=`: text that is a number matches it, against
+/// another Variant it doesn't (a number is less than any text). A real workbook's
+/// `Select Case ListBox1.Value` / `Case 1` stopped here with error 13.
+#[test]
+fn select_case_on_a_variant_compares_as_the_operators_do() {
+    let variants =
+        "v = \"1\"|v = 1|v = 2.5|v = \"2\"|v = True|v = Empty|v = #1/1/2000#|v = \"abc\"";
+    let mut body = String::from(
+        "Public r As Variant\nSub Main()\nDim v As Variant, w As Variant, s As String\nw = 1\n",
+    );
+    let mut expected = String::new();
+    for (value, answer) in variants
+        .split('|')
+        .zip(["ybn", "yby", "nbn", "nbn", "nnn", "nnn", "nnn", "nnn"])
+    {
+        body.push_str(&format!(
+            "{value}\nSelect Case v\nCase 1: s = s & \"y\"\nCase Else: s = s & \"n\"\nEnd Select\n\
+             Select Case v\nCase 1 To 3: s = s & \"b\"\nCase Else: s = s & \"n\"\nEnd Select\n\
+             Select Case v\nCase w: s = s & \"y\"\nCase Else: s = s & \"n\"\nEnd Select\n"
+        ));
+        body.push_str(
+            "If (v = 1) <> (Mid$(s, Len(s) - 2, 1) = \"y\") Or (v >= 1 And v <= 3) <> (Mid$(s, Len(s) - 1, 1) = \"b\") Or (v = w) <> (Right$(s, 1) = \"y\") Then s = s & \"!\"\n",
+        );
+        expected.push_str(answer);
+    }
+    body.push_str("r = s\nEnd Sub");
+    both(&body, &Canon::Str(expected));
+}
+
 /// dc-tey4.3: a late-bound call on a project class object passes a Variant variable as an alias;
 /// a ByVal parameter takes a copy. The JIT used to fault ("FaultDispatch reached with no pending
 /// fault") where the interpreter answered; VBA-Dictionary's `Exists(Key)` does exactly this.

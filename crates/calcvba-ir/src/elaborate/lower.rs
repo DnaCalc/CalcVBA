@@ -2818,54 +2818,63 @@ impl<'a> Lowerer<'a> {
         Ok(())
     }
 
-    /// Lower one case's clause list to a single Boolean-ish operand (the clauses are
-    /// OR-ed together).
-    /// The operands of one Select Case comparison. As for a binary comparison, Office
-    /// coerces a declared String to a number when the other side is declared numeric
-    /// (`Dim c As String` ... `Select Case c` / `Case 48 To 57`); invalid text stays
-    /// error 13 through the fallible coercion.
-    fn case_operands(
+    /// The operands of a comparison, `=` or a `Case`. Office converts a declared String when
+    /// the other side is declared numeric (`Dim c As String` ... `Case 48 To 57`): against a
+    /// Boolean or a Date to that type (Excel: `s = True` with s = "True", and
+    /// `s = #1/1/2000#` with s = "1/1/2000", are True), against any other number to Double.
+    /// The coercion can fail, so text that is no number is error 13.
+    fn compared_operands(
         &mut self,
-        sel: &CalcOperand,
-        sel_ty: &CalcTy,
-        val: CalcOperand,
-        val_ty: &CalcTy,
+        mut lhs: CalcOperand,
+        lhs_ty: &CalcTy,
+        mut rhs: CalcOperand,
+        rhs_ty: &CalcTy,
     ) -> (CalcOperand, CalcOperand) {
-        let string = |ty: &CalcTy| matches!(ty, CalcTy::Str | CalcTy::FixedStr(_));
-        let numeric = |ty: &CalcTy| {
-            matches!(
-                ty,
-                CalcTy::Bool
-                    | CalcTy::Byte
-                    | CalcTy::Integer
-                    | CalcTy::Long
-                    | CalcTy::LongLong
-                    | CalcTy::Single
-                    | CalcTy::Double
-                    | CalcTy::Currency
-                    | CalcTy::Date
-                    | CalcTy::Decimal
-            )
-        };
-        let to_double = |this: &mut Self, operand: &CalcOperand| {
-            let converted = this.new_temp(CalcTy::Double);
-            this.emit(CalcInst::Coerce {
-                dst: CalcPlace::Temp(converted),
-                src: operand.clone(),
-                target: CalcCoerceTarget::Numeric(calcvba_bundle::NumericCoerceTarget::Double),
-            });
-            CalcOperand::temp(converted)
-        };
-        if string(sel_ty) && numeric(val_ty) {
-            (to_double(self, sel), val)
-        } else if numeric(sel_ty) && string(val_ty) {
-            let val = to_double(self, &val);
-            (sel.clone(), val)
+        let (text, other) = if is_text_ty(lhs_ty) && is_number_ty(rhs_ty) {
+            (&mut lhs, rhs_ty)
+        } else if is_number_ty(lhs_ty) && is_text_ty(rhs_ty) {
+            (&mut rhs, lhs_ty)
         } else {
-            (sel.clone(), val)
-        }
+            return (lhs, rhs);
+        };
+        let (ty, target) = match other {
+            CalcTy::Bool => (CalcTy::Bool, calcvba_bundle::NumericCoerceTarget::Boolean),
+            CalcTy::Date => (CalcTy::Date, calcvba_bundle::NumericCoerceTarget::Date),
+            _ => (CalcTy::Double, calcvba_bundle::NumericCoerceTarget::Double),
+        };
+        let converted = self.new_temp(ty);
+        self.emit(CalcInst::Coerce {
+            dst: CalcPlace::Temp(converted),
+            src: text.clone(),
+            target: CalcCoerceTarget::Numeric(target),
+        });
+        *text = CalcOperand::temp(converted);
+        (lhs, rhs)
     }
 
+    /// One comparison of a `Case` with the selector, by the rules of the same operator in an
+    /// expression.
+    fn compare_case(
+        &mut self,
+        op: CmpOp,
+        (sel, sel_ty): (&CalcOperand, &CalcTy),
+        (val, val_ty): (CalcOperand, CalcTy),
+        mode: calcvba_bundle::StringCompareMode,
+    ) -> CalcOperand {
+        let (lhs, rhs) = self.compared_operands(sel.clone(), sel_ty, val, &val_ty);
+        let matched = self.new_temp(CalcTy::Variant);
+        self.emit(CalcInst::Compare {
+            coercion: comparison_coercion(sel_ty, &val_ty, false),
+            dst: CalcPlace::Temp(matched),
+            op,
+            lhs,
+            rhs,
+            mode,
+        });
+        CalcOperand::temp(matched)
+    }
+
+    /// Lower one clause of a `Case` to a single Boolean-ish operand.
     fn lower_case_clause(
         &mut self,
         sel: &CalcOperand,
@@ -2875,67 +2884,29 @@ impl<'a> Lowerer<'a> {
     ) -> Result<CalcOperand> {
         match clause {
             coreir::CaseClause::Value(v) => {
-                let (val, val_ty) = self.lower_case_value(v, sel_ty)?;
-                let (sel, val) = self.case_operands(sel, sel_ty, val, &val_ty);
-                let t = self.new_temp(CalcTy::Variant);
-                self.emit(CalcInst::Compare {
-                    coercion: calcvba_bundle::ComparisonCoercion::Strict,
-                    dst: CalcPlace::Temp(t),
-                    op: CmpOp::Eq,
-                    lhs: sel,
-                    rhs: val,
-                    mode,
-                });
-                Ok(CalcOperand::temp(t))
+                let val = self.lower_case_value(v, sel_ty)?;
+                Ok(self.compare_case(CmpOp::Eq, (sel, sel_ty), val, mode))
             }
             coreir::CaseClause::Range { lo, hi } => {
-                let (lo_op, lo_ty) = self.lower_case_value(lo, sel_ty)?;
-                let (sel_lo, lo_op) = self.case_operands(sel, sel_ty, lo_op, &lo_ty);
-                let ge = self.new_temp(CalcTy::Variant);
-                self.emit(CalcInst::Compare {
-                    coercion: calcvba_bundle::ComparisonCoercion::Strict,
-                    dst: CalcPlace::Temp(ge),
-                    op: CmpOp::Ge,
-                    lhs: sel_lo,
-                    rhs: lo_op,
-                    mode,
-                });
-                let (hi_op, hi_ty) = self.lower_case_value(hi, sel_ty)?;
-                let (sel_hi, hi_op) = self.case_operands(sel, sel_ty, hi_op, &hi_ty);
-                let le = self.new_temp(CalcTy::Variant);
-                self.emit(CalcInst::Compare {
-                    coercion: calcvba_bundle::ComparisonCoercion::Strict,
-                    dst: CalcPlace::Temp(le),
-                    op: CmpOp::Le,
-                    lhs: sel_hi,
-                    rhs: hi_op,
-                    mode,
-                });
+                let lo = self.lower_case_value(lo, sel_ty)?;
+                let ge = self.compare_case(CmpOp::Ge, (sel, sel_ty), lo, mode);
+                let hi = self.lower_case_value(hi, sel_ty)?;
+                let le = self.compare_case(CmpOp::Le, (sel, sel_ty), hi, mode);
                 let both = self.new_temp(CalcTy::Variant);
                 self.emit(CalcInst::Logical {
                     dst: CalcPlace::Temp(both),
                     op: LogicalOp::And,
-                    lhs: CalcOperand::temp(ge),
-                    rhs: CalcOperand::temp(le),
+                    lhs: ge,
+                    rhs: le,
                 });
                 Ok(CalcOperand::temp(both))
             }
             coreir::CaseClause::Is { op, value } => {
-                let (val, val_ty) = self.lower_case_value(value, sel_ty)?;
-                let (sel, val) = self.case_operands(sel, sel_ty, val, &val_ty);
+                let val = self.lower_case_value(value, sel_ty)?;
                 let cmp = bin_cmp(*op).ok_or(ElaborateError::Malformed(
                     "Case Is with a non-comparison operator".into(),
                 ))?;
-                let t = self.new_temp(CalcTy::Variant);
-                self.emit(CalcInst::Compare {
-                    coercion: calcvba_bundle::ComparisonCoercion::Strict,
-                    dst: CalcPlace::Temp(t),
-                    op: cmp,
-                    lhs: sel,
-                    rhs: val,
-                    mode,
-                });
-                Ok(CalcOperand::temp(t))
+                Ok(self.compare_case(cmp, (sel, sel_ty), val, mode))
             }
         }
     }
@@ -3356,59 +3327,14 @@ impl<'a> Lowerer<'a> {
             | CoreBinOp::Le
             | CoreBinOp::Gt
             | CoreBinOp::Ge => {
-                // Office coerces a declared String when the other declaration
-                // is numeric. Emit a fallible coercion so invalid text remains
-                // error 13 rather than Variant subtype ordering.
-                let string = |ty: &CalcTy| matches!(ty, CalcTy::Str | CalcTy::FixedStr(_));
-                let numeric = is_number_ty;
-                let string_operand = if string(&l_ty) && numeric(&r_ty) {
-                    Some((&mut l, &r_ty))
-                } else if numeric(&l_ty) && string(&r_ty) {
-                    Some((&mut r, &l_ty))
-                } else {
-                    None
-                };
-                if let Some((operand, other)) = string_operand {
-                    // Against a Boolean or a Date the String converts to that type (Excel:
-                    // `s = True` with s = "True", and `s = #1/1/2000#` with s = "1/1/2000",
-                    // are True); against any other number, to Double.
-                    let (ty, target) = match other {
-                        CalcTy::Bool => {
-                            (CalcTy::Bool, calcvba_bundle::NumericCoerceTarget::Boolean)
-                        }
-                        CalcTy::Date => (CalcTy::Date, calcvba_bundle::NumericCoerceTarget::Date),
-                        _ => (CalcTy::Double, calcvba_bundle::NumericCoerceTarget::Double),
-                    };
-                    let converted = self.new_temp(ty);
-                    self.emit(CalcInst::Coerce {
-                        dst: CalcPlace::Temp(converted),
-                        src: operand.clone(),
-                        target: CalcCoerceTarget::Numeric(target),
-                    });
-                    *operand = CalcOperand::temp(converted);
-                }
+                (l, r) = self.compared_operands(l, &l_ty, r, &r_ty);
                 let cop = bin_cmp(op).expect("cmp op");
                 // A UDT or class field declared numeric loads as a Variant, but two of them
                 // compare as numbers do (two Doubles holding a NaN raise Overflow), where two
                 // Variants holding a NaN are equal (arith::compare_declared).
                 let declared_numbers = self.is_declared_number(lhs) && self.is_declared_number(rhs);
                 self.emit(CalcInst::Compare {
-                    coercion: if l_ty == CalcTy::Variant
-                        && r_ty == CalcTy::Variant
-                        && !declared_numbers
-                    {
-                        calcvba_bundle::ComparisonCoercion::Variant
-                    } else if l_ty == CalcTy::Variant || r_ty == CalcTy::Variant {
-                        if matches!(l_ty, CalcTy::Str | CalcTy::FixedStr(_))
-                            || matches!(r_ty, CalcTy::Str | CalcTy::FixedStr(_))
-                        {
-                            calcvba_bundle::ComparisonCoercion::String
-                        } else {
-                            calcvba_bundle::ComparisonCoercion::Numeric
-                        }
-                    } else {
-                        calcvba_bundle::ComparisonCoercion::Strict
-                    },
+                    coercion: comparison_coercion(&l_ty, &r_ty, declared_numbers),
                     dst,
                     op: cop,
                     lhs: l,
@@ -4943,6 +4869,26 @@ fn float_target(ty: &CalcTy) -> Option<NumericCoerceTarget> {
 }
 
 /// A numeric type, with Boolean and Date.
+fn is_text_ty(ty: &CalcTy) -> bool {
+    matches!(ty, CalcTy::Str | CalcTy::FixedStr(_))
+}
+
+/// How the values of a comparison convert, by what its two sides are declared as.
+/// `declared_numbers`: both are Variants that hold fields declared numeric.
+fn comparison_coercion(
+    lhs: &CalcTy,
+    rhs: &CalcTy,
+    declared_numbers: bool,
+) -> calcvba_bundle::ComparisonCoercion {
+    use calcvba_bundle::ComparisonCoercion as C;
+    match (*lhs == CalcTy::Variant, *rhs == CalcTy::Variant) {
+        (true, true) if !declared_numbers => C::Variant,
+        (false, false) => C::Strict,
+        _ if is_text_ty(lhs) || is_text_ty(rhs) => C::String,
+        _ => C::Numeric,
+    }
+}
+
 fn is_number_ty(ty: &CalcTy) -> bool {
     matches!(
         ty,

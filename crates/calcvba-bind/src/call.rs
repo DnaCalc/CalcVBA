@@ -3876,13 +3876,7 @@ impl<'a> ProcLower<'a> {
             // module variable (place) — lower it the same way a bare name resolves.
             Some(binding) => Ok(Some(self.finish_value_or_call(member, &binding, arglist)?)),
             // `Excel.ThisWorkbook.[A1]`: a member of a qualified value, bound on that value.
-            None if parts.len() > 2
-                && self
-                    .resolve_qualified_scoped(&parts[..parts.len() - 1])
-                    .is_some() =>
-            {
-                Ok(None)
-            }
+            None if self.is_member_of_qualified(&parts) => Ok(None),
             None if self.is_namespace_qualifier(parts[0]) => Err(self.unresolved(member, "member")),
             None => Ok(None),
         }
@@ -3905,13 +3899,7 @@ impl<'a> ProcLower<'a> {
                 self.finish_value_or_call_statement(member, &binding, arglist)?,
             )),
             // `Excel.ThisWorkbook.[A1]`: a member of a qualified value, bound on that value.
-            None if parts.len() > 2
-                && self
-                    .resolve_qualified_scoped(&parts[..parts.len() - 1])
-                    .is_some() =>
-            {
-                Ok(None)
-            }
+            None if self.is_member_of_qualified(&parts) => Ok(None),
             None if self.is_namespace_qualifier(parts[0]) => Err(self.unresolved(member, "member")),
             None => Ok(None),
         }
@@ -4047,7 +4035,8 @@ impl<'a> ProcLower<'a> {
         if parts.is_empty() || self.resolves_to_local_value(parts[0]) {
             return None;
         }
-        if parts.len() > 1 && self.qualified_receiver_is_value(&parts) {
+        // `Module.Variable.Member` and longer: a member of a value, wherever the value stands in the chain.
+        if (2..=parts.len()).any(|end| self.qualified_receiver_is_value(&parts[..end])) {
             return None;
         }
         let mut candidate = parts.clone();
@@ -4074,6 +4063,11 @@ impl<'a> ProcLower<'a> {
         let folded = |name: &str| fold_identifier(crate::unbracket_identifier(name));
         folded(project) == fold_identifier(&self.g.manifest.project_name)
             && self.g.ids.predeclared_class_of.contains_key(&folded(class))
+    }
+
+    /// Whether a part of a qualified name before its last names something by itself.
+    fn is_member_of_qualified(&self, parts: &[&str]) -> bool {
+        (2..parts.len()).any(|end| self.resolve_qualified_scoped(&parts[..end]).is_some())
     }
 
     fn qualified_receiver_is_value(&self, parts: &[&str]) -> bool {

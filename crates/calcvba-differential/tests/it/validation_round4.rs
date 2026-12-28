@@ -521,3 +521,47 @@ End Sub
         );
     }
 }
+
+/// `Module.Variable.Member.Member`: the variable is typed as a class of the project, and so is what it holds.
+#[test]
+fn a_chain_from_another_modules_variable() {
+    use calcvba_symbol::manifest::ModuleKind::{Class, Procedural};
+    let modules = [
+        (
+            "Main",
+            Procedural,
+            r#"Public r As Variant
+Sub Main()
+    Set Store.Held = New Shelf
+    Set Store.Held.Inner = New Shelf
+    Set Store.Held.List = New Collection
+    Store.Held.List.Add 7
+    Store.Held.Inner.Count = 3
+    r = Store.Held.Inner.Count & Store.Made.Inner.Count & Store.Held.List.Count & Store.Held.List.Item(1) & " "
+    If Not Store.Held.Flag Then r = r & "a_" & Store.Held.Inner.Count & "_" & Store.Held.List.Item(1) & "_"
+End Sub
+"#,
+        ),
+        (
+            "Store",
+            Procedural,
+            "Public Held As Shelf\nFunction Made() As Shelf\n    Set Made = Held\nEnd Function\n",
+        ),
+        (
+            "Shelf",
+            Class,
+            "Public Count As Long\nPublic Flag As Boolean\nPublic Inner As Shelf\nPublic List As Collection\n",
+        ),
+    ];
+    for executor in [Executor::Vm3, Executor::Jit] {
+        let outcome = calcvba_differential::run_modules(executor, &modules, "VBAProject");
+        let snapshot = outcome
+            .result
+            .unwrap_or_else(|e| panic!("{executor:?}: {e}"));
+        assert_eq!(
+            snapshot.first(),
+            Some(&canon(&Variant::from_string("3317 a_3_7_"))),
+            "{executor:?}"
+        );
+    }
+}

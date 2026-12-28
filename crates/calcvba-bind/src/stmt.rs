@@ -1183,9 +1183,14 @@ impl<'a> ProcLower<'a> {
             return self.bind_debug_statement(member, node, arglist);
         }
         let bound = self.bind_call_from_callee(callee, arglist)?;
-        if node
-            .first_significant_token()
-            .is_some_and(|token| token.kind == SyntaxKind::KwCall)
+        // `Call DoEvents` is a syntax error in the editor; `Call VBA.DoEvents` is a call like any other.
+        let called = Some(callee)
+            .filter(|callee| callee.kind() == SyntaxKind::IndexExpr)
+            .and_then(|callee| callee.index_base());
+        if called.unwrap_or(callee).kind() == SyntaxKind::IdentExpr
+            && node
+                .first_significant_token()
+                .is_some_and(|token| token.kind == SyntaxKind::KwCall)
             && self.is_vba_library_call(&bound.value, "Interaction", "DoEvents")
         {
             return Err(BindError::SyntaxError);

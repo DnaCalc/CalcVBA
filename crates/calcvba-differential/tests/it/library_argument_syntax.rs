@@ -102,6 +102,13 @@ fn bound_conversions_and_call_do_events_are_syntax_errors() {
             "{body}"
         );
     }
+    for body in [
+        "Call VBA.DoEvents\nRun = \"ok\"",
+        "Call VBA.DoEvents()\nRun = \"ok\"",
+        "Call VBA.Interaction.DoEvents\nRun = \"ok\"",
+    ] {
+        compile(body, "").unwrap_or_else(|err| panic!("{body}: {err}"));
+    }
 }
 
 #[test]

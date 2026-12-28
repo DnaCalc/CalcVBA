@@ -278,7 +278,7 @@ fn passes_by_ref(value: &CoreValue, place: &coreir::CorePlace) -> bool {
     found
 }
 
-impl Lowerer<'_> {
+impl<'a> Lowerer<'a> {
     // ── The order of a statement's calls ─────────────────────────────────────
 
     /// Lower one of a statement's own expressions, the calls that run first before the rest.
@@ -467,14 +467,19 @@ impl Lowerer<'_> {
         }
     }
 
-    /// Whether the project's procedure or class member takes its argument `index` ByRef; the
-    /// object of a member is not counted.
-    fn is_by_ref(&self, callee: &coreir::CoreCallee, args: &[CoreArg], index: usize) -> bool {
-        let params = match (callee, args) {
-            (coreir::CoreCallee::VbaProc { proc }, _) => self.proc_params.get(proc.0),
+    /// The parameters of the project's procedure or class member, without the member's object.
+    pub(super) fn callee_params(
+        &self,
+        callee: &coreir::CoreCallee,
+        args: &[CoreArg],
+    ) -> Option<&'a [ProcParam]> {
+        match (callee, args) {
+            (coreir::CoreCallee::VbaProc { proc }, _) => {
+                self.proc_params.get(proc.0).map(Vec::as_slice)
+            }
             (coreir::CoreCallee::LateDispatch { name, kind, .. }, [CoreArg::ByVal(object), ..]) => {
                 let Some(CalcTy::Object(ObjClass::Class(class))) = self.static_type(object) else {
-                    return false;
+                    return None;
                 };
                 (self.resolver.class_methods.iter())
                     .find(|method| {
@@ -482,13 +487,17 @@ impl Lowerer<'_> {
                             && kind.is_none_or(|kind| kind == method.kind)
                             && method.name.eq_ignore_ascii_case(name)
                     })
-                    .and_then(|method| self.proc_params.get(method.proc))
+                    // The first parameter of a class member's procedure is the object.
+                    .and_then(|method| self.proc_params.get(method.proc)?.get(1..))
             }
             _ => None,
-        };
-        // The first parameter of a class member's procedure is the object.
-        let index = index + usize::from(matches!(callee, coreir::CoreCallee::LateDispatch { .. }));
-        params
+        }
+    }
+
+    /// Whether the project's procedure or class member takes its argument `index` ByRef; the
+    /// object of a member is not counted.
+    fn is_by_ref(&self, callee: &coreir::CoreCallee, args: &[CoreArg], index: usize) -> bool {
+        self.callee_params(callee, args)
             .and_then(|params| params.get(index))
             .is_some_and(|param| param.by_ref)
     }

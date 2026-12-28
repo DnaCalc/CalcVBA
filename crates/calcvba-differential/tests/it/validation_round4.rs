@@ -445,3 +445,79 @@ End Sub",
         &Canon::Str("nnx".into()),
     );
 }
+
+/// Excel 16.0.20729 with `As Worksheet`: an `Object` variable goes to a typed ByRef parameter. Not
+/// set, the procedure sees Nothing and the variable holds what it put there; another object is
+/// error 13 and stays in the variable.
+#[test]
+fn an_object_variable_for_a_typed_byref_parameter() {
+    both(
+        r#"Public r As Variant
+Sub Main()
+    Dim held As Object, many(1) As Object
+    Take held, 1
+    Take held, 2
+    Take many(1), 1
+    r = r & many(1).Count & (many(0) Is Nothing)
+    Set held = CreateObject("Scripting.Dictionary")
+    On Error Resume Next
+    Take held, 1
+    r = r & " " & Err.Number & TypeName(held)
+End Sub
+Sub Take(ByRef c As Collection, ByVal times As Long)
+    r = r & (c Is Nothing) & " "
+    If c Is Nothing Then Set c = New Collection
+    c.Add times
+    If times = 2 Then r = r & c.Count & " ": Set c = Nothing
+End Sub
+"#,
+        &canon(&Variant::from_string(
+            "True False 2 True 1True 13Dictionary",
+        )),
+    );
+}
+
+/// The same for a method of a project class, and for a class of the project as the type.
+#[test]
+fn an_object_variable_for_a_typed_byref_parameter_of_a_method() {
+    use calcvba_symbol::manifest::ModuleKind::{Class, Procedural};
+    let modules = [
+        (
+            "Main",
+            Procedural,
+            r#"Public r As Variant
+Sub Main()
+    Dim s As New Shelf, held As Object
+    s.Take held
+    s.Take held
+    r = r & held.Count
+    Set held = New Collection
+    On Error Resume Next
+    s.Take held
+    r = r & " " & Err.Number & TypeName(held)
+End Sub
+"#,
+        ),
+        (
+            "Shelf",
+            Class,
+            r#"Public Count As Long
+Public Sub Take(ByRef other As Shelf)
+    If other Is Nothing Then Set other = New Shelf
+    other.Count = other.Count + 1
+End Sub
+"#,
+        ),
+    ];
+    for executor in [Executor::Vm3, Executor::Jit] {
+        let outcome = calcvba_differential::run_modules(executor, &modules, "VBAProject");
+        let snapshot = outcome
+            .result
+            .unwrap_or_else(|e| panic!("{executor:?}: {e}"));
+        assert_eq!(
+            snapshot.first(),
+            Some(&canon(&Variant::from_string("2 13Collection"))),
+            "{executor:?}"
+        );
+    }
+}

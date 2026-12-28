@@ -200,6 +200,12 @@ pub fn elaborate_with_source_map_keeping_interfaces(
                         &resolver,
                         program.long_ptr_width,
                     ) == CalcTy::Variant,
+                    object: match &p.ty {
+                        VarTypeRef::Object(name) if is_class_typed_object(&p.ty) => {
+                            Some(name.clone())
+                        }
+                        _ => None,
+                    },
                 })
                 .collect()
         })
@@ -1052,6 +1058,9 @@ struct ProcParam {
     /// A typed object variable passed to a `ByRef ... As Variant` parameter goes through a
     /// temporary, as VBA passes it.
     variant: bool,
+    /// The class or interface of a typed object. An `Object` variable goes to such a `ByRef`
+    /// parameter through a temporary of that type.
+    object: Option<String>,
 }
 
 struct LowererInputs<'a> {
@@ -3581,7 +3590,10 @@ impl<'a> Lowerer<'a> {
             } => {
                 let (recv, args, writebacks) = if self.is_project_method(callee, args) {
                     // The arguments from the last to the first, then the object.
-                    let (method_args, writebacks) = self.lower_call_args_to(&args[1..], true)?;
+                    let (method_args, writebacks) = self.lower_call_args_to(
+                        &args[1..],
+                        Some(self.callee_params(callee, args).unwrap_or(&[])),
+                    )?;
                     (self.lower_arg_value(&args[0])?, method_args, writebacks)
                 } else {
                     self.lower_com_receiver_and_args(args, None)?
@@ -3799,6 +3811,37 @@ impl<'a> Lowerer<'a> {
         .unwrap_or(false)
     }
 
+    /// An `Object` variable handed to a `ByRef` parameter of a class or interface: the object
+    /// as that type, error 13 where it is another one, and afterwards the variable holds what
+    /// the parameter held (Excel 16.0.20729: `Dim held As Object` for `ByRef s As Worksheet`).
+    /// `None` for any other pair.
+    fn copy_in_object(
+        &mut self,
+        place: &coreir::CorePlace,
+        param: Option<&ProcParam>,
+    ) -> Result<Option<(CalcPlace, ArgWriteback)>> {
+        let Some(class) = param
+            .filter(|param| param.by_ref)
+            .and_then(|param| param.object.as_ref())
+        else {
+            return Ok(None);
+        };
+        if self.is_class_typed_object_variable(place)
+            || self.place_ty(place) != Some(CalcTy::Object(ObjClass::Untyped))
+        {
+            return Ok(None);
+        }
+        let (temp, writeback) = self.copy_in_place(place)?;
+        self.emit(CalcInst::ValidateAssignment {
+            src: CalcOperand::Use(temp),
+            intent: AssignmentIntent::Set,
+            target_kind: AssignmentTargetKind::Object,
+            target_name: String::new(),
+            target_type_name: class.clone(),
+        });
+        Ok(Some((temp, writeback)))
+    }
+
     fn lower_byval_arg(&mut self, value: &CoreValue) -> Result<(CalcOperand, Vec<ArgWriteback>)> {
         match value {
             CoreValue::ArrayLiteral {
@@ -3835,10 +3878,17 @@ impl<'a> Lowerer<'a> {
             order.reverse();
         }
         for (index, arg) in order {
-            let variant_param = callee
+            let param = callee
                 .and_then(|proc| self.proc_params.get(proc))
-                .and_then(|params| params.get(index))
-                .is_some_and(|param| param.by_ref && param.variant);
+                .and_then(|params| params.get(index));
+            let variant_param = param.is_some_and(|param| param.by_ref && param.variant);
+            if let CoreArg::ByRef(place) = arg
+                && let Some((p, wb)) = self.copy_in_object(place, param)?
+            {
+                writebacks.push(wb);
+                out.push(CalcArg::ByRef(p));
+                continue;
+            }
             if variant_param
                 && self.resolver.byref_references
                 && let CoreArg::ByRef(place) = arg
@@ -3884,22 +3934,31 @@ impl<'a> Lowerer<'a> {
         &mut self,
         args: &[CoreArg],
     ) -> Result<(Vec<CalcCallArg>, Vec<ArgWriteback>)> {
-        self.lower_call_args_to(args, false)
+        self.lower_call_args_to(args, None)
     }
 
-    /// [`Self::lower_call_args`]; `backwards`: worked out from the last to the first.
+    /// [`Self::lower_call_args`]; with the parameters of a class member of the project they are
+    /// worked out from the last to the first.
     fn lower_call_args_to(
         &mut self,
         args: &[CoreArg],
-        backwards: bool,
+        params: Option<&'a [ProcParam]>,
     ) -> Result<(Vec<CalcCallArg>, Vec<ArgWriteback>)> {
         let mut out = Vec::with_capacity(args.len());
         let mut writebacks = Vec::new();
-        let mut order: Vec<_> = args.iter().collect();
-        if backwards {
+        let mut order: Vec<_> = args.iter().enumerate().collect();
+        if params.is_some() {
             order.reverse();
         }
-        for arg in order {
+        for (index, arg) in order {
+            if let CoreArg::ByRef(place) = arg
+                && let Some((p, wb)) =
+                    self.copy_in_object(place, params.and_then(|params| params.get(index)))?
+            {
+                writebacks.push(wb);
+                out.push(CalcCallArg::ByRef(p));
+                continue;
+            }
             out.push(match arg {
                 CoreArg::ByVal(v) => {
                     let (value, wb) = self.lower_byval_arg(v)?;
@@ -3941,7 +4000,7 @@ impl<'a> Lowerer<'a> {
                 },
             });
         }
-        if backwards {
+        if params.is_some() {
             out.reverse();
             writebacks.reverse();
         }

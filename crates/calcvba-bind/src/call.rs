@@ -1273,6 +1273,10 @@ impl<'a> ProcLower<'a> {
         if expected == actual
             || byref_variant_accepts(&expected, &actual)
             || self.is_same_object_type(&expected, &actual)
+            // An `Object` variable for a typed object compiles; the object is checked at the call
+            // (Excel 16.0.20729). A Variant, or a variable of another class, doesn't compile.
+            || (matches!(expected, VarTypeRef::Object(_))
+                && matches!(&actual, VarTypeRef::Object(name) if name.eq_ignore_ascii_case("Object")))
         {
             return Ok(());
         }

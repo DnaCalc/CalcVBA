@@ -2917,7 +2917,19 @@ impl<'a> Lowerer<'a> {
         sel_ty: &CalcTy,
     ) -> Result<(CalcOperand, CalcTy)> {
         self.run_early_calls(None, value)?;
-        self.lower_compared(value, is_number_ty(sel_ty))
+        let (value, ty) = self.lower_compared(value, is_number_ty(sel_ty))?;
+        // A Variant takes the type that the selector is declared with: with `Select Case True` a 1 is
+        // True, and with an Integer a date is error 6 (Excel 16.0.20729).
+        let Some(target) = numeric_target(sel_ty).filter(|_| ty == CalcTy::Variant) else {
+            return Ok((value, ty));
+        };
+        let converted = self.new_temp(sel_ty.clone());
+        self.emit(CalcInst::Coerce {
+            dst: CalcPlace::Temp(converted),
+            src: value,
+            target: CalcCoerceTarget::Numeric(target),
+        });
+        Ok((CalcOperand::temp(converted), sel_ty.clone()))
     }
 
     /// The break target for `Exit For`/`Exit Do`: the nearest loop of the matching

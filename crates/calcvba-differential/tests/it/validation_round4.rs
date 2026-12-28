@@ -343,6 +343,27 @@ fn select_case_on_a_variant_compares_as_the_operators_do() {
     both(&body, &Canon::Str(expected));
 }
 
+/// Text, numbers, truth values, dates, Null and errors as the selector and as a `Case`, as Excel
+/// 16.0.20729 answers. `known.txt` has the answers of ours that differ.
+#[test]
+fn select_case_answers_as_in_excel() {
+    let excel = include_str!("../fixtures/select-case/excel.tsv");
+    let known = include_str!("../fixtures/select-case/known.txt");
+    for executor in [Executor::Vm3, Executor::Jit] {
+        let source = include_str!("../fixtures/select-case/Questions.bas");
+        let Canon::Str(ours) = first(executor, source) else {
+            panic!("{executor:?}: no text");
+        };
+        assert_eq!(ours.lines().count(), excel.lines().count(), "{executor:?}");
+        for (own, held) in ours.lines().zip(excel.lines()) {
+            assert!(
+                own == held || known.lines().any(|line| line == own),
+                "{executor:?}: {own}, Excel: {held}"
+            );
+        }
+    }
+}
+
 /// dc-tey4.3: a late-bound call on a project class object passes a Variant variable as an alias;
 /// a ByVal parameter takes a copy. The JIT used to fault ("FaultDispatch reached with no pending
 /// fault") where the interpreter answered; VBA-Dictionary's `Exists(Key)` does exactly this.

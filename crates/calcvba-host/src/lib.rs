@@ -407,7 +407,7 @@ impl Module {
                 let document_class = match module.module_kind {
                     sym::ModuleKind::Procedural => None,
                     sym::ModuleKind::Document
-                        if p.visibility == Visibility::Public
+                        if matches!(p.visibility, Visibility::Public | Visibility::Private)
                             && matches!(
                                 func.kind,
                                 ProcedureKind::Sub | ProcedureKind::Function

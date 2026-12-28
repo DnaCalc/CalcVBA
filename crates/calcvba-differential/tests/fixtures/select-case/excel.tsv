@@ -1,0 +1,143 @@
+text 1, Case 1	yes
+text 1 = 1	yes
+text 1, Case 1 To 3	yes
+text 1, Case Is > 0	yes
+text 1 > 0	yes
+text 1, Case Variant 1	no
+text 1, Case "1"	yes
+text 1, Case True	yes
+text 1, Case date	no
+1, Case text 1	yes
+True, Case text 1	yes
+number 1, Case 1	yes
+number 1 = 1	yes
+number 1, Case 1 To 3	yes
+number 1, Case Is > 0	yes
+number 1 > 0	yes
+number 1, Case Variant 1	yes
+number 1, Case "1"	yes
+number 1, Case True	no
+number 1, Case date	no
+1, Case number 1	yes
+True, Case number 1	yes
+text 2.5, Case 1	no
+text 2.5 = 1	no
+text 2.5, Case 1 To 3	yes
+text 2.5, Case Is > 0	yes
+text 2.5 > 0	yes
+text 2.5, Case Variant 1	no
+text 2.5, Case "1"	no
+text 2.5, Case True	yes
+text 2.5, Case date	no
+1, Case text 2.5	no
+True, Case text 2.5	yes
+text abc, Case 1	no
+text abc = 1	no
+text abc, Case 1 To 3	no
+text abc, Case Is > 0	yes
+text abc > 0	yes
+text abc, Case Variant 1	no
+text abc, Case "1"	no
+text abc, Case True	no
+text abc, Case date	no
+1, Case text abc	error 13 Type mismatch
+True, Case text abc	error 13 Type mismatch
+empty text, Case 1	no
+empty text = 1	no
+empty text, Case 1 To 3	no
+empty text, Case Is > 0	yes
+empty text > 0	yes
+empty text, Case Variant 1	no
+empty text, Case "1"	no
+empty text, Case True	no
+empty text, Case date	no
+1, Case empty text	error 13 Type mismatch
+True, Case empty text	error 13 Type mismatch
+Empty, Case 1	no
+Empty = 1	no
+Empty, Case 1 To 3	no
+Empty, Case Is > 0	no
+Empty > 0	no
+Empty, Case Variant 1	no
+Empty, Case "1"	no
+Empty, Case True	no
+Empty, Case date	no
+1, Case Empty	no
+True, Case Empty	no
+Null, Case 1	no
+Null = 1	no
+Null, Case 1 To 3	no
+Null, Case Is > 0	no
+Null > 0	no
+Null, Case Variant 1	no
+Null, Case "1"	no
+Null, Case True	no
+Null, Case date	no
+1, Case Null	error 94 Invalid use of Null
+True, Case Null	error 94 Invalid use of Null
+True, Case 1	no
+True = 1	no
+True, Case 1 To 3	no
+True, Case Is > 0	no
+True > 0	no
+True, Case Variant 1	no
+True, Case "1"	no
+True, Case True	yes
+True, Case date	no
+1, Case True	no
+True, Case True	yes
+text True, Case 1	no
+text True = 1	no
+text True, Case 1 To 3	no
+text True, Case Is > 0	yes
+text True > 0	yes
+text True, Case Variant 1	no
+text True, Case "1"	no
+text True, Case True	yes
+text True, Case date	no
+1, Case text True	error 13 Type mismatch
+True, Case text True	yes
+date, Case 1	no
+date = 1	no
+date, Case 1 To 3	no
+date, Case Is > 0	yes
+date > 0	yes
+date, Case Variant 1	no
+date, Case "1"	no
+date, Case True	no
+date, Case date	yes
+1, Case date	error 6 Overflow
+True, Case date	yes
+text date, Case 1	no
+text date = 1	no
+text date, Case 1 To 3	no
+text date, Case Is > 0	yes
+text date > 0	yes
+text date, Case Variant 1	no
+text date, Case "1"	no
+text date, Case True	no
+text date, Case date	yes
+1, Case text date	error 13 Type mismatch
+True, Case text date	error 13 Type mismatch
+Double 1, Case 1	yes
+Double 1 = 1	yes
+Double 1, Case 1 To 3	yes
+Double 1, Case Is > 0	yes
+Double 1 > 0	yes
+Double 1, Case Variant 1	yes
+Double 1, Case "1"	yes
+Double 1, Case True	no
+Double 1, Case date	no
+1, Case Double 1	yes
+True, Case Double 1	yes
+error, Case 1	error 13 Type mismatch
+error = 1	error 13 Type mismatch
+error, Case 1 To 3	error 13 Type mismatch
+error, Case Is > 0	error 13 Type mismatch
+error > 0	error 13 Type mismatch
+error, Case Variant 1	error 13 Type mismatch
+error, Case "1"	error 13 Type mismatch
+error, Case True	error 13 Type mismatch
+error, Case date	error 13 Type mismatch
+1, Case error	error 13 Type mismatch
+True, Case error	error 13 Type mismatch

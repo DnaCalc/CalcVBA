@@ -426,13 +426,13 @@ pub trait Session {
         ))
     }
     fn procedures(&self) -> &[Procedure];
-    /// Public Subs and Functions reached by document code name through `bind`.
+    /// Subs and Functions reached by document code name through `bind`, and Private ones through `bind_private`.
     /// `call_bound` and `call_bound_reentrant` supply the attached document as `Me`.
     fn document_procedures(&self) -> &[Procedure] {
         &[]
     }
     fn bind(&self, module: &str, name: &str, kind: ProcedureKind) -> Result<BoundProcedure, Error>;
-    /// A Private Sub or Function of [`Self::procedures`] by name. Excel runs one from `Application.Run`, `OnTime` and
+    /// A Private Sub or Function of [`Self::procedures`] or [`Self::document_procedures`] by name. Excel runs one from `Application.Run`, `OnTime` and
     /// a button; [`Self::bind`] finds a Public one.
     fn bind_private(
         &self,

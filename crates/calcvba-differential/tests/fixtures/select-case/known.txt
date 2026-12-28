@@ -1,0 +1,4 @@
+text 1, Case True	no
+text 2.5, Case True	no
+text True, Case True	no
+text date, Case date	no

@@ -646,7 +646,8 @@ impl api::Session for Session {
         kind: api::ProcedureKind,
     ) -> Result<api::BoundProcedure, api::Error> {
         let kind = kind_to_engine(kind);
-        let mut found = self.session.procedures().filter(|p| {
+        let documents = self.session.document_procedures();
+        let mut found = self.session.procedures().chain(documents).filter(|p| {
             p.visibility == crate::Visibility::Private
                 && p.kind == kind
                 && p.module.eq_ignore_ascii_case(module)

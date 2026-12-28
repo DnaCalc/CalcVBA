@@ -1727,9 +1727,19 @@ End Sub
                 .is_err()
         );
         assert!(session.procedures().iter().all(|p| p.module == "Api"));
-        let [command] = session.document_procedures() else {
+        let commands = session.document_procedures();
+        let [command] = &*commands
+            .iter()
+            .filter(|p| p.visibility == api::Visibility::Public)
+            .collect::<Vec<_>>()
+        else {
             panic!("expected one public worksheet command");
         };
+        // Excel runs a Private one by its sheet's name too.
+        assert!(commands.iter().any(|p| &*p.name == "Hidden"));
+        let hidden = session
+            .bind_private("Sheet1", "Hidden", api::ProcedureKind::Sub)
+            .unwrap();
         assert_eq!((&*command.module, &*command.name), ("Sheet1", "Go"));
         assert!(command.parameters.is_empty());
         assert!(matches!(
@@ -1739,6 +1749,7 @@ End Sub
         let world = Rc::new(World::default());
         let sheet = make_object(world.clone(), NodeKind::Sheet("Main".into()));
         session.attach_document("Sheet1", &sheet).unwrap();
+        session.call_bound(&hidden, &[], 10_000).unwrap();
         session.call_bound(&go, &[], 10_000).unwrap();
         assert_eq!(world.cells.borrow()["A1"].as_i16(), Some(17));
 

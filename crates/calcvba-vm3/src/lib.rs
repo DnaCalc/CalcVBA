@@ -4833,7 +4833,10 @@ impl<'h> Vm3<'h> {
                         } else {
                             None
                         };
-                        match self.eval_packed_op(top, cur_prog, code, op) {
+                        match self
+                            .eval_packed_op(top, cur_prog, code, op)
+                            .and_then(|value| self.member_argument(value, formal))
+                        {
                             Ok(value) => match fast_coerce_project_arg(value, formal) {
                                 Ok(coerced) => {
                                     frame.slots[li] = coerced;
@@ -4864,7 +4867,10 @@ impl<'h> Vm3<'h> {
                         } else {
                             None
                         };
-                        match self.eval_packed_place(top, cur_prog, place) {
+                        match self
+                            .eval_packed_place(top, cur_prog, place)
+                            .and_then(|value| self.member_argument(value, formal))
+                        {
                             Ok(value) => match fast_coerce_project_arg(value, formal) {
                                 Ok(coerced) => {
                                     frame.slots[li] = coerced;
@@ -7674,7 +7680,10 @@ impl<'h> Vm3<'h> {
                 }
             };
             let aliases = self.param_array_aliases_for_operand(actual);
-            let value = self.operand(actual)?;
+            let mut value = self.operand(actual)?;
+            if let Some(formal) = formal {
+                value = self.member_argument(value, formal)?;
+            }
             if let (Some(slot), Some(formal)) = (frame.local_mut(li), formal) {
                 *slot =
                     calcvba_rt_abi::coerce_project_argument(&value, formal).map_err(arith_fault)?;
@@ -9026,6 +9035,20 @@ impl<'h> Vm3<'h> {
             },
             Vm3Error::Fault,
         )
+    }
+
+    /// An argument of a class member, an object given to a parameter of a plain type as its default
+    /// value.
+    fn member_argument(
+        &mut self,
+        value: Variant,
+        formal: &calcvba_ir::CalcLocal,
+    ) -> Result<Variant, Vm3Error> {
+        if calcvba_rt_abi::argument_reads_default_value(&value, formal) {
+            self.arithmetic_value(value)
+        } else {
+            Ok(value)
+        }
     }
 
     fn dispatch_default_member(

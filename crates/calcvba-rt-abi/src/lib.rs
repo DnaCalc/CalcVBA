@@ -25,10 +25,10 @@ pub use class_descriptor::{
 pub use connections::{EventConnections, key_owner, variable_key};
 pub use default_member::{
     ClassOperandPick, ObjectMemberRoute, VBA_COLLECTION_ROUTE_KEY, answering_object,
-    class_operand_pick, collection_member_name, document_member_object, has_no_default_value,
-    held_object, indexed_object, indexes_result, late_write_reads_getter, may_have_default_value,
-    object_member_route, object_receiver, project_has_default_get, read_default_value,
-    resolve_project_default_member,
+    argument_reads_default_value, class_operand_pick, collection_member_name,
+    document_member_object, has_no_default_value, held_object, indexed_object, indexes_result,
+    late_write_reads_getter, may_have_default_value, object_member_route, object_receiver,
+    project_has_default_get, read_default_value, resolve_project_default_member,
 };
 pub use library_object::{
     call_by_name_member, invoke_library_object, normalize_call_by_name_err_fault,

@@ -512,3 +512,50 @@ fn call_by_name_with_an_empty_name_calls_the_default_member() {
          CallByName d, \"\", VbLet, \"key\", 5: result = result & \" \" & CallByName(d, \"\", VbGet, \"key\")\nEnd Sub\n";
     both_with_class(main, ("Held", class), "7 one 438 438 5");
 }
+
+/// An object given to a class member's parameter of a plain type is read through its default
+/// member, however the member is called: `item.Amount = Cells(2, 1)` with `Amount(x As Double)`.
+#[test]
+fn a_member_takes_the_default_value_of_an_object_for_a_plain_parameter() {
+    let cell = "Private held As Variant\n\
+        Public Property Get Value() As Variant\nAttribute Value.VB_UserMemId = 0\n    Value = held\nEnd Property\n\
+        Public Property Let Value(ByVal x As Variant)\n    held = x\nEnd Property\n\
+        Public Function Me2() As CellOf\n    Set Me2 = Me\nEnd Function\n";
+    let item = "Private log As String\n\
+        Public Property Let Amount(ByVal x As Double)\n    log = log & TypeName(x) & x & \" \"\nEnd Property\n\
+        Public Property Let Label(x As String)\n    log = log & TypeName(x) & x & \" \"\nEnd Property\n\
+        Public Property Let Any1(ByVal x As Variant)\n    log = log & TypeName(x) & \" \"\nEnd Property\n\
+        Public Sub Take(ByVal n As Long, Optional ByVal s As String = \"-\")\n    log = log & n & s & \" \"\nEnd Sub\n\
+        Public Sub Whole(ByVal c As CellOf)\n    log = log & TypeName(c) & \" \"\nEnd Sub\n\
+        Public Property Get Seen() As String\n    Seen = log\nEnd Property\n";
+    let main = "Public result As String\nSub Main()\n    \
+        Dim c As New CellOf, o As Object, v As Variant, e As New ItemOf, l As Object, none As Object\n    \
+        c.Value = 5: Set o = c: Set v = c: Set l = e\n    \
+        e.Amount = c: e.Amount = c.Me2: e.Amount = o: e.Amount = v: e.Label = c.Me2: e.Label = v\n    \
+        l.Amount = c: l.Amount = c.Me2: l.Amount = o: l.Amount = v: l.Label = c.Me2\n    \
+        e.Take c.Me2, o: e.Take v: l.Take c.Me2, v: l.Take s:=o, n:=v\n    \
+        CallByName e, \"Amount\", VbLet, c.Me2: CallByName e, \"Take\", VbMethod, v, o\n    \
+        e.Whole c: l.Whole v\n    \
+        On Error Resume Next\n    e.Amount = none: result = Err.Number & \" \": Err.Clear\n    \
+        l.Take none: result = result & Err.Number & \" \" & e.Seen\nEnd Sub\n";
+    let expected = "91 91 Double5 Double5 Double5 Double5 String5 String5 \
+        Double5 Double5 Double5 Double5 String5 55 5- 55 55 Double5 55 CellOf CellOf ";
+    for executor in [Executor::Vm3, Executor::Jit] {
+        let outcome = run_modules(
+            executor,
+            &[
+                ("Main", Procedural, main),
+                ("CellOf", Class, cell),
+                ("ItemOf", Class, item),
+            ],
+            "VBAProject",
+        );
+        let values = outcome
+            .result
+            .unwrap_or_else(|e| panic!("{executor:?} failed: {e}"));
+        assert!(
+            values.contains(&Canon::Str(expected.into())),
+            "{executor:?}: {values:?}"
+        );
+    }
+}

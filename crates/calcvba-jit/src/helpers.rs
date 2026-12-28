@@ -3416,7 +3416,7 @@ pub(crate) unsafe fn invoke_project_member_with_me(
     if run.is_null() {
         return Err(ST_FAULT);
     }
-    let (image, return_local, frame, pending_param_array_aliases) = {
+    let (image, func, return_local, ordered_args, rest) = {
         // SAFETY: null was rejected. This preparation borrow ends before compiled entry.
         let run_ref = unsafe { &mut *run };
         let Some(image) = program_image(run_ref, program_index) else {
@@ -3450,6 +3450,13 @@ pub(crate) unsafe fn invoke_project_member_with_me(
         // SAFETY: descriptors and function metadata remain live for preparation.
         let (ordered_args, rest) =
             unsafe { order_project_member_call_args(state, func, com_class, args, names) }?;
+        (image, func, return_local, ordered_args, rest)
+    };
+    // SAFETY: the preparation borrow ended above.
+    let defaults = unsafe { member_argument_defaults(state, run, func, &ordered_args) }?;
+    let (frame, pending_param_array_aliases) = {
+        // SAFETY: null was rejected. This borrow ends before compiled entry.
+        let run_ref = unsafe { &mut *run };
         let Some(caller_frame) = run_ref.frames.len().checked_sub(1) else {
             return Err(ST_FAULT);
         };
@@ -3467,14 +3474,14 @@ pub(crate) unsafe fn invoke_project_member_with_me(
                 func,
                 &mut frame,
                 caller_frame,
-                (&ordered_args, rest.as_deref()),
+                (&ordered_args, defaults, rest.as_deref()),
                 &mut pending_param_array_aliases,
             )
         };
         if seed_status != ST_OK {
             return Err(seed_status);
         }
-        (image, return_local, frame, pending_param_array_aliases)
+        (frame, pending_param_array_aliases)
     };
     let entry = match image.entry(proc) {
         Ok(entry) => entry,
@@ -7999,7 +8006,7 @@ pub(crate) unsafe extern "C" fn rt_jit_unbox_to_slot(
 /// state. No Rust reference into a frame spans a callback-capable member call.
 /// # Safety
 /// State/run are the matching live execution roots; value owns its carrier.
-unsafe fn arithmetic_value_for_jit(
+pub(crate) unsafe fn arithmetic_value_for_jit(
     state: *mut RawExecState,
     run: *mut JitRun,
     value: Variant,

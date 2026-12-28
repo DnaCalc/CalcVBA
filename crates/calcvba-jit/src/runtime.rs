@@ -2360,6 +2360,49 @@ pub(crate) unsafe fn order_project_member_call_args(
     Ok((ordered, rest))
 }
 
+/// The default values of the objects a member call gives to parameters of a plain type, read
+/// before the callee's frame is made because each read may run code.
+/// # Safety
+/// State and run are the matching live roots of the current compiled call, with no borrow live.
+pub(crate) unsafe fn member_argument_defaults(
+    state: *mut RawExecState,
+    run: *mut JitRun,
+    func: &CalcFunc,
+    args: &[JitCallArgDesc],
+) -> Result<Vec<Option<Variant>>, i32> {
+    let mut defaults = Vec::new();
+    for (index, (arg, formal)) in args
+        .iter()
+        .zip(
+            func.locals
+                .iter()
+                .skip(hidden_me_receiver_param_count(func)),
+        )
+        .enumerate()
+    {
+        let copied = match arg.kind {
+            JIT_CALL_ARG_BYVAL_VARIANT | JIT_CALL_ARG_BYREF_COPY => true,
+            JIT_CALL_ARG_BYREF_ALIAS => formal.param.as_ref().is_some_and(|param| !param.by_ref),
+            _ => false,
+        };
+        if !copied {
+            continue;
+        }
+        // SAFETY: the borrow ends before the default value is read.
+        let value = call_arg_variant_value(unsafe { &*run }, *arg);
+        if let Some(value) = value
+            && calcvba_rt_abi::argument_reads_default_value(&value, formal)
+        {
+            defaults.resize(index, None);
+            // SAFETY: the caller's contract, and no borrow of the run is live.
+            defaults.push(Some(unsafe {
+                crate::helpers::arithmetic_value_for_jit(state, run, value)
+            }?));
+        }
+    }
+    Ok(defaults)
+}
+
 // SAFETY CONTRACT: `state` must be null or the exact live, uniquely borrowed,
 // same-thread handle produced by `exec_state_as_raw`; any additional raw pointer
 // and length arguments must identify the initialized, nonaliasing storage described
@@ -2370,14 +2413,20 @@ pub(crate) unsafe fn seed_jit_member_frame_args(
     func: &CalcFunc,
     frame: &mut JitFrame,
     caller_frame: usize,
-    (args, rest): (&[JitCallArgDesc], Option<&[JitCallArgDesc]>),
+    (args, defaults, rest): (
+        &[JitCallArgDesc],
+        Vec<Option<Variant>>,
+        Option<&[JitCallArgDesc]>,
+    ),
     pending_param_array_aliases: &mut Vec<(usize, Vec<Option<SlotAlias>>)>,
 ) -> i32 {
     let hidden = hidden_me_receiver_param_count(func);
     if hidden != 1 {
         return ST_FAULT;
     }
+    let mut defaults = defaults.into_iter();
     for (arg_index, arg) in args.iter().copied().enumerate() {
+        let default = defaults.next().flatten();
         let param_index = hidden + arg_index;
         let Some(param) = func.locals.get(param_index) else {
             continue;
@@ -2408,7 +2457,7 @@ pub(crate) unsafe fn seed_jit_member_frame_args(
                     && (is_jit_variant_carrier_ty(&param.ty)
                         || numeric_call_target(&param.ty).is_some()) =>
             {
-                let Some(value) = call_arg_variant_value(run, arg) else {
+                let Some(value) = default.or_else(|| call_arg_variant_value(run, arg)) else {
                     return ST_FAULT;
                 };
                 frame.locals[param_index] =
@@ -2438,7 +2487,7 @@ pub(crate) unsafe fn seed_jit_member_frame_args(
                         || numeric_call_target(&param.ty).is_some()
                         || matches!(param.ty, CalcTy::Str | CalcTy::FixedStr(_))) =>
             {
-                let Some(value) = call_arg_variant_value(run, arg) else {
+                let Some(value) = default.or_else(|| call_arg_variant_value(run, arg)) else {
                     return ST_FAULT;
                 };
                 // SAFETY: the current compiled-run boundary owns the live unique state handle;
@@ -2450,7 +2499,7 @@ pub(crate) unsafe fn seed_jit_member_frame_args(
                     };
             }
             JIT_CALL_ARG_BYREF_COPY if param_info.by_ref => {
-                let Some(value) = call_arg_variant_value(run, arg) else {
+                let Some(value) = default.or_else(|| call_arg_variant_value(run, arg)) else {
                     return ST_FAULT;
                 };
                 frame.locals[param_index] =

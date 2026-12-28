@@ -152,6 +152,18 @@ pub fn may_have_default_value(value: &Variant) -> bool {
     })
 }
 
+/// Whether an argument of a class member is an object whose default value the parameter takes:
+/// `thing.Amount = Cells(2, 1)` where `Amount` takes a Double. `Nothing` is error 91 there.
+pub fn argument_reads_default_value(value: &Variant, formal: &calcvba_ir::CalcLocal) -> bool {
+    value.vtype() == VarType::Object
+        && formal.param.as_ref().is_some_and(|param| !param.variadic)
+        && (crate::declared_numeric_target(&formal.ty).is_some()
+            || matches!(
+                formal.ty,
+                calcvba_ir::CalcTy::Str | calcvba_ir::CalcTy::FixedStr(_)
+            ))
+}
+
 /// Whether an outside object answered that it has no default member to read without arguments.
 pub fn has_no_default_value(error: i32) -> bool {
     matches!(error, 438 | 449 | 450)

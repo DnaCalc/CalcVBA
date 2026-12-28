@@ -120,3 +120,38 @@ EXPORT ProbeVariant ProbeVariantResult(int32_t value) {
     result.lVal = value;
     return result;
 }
+
+typedef struct {
+    double x, y;
+} ProbePair;
+
+EXPORT ProbePair ProbePairResult(double x, double y) {
+    ProbePair result = { x, y };
+    return result;
+}
+
+typedef struct {
+    float a, b, c, d;
+} ProbeQuad;
+
+EXPORT ProbeQuad ProbeQuadResult(float first) {
+    ProbeQuad result = { first, first + 1, first + 2, first + 3 };
+    return result;
+}
+
+typedef struct {
+    double a, b, c, d, e;
+} ProbeWide;
+
+EXPORT ProbeWide ProbeWideResult(double first) {
+    ProbeWide result = { first, first + 1, first + 2, first + 3, first + 4 };
+    return result;
+}
+
+EXPORT int32_t ProbeStack(int32_t a, int32_t b, int32_t c, int32_t d, int32_t e,
+                          int32_t f, int32_t g, int32_t h, uint8_t i, int16_t j,
+                          uint8_t k, int32_t l, int16_t m, int64_t n) {
+    return a == 1 && b == 2 && c == 3 && d == 4 && e == 5 && f == 6 && g == 7 &&
+           h == 8 && i == 250 && j == -31000 && k == 7 && l == -2000000000 &&
+           m == -1 && n == INT64_C(9007199254740993);
+}

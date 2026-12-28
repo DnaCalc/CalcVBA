@@ -764,7 +764,7 @@ fn invoke_m1_native(
     args: &[Variant],
     _aliases: &[Option<u32>],
 ) -> HalResult<(Variant, Vec<Variant>)> {
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     use calcvba_com::windows_ffi_bridge::load_library;
     use calcvba_com::windows_ffi_bridge::{
         FfiArg, FfiReturnType, get_proc_address, invoke_stdcall,
@@ -792,7 +792,7 @@ fn invoke_m1_native(
         ));
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     let library = {
         let mut state = host.dynlink_state.try_borrow_mut().map_err(|_| {
             HalError::adapter_fault(
@@ -804,9 +804,9 @@ fn invoke_m1_native(
         })?;
         super::declare::native_module(host, &mut state, descriptor.library)?
     };
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     let module = library.handle();
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     let module = load_library(descriptor.library)
         .map_err(|msg| HalError::adapter_fault(host.profile, capability, "invoke_symbol", msg))?;
 

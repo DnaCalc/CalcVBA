@@ -207,15 +207,16 @@ fn supports_faithful_native_declare(
                 .is_some_and(|(_, suffix)| suffix.eq_ignore_ascii_case("dylib"))
     } else {
         native_profile == HalProfileId::Windows
-            || (native_profile == HalProfileId::Linux && active_profile == HalProfileId::Linux)
+            || (matches!(native_profile, HalProfileId::Linux | HalProfileId::MacOs)
+                && active_profile == native_profile)
     }
 }
 
 fn library_cache_key(library: &str) -> String {
-    if cfg!(target_os = "linux") {
-        library.to_owned()
-    } else {
+    if cfg!(windows) {
         library.to_ascii_lowercase()
+    } else {
+        library.to_owned()
     }
 }
 
@@ -234,12 +235,12 @@ pub(super) fn native_module(
     Ok(module)
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 fn open_native_library(host: &StandardHostServices, name: &str) -> HalResult<OwnedLibrary> {
     OwnedLibrary::load(name).map_err(|message| dll_fault(host, 48, message))
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn open_native_library(host: &StandardHostServices, name: &str) -> HalResult<OwnedLibrary> {
     use std::path::Path;
 
@@ -269,7 +270,11 @@ fn open_native_library(host: &StandardHostServices, name: &str) -> HalResult<Own
     if stem.is_empty() || stem.contains(['\\', ':']) {
         return Err(missing());
     }
-    let candidates = [format!("{stem}.so"), format!("lib{stem}.so")];
+    let extension = std::env::consts::DLL_EXTENSION;
+    let candidates = [
+        format!("{stem}.{extension}"),
+        format!("lib{stem}.{extension}"),
+    ];
     for directory in &host.policy.native_library_dirs {
         for candidate in &candidates {
             let path = directory.join(candidate);
@@ -471,10 +476,10 @@ fn prepare(
         .chain(declared_slots)
         .collect();
     let (call, result) = if let Some(layout) = &descriptor.return_record_layout {
-        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-        let call = PreparedNativeCall::system_v_record_return(address, &slots, layout)
+        #[cfg(any(all(target_os = "linux", target_arch = "x86_64"), target_os = "macos"))]
+        let call = PreparedNativeCall::record_return(address, &slots, layout)
             .map_err(|message| fault(host, message))?;
-        #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+        #[cfg(not(any(all(target_os = "linux", target_arch = "x86_64"), target_os = "macos")))]
         let call = {
             let bytes = layout
                 .declare_shape()
@@ -1374,11 +1379,17 @@ mod tests {
             true,
             "/project/libExample.DYLIB"
         ));
-        assert!(!supports_faithful_native_declare(
+        assert!(supports_faithful_native_declare(
             MacOs,
             MacOs,
             false,
-            "libSystem.B.dylib"
+            "fixture.dll"
+        ));
+        assert!(!supports_faithful_native_declare(
+            MacOs,
+            Windows,
+            false,
+            "fixture.dll"
         ));
         assert!(!supports_faithful_native_declare(
             MacOs,
@@ -1424,7 +1435,7 @@ mod tests {
         ));
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn selecting_the_windows_profile_cannot_load_unix_libraries_in_faithful_mode() {
         use crate::model::HostPolicy;
@@ -1440,7 +1451,11 @@ mod tests {
         let descriptor = DynLinkDescriptorView {
             descriptor_id: 1,
             declared_name: "GetPid",
-            library: "libc.so.6",
+            library: if cfg!(target_os = "macos") {
+                "libSystem.B.dylib"
+            } else {
+                "libc.so.6"
+            },
             alias: "getpid",
             ordinal_alias: false,
             symbol: 1.into(),

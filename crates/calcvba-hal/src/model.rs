@@ -166,7 +166,8 @@ pub struct HostPolicy {
     /// Optional explicit ANSI code page override (e.g. 1252, 1251, 932).
     pub codepage: Option<u16>,
     pub allow_dynamic_link: bool,
-    /// Directories searched for an unqualified Windows Declare library name on Linux.
+    /// Directories searched for an unqualified Windows Declare library name on Linux and
+    /// macOS.
     /// The host puts the workbook directory before any additional configured directories.
     pub native_library_dirs: Vec<std::path::PathBuf>,
     /// Linux native callback contracts, keyed by absolute library path, exported name and

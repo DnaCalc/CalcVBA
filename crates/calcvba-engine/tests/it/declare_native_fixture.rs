@@ -1,5 +1,5 @@
 //! Calls a locally compiled C library through the usual native Declare route.
-#![cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#![cfg(any(all(target_os = "linux", target_arch = "x86_64"), target_os = "macos"))]
 
 use calcvba_engine::{Engine, HostConfig};
 use calcvba_hal::{AuditHandle, Capability, Decision, PolicyHost, PolicyMode, model::HostPolicy};
@@ -96,6 +96,7 @@ fn faithful_policy() -> HostPolicy {
     }
 }
 
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn callback_policy(library: &Path) -> HostPolicy {
     let mut policy = faithful_policy();
     for (name, parameter) in [
@@ -181,7 +182,9 @@ fn windows_library_names_search_configured_directories_in_order() {
 fn native_declare_passes_vba_storage_and_keeps_native_results() {
     let fixture = Fixture::new();
     let library = fixture.build("workbook", "nat1_declare", 0);
-    let missing = library.with_file_name("nat1_missing.so");
+    let missing = library
+        .with_file_name("nat1_missing")
+        .with_extension(std::env::consts::DLL_EXTENSION);
     let source = include_str!("../support/native_declare.bas")
         .replace("NAT1_LIBRARY", "nat1_declare.dll")
         .replace(
@@ -199,6 +202,88 @@ fn native_declare_passes_vba_storage_and_keeps_native_results() {
     );
 }
 
+/// A record of floating-point fields alone comes back in other registers than the record of
+/// `native_declare.bas`, and Apple's ARM convention packs small stack arguments that others
+/// give eight bytes each.
+#[test]
+fn native_declare_returns_floating_records_and_passes_stack_arguments() {
+    let fixture = Fixture::new();
+    fixture.build("workbook", "nat1_declare", 0);
+    let source = r#"Private Type PairRecord
+    x As Double
+    y As Double
+End Type
+Private Type QuadRecord
+    a As Single
+    b As Single
+    c As Single
+    d As Single
+End Type
+Private Type WideRecord
+    a As Double
+    b As Double
+    c As Double
+    d As Double
+    e As Double
+End Type
+Private Declare PtrSafe Function NativePair Lib "nat1_declare.dll" Alias "ProbePairResult" (ByVal x As Double, ByVal y As Double) As PairRecord
+Private Declare PtrSafe Function NativeQuad Lib "nat1_declare.dll" Alias "ProbeQuadResult" (ByVal first As Single) As QuadRecord
+Private Declare PtrSafe Function NativeWide Lib "nat1_declare.dll" Alias "ProbeWideResult" (ByVal first As Double) As WideRecord
+Private Declare PtrSafe Function NativeStack Lib "nat1_declare.dll" Alias "ProbeStack" (ByVal a As Long, ByVal b As Long, ByVal c As Long, ByVal d As Long, ByVal e As Long, ByVal f As Long, ByVal g As Long, ByVal h As Long, ByVal i As Byte, ByVal j As Integer, ByVal k As Byte, ByVal l As Long, ByVal m As Boolean, ByVal n As LongLong) As Long
+Public result As String
+Public Sub Main()
+    Dim pair As PairRecord, quad As QuadRecord, wide As WideRecord
+    pair = NativePair(1.5, -2.5)
+    result = CStr(pair.x) & "," & CStr(pair.y)
+    quad = NativeQuad(1.25)
+    result = result & "|" & CStr(quad.a) & "," & CStr(quad.b) & "," & CStr(quad.c) & "," & CStr(quad.d)
+    wide = NativeWide(3)
+    result = result & "|" & CStr(wide.a) & "," & CStr(wide.e)
+    result = result & "|" & CStr(NativeStack(1, 2, 3, 4, 5, 6, 7, 8, 250, -31000, 7, -2000000000, True, 9007199254740993^))
+End Sub
+"#;
+    assert_result(
+        source,
+        HostPolicy {
+            native_library_dirs: vec![fixture.0.join("workbook")],
+            ..faithful_policy()
+        },
+        PolicyMode::Full,
+        "1.5,-2.5|1.25,2.25,3.25,4.25|3,7|1",
+    );
+}
+
+/// A library that is there and cannot be loaded, such as a Windows DLL or one for another
+/// processor, is error 48; Windows says 53 for a library that is not there.
+#[test]
+fn a_library_that_cannot_be_loaded_is_error_48() {
+    let fixture = Fixture::new();
+    let directory = fixture.0.join("workbook");
+    std::fs::create_dir(&directory).expect("create fixture library directory");
+    let library = directory
+        .join("nat1_broken")
+        .with_extension(std::env::consts::DLL_EXTENSION);
+    std::fs::write(library, b"MZ").expect("write the unloadable library");
+    // A DLL beside the workbook is never tried.
+    std::fs::write(directory.join("nat1_windows.dll"), b"MZ").expect("write the DLL");
+    let policy = HostPolicy {
+        native_library_dirs: vec![directory],
+        ..faithful_policy()
+    };
+    for (name, expected) in [
+        ("nat1_broken.dll", "48:0:0"),
+        ("nat1_windows.dll", "53:0:0"),
+    ] {
+        assert_result(
+            &probe_long(name),
+            policy.clone(),
+            PolicyMode::Full,
+            expected,
+        );
+    }
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[test]
 fn native_callbacks_sort_enumerate_and_keep_the_caller_error() {
     let fixture = Fixture::new();
@@ -213,6 +298,7 @@ fn native_callbacks_sort_enumerate_and_keep_the_caller_error() {
     );
 }
 
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[test]
 fn address_of_requires_a_synchronous_native_contract() {
     let fixture = Fixture::new();
@@ -242,6 +328,7 @@ End Sub
     );
 }
 
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[test]
 fn nested_linked_callbacks_keep_their_own_signature() {
     use calcvba_symbol::manifest as sym;
@@ -322,6 +409,7 @@ End Sub
     }
 }
 
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[test]
 fn native_callback_on_another_thread_cannot_enter_vba() {
     let fixture = Fixture::new();

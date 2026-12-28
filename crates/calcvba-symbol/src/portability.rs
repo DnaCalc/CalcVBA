@@ -292,7 +292,7 @@ fn declare_support_with_shim(
             Support::Native
         } else if has_shim {
             Support::Replace
-        } else if host == Host::Linux
+        } else if matches!(host, Host::Linux | Host::MacOs)
             && !ordinal_alias
             && !library.is_empty()
             && !library.contains(['/', '\\', ':'])
@@ -304,7 +304,7 @@ fn declare_support_with_shim(
                     | "ole32" | "oleaut32" | "shlwapi" | "user32" | "winmm"
             )
         {
-            // CalcVBA can resolve a recompiled Linux library with this logical name.
+            // CalcVBA can resolve a recompiled Linux or Mac library with this logical name.
             // Actual availability depends on the invoking host's configured directories.
             Support::Native
         } else {
@@ -1671,10 +1671,11 @@ mod native_library_support_tests {
     use super::{FeatureClass, Host, Support, declare_support};
 
     #[test]
-    fn a_logical_windows_name_can_resolve_to_a_local_linux_library() {
+    fn a_logical_windows_name_can_resolve_to_a_recompiled_library() {
         for (host, expected) in [
             (Host::Windows, Support::Native),
             (Host::Linux, Support::Native),
+            (Host::MacOs, Support::Native),
             (Host::Browser, Support::Reject),
             (Host::Wasi, Support::Reject),
         ] {

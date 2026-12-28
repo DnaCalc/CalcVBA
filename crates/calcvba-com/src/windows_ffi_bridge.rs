@@ -70,7 +70,7 @@ fn param_ffi_type(param: FfiParamType) -> LibffiType {
     }
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(any(all(target_os = "linux", target_arch = "x86_64"), target_os = "macos"))]
 fn declare_record_type(layout: &calcvba_runtime::VbaRecordLayout) -> Result<LibffiType, String> {
     use calcvba_runtime::VbaRecordFieldKind as F;
 
@@ -944,13 +944,14 @@ impl PreparedNativeCall {
             arguments: arguments.len(),
         }
     }
-    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-    pub fn system_v_record_return(
+    #[cfg(any(all(target_os = "linux", target_arch = "x86_64"), target_os = "macos"))]
+    pub fn record_return(
         address: usize,
         arguments: &[FfiParamType],
         layout: &calcvba_runtime::VbaRecordLayout,
     ) -> Result<Self, String> {
-        // The struct's actual field types drive the INTEGER/SSE classification.
+        // The struct's actual field types choose the return registers: INTEGER or SSE on System V,
+        // and on ARM the vector registers for up to four fields of one floating-point type.
         let result = declare_record_type(layout)?;
         Ok(Self {
             cif: declare_cif(arguments.iter().copied().map(param_ffi_type), result),

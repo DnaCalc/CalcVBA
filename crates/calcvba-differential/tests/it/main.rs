@@ -69,6 +69,7 @@ mod jit_currency;
 mod jit_double_expressions;
 mod jit_first_call;
 mod jit_float_overflow_parity;
+mod jit_fractional_subscripts;
 mod jit_frameless_by_ref;
 mod jit_frameless_calls;
 mod jit_frameless_globals;

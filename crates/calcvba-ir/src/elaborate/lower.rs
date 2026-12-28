@@ -4344,11 +4344,18 @@ impl<'a> Lowerer<'a> {
     /// Subscripts of a record-field array access (`rec.f(i)`): the fused record-array
     /// instructions take Long subscripts, so a subscript that was read out of a record
     /// field (`rCtx.Buses(rVoices(i).busID)`, carried as a Variant) is coerced to Long.
+    /// The subscripts of an array inside a record. Its accesses take whole numbers only, so any other type is converted
+    /// here, as `lower_indices` leaves it to the array accesses.
     fn lower_record_array_indices(&mut self, indices: &[CoreValue]) -> Result<Vec<CalcOperand>> {
         let mut out = Vec::with_capacity(indices.len());
-        for i in indices {
+        for (n, i) in indices.iter().enumerate() {
             let (op, ty) = self.lower_value_to(i, NumericCoerceTarget::Long)?;
-            if ty == CalcTy::Variant {
+            if matches!(
+                ty,
+                CalcTy::Byte | CalcTy::Integer | CalcTy::Long | CalcTy::Bool
+            ) {
+                out.push(self.read_before(i, (op, ty), &indices[n + 1..]).0);
+            } else {
                 let t = self.new_temp(CalcTy::Long);
                 self.emit(CalcInst::Coerce {
                     dst: CalcPlace::Temp(t),
@@ -4356,8 +4363,6 @@ impl<'a> Lowerer<'a> {
                     target: CalcCoerceTarget::Numeric(calcvba_bundle::NumericCoerceTarget::Long),
                 });
                 out.push(CalcOperand::temp(t));
-            } else {
-                out.push(op);
             }
         }
         Ok(out)

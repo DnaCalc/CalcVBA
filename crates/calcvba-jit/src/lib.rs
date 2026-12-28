@@ -91,6 +91,7 @@ mod callbacks;
 mod code;
 mod consts;
 #[cfg(not(target_family = "wasm"))]
+#[cfg_attr(all(windows, target_arch = "aarch64"), path = "no_coroutine.rs")]
 mod coroutine;
 mod error;
 mod events;

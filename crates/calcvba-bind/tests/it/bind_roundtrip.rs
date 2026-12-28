@@ -3751,12 +3751,14 @@ fn an_if_within_an_if_on_one_line_runs_its_own_else() {
     );
 }
 
-/// `Read(Form1.TextBox1)`, whose parameter is a ByRef String: a public macro workbook runs it in Excel.
+/// `Read(Form1.TextBox1)`, whose parameter is a ByRef String: a public macro workbook runs it in Excel. In the form's own
+/// code it is `Read(TextBox1)` (Excel 16.0.20729: the text comes, and what `Read` writes doesn't go back).
 #[test]
 fn an_object_with_events_gives_its_default_value_to_a_byref_scalar() {
-    let main = "Sub Main()\n    Dim r As Long\n    Dim k As Sink\n    Set k = New Sink\n    Set k.Watched = New Source\n    r = Twice(k.Watched)\nEnd Sub\n\n\
+    let main = "Sub Main()\n    Dim r As Long\n    Dim k As Sink\n    Set k = New Sink\n    Set k.Watched = New Source\n    r = Twice(k.Watched) + k.Own\nEnd Sub\n\n\
                 Function Twice(n As Long) As Long\n    Twice = n * 2: n = 0\nEnd Function\n";
-    let sink = "Public WithEvents Watched As Source\n";
+    let sink = "Public WithEvents Watched As Source\n\n\
+                Public Function Own() As Long\n    Own = Twice(Watched) + Twice(Watched)\nEnd Function\n";
     let source = "Public Event Fired()\n\n\
                   Public Property Get Value() As Long\nAttribute Value.VB_UserMemId = 0\n    Value = 21\nEnd Property\n";
     assert_eq!(
@@ -3765,7 +3767,7 @@ fn an_object_with_events_gives_its_default_value_to_a_byref_scalar() {
             ("Sink", ModuleKind::Class, sink),
             ("Source", ModuleKind::Class, source),
         ]),
-        Some(42.0)
+        Some(126.0)
     );
 }
 

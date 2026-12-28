@@ -58,6 +58,8 @@ pub(super) fn takes_host(entry: Win32Declare) -> bool {
             | Win32Declare::GlobalUnlock
             | Win32Declare::GlobalSize
             | Win32Declare::GlobalFree
+            | Win32Declare::NoWindow
+            | Win32Declare::GetDeviceContext
             | Win32Declare::FileTimeToSystemTime
             | Win32Declare::SystemTimeToFileTime
     )
@@ -143,6 +145,11 @@ pub(super) fn address(entry: Win32Declare) -> usize {
         Win32Declare::GlobalSize => global_size as *const (),
         Win32Declare::GlobalFree => global_free as *const (),
         Win32Declare::FindClose => find_close as *const (),
+        Win32Declare::NoWindow => no_window as *const (),
+        Win32Declare::NothingFound => nothing_found as *const (),
+        Win32Declare::GetDeviceContext => get_device_context as *const (),
+        Win32Declare::ReleaseDeviceContext => release_device_context as *const (),
+        Win32Declare::GetDeviceCaps => get_device_caps as *const (),
     };
     address.expose_provenance()
 }
@@ -159,6 +166,53 @@ fn uptime() -> Option<Duration> {
     // SAFETY: the selected clock is supported by this OS and value is valid output storage.
     (unsafe { libc::clock_gettime(clock, &mut value) } == 0)
         .then(|| Duration::new(value.tv_sec as u64, value.tv_nsec as u32))
+}
+
+/// A window function off Windows: a handle belongs to no window there, so the call fails as the
+/// Win32 reference says, with 0 and ERROR_INVALID_WINDOW_HANDLE. The arguments are not read, and
+/// the C calling conventions of Linux and macOS let a callee leave them.
+unsafe extern "C" fn no_window(host: *const StandardHostServices) -> isize {
+    const ERROR_INVALID_WINDOW_HANDLE: i32 = 1400;
+    // SAFETY: the caller supplies the owning host for the duration of this call.
+    let host = unsafe { &*host };
+    host.last_dll_error.set(ERROR_INVALID_WINDOW_HANDLE);
+    0
+}
+
+/// FindWindow and the like off Windows: no such window, no pointer, no screen of Win32.
+extern "C" fn nothing_found() -> isize {
+    0
+}
+
+/// The device context of the whole screen, the only one there is off Windows. No kernel handle:
+/// `GetDeviceCaps` and `ReleaseDC` know it.
+const SCREEN: isize = 1;
+
+/// GetDC: the screen for window 0, else a failure.
+unsafe extern "C" fn get_device_context(host: *const StandardHostServices, window: isize) -> isize {
+    // A Long handle fills the low half of the register only.
+    if window as i32 == 0 {
+        return SCREEN;
+    }
+    // SAFETY: the caller supplies the owning host for the duration of this call.
+    unsafe { no_window(host) }
+}
+
+/// ReleaseDC: 1 if the device context was released.
+extern "C" fn release_device_context(_window: isize, context: isize) -> isize {
+    isize::from(context as i32 as isize == SCREEN)
+}
+
+/// GetDeviceCaps: 96 pixels to an inch across (LOGPIXELSX) and down (LOGPIXELSY), Windows'
+/// measure at 100 percent, by which forms are placed off Windows. No other quantity is known.
+extern "C" fn get_device_caps(context: isize, index: i32) -> isize {
+    const LOGPIXELSX: i32 = 88;
+    const LOGPIXELSY: i32 = 90;
+    if context as i32 as isize == SCREEN && matches!(index, LOGPIXELSX | LOGPIXELSY) {
+        96
+    } else {
+        0
+    }
 }
 
 extern "C" fn sleep(milliseconds: u32) {

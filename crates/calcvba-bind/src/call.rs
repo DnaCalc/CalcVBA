@@ -1132,6 +1132,7 @@ impl<'a> ProcLower<'a> {
             && let Ok((place, place_ty)) = self.bind_argument_place(expr)
             && !self.byref_variant_takes_temporary(param, &place, &place_ty)
             && !self.is_default_instance_of_another_type(param, &place, &place_ty)
+            && !self.is_control_for_a_plain_value(param, &place, &place_ty)
             // `obj.field` reaches the field through the object's interface: passed ByRef it
             // is a copy the callee's writes never reach (Excel: `IncL kk.n` leaves `kk.n`).
             // A form's control is such a field too: `Read(Form1.TextBox1)` gives a String its text.
@@ -1261,6 +1262,25 @@ impl<'a> ProcLower<'a> {
             let expected = self.g.resolve_udt_type(param.ty.clone());
             matches!(expected, VarTypeRef::Object(_)) && expected != *actual
         })
+    }
+
+    /// Whether the argument is a form's own control (`TextBox1`) and the parameter a String or
+    /// another plain value. A control is a property of its form, not a variable: the parameter gets
+    /// its default value, and what the callee writes stays with it (Excel 16.0.20729).
+    fn is_control_for_a_plain_value(
+        &self,
+        param: Option<&Param>,
+        place: &CorePlace,
+        actual: &VarTypeRef,
+    ) -> bool {
+        matches!(place, CorePlace::WithEvents { .. })
+            && matches!(actual, VarTypeRef::Object(_))
+            && param.is_some_and(|param| {
+                matches!(
+                    self.g.resolve_udt_type(param.ty.clone()),
+                    VarTypeRef::Builtin(_) | VarTypeRef::FixedString(_)
+                )
+            })
     }
 
     fn ensure_byref_type_compatible(

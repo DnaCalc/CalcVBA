@@ -72,6 +72,13 @@ pub enum Win32Declare {
     GlobalUnlock,
     GlobalSize,
     GlobalFree,
+    /// A user32 function that takes the handle of a window.
+    NoWindow,
+    /// A user32 function that finds a window, the pointer or the screen.
+    NothingFound,
+    GetDeviceContext,
+    ReleaseDeviceContext,
+    GetDeviceCaps,
 }
 
 /// A parameter a shim reads or writes as a fixed-size Win32 structure.
@@ -181,6 +188,53 @@ impl Win32Declare {
         }
     }
 
+    /// The user32 functions that have an answer where there are no Win32 windows: no window is
+    /// ever found, and a handle belongs to none. What shows text to a person (`MessageBox`), waits
+    /// or calls back (`SetTimer`, hooks) stays refused, because a failure that the code does not
+    /// look at would pass over it. The shims read none of the arguments, so each integer and
+    /// pointer type is as good as another.
+    fn of_window(entry: &str, params: &[(&str, bool)], result: Option<&str>) -> Option<Self> {
+        const HANDLES: [&str; 3] = ["Long", "LongPtr", "LongLong"];
+        let (count, shim) = match entry {
+            "FindWindowA" | "FindWindowW" => (2, Self::NothingFound),
+            "FindWindowExA" | "FindWindowExW" => (4, Self::NothingFound),
+            "GetActiveWindow" | "GetFocus" | "GetForegroundWindow" => (0, Self::NothingFound),
+            "GetCursorPos" | "GetSystemMetrics" => (1, Self::NothingFound),
+            "SetCursorPos" => (2, Self::NothingFound),
+            "EnumDisplaySettingsA" | "EnumDisplaySettingsW" => (3, Self::NothingFound),
+            "DrawMenuBar" | "SetForegroundWindow" | "BringWindowToTop" => (1, Self::NoWindow),
+            "GetWindowLongA" | "GetWindowLongW" | "GetWindowLongPtrA" | "GetWindowLongPtrW"
+            | "GetWindowRect" | "GetClientRect" | "ShowWindow" => (2, Self::NoWindow),
+            "SetWindowLongA" | "SetWindowLongW" | "SetWindowLongPtrA" | "SetWindowLongPtrW"
+            | "AnimateWindow" => (3, Self::NoWindow),
+            "SetLayeredWindowAttributes" => (4, Self::NoWindow),
+            "MoveWindow" => (6, Self::NoWindow),
+            "SetWindowPos" => (7, Self::NoWindow),
+            "GetDC" => (1, Self::GetDeviceContext),
+            "ReleaseDC" => (2, Self::ReleaseDeviceContext),
+            _ => return None,
+        };
+        let plain = |&(ty, by_ref): &(&str, bool)| {
+            by_ref
+                || HANDLES.contains(&ty)
+                || matches!(ty, "Integer" | "Byte" | "Boolean" | "String")
+        };
+        let handles = match shim {
+            Self::NoWindow | Self::GetDeviceContext => 1,
+            Self::ReleaseDeviceContext => 2,
+            _ => 0,
+        };
+        let answers = result.is_none_or(|ty| HANDLES.contains(&ty) || ty == "Boolean");
+        (params.len() == count
+            && answers
+            && params.iter().all(plain)
+            && params
+                .iter()
+                .take(handles)
+                .all(|(ty, by_ref)| !by_ref && HANDLES.contains(ty)))
+        .then_some(shim)
+    }
+
     /// Match the ABI as well as the entry name before calling a built-in shim.
     pub fn resolve(
         library: &str,
@@ -274,6 +328,22 @@ impl Win32Declare {
                 ("MakeSureDirectoryPathExists", [("String", false)], Some("Long")) => {
                     Some(Self::MakeSureDirectoryPathExists)
                 }
+                _ => None,
+            };
+        }
+        if library.eq_ignore_ascii_case("user32") || library.eq_ignore_ascii_case("user32.dll") {
+            return Self::of_window(entry, params, result);
+        }
+        if library.eq_ignore_ascii_case("gdi32") || library.eq_ignore_ascii_case("gdi32.dll") {
+            return match (entry, params, result) {
+                (
+                    "GetDeviceCaps",
+                    [
+                        ("Long" | "LongPtr" | "LongLong", false),
+                        ("Long" | "LongPtr" | "LongLong", false),
+                    ],
+                    Some("Long" | "LongPtr" | "LongLong"),
+                ) => Some(Self::GetDeviceCaps),
                 _ => None,
             };
         }

@@ -673,3 +673,50 @@ End Function
         );
     }
 }
+
+/// The window functions that forms use for their own look, off Windows: no window is found, a
+/// handle belongs to none (ERROR_INVALID_WINDOW_HANDLE, the Win32 reference), and a pixel is
+/// 1/96 inch. A function that would show text to a person is still refused. Not Excel's answers:
+/// there are no Win32 windows here.
+#[test]
+fn window_functions_find_no_window_off_windows() {
+    let source = r#"
+Private Type RECT
+    Left As Long
+    Top As Long
+    Right As Long
+    Bottom As Long
+End Type
+Private Declare PtrSafe Function FindWindow Lib "user32" Alias "FindWindowA" (ByVal c As String, ByVal n As String) As Long
+Private Declare PtrSafe Function GetStyle Lib "User32.dll" Alias "GetWindowLongPtrA" (ByVal h As LongPtr, ByVal i As Long) As LongPtr
+Private Declare PtrSafe Function SetStyle Lib "user32" Alias "SetWindowLongA" (ByVal h As Long, ByVal i As Long, ByVal n As Long) As Long
+Private Declare PtrSafe Function GetWindowRect Lib "user32" (ByVal h As LongPtr, r As RECT) As Long
+Private Declare PtrSafe Function Layer Lib "user32" Alias "SetLayeredWindowAttributes" (ByVal h As Long, ByVal k As Long, ByVal a As Byte, ByVal f As Long) As Boolean
+Private Declare PtrSafe Function GetDC Lib "user32" (ByVal h As LongPtr) As LongPtr
+Private Declare PtrSafe Function ReleaseDC Lib "user32" (ByVal h As LongPtr, ByVal d As LongPtr) As Long
+Private Declare PtrSafe Function GetDeviceCaps Lib "gdi32" (ByVal d As LongPtr, ByVal i As LongPtr) As LongPtr
+Private Declare PtrSafe Function Ask Lib "user32" Alias "MessageBoxA" (ByVal h As LongPtr, ByVal t As String, ByVal c As String, ByVal b As Long) As Long
+Public Function Main() As String
+    Dim r As RECT, d As LongPtr, s As String
+    r.Right = 7
+    s = "find=" & FindWindow("ThunderDFrame", "Form")
+    s = s & ",style=" & GetStyle(0, -16) & "/" & Err.LastDllError
+    s = s & ",set=" & SetStyle(5, -16, 9) & ",rect=" & GetWindowRect(3, r) & "/" & r.Right
+    s = s & ",layer=" & Layer(0, 0, 128, 2)
+    d = GetDC(0)
+    s = s & ",dpi=" & GetDeviceCaps(d, 88) & "/" & GetDeviceCaps(d, 90) & "/" & GetDeviceCaps(d, 8)
+    s = s & ",released=" & ReleaseDC(0, d) & ",other=" & GetDC(4)
+    On Error Resume Next
+    Ask 0, "text", "title", 0
+    s = s & ",ask=" & Err.Number
+    Main = s
+End Function
+"#;
+    for backend in ["vm3", "jit"] {
+        assert_eq!(
+            run("windows", source, backend, &[]),
+            "find=0,style=0/1400,set=0,rect=0/7,layer=False,dpi=96/96/0,released=1,other=0,ask=53",
+            "{backend}"
+        );
+    }
+}

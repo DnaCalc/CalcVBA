@@ -1186,7 +1186,8 @@ impl<'a> LowerFunc<'a> {
                         },
                     })?;
             }
-            self.lower_terminator(builder, module, &block.terminator)
+            self.settle_read_texts(builder, module, &block.terminator)
+                .and_then(|()| self.lower_terminator(builder, module, &block.terminator))
                 .map_err(|error| Refused {
                     at: refused_at(block.id, &block.terminator, &error),
                     error,

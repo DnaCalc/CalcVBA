@@ -187,6 +187,26 @@ Private Function Leaves(ByVal n As Long) As String
     Loop
     Leaves = "done " & s
 End Function
+
+Private Function Raises(ByVal n As Long) As String
+    Dim i As Long, s As String
+    On Error GoTo Failed
+    For i = 1 To n
+        s = s & i & ";"
+        If i = n Then Err.Raise 5000 + i, "from " & i, s
+    Next i
+    Exit Function
+Failed:
+    Raises = Err.Number & Err.Source & Err.Description
+End Function
+
+Private Function Raises1() As String
+    Dim s As String
+    On Error Resume Next
+    s = s & "told"
+    Err.Raise 5000, s, s
+    Raises1 = Err.Source & Err.Description
+End Function
 "##;
 
 #[test]
@@ -209,6 +229,9 @@ fn appended_texts_match_vm3() {
         "Sub1(5)",
         "Leaves(3)",
         "Leaves(9)",
+        "Raises(1)",
+        "Raises(3)",
+        "Raises1()",
     ] {
         assert_jit_matches_vm3(&format!(
             "Public r As String\nPublic e As Long\n{PROCEDURES}\nSub Main()\n    On Error Resume Next\n    r = {call}\n    e = Err.Number\nEnd Sub\n"

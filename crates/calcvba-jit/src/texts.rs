@@ -284,6 +284,23 @@ impl LowerFunc<'_> {
         Ok(())
     }
 
+    /// Bring the slots of the appended texts `terminator` reads up to date (`Err.Raise 5, , text`).
+    pub(crate) fn settle_read_texts(
+        &self,
+        builder: &mut FunctionBuilder<'_>,
+        module: &mut impl Module,
+        terminator: &CalcTerminator,
+    ) -> Result<(), JitError> {
+        for operand in terminator_operands(terminator) {
+            if let CalcOperand::Use(place) = operand
+                && let Some(text) = self.text(*place)
+            {
+                self.store_text(builder, module, text)?;
+            }
+        }
+        Ok(())
+    }
+
     /// The slot alone has the text now.
     fn close_text(&self, builder: &mut FunctionBuilder<'_>, text: &Text) {
         let none = builder.ins().iconst(types::I64, -1);

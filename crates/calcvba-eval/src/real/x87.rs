@@ -37,7 +37,36 @@ pub(super) fn wide(steps: &[RealStep], operands: &[u64]) -> Option<Extended> {
     run::<true>(steps, operands).map(|[mant, rest]| Extended::from_fields(mant, rest as u16))
 }
 
+/// Whether the x87 registers keep 64 bits. Windows on an ARM processor runs a program for Intel with 53 of them, and
+/// [`super::value`] then answers everything. Only Windows is asked.
+#[cfg(windows)]
+fn keeps_64_bits() -> bool {
+    use std::sync::LazyLock;
+    // 1 + 2^-60 needs 61 bits, and is 1 in 53. Converted back, the difference is 2^-60 or 0.
+    static KEEPS: LazyLock<bool> = LazyLock::new(|| {
+        let steps = [
+            RealStep::LoadDouble,
+            RealStep::LoadDouble,
+            RealStep::Add,
+            RealStep::LoadDouble,
+            RealStep::Sub,
+        ];
+        let small = f64::from_bits(0x3C30_0000_0000_0000);
+        let operands = [1.0, small, 1.0].map(f64::to_bits);
+        on_the_processor::<false>(&steps, &operands) == Some([small.to_bits(), 0])
+    });
+    *KEEPS
+}
+
 fn run<const WIDE: bool>(steps: &[RealStep], operands: &[u64]) -> Option<[u64; 2]> {
+    #[cfg(windows)]
+    if !keeps_64_bits() {
+        return None;
+    }
+    on_the_processor::<WIDE>(steps, operands)
+}
+
+fn on_the_processor<const WIDE: bool>(steps: &[RealStep], operands: &[u64]) -> Option<[u64; 2]> {
     let mut words = Words {
         old: 0,
         ours: 0x037F,

@@ -4127,3 +4127,44 @@ fn collection_resolves_as_vba_extern_coclass_and_members() {
     assert!(p.resolve_member(&recv, "Add", None).is_some());
     assert!(p.resolve_member(&recv, "Bogus", None).is_none());
 }
+
+/// Types that share their constants find them, alone or beside others, as they do unshared.
+#[test]
+fn types_of_a_library_share_the_table_of_its_constants() {
+    use crate::provider::Provider;
+    use crate::providers::com::SharedTypeLib;
+    let mut blob = widget_blob();
+    add_constant(
+        &mut blob,
+        calcvba_com::TypeLibConstantMetadata {
+            owner: "Choice".into(),
+            name: "chosenValue".into(),
+            value: calcvba_com::ComDefaultValue::Int(7),
+        },
+    );
+    let first = SharedTypeLib::new(blob.clone(), None);
+    let same = SharedTypeLib::with_sibling(blob.clone(), None, &first);
+    // Other constants: the table of the first would give the wrong ones.
+    let mut other = widget_blob();
+    for (name, value) in [("before", 1), ("chosenValue", 8)] {
+        add_constant(
+            &mut other,
+            calcvba_com::TypeLibConstantMetadata {
+                owner: "Choice".into(),
+                name: name.into(),
+                value: calcvba_com::ComDefaultValue::Int(value),
+            },
+        );
+    }
+    let other = SharedTypeLib::with_sibling(other, None, &first);
+    let value = |library: &SharedTypeLib| {
+        let binding = library.clone().provider().resolve("ChosenValue").unwrap();
+        match binding.route {
+            crate::binding::DispatchRoute::ConstValue(calcvba_bundle::coreir::CoreConst::I32(
+                value,
+            )) => value,
+            other => panic!("{other:?}"),
+        }
+    };
+    assert_eq!((value(&first), value(&same), value(&other)), (7, 7, 8));
+}

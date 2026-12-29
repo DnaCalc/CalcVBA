@@ -56,7 +56,7 @@ pub struct FoldedOptionalDefaults {
 #[derive(Clone, Copy, Default)]
 pub(crate) struct ExternalConstants<'a> {
     pub(crate) projects: &'a [ExternalConstProject],
-    pub(crate) libraries: &'a [Box<dyn Provider>],
+    pub(crate) libraries: &'a [std::sync::Arc<dyn Provider>],
     pub(crate) library_enums: &'a [String],
     pub(crate) library_scope: Option<ScopeId>,
 }

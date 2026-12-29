@@ -966,6 +966,21 @@ struct Libraries<'a>(
     bool,
 );
 impl TypeLibResolver for Libraries<'_> {
+    fn resolve_shared(
+        &self,
+        request: &calcvba_com::TypeLibResolveRequest,
+    ) -> Option<calcvba_symbol::SharedTypeLib> {
+        let typed = self
+            .0
+            .iter()
+            .any(|l| l.name.eq_ignore_ascii_case(&request.reference_name));
+        if !typed {
+            return self.1.resolve_shared(request);
+        }
+        let blob = self.resolve(request)?;
+        let interface_iid = self.interface_iid(request, &blob);
+        Some(calcvba_symbol::SharedTypeLib::new(blob, interface_iid))
+    }
     fn dictionary_source(&self) -> calcvba_symbol::DictionarySource {
         if !self.3 {
             return calcvba_symbol::DictionarySource::Engine;
@@ -1247,4 +1262,53 @@ fn validate_libraries(libraries: &[api::ObjectLibrary]) -> Result<(), api::Error
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Answers with the one it keeps; an answer made from `resolve` would be another.
+    struct Keeps(calcvba_symbol::SharedTypeLib);
+
+    impl TypeLibResolver for Keeps {
+        fn resolve(
+            &self,
+            _: &calcvba_com::TypeLibResolveRequest,
+        ) -> Option<calcvba_com::TypeLibMetadataBlob> {
+            Some((**self.0.metadata()).clone())
+        }
+        fn resolve_shared(
+            &self,
+            _: &calcvba_com::TypeLibResolveRequest,
+        ) -> Option<calcvba_symbol::SharedTypeLib> {
+            Some(self.0.clone())
+        }
+    }
+
+    fn excel_range() -> calcvba_com::TypeLibResolveRequest {
+        calcvba_com::TypeLibResolveRequest {
+            reference_name: "Excel".into(),
+            requested_coclass: Some("Range".into()),
+            importlib_hint: None,
+            libid_hint: Some("{00020813-0000-0000-C000-000000000046}".into()),
+            major_version_hint: None,
+            minor_version_hint: None,
+            lcid_hint: None,
+        }
+    }
+
+    #[test]
+    fn a_kept_type_library_is_passed_on_and_not_copied() {
+        let request = excel_range();
+        let kept = calcvba_symbol::provider::EmbeddedTypeLibResolver
+            .resolve_shared(&request)
+            .unwrap();
+        let keeps = Keeps(kept.clone());
+        let through = Libraries(&[], &keeps, None, true);
+        assert!(Arc::ptr_eq(
+            kept.metadata(),
+            through.resolve_shared(&request).unwrap().metadata()
+        ));
+    }
 }

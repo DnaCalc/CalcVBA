@@ -3,6 +3,8 @@
 //! it walks the source scope chain, then the ordered providers — it never
 //! branches on source kind.
 
+use std::sync::Arc;
+
 use calcvba_bundle::ProjectMemberKind;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
@@ -18,7 +20,7 @@ use crate::model::{
     ScopeId, ScopeKind, SymbolId, SymbolImpl, SymbolKind, SymbolModelError, SymbolNamespace,
     SymbolTable, Visibility, fold_identifier,
 };
-use crate::providers::com::ComTypeLibProvider;
+use crate::providers::com::{ComTypeLibProvider, SharedTypeLib};
 use crate::providers::host::HostProvider;
 use crate::providers::portable_library::{self, PortableLibraryProvider};
 use crate::providers::project::ProjectProvider;
@@ -233,6 +235,17 @@ pub trait TypeLibResolver {
         &self,
         request: &calcvba_com::TypeLibResolveRequest,
     ) -> Option<calcvba_com::TypeLibMetadataBlob>;
+    /// [`Self::resolve`] in the form the compiler uses, with [`Self::interface_iid`]'s answer. A
+    /// resolver that keeps what it read overrides this to share it between analyses; one that
+    /// asks another resolver has to pass this on too, or nothing is shared.
+    fn resolve_shared(
+        &self,
+        request: &calcvba_com::TypeLibResolveRequest,
+    ) -> Option<SharedTypeLib> {
+        let blob = self.resolve(request)?;
+        let interface_iid = self.interface_iid(request, &blob);
+        Some(SharedTypeLib::new(blob, interface_iid))
+    }
     /// Where `Scripting.Dictionary` comes from for code bound against this resolver: the
     /// Scripting runtime on Windows, as Excel uses it, and the engine class elsewhere
     /// ([`DictionarySource::platform_default`]). A host that may not activate COM classes (Safe
@@ -353,7 +366,7 @@ pub struct ModuleCstRef<'a> {
 pub struct ResolutionEnvironment {
     pub symbols: SymbolTable,
     pub signatures: SignatureTable,
-    providers: Vec<Box<dyn Provider>>,
+    providers: Vec<Arc<dyn Provider>>,
     /// Module CSTs (parsed once during build): active project first (manifest
     /// order), then each referenced project (reference order). `modules()` yields
     /// the active ones; `all_modules()` yields every module.
@@ -747,7 +760,7 @@ impl ResolutionEnvironment {
     }
 
     pub fn push_provider(&mut self, provider: Box<dyn Provider>) {
-        self.providers.push(provider);
+        self.providers.push(provider.into());
     }
 
     /// The active-project module CSTs, parsed once during build. The binder walks
@@ -1021,7 +1034,7 @@ pub fn type_library_request(
 }
 
 struct ImportedLibraries {
-    providers: Vec<Box<dyn Provider>>,
+    providers: Vec<Arc<dyn Provider>>,
     enum_types: Vec<String>,
     unavailable: Vec<String>,
 }
@@ -1124,16 +1137,16 @@ fn imported_libraries(
         .flat_map(|(library, name)| library.enum_type_aliases(name))
         .chain(com_providers.iter().flat_map(|com| com.enum_type_aliases()))
         .collect();
-    let mut providers: Vec<Box<dyn Provider>> = Vec::new();
+    let mut providers: Vec<Arc<dyn Provider>> = Vec::new();
     for library in regexp_libraries {
-        providers.push(Box::new(RegExpLibraryProvider::new(library)));
+        providers.push(Arc::new(RegExpLibraryProvider::new(library)));
     }
     for (library, name) in portable_libraries {
-        providers.push(Box::new(PortableLibraryProvider::new(library, name)));
+        providers.push(Arc::new(PortableLibraryProvider::new(library, name)));
     }
-    providers.push(Box::new(HostProvider::from_providers(host_blobs)));
+    providers.push(Arc::new(HostProvider::from_providers(host_blobs)));
     for com in com_providers {
-        providers.push(Box::new(com));
+        providers.push(com);
     }
     ImportedLibraries {
         providers,
@@ -1147,7 +1160,7 @@ fn resolve_typelib_provider_closures(
     requests: Vec<calcvba_com::TypeLibResolveRequest>,
     library_requests: &HashMap<String, calcvba_com::TypeLibResolveRequest>,
     used_type_names: &HashSet<String>,
-) -> (Vec<ComTypeLibProvider>, Vec<String>) {
+) -> (Vec<Arc<ComTypeLibProvider>>, Vec<String>) {
     // VBA sees a referenced typelib's returned interfaces as part of the same
     // referenced library, or of another referenced type library when qualified
     // (`OtherLib.Iface`). Follow named object-return descriptors across the
@@ -1169,13 +1182,14 @@ fn resolve_typelib_provider_closures(
             continue;
         }
 
-        let Some(blob) = typelibs.resolve(&request) else {
+        let Some(shared) = typelibs.resolve_shared(&request) else {
             if request.requested_coclass.is_none() {
                 unavailable.push(request.reference_name);
             }
             continue;
         };
 
+        let blob = shared.metadata();
         let reference_name = blob.identity.reference_name.clone();
         let importlib_hint = request.importlib_hint.clone();
         let libid_hint = request.libid_hint.clone();
@@ -1185,7 +1199,7 @@ fn resolve_typelib_provider_closures(
         let mut followups: Vec<(String, String)> = Vec::new();
         let mut followup_seen: HashSet<(String, String)> = HashSet::new();
         if request.requested_coclass.is_some() {
-            for interface_name in returned_interface_names(&blob) {
+            for interface_name in returned_interface_names(blob) {
                 push_typelib_followup(
                     &reference_name,
                     interface_name,
@@ -1208,7 +1222,7 @@ fn resolve_typelib_provider_closures(
                 );
             }
         }
-        for coclass_name in used_coclass_names(&blob, used_type_names) {
+        for coclass_name in used_coclass_names(blob, used_type_names) {
             push_typelib_followup(
                 &reference_name,
                 coclass_name,
@@ -1257,8 +1271,7 @@ fn resolve_typelib_provider_closures(
             }
         }
 
-        let iid = typelibs.interface_iid(&request, &blob);
-        blobs.push(ComTypeLibProvider::with_interface_iid(blob, iid));
+        blobs.push(shared.provider());
     }
 
     (blobs, unavailable)
@@ -2565,14 +2578,14 @@ fn build_environment(
     // Chain order: active project → referenced-project surfaces (References order) → VBA library →
     // host → COM typelibs. Active names shadow referenced ones (active-wins on a
     // collision); a referenced project's surface is consulted before the library.
-    let mut providers: Vec<Box<dyn Provider>> = Vec::new();
-    providers.push(Box::new(project_provider));
+    let mut providers: Vec<Arc<dyn Provider>> = Vec::new();
+    providers.push(Arc::new(project_provider));
     for surface in &project_surfaces {
-        providers.push(Box::new(SurfaceProvider::new((*surface).clone())));
+        providers.push(Arc::new(SurfaceProvider::new((*surface).clone())));
     }
-    providers.push(Box::new(VbaLibraryProvider));
+    providers.push(Arc::new(VbaLibraryProvider));
     if crate::portability::is_mac_dialect(manifest) {
-        providers.push(Box::new(MacLibraryProvider));
+        providers.push(Arc::new(MacLibraryProvider));
     }
     providers.extend(libraries.providers);
 

@@ -2014,6 +2014,12 @@ impl TypeLibResolver for BindTypes<'_> {
     ) -> Option<calcvba_com::TypeLibMetadataBlob> {
         self.inner.resolve(request)
     }
+    fn resolve_shared(
+        &self,
+        request: &calcvba_com::TypeLibResolveRequest,
+    ) -> Option<calcvba_symbol::SharedTypeLib> {
+        self.inner.resolve_shared(request)
+    }
     fn interface_iid(
         &self,
         request: &calcvba_com::TypeLibResolveRequest,
@@ -2469,5 +2475,54 @@ End Sub
                 .as_i32(),
             Some(25)
         );
+    }
+
+    /// Answers with the one it keeps; an answer made from `resolve` would be another.
+    struct Keeps(calcvba_symbol::SharedTypeLib);
+
+    impl calcvba_symbol::TypeLibResolver for Keeps {
+        fn resolve(
+            &self,
+            _: &calcvba_com::TypeLibResolveRequest,
+        ) -> Option<calcvba_com::TypeLibMetadataBlob> {
+            Some((**self.0.metadata()).clone())
+        }
+        fn resolve_shared(
+            &self,
+            _: &calcvba_com::TypeLibResolveRequest,
+        ) -> Option<calcvba_symbol::SharedTypeLib> {
+            Some(self.0.clone())
+        }
+    }
+
+    fn excel_range() -> calcvba_com::TypeLibResolveRequest {
+        calcvba_com::TypeLibResolveRequest {
+            reference_name: "Excel".into(),
+            requested_coclass: Some("Range".into()),
+            importlib_hint: None,
+            libid_hint: Some("{00020813-0000-0000-C000-000000000046}".into()),
+            major_version_hint: None,
+            minor_version_hint: None,
+            lcid_hint: None,
+        }
+    }
+
+    #[test]
+    fn a_kept_type_library_is_passed_on_and_not_copied() {
+        use calcvba_symbol::TypeLibResolver;
+        let request = excel_range();
+        let kept = calcvba_symbol::provider::EmbeddedTypeLibResolver
+            .resolve_shared(&request)
+            .unwrap();
+        let keeps = Keeps(kept.clone());
+        let through = super::BindTypes {
+            inner: &keeps,
+            com_activation: true,
+            dictionary: None,
+        };
+        assert!(std::sync::Arc::ptr_eq(
+            kept.metadata(),
+            through.resolve_shared(&request).unwrap().metadata()
+        ));
     }
 }

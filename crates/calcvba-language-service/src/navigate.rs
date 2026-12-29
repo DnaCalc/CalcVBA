@@ -31,11 +31,13 @@ impl Solution {
     /// start of the module.
     pub fn definition(&self, module: ModuleId, offset: u32) -> Option<Location> {
         let bound = self.bound_at(module, offset)?;
-        self.bound_declaration(&bound.symbol)
+        self.bound_declaration(bound.project, &bound.symbol)
     }
 
-    /// Every use of the name at `offset` in the workspace, in module and
-    /// text order; with `include_declaration`, its declaration too.
+    /// Every use of the name at `offset`, in module and text order: in the
+    /// project that declares it and those that reference that project, or
+    /// for a library's name in every open project. With
+    /// `include_declaration`, its declaration too.
     pub fn references(
         &self,
         module: ModuleId,
@@ -45,8 +47,8 @@ impl Solution {
         let Some(bound) = self.bound_at(module, offset) else {
             return Vec::new();
         };
-        let mut out = self.bound_references(&bound.symbol.key);
-        if let Some(declaration) = self.bound_declaration(&bound.symbol) {
+        let mut out = self.bound_references(bound.project, &bound.symbol.key);
+        if let Some(declaration) = self.bound_declaration(bound.project, &bound.symbol) {
             out.retain(|l| *l != declaration);
             if include_declaration && !declaration.range.is_empty() {
                 out.push(declaration);
@@ -81,14 +83,14 @@ impl Solution {
                 .then(|| Some(format!("Library {}", written()?)))?
         };
         let text = self
-            .bound_declaration(&bound.symbol)
+            .bound_declaration(bound.project, &bound.symbol)
             .and_then(|d| self.declaration_text(d.module, d.range))
             .or_else(library)
             .or_else(written)
             .unwrap_or_else(|| bound.symbol.name.clone());
         Some(Hover {
             range: bound.range,
-            kind: self.bound_kind(&bound.symbol),
+            kind: self.bound_kind(bound.project, &bound.symbol),
             text,
         })
     }

@@ -2220,7 +2220,9 @@ fn available_references() -> Value {
 
 fn workspace_failure(error: WorkspaceError) -> Failure {
     match error {
-        WorkspaceError::DuplicateProject(_) | WorkspaceError::ProjectNameTaken { .. } => {
+        WorkspaceError::DuplicateProject(_)
+        | WorkspaceError::ProjectNameTaken { .. }
+        | WorkspaceError::SameNameInReferences { .. } => {
             fail(codes::DUPLICATE_PROJECT, error.to_string())
         }
         WorkspaceError::DuplicateModule(_) => fail(codes::DUPLICATE_MODULE, error.to_string()),

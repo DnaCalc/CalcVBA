@@ -435,6 +435,13 @@ pub(super) unsafe fn write(
             drop(calcvba_runtime::ObjectRef::from_raw_iunknown_owned(pointer));
             return result;
         }
+        if value.raw_safearray_ptr().is_null()
+            && let Some(element) = value.array_element_vartype()
+        {
+            // An array without bounds yet (`Dim a() As Long`, a class's field) keeps its type.
+            native.Anonymous.Anonymous.vt = 0x2000 | element;
+            return super::values::copy(out, (&native as *const VARIANT).cast(), kind, 12);
+        }
         match value.vtype() {
             VarType::Object if value.as_object_ref().is_none() => {
                 native.Anonymous.Anonymous.vt = 9;

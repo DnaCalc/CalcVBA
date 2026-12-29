@@ -112,12 +112,38 @@ pub trait HostCallbacks {
     }
 }
 
-/// Default callbacks: returns `style.max(1)` for MsgBox, `default` for InputBox.
+/// The button `MsgBox` returns when Enter is pressed: the `vbDefaultButton`
+/// one of the `buttons` group, or the first when the group has fewer.
+pub fn default_button(style: i32) -> i32 {
+    const OK: i32 = 1;
+    const CANCEL: i32 = 2;
+    const ABORT: i32 = 3;
+    const RETRY: i32 = 4;
+    const IGNORE: i32 = 5;
+    const YES: i32 = 6;
+    const NO: i32 = 7;
+    let buttons: &[i32] = match style & 7 {
+        1 => &[OK, CANCEL],
+        2 => &[ABORT, RETRY, IGNORE],
+        3 => &[YES, NO, CANCEL],
+        4 => &[YES, NO],
+        5 => &[RETRY, CANCEL],
+        _ => &[OK],
+    };
+    let index = ((style >> 8) & 3) as usize;
+    if index < buttons.len() {
+        buttons[index]
+    } else {
+        buttons[0]
+    }
+}
+
+/// Default callbacks: the default button for MsgBox, `default` for InputBox.
 pub struct DefaultHostCallbacks;
 
 impl HostCallbacks for DefaultHostCallbacks {
     fn on_msg_box(&self, _prompt: &str, style: i32) -> i32 {
-        style.max(1)
+        default_button(style)
     }
 
     fn on_input_box(&self, _prompt: &str, default: &str) -> String {

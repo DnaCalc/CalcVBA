@@ -1092,9 +1092,10 @@ where
         return set_typed_array_arg(variant, array, &values, resolve_object);
     }
 
-    // Multi-dimensional path: use SafeArrayCreate with per-dimension bounds.
+    // Several dimensions, or a lower bound that a vector can't keep: SafeArrayCreate with the
+    // bounds of each dimension.
     if let Some(bounds) = array.bounds()
-        && bounds.len() > 1
+        && (bounds.len() > 1 || bounds.iter().any(|bound| bound.lower != 0))
     {
         let dims = u32::try_from(bounds.len())
             .map_err(|_| "SAFEARRAY dimension count exceeds supported u32 range".to_string())?;
@@ -2300,8 +2301,8 @@ mod tests {
         Decimal96, Variant, VbaRecord, VbaRecordFieldKind, VbaRecordFieldSpec, VbaRecordLayout,
         bstr::BStr,
         safe_array::{
-            SafeArray, VT_BSTR_VALUE, VT_CY_VALUE, VT_DATE_VALUE, VT_DECIMAL_VALUE, VT_I2_VALUE,
-            VT_I8_VALUE, VT_R4_VALUE, VT_R8_VALUE, VT_UI8_VALUE,
+            SafeArray, SafeArrayBound, VT_BSTR_VALUE, VT_CY_VALUE, VT_DATE_VALUE, VT_DECIMAL_VALUE,
+            VT_I2_VALUE, VT_I8_VALUE, VT_R4_VALUE, VT_R8_VALUE, VT_UI8_VALUE,
         },
     };
     use std::ffi::c_void;
@@ -3329,6 +3330,36 @@ mod tests {
                 value
             );
             let _ = VariantClear(&mut variant);
+        }
+    }
+
+    /// `Dim a(3 To 9) As Variant` reaches a COM member, or a compiled class field, with its bounds.
+    #[test]
+    fn a_variant_array_keeps_its_lower_bound_through_the_windows_bridge() {
+        use windows_sys::Win32::System::Ole::{SafeArrayGetLBound, SafeArrayGetUBound};
+
+        for lower in [-2, 0, 1, 3] {
+            let array = SafeArray::from_variants_nd(
+                vec![SafeArrayBound { lower, count: 2 }],
+                vec![Variant::from_i32(7), Variant::from_string("last")],
+            );
+            // SAFETY: the bridge fills this zeroed VARIANT, which is cleared once.
+            unsafe {
+                let mut native: VARIANT = std::mem::zeroed();
+                set_variant_from_com_value(
+                    &mut native,
+                    &Variant::from_safearray(array),
+                    &mut |_| Err("no object here".to_string()),
+                    &mut |_| {},
+                )
+                .expect("array to VARIANT");
+                let psa = native.Anonymous.Anonymous.Anonymous.parray;
+                let (mut first, mut last) = (0, 0);
+                assert_eq!(SafeArrayGetLBound(psa, 1, &mut first), 0);
+                assert_eq!(SafeArrayGetUBound(psa, 1, &mut last), 0);
+                assert_eq!((first, last), (lower, lower + 1));
+                VariantClear(&mut native);
+            }
         }
     }
 

@@ -406,6 +406,59 @@ pub unsafe extern "C" fn cvb_variant_index(
     }
 }
 
+/// `ReDim` of a Variant: `ReDim Preserve` resizes the array it holds, keeping its element
+/// type; otherwise the Variant receives a new array of `kind` elements.
+///
+/// # Safety
+/// cell is an initialized Variant; pairs spans rank lower/upper pairs.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cvb_variant_redim(
+    cell: *mut u8,
+    kind: u32,
+    rank: u32,
+    pairs: *const i32,
+    preserve: u32,
+    context: *const Context,
+) -> i32 {
+    super::values::boundary(|| {
+        // SAFETY: the active frame owns the Variant; a replacement array is complete
+        // before the previous value is released.
+        unsafe {
+            let tag = cell.cast::<u16>().read();
+            if tag & 0x4000 != 0 {
+                return Err(13);
+            }
+            let held = cell.add(8).cast::<*mut std::ffi::c_void>();
+            if tag & 0x2000 != 0 && preserve != 0 && !held.read().is_null() {
+                let status = super::values::cvb_array_redim_encoded(
+                    held.cast(),
+                    u32::from(tag & 0x0fff),
+                    rank,
+                    pairs,
+                    1,
+                    0,
+                    context,
+                );
+                return if status == 0 { Ok(()) } else { Err(status) };
+            }
+            if tag & 0x2000 != 0 && calcvba_runtime::safe_array::is_locked_raw(held.read().cast()) {
+                return Err(10);
+            }
+            let mut fresh = std::ptr::null_mut();
+            let status = super::values::cvb_array_redim_encoded(
+                &mut fresh, kind, rank, pairs, 0, 0, context,
+            );
+            if status != 0 {
+                return Err(status);
+            }
+            *cell.cast::<Variant>() = Variant::empty();
+            cell.cast::<u16>().write(0x2000 | kind as u16);
+            held.write(fresh.cast());
+        }
+        Ok(())
+    })
+}
+
 /// Index the array a project object holds in field `field`, in place.
 ///
 /// # Safety

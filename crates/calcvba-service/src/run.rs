@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 
 use calcvba_hal::{
     adapters::builder::HostBuilder,
-    callbacks::HostCallbacks,
+    callbacks::{HostCallbacks, default_button},
     model::{HostPolicy, native_host_profile},
 };
 use calcvba_host::{Backend, Error, Module, OwnedSession, ProcedureKind, Visibility};
@@ -37,28 +37,6 @@ impl Captured {
 /// The host callbacks of a run, with no window: `Debug.Print` is captured,
 /// `MsgBox` answers its default button and `InputBox` its default text.
 struct RunCallbacks(Arc<Captured>);
-
-/// The button `MsgBox` returns when Enter is pressed: the `vbDefaultButton`
-/// one of the `buttons` group, or the first when the group has fewer.
-fn default_button(style: i32) -> i32 {
-    const OK: i32 = 1;
-    const CANCEL: i32 = 2;
-    const ABORT: i32 = 3;
-    const RETRY: i32 = 4;
-    const IGNORE: i32 = 5;
-    const YES: i32 = 6;
-    const NO: i32 = 7;
-    let buttons: &[i32] = match style & 7 {
-        1 => &[OK, CANCEL],
-        2 => &[ABORT, RETRY, IGNORE],
-        3 => &[YES, NO, CANCEL],
-        4 => &[YES, NO],
-        5 => &[RETRY, CANCEL],
-        _ => &[OK],
-    };
-    let index = ((style >> 8) & 3) as usize;
-    buttons.get(index).copied().unwrap_or(buttons[0])
-}
 
 impl HostCallbacks for RunCallbacks {
     fn on_msg_box(&self, _prompt: &str, style: i32) -> i32 {

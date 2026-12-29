@@ -91,3 +91,59 @@ fn top_level_exe_package_runs_without_source_and_rejects_corruption() {
         assert!(String::from_utf8_lossy(&run.stderr).contains("RUN-E-IMAGE"));
     }
 }
+
+/// dc-gjggy: a library that lies beside the project, or beside the package, is found by its
+/// plain name from any current folder.
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[test]
+fn a_declared_library_is_found_beside_the_project_and_the_package() {
+    let workspace = Workspace::new();
+    let path = |name: &str| workspace.0.join(name);
+    let write = |name: &str, text: &str| std::fs::write(path(name), text).unwrap();
+    write(
+        "Beside.basproj",
+        r#"<Project><PropertyGroup><ProjectName>Beside</ProjectName><OutputType>NativeLibrary</OutputType></PropertyGroup><ItemGroup><Module Include="Beside.bas" /><NativeExport Include="Twice"><Module>Beside</Module><Procedure>Twice</Procedure></NativeExport></ItemGroup></Project>"#,
+    );
+    write(
+        "Beside.bas",
+        "Public Function Twice(ByVal value As Long) As Long\n    Twice = value * 2\nEnd Function\n",
+    );
+    write(
+        "Caller.basproj",
+        r#"<Project><PropertyGroup><ProjectName>Caller</ProjectName><OutputType>Exe</OutputType></PropertyGroup><ItemGroup><Module Include="Caller.bas" /></ItemGroup></Project>"#,
+    );
+    write(
+        "Caller.bas",
+        "Private Declare PtrSafe Function Twice Lib \"Beside\" (ByVal value As Long) As Long\nPublic Sub Main()\n    Debug.Print \"twice \" & Twice(21)\nEnd Sub\n",
+    );
+    let folder = workspace.0.to_str().unwrap();
+    for (project, target) in [
+        ("Beside.basproj", "NativeLibrary"),
+        ("Caller.basproj", "OxImage"),
+    ] {
+        let build = cli(&[
+            "build",
+            path(project).to_str().unwrap(),
+            "--target",
+            target,
+            "--out-dir",
+            folder,
+        ]);
+        assert!(build.status.success(), "{build:?}");
+    }
+    for (command, file) in [
+        ("run-project", "Caller.basproj"),
+        ("run-image", "Caller.oxi"),
+    ] {
+        let run = Command::new(env!("CARGO_BIN_EXE_calcvba-cli"))
+            .args([command, path(file).to_str().unwrap()])
+            .current_dir("/")
+            .output()
+            .unwrap();
+        assert!(run.status.success(), "{command}: {run:?}");
+        assert!(
+            String::from_utf8_lossy(&run.stderr).contains("twice 42"),
+            "{command}: {run:?}"
+        );
+    }
+}

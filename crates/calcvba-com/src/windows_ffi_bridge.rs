@@ -592,9 +592,78 @@ impl OwnedLibrary {
         Ok(Self(handle as usize))
     }
 
+    /// Load the library a `Declare` names. A name without a path is looked for in `directories`,
+    /// in order, as `name.so` and `libname.so` (`.dylib` on a Mac), with or without `.dll`.
+    /// A name that already has the ending of this system goes to the system first.
+    pub fn load_declared(
+        name: &str,
+        directories: &[std::path::PathBuf],
+    ) -> Result<Self, LibraryFault> {
+        use std::path::Path;
+
+        let lower = name.to_ascii_lowercase();
+        let versioned_so = lower.rsplit_once(".so.").is_some_and(|(_, version)| {
+            version
+                .split('.')
+                .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
+        });
+        let has_path = name.contains('/');
+        let candidates =
+            if has_path || lower.ends_with(".so") || versioned_so || lower.ends_with(".dylib") {
+                match Self::load_exact(name.as_ref()) {
+                    Ok(library) => return Ok(library),
+                    Err(message) if has_path => {
+                        return Err(if Path::new(name).is_file() {
+                            LibraryFault::Unloadable(message)
+                        } else {
+                            LibraryFault::Missing
+                        });
+                    }
+                    Err(_) => vec![name.to_owned()],
+                }
+            } else {
+                let stem = match lower.rsplit_once('.') {
+                    Some((_, "dll")) => &name[..name.len() - 4],
+                    Some(_) => return Err(LibraryFault::Missing),
+                    None => name,
+                };
+                if stem.is_empty() || stem.contains(['\\', ':']) {
+                    return Err(LibraryFault::Missing);
+                }
+                let extension = std::env::consts::DLL_EXTENSION;
+                vec![
+                    format!("{stem}.{extension}"),
+                    format!("lib{stem}.{extension}"),
+                ]
+            };
+        for directory in directories {
+            for candidate in &candidates {
+                let path = directory.join(candidate);
+                if path.is_file() {
+                    // A path containing a slash prevents dlopen from consulting the library path.
+                    return std::path::absolute(path)
+                        .map_err(|error| error.to_string())
+                        .and_then(|path| Self::load_exact(path.as_os_str()))
+                        .map_err(LibraryFault::Unloadable);
+                }
+            }
+        }
+        Err(LibraryFault::Missing)
+    }
+
     pub fn handle(&self) -> usize {
         self.0
     }
+}
+
+/// Why a `Declare`'s library didn't load.
+#[cfg(all(not(target_os = "windows"), not(target_os = "wasi")))]
+#[derive(Debug)]
+pub enum LibraryFault {
+    /// No file of that name: VBA's error 53.
+    Missing,
+    /// The file is there and the system refuses it: VBA's error 48.
+    Unloadable(String),
 }
 
 #[cfg(all(not(target_os = "windows"), not(target_os = "wasi")))]

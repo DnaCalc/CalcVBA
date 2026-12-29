@@ -275,7 +275,10 @@ pub unsafe extern "C" fn cvb_class_field(
                 }
                 Ok(())
             } else {
-                let value = object.project_field_get(field).ok_or(438)?;
+                // A field nothing has assigned yet is Empty, as VM3 reads it.
+                let value = object
+                    .project_field_get(field)
+                    .unwrap_or_else(calcvba_runtime::Variant::empty);
                 super::services::write(context, cell, kind, &value)
             }
         }

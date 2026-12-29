@@ -1,9 +1,11 @@
 //! Individual System V Declare calls on the image's owning thread.
 use calcvba_com::windows_ffi_bridge::{
-    FfiReturnType, OwnedLibrary, PreparedNativeCall, get_proc_address,
+    FfiReturnType, LibraryFault, OwnedLibrary, PreparedNativeCall, get_proc_address,
 };
 use std::{
     ffi::{CStr, c_void},
+    os::unix::ffi::OsStrExt,
+    path::{Path, PathBuf},
     ptr,
 };
 
@@ -29,6 +31,40 @@ fn scalar(kind: u32) -> Result<FfiReturnType, i32> {
     })
 }
 
+/// The folders of this built library or program, and of the program that loaded it.
+fn own_directories() -> Vec<PathBuf> {
+    let mut info = libc::Dl_info {
+        dli_fname: ptr::null(),
+        dli_fbase: ptr::null_mut(),
+        dli_sname: ptr::null(),
+        dli_saddr: ptr::null_mut(),
+    };
+    // SAFETY: the address is this module's own code; dladdr only fills `info`.
+    let found = unsafe { libc::dladdr(own_directories as *const c_void, &mut info) };
+    let module = (found != 0 && !info.dli_fname.is_null()).then(|| {
+        // SAFETY: the loader keeps this module's NUL-terminated name while it is loaded.
+        let name = unsafe { CStr::from_ptr(info.dli_fname) };
+        PathBuf::from(std::ffi::OsStr::from_bytes(name.to_bytes()))
+    });
+    let mut directories = Vec::new();
+    for path in module.into_iter().chain(std::env::current_exe()) {
+        if let Some(directory) = path.parent().map(Path::to_path_buf)
+            && !directories.contains(&directory)
+        {
+            directories.push(directory);
+        }
+    }
+    directories
+}
+
+/// Beside this module, else wherever the system looks.
+fn load(name: &str) -> Result<OwnedLibrary, i32> {
+    OwnedLibrary::load_declared(name, &own_directories()).or_else(|fault| match fault {
+        LibraryFault::Unloadable(_) => Err(48),
+        LibraryFault::Missing => OwnedLibrary::load(name).map_err(|_| 53),
+    })
+}
+
 impl Import {
     unsafe fn prepare(metadata: *const u32) -> Result<Self, i32> {
         // SAFETY: the immutable offsets, count and signatures are embedded by the compiler.
@@ -51,7 +87,7 @@ impl Import {
                 types.push(if is_ref { FfiReturnType::LongPtr } else { ty });
             }
             let result = scalar(metadata.read())?;
-            let library = OwnedLibrary::load(name_at(2).map_err(|_| 53)?).map_err(|_| 53)?;
+            let library = load(name_at(2).map_err(|_| 53)?)?;
             let address = get_proc_address(library.handle(), name_at(3).map_err(|_| 453)?)
                 .map_err(|_| 453)?;
             Ok(Self {

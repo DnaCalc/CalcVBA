@@ -114,6 +114,10 @@ fn apply_policy(
     engine.set_portability_mode(mode);
     let mut policy = engine.host_policy().clone();
     policy.mac_dialect = mac_dialect;
+    if let Some(root) = project_root {
+        // A `Declare`d library may lie beside the project, as it may beside a built program.
+        policy.native_library_dirs.push(root.to_path_buf());
+    }
     if mode == Mode::WindowsFaithful
         && let Some(root) = project_root
     {

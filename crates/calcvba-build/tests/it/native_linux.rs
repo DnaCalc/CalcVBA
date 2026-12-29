@@ -414,6 +414,120 @@ End Sub
     );
 }
 
+/// dc-gjggy: a program finds a library by its plain name in its own folder, wherever it is
+/// started, and a library that is there and unloadable is error 48.
+#[test]
+fn linux_native_executable_finds_a_library_beside_itself() {
+    let library = Directory::new("beside-library");
+    let built = build_native_library(&library.project(
+        "NativeLibrary",
+        "<NativeExport Include=\"Twice\"><Module>Code</Module><Procedure>Twice</Procedure></NativeExport>",
+        "Public Function Twice(ByVal value As Long) As Long\n    Twice = value * 2\nEnd Function\n",
+    ))
+    .unwrap();
+    let directory = Directory::new("beside-program");
+    let output = build_native_executable(&directory.project(
+        "Exe",
+        "",
+        r#"Private Declare PtrSafe Function Plain Lib "Beside" Alias "Twice" (ByVal value As Long) As Long
+Private Declare PtrSafe Function Windows Lib "Beside.dll" Alias "Twice" (ByVal value As Long) As Long
+Private Declare PtrSafe Function Named Lib "Beside.so" Alias "Twice" (ByVal value As Long) As Long
+Private Declare PtrSafe Function Prefixed Lib "Other" Alias "Twice" (ByVal value As Long) As Long
+Private Declare PtrSafe Function Broken Lib "Broken" (ByVal value As Long) As Long
+Private Declare PtrSafe Function Absent Lib "Absent" (ByVal value As Long) As Long
+Public Sub Main()
+    Dim n As Long
+    Debug.Print Plain(1) & "|" & Windows(2) & "|" & Named(3) & "|" & Prefixed(4)
+    On Error Resume Next
+    n = Broken(1)
+    Debug.Print Err.Number
+    n = Absent(1)
+    Debug.Print Err.Number
+End Sub
+"#,
+    ))
+    .unwrap();
+    let folder = output.exe_path.parent().unwrap();
+    std::fs::copy(&built.dll_path, folder.join("Beside.so")).unwrap();
+    std::fs::copy(&built.dll_path, folder.join("libOther.so")).unwrap();
+    std::fs::write(folder.join("Broken.so"), "not a library").unwrap();
+    let result = run_written::output(Command::new(&output.exe_path).current_dir("/"));
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&result.stderr)
+            .lines()
+            .map(str::trim)
+            .collect::<Vec<_>>(),
+        ["2|4|6|8", "48", "53"]
+    );
+}
+
+/// A class's Variant field is Empty until something assigns it, takes `ReDim` and keeps the
+/// bounds of an array assigned to it.
+#[test]
+fn linux_native_executable_redims_a_variant_field_of_a_class() {
+    let directory = Directory::new("variant-field");
+    let output = build_native_executable(&directory.project_modules(
+        "Exe",
+        "",
+        &[
+            (
+                "Box.cls",
+                "VERSION 1.0 CLASS\nBEGIN\n  MultiUse = -1\nEND\nAttribute VB_Name = \"Box\"\n\
+                 Public Items As Variant\n\
+                 Public Sub Fill()\n    ReDim Items(1 To 2)\n    Items(2) = \"two\"\n    \
+                 ReDim Preserve Items(1 To 3)\nEnd Sub\n",
+            ),
+            (
+                "Code.bas",
+                "Attribute VB_Name = \"Code\"\nPublic Sub Main()\n    \
+                 Dim b As New Box, a(3 To 9) As Variant\n    \
+                 Debug.Print IsEmpty(b.Items)\n    b.Fill\n    \
+                 Debug.Print LBound(b.Items) & \"|\" & UBound(b.Items) & \"|\" & b.Items(2)\n    \
+                 b.Items = a\n    \
+                 Debug.Print LBound(b.Items) & \"|\" & UBound(b.Items)\nEnd Sub\n",
+            ),
+        ],
+    ))
+    .unwrap();
+    let result = run_written::output(&mut Command::new(output.exe_path));
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&result.stderr)
+            .lines()
+            .map(str::trim)
+            .collect::<Vec<_>>(),
+        ["True", "1|3|two", "3|9"]
+    );
+}
+
+/// Without a window MsgBox answers the button that Enter presses and InputBox its default, and
+/// the text is shown where Debug.Print goes.
+#[test]
+fn linux_native_executable_answers_a_message_box_with_its_default_button() {
+    let directory = Directory::new("msgbox");
+    let output = build_native_executable(&directory.project(
+        "Exe",
+        "",
+        r#"Public Sub Main()
+    Debug.Print MsgBox("Go on?", vbYesNo) & "|" & MsgBox("Sure?", vbYesNoCancel + vbDefaultButton2)
+    Debug.Print InputBox("Name?", "Title", "Ada") & "|" & VarType(InputBox("Name?"))
+End Sub
+"#,
+    ))
+    .unwrap();
+    let result = run_written::output(&mut Command::new(output.exe_path));
+    assert!(result.status.success(), "{result:?}");
+    let text = String::from_utf8_lossy(&result.stderr);
+    let lines: Vec<_> = text.lines().map(str::trim).collect();
+    assert!(lines.contains(&"6|7"), "{lines:?}");
+    assert!(lines.contains(&"Ada|8"), "{lines:?}");
+    assert!(
+        lines.contains(&"[calcvba-hal] msg_box prompt=Go on? style=4 answer=6"),
+        "{lines:?}"
+    );
+}
+
 /// dc-nk6k4: a Public Declare is a project-wide name; the native executable calls it from
 /// another module, bare and qualified by its module, as VM3 and the JIT do.
 #[test]

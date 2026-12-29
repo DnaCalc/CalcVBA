@@ -2962,11 +2962,12 @@ mod tests {
         let host = StandardHostServices::new(HalProfileId::Windows, policy.clone());
         assert_eq!(
             host.msg_box_variant(rv(100), rv(3)).expect("msg_box"),
-            rv(3)
+            rv(6),
+            "Enter presses Yes of Yes, No and Cancel"
         );
         assert_eq!(
             host.input_box_variant(rv(100), rv(7)).expect("input_box"),
-            rv(7)
+            Variant::from_string("7")
         );
 
         let host_disabled = StandardHostServices::new(
@@ -2978,15 +2979,16 @@ mod tests {
         );
         assert_eq!(
             host_disabled
-                .msg_box_variant(rv(100), rv(3))
+                .msg_box_variant(rv(100), rv(3 + 256))
                 .expect("msg_box"),
-            rv(100)
+            rv(7),
+            "vbDefaultButton2 is No"
         );
         assert_eq!(
             host_disabled
                 .input_box_variant(rv(100), rv(7))
                 .expect("input_box"),
-            rv(100)
+            Variant::from_string("7")
         );
     }
 
@@ -3004,7 +3006,7 @@ mod tests {
                 Variant::from_i32(3)
             )
             .expect("msg_box"),
-            Variant::from_i32(3)
+            Variant::from_i32(6)
         );
         assert_eq!(
             host.input_box_variant(
@@ -5244,13 +5246,13 @@ mod tests {
             );
             prop_assert_eq!(
                 scripted.msg_box_variant(rv(prompt), rv(style)).expect("scripted msg_box"),
-                rv(style.max(1))
+                rv(crate::callbacks::default_button(style))
             );
             prop_assert_eq!(
                 scripted
                     .input_box_variant(rv(prompt), rv(default_value))
                     .expect("scripted input_box"),
-                rv(default_value)
+                Variant::from_string(default_value.to_string())
             );
 
             let disabled = StandardHostServices::new(
@@ -5263,13 +5265,13 @@ mod tests {
             );
             prop_assert_eq!(
                 disabled.msg_box_variant(rv(prompt), rv(style)).expect("disabled msg_box"),
-                rv(prompt.max(1))
+                rv(crate::callbacks::default_button(style))
             );
             prop_assert_eq!(
                 disabled
                     .input_box_variant(rv(prompt), rv(default_value))
                     .expect("disabled input_box"),
-                rv(prompt)
+                Variant::from_string(default_value.to_string())
             );
         }
 

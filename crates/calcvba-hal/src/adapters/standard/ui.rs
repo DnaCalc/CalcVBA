@@ -1,4 +1,5 @@
 use crate::{
+    callbacks::default_button,
     error::{HalError, HalResult},
     model::{CapabilityId, HalProfileId, HalRuntimeClass, UiVirtualizationMode},
     traits::UiInteractionHal,
@@ -52,33 +53,27 @@ impl UiInteractionHal for StandardHostServices {
                 .native_windows_msg_box_text(&prompt_text, style)
                 .map(Variant::from_i32);
         }
-        if self.native_mode_enabled()
-            && self.profile == HalProfileId::Linux
-            && self.runtime_class() == HalRuntimeClass::LinuxStdio
-            && self.policy.ui_virtualization == UiVirtualizationMode::Disabled
-        {
-            eprintln!(
-                "[calcvba-hal] linux-stdio msg_box prompt={} style={style}",
-                self.variant_to_display_text(&prompt)
-            );
-            return Ok(Variant::from_i32(style.max(1)));
-        }
         match self.policy.ui_virtualization {
             UiVirtualizationMode::FailOnPrompt => Err(self.denied(capability, "msg_box")),
-            UiVirtualizationMode::ScriptedResponses => Ok(Variant::from_i32(style.max(1))),
+            UiVirtualizationMode::ScriptedResponses => Ok(Variant::from_i32(default_button(style))),
             UiVirtualizationMode::HostCallback => {
                 if let Some(cb) = &self.callbacks {
                     let prompt_text = self.variant_to_display_text(&prompt);
                     Ok(Variant::from_i32(cb.on_msg_box(&prompt_text, style)))
                 } else {
-                    Ok(Variant::from_i32(style.max(1)))
+                    Ok(Variant::from_i32(default_button(style)))
                 }
             }
-            UiVirtualizationMode::Disabled => Ok(Variant::from_i32(
-                self.variant_to_i32(&prompt, capability, "msg_box", "prompt")
-                    .unwrap_or(1)
-                    .max(1),
-            )),
+            UiVirtualizationMode::Disabled => {
+                let answer = default_button(style);
+                if self.native_mode_enabled() {
+                    eprintln!(
+                        "[calcvba-hal] msg_box prompt={} style={style} answer={answer}",
+                        self.variant_to_display_text(&prompt)
+                    );
+                }
+                Ok(Variant::from_i32(answer))
+            }
         }
     }
 
@@ -90,32 +85,29 @@ impl UiInteractionHal for StandardHostServices {
         if !self.policy.allow_interaction {
             return Err(self.denied(capability, "input_box"));
         }
-        if self.native_mode_enabled()
-            && self.profile == HalProfileId::Linux
-            && self.runtime_class() == HalRuntimeClass::LinuxStdio
-            && self.policy.ui_virtualization == UiVirtualizationMode::Disabled
-        {
-            eprintln!(
-                "[calcvba-hal] linux-stdio input_box prompt={} default={}",
-                self.variant_to_display_text(&prompt),
-                self.variant_to_display_text(&default_value)
-            );
-            return Ok(default_value);
-        }
+        // VBA's InputBox answers a String, also without a default.
+        let default_text = self.variant_to_display_text(&default_value);
         match self.policy.ui_virtualization {
             UiVirtualizationMode::FailOnPrompt => Err(self.denied(capability, "input_box")),
-            UiVirtualizationMode::ScriptedResponses => Ok(default_value),
+            UiVirtualizationMode::ScriptedResponses => Ok(Variant::from_string(default_text)),
             UiVirtualizationMode::HostCallback => {
                 if let Some(cb) = &self.callbacks {
                     let prompt_text = self.variant_to_display_text(&prompt);
-                    let default_text = self.variant_to_display_text(&default_value);
                     let result = cb.on_input_box(&prompt_text, &default_text);
                     Ok(Variant::from_string(result))
                 } else {
-                    Ok(default_value)
+                    Ok(Variant::from_string(default_text))
                 }
             }
-            UiVirtualizationMode::Disabled => Ok(prompt),
+            UiVirtualizationMode::Disabled => {
+                if self.native_mode_enabled() {
+                    eprintln!(
+                        "[calcvba-hal] input_box prompt={} answer={default_text}",
+                        self.variant_to_display_text(&prompt)
+                    );
+                }
+                Ok(Variant::from_string(default_text))
+            }
         }
     }
 

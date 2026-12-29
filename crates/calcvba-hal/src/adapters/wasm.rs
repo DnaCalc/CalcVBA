@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use crate::{
     adapters::standard::descriptor_for_profile,
+    callbacks::default_button,
     error::{HalError, HalResult},
     model::CapabilityId,
     model::UiVirtualizationMode,
@@ -139,7 +140,7 @@ impl UiInteractionHal for WasmHostServices {
         let style = variant_i32(&style);
         match self.policy.ui_virtualization {
             UiVirtualizationMode::ScriptedResponses | UiVirtualizationMode::HostCallback => {
-                Ok(Variant::from_i32(style.max(1)))
+                Ok(Variant::from_i32(default_button(style)))
             }
             UiVirtualizationMode::FailOnPrompt | UiVirtualizationMode::Disabled => {
                 Err(self.denied(CapabilityId::UiInteraction, "msg_box"))

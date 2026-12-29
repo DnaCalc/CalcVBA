@@ -3777,7 +3777,7 @@ impl<'a> Lowerer<'a> {
         place: &coreir::CorePlace,
         ty: Option<CalcTy>,
     ) -> Result<(CalcPlace, ArgWriteback)> {
-        self.hold_place(place)?;
+        let held = self.hold_argument_place(place)?;
         let (value, value_ty) = self.lower_place_load(place)?;
         let value_ty = ty.unwrap_or(value_ty);
         let t = self.new_temp(value_ty.clone());
@@ -3794,7 +3794,7 @@ impl<'a> Lowerer<'a> {
             CalcPlace::Temp(t),
             ArgWriteback::Copy {
                 place: place.clone(),
-                held: self.held_in(place),
+                held,
                 temp: CalcPlace::Temp(t),
                 original: CalcPlace::Temp(orig),
             },

@@ -1,10 +1,14 @@
 //! Protocol constants: version, error codes, the command catalogue.
 
 /// The protocol version this service speaks (`major.minor`).
-pub const PROTOCOL_VERSION: &str = "1.9";
+pub const PROTOCOL_VERSION: &str = "1.10";
 
 /// The service's name in the handshake.
 pub const SERVER_NAME: &str = "calcvba-service";
+
+/// What this service can do beside its commands, by name: `initialize`
+/// returns them, so that a client asks for a name and compares no versions.
+pub const CAPABILITIES: &[&str] = &["class_headers", "same_project_names"];
 
 /// Error codes (the protocol document's table).
 pub mod codes {
@@ -14,6 +18,7 @@ pub mod codes {
     pub const UNKNOWN_COMMAND: &str = "unknown_command";
     pub const INVALID_ARGS: &str = "invalid_args";
     pub const PROJECT_NOT_FOUND: &str = "project_not_found";
+    pub const AMBIGUOUS_PROJECT: &str = "ambiguous_project";
     pub const MODULE_NOT_FOUND: &str = "module_not_found";
     pub const POSITION_OUT_OF_RANGE: &str = "position_out_of_range";
     pub const SYMBOL_NOT_FOUND: &str = "symbol_not_found";

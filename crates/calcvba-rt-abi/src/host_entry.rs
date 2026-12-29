@@ -1385,8 +1385,13 @@ impl ScalarLayout {
                         for method in methods {
                             calls.insert(
                                 method.proc,
-                                call_signature(
+                                call_signature_with(
                                     functions.get(method.proc.0).ok_or("invalid class method")?,
+                                    if native_numbers {
+                                        native_scalar_type
+                                    } else {
+                                        scalar_type
+                                    },
                                 )?,
                             );
                             class_calls.push((inst.clone(), method.proc, id));
@@ -3262,6 +3267,13 @@ fn instruction_destination(inst: &CalcInst) -> Option<CalcPlace> {
     }
 }
 fn call_signature(callee: &CalcFunc) -> Result<CallSignature, String> {
+    call_signature_with(callee, scalar_type)
+}
+/// `carrier` names the types that the call can hand over: built programs take more of them.
+fn call_signature_with(
+    callee: &CalcFunc,
+    carrier: fn(&CalcTy) -> Option<ScalarType>,
+) -> Result<CallSignature, String> {
     if callee.param_count > MAX_TYPED_ARGS || callee.param_count > callee.locals.len() {
         return Err("typed imported argument bound".into());
     }
@@ -3273,7 +3285,7 @@ fn call_signature(callee: &CalcFunc) -> Result<CallSignature, String> {
             .param
             .as_ref()
             .ok_or("missing imported parameter metadata")?;
-        parameters.push(scalar_type(&local.ty).ok_or("unsupported imported carrier")?);
+        parameters.push(carrier(&local.ty).ok_or("unsupported imported carrier")?);
         by_ref.push(p.by_ref);
         optional.push(p.optional);
     }
@@ -3283,7 +3295,7 @@ fn call_signature(callee: &CalcFunc) -> Result<CallSignature, String> {
             callee
                 .locals
                 .get(id.0)
-                .and_then(|l| scalar_type(&l.ty))
+                .and_then(|l| carrier(&l.ty))
                 .ok_or("unsupported imported result")
         })
         .transpose()?;

@@ -33,7 +33,10 @@ pub(super) unsafe fn runtime(context: *mut Context) -> *mut Runtime {
         if (*context).services.is_null() {
             let host = HostBuilder::new()
                 .profile(HalProfileId::Linux)
-                .policy(HostPolicy::native())
+                .policy(HostPolicy {
+                    standard_streams: true,
+                    ..HostPolicy::native()
+                })
                 .build();
             // The Arc allocation stays alive until after the borrowing exec is dropped.
             let mut exec = Box::new(ExecState::new(&*Arc::as_ptr(&host)));

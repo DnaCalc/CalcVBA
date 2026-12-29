@@ -783,6 +783,192 @@ Public Property Let Value(ByVal v As Variant)\nheld = v * 10\nEnd Property\n",
     );
 }
 
+/// A late-bound call converts a Variant for a ByVal parameter, and refuses a variable of another
+/// type for a ByRef one (13), as `run` does.
+#[test]
+fn linux_native_late_calls_convert_and_refuse_as_the_engines_do() {
+    let directory = Directory::new("late-types");
+    let options = directory.project_modules(
+        "Exe",
+        "",
+        &[
+            (
+                "Code.bas",
+                "Attribute VB_Name = \"Code\"\n\
+Public Sub Main()\n\
+Dim r As Object, v As Variant, n As Long, d As Double, s As String, i As Integer, b As Boolean\n\
+Dim a(2) As Integer, w As Variant\n\
+Set r = New Rec\n\
+On Error Resume Next\n\
+v = 5: r.Bump v: Say \"long variant\", v\n\
+v = \"7\": r.Bump v: Say \"text variant\", v\n\
+v = 2.5: r.Bump v: Say \"double variant\", v\n\
+v = \"x\": r.Bump v: Say \"bad text\", v\n\
+v = Empty: r.Bump v: Say \"empty\", v\n\
+v = Null: r.Bump v: Say \"null\", IsNull(v)\n\
+d = 4.6: r.Bump d: Say \"double\", d\n\
+i = 3: r.Bump i: Say \"integer\", i\n\
+i = 32767: r.Bump i: Say \"integer over\", i\n\
+s = \"12\": r.Bump s: Say \"string\", s\n\
+b = True: r.Bump b: Say \"boolean\", b\n\
+n = 8: r.Text n: Say \"long as text\", n\n\
+v = 8: r.Text v: Say \"variant as text\", v\n\
+v = 3: r.Dbl v: Say \"variant as double\", v\n\
+v = 1: r.Flag v: Say \"variant as boolean\", v\n\
+v = 36526: r.Day v: Say \"variant as date\", v\n\
+v = 5: r.Fails v: Say \"fails\", v\n\
+v = 1: r.Two v, v: Say \"alias\", v\n\
+v = \"21\": Say \"function\", r.Twice(v)\n\
+v = \"5\": r.Level = v: Say \"let\", v\n\
+v = 40000: r.Level = v: Say \"let over\", v\n\
+Set v = r: r.Bump v: Say \"object\", TypeName(v)\n\
+Set v = r: Say \"byval object\", r.Twice(v)\n\
+v = Array(1): r.Bump v: Say \"array\", TypeName(v)\n\
+v = 5: CallByName r, \"Bump\", VbMethod, v: Say \"by name\", v\n\
+End Sub\n\
+Private Sub Say(ByVal what As String, ByVal value As Variant)\n\
+Debug.Print what; Err.Number; TypeName(value); \" \"; value\n\
+Err.Clear\n\
+End Sub\n",
+            ),
+            (
+                "Rec.cls",
+                "VERSION 1.0 CLASS\n\
+BEGIN\n\
+MultiUse = -1\n\
+END\n\
+Attribute VB_Name = \"Rec\"\n\
+Public Sub Bump(n As Long)\n\
+n = n + 1\n\
+End Sub\n\
+Public Sub Text(s As String)\n\
+s = s & \"!\"\n\
+End Sub\n\
+Public Sub Dbl(d As Double)\n\
+d = d * 1.5\n\
+End Sub\n\
+Public Sub Flag(b As Boolean)\n\
+b = Not b\n\
+End Sub\n\
+Public Sub Day(d As Date)\n\
+d = d + 1\n\
+End Sub\n\
+Public Sub Any1(v As Variant)\n\
+v = v & \"?\"\n\
+End Sub\n\
+Public Function Twice(ByVal n As Long) As Long\n\
+Twice = n * 2\n\
+End Function\n\
+Public Property Let Level(ByVal n As Integer)\n\
+Debug.Print \"level\"; n\n\
+End Property\n\
+Public Sub Fails(n As Long)\n\
+n = 99\n\
+Err.Raise 1000\n\
+End Sub\n\
+Public Sub Two(a As Long, b As Long)\n\
+a = a + 1: b = b + 10\n\
+End Sub\n",
+            ),
+        ],
+    );
+    let lines = executable_matches_the_engines(&options);
+    assert!(
+        lines.contains(&"long variant 13 Integer  5".to_string()),
+        "{lines:?}"
+    );
+    assert!(
+        lines.contains(&"function 0 Long  42".to_string()),
+        "{lines:?}"
+    );
+    assert!(
+        lines.contains(&"let over 6 Long  40000".to_string()),
+        "{lines:?}"
+    );
+}
+
+/// The classes that the host stands in for take late-bound calls in a program too, and a
+/// program's standard streams are its own.
+#[test]
+fn linux_native_file_system_object_works() {
+    let directory = Directory::new("file-system");
+    let options = directory.project_modules(
+        "Exe",
+        "",
+        &[("Code.bas", "Attribute VB_Name = \"Code\"\n\
+Public Sub Main()\n\
+Dim fso As Object, t As Object, f As Object, dir As String, x As Variant, n As Long, s As String, v As Variant, d As Object\n\
+Set fso = CreateObject(\"Scripting.FileSystemObject\")\n\
+dir = Environ$(\"TMPDIR\") & \"/calcvba-fs\"\n\
+If fso.FolderExists(dir) Then fso.DeleteFolder dir\n\
+Set f = fso.CreateFolder(dir)\n\
+Debug.Print TypeName(fso); TypeName(f); f.Name; fso.FolderExists(dir)\n\
+s = dir & \"/\" & \"a.txt\"\n\
+Set t = fso.CreateTextFile(s, True)\n\
+t.WriteLine \"one\": t.Write \"two\": t.Close\n\
+Set t = fso.OpenTextFile(FileName:=s, IOMode:=1)\n\
+Do Until t.AtEndOfStream: Debug.Print t.Line; t.ReadLine: Loop\n\
+t.Close\n\
+fso.CopyFile s, dir & \"/\" & \"b.txt\"\n\
+fso.GetFile(s).Name = \"c.txt\"\n\
+For Each x In fso.GetFolder(dir).Files\n\
+n = n + x.Size: Debug.Print x.Name; TypeName(x)\n\
+Next\n\
+Debug.Print n; f.Files.Count; f.Files(\"b.txt\").Name; fso.GetExtensionName(f.Files(\"b.txt\"))\n\
+Set v = f: Debug.Print (f = dir); (v & \"\" = dir); Len(v) = Len(dir)\n\
+CallByName fso, \"DeleteFile\", VbMethod, dir & \"/\" & \"b.txt\"\n\
+Debug.Print CallByName(f.Files, \"Count\", VbGet)\n\
+On Error Resume Next\n\
+Debug.Print fso.GetFile(\"missing\").Name: Debug.Print Err.Number; Err.Description; Err.Source: Err.Clear\n\
+fso.NoSuch 1: Debug.Print Err.Number; Err.Description: Err.Clear\n\
+s = fso: Debug.Print Err.Number: Err.Clear\n\
+fso.Drives = 1: Debug.Print Err.Number: Err.Clear\n\
+Set d = CreateObject(\"Scripting.Dictionary\"): d.Add f.Path, 2: Debug.Print d.Exists(dir); d(f.Path): d.CompareMode = 1: Debug.Print Err.Number: Err.Clear\n\
+Set d = CreateObject(\"WScript.Shell\"): Debug.Print Err.Number: Err.Clear\n\
+fso.DeleteFolder dir: Debug.Print fso.FolderExists(dir); Err.Number\n\
+fso.GetStandardStream(1).WriteLine \"out\"\n\
+fso.GetStandardStream(1).WriteLine fso.GetStandardStream(0).ReadLine\n\
+End Sub\n")],
+    );
+    let output = build_native_executable(&options).unwrap();
+    let files = directory.0.join("files");
+    std::fs::create_dir(&files).unwrap();
+    let input = directory.0.join("input");
+    std::fs::write(&input, "hello\n").unwrap();
+    let result = run_written::output(
+        Command::new(output.exe_path)
+            .env("TMPDIR", &files)
+            .stdin(std::fs::File::open(&input).unwrap()),
+    );
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&result.stdout).replace('\r', ""),
+        "out\nhello\n"
+    );
+    let errors = String::from_utf8_lossy(&result.stderr);
+    let lines: Vec<_> = errors.lines().map(str::trim).collect();
+    assert_eq!(lines, FILE_SYSTEM);
+}
+
+const FILE_SYSTEM: &[&str] = &[
+    "FileSystemObjectFoldercalcvba-fsTrue",
+    "1 one",
+    "2 two",
+    "b.txtFile",
+    "c.txtFile",
+    "16  2 b.txttxt",
+    "TrueTrueTrue",
+    "1",
+    "53 File not foundLinuxFixture",
+    "438 Object doesn't support this property or method",
+    "438",
+    "438",
+    "True 2",
+    "5",
+    "429",
+    "False 0",
+];
+
 /// Excel stores the infinity in the element or field and raises the error after that, so an
 /// index out of range (9) comes before the error of the expression.
 #[test]

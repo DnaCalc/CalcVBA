@@ -34,18 +34,90 @@ fn foreign(object: &ObjectRef) -> bool {
     !object.is_compat_object() && calcvba_host_api::HostObject::from_object_ref(object).is_none()
 }
 
+/// A class that the host stands in for where there is no system COM, such as
+/// `Scripting.FileSystemObject`: the host itself takes its calls.
+#[cfg(not(windows))]
+fn portable(object: &ObjectRef) -> bool {
+    object.is_compat_object()
+        && !object.is_project_instance()
+        && !object.is_nothing_placeholder()
+        && object.native_collection_snapshot().is_none()
+        && calcvba_hal::host_objects::host_object(object).is_none()
+}
+
+/// A late-bound call of a [`portable`] class, by the route the engines take.
+#[cfg(not(windows))]
+fn portable_dispatch(
+    host: &dyn calcvba_hal::HostServices,
+    receiver: &ObjectRef,
+    call: &DynamicMemberCall,
+    values: &mut [Variant],
+) -> Result<Variant, TypedFault> {
+    use calcvba_com::call::{ComArg, ComArgValue, ComCallKind, ComMember};
+    let missing = Variant::from_error_code(0x80020004u32 as i32);
+    // A callee writes a ByRef argument through its reference, into `values`.
+    let references: Vec<_> = values
+        .iter_mut()
+        .zip(&call.arguments)
+        .map(|(value, argument)| {
+            // SAFETY: `values` outlives the call and isn't used until it is over.
+            (argument.by_ref && *value != missing)
+                .then(|| unsafe { Variant::by_ref(0x0C, (&raw mut *value).cast()) })
+        })
+        .collect();
+    let arguments: Vec<_> = values
+        .iter()
+        .zip(&references)
+        .zip(&call.arguments)
+        .map(|((value, reference), argument)| ComArg {
+            value: match reference {
+                Some(reference) => ComArgValue::Reference(reference),
+                None if *value == missing => ComArgValue::Missing,
+                None => ComArgValue::Value(value),
+            },
+            name: argument.name.as_deref(),
+        })
+        .collect();
+    let member = match call.name.as_deref() {
+        Some(name) => ComMember::Name(name),
+        None => ComMember::Id(0),
+    };
+    let kind = match call.kind {
+        DynamicMemberKind::Method => ComCallKind::Method,
+        DynamicMemberKind::Get => ComCallKind::Get,
+        DynamicMemberKind::Let => ComCallKind::Let,
+        DynamicMemberKind::Set => ComCallKind::Set,
+    };
+    calcvba_hal::host_objects::call_late(host, receiver, member, kind, &arguments).map_err(
+        |error| {
+            let fault = calcvba_rt_abi::Fault::from_hal(error);
+            TypedFault {
+                number: fault.code,
+                description: fault.message.to_string(),
+                source: fault.source.map(|text| text.to_string()),
+                help_file: fault.help_file.map(|text| text.to_string()),
+                help_context: fault.help_context,
+            }
+        },
+    )
+}
+
 /// Where there is no system COM, a client's object takes a late-bound call on its own
-/// `IDispatch`: `None` when the host takes the call.
+/// `IDispatch`, and the host takes that of a class it stands in for. `None` for a host object.
 ///
 /// # Safety
 /// Receiver is a live COM object of this thread.
 #[cfg(not(windows))]
 unsafe fn own_dispatch(
+    host: &dyn calcvba_hal::HostServices,
     receiver: &ObjectRef,
     call: &DynamicMemberCall,
     values: &mut [Variant],
     context: &mut TypedContext,
 ) -> Option<Result<Variant, TypedFault>> {
+    if portable(receiver) {
+        return Some(portable_dispatch(host, receiver, call, values));
+    }
     foreign(receiver)
         // SAFETY: inherited; the object is a client's own COM object.
         .then(|| unsafe { calcvba_com::late_dispatch::invoke(receiver, call, values, context) })
@@ -54,6 +126,7 @@ unsafe fn own_dispatch(
 /// Windows COM takes every late-bound call on a foreign object.
 #[cfg(windows)]
 unsafe fn own_dispatch(
+    _: &dyn calcvba_hal::HostServices,
     _: &ObjectRef,
     _: &DynamicMemberCall,
     _: &mut [Variant],
@@ -94,7 +167,10 @@ pub(super) unsafe fn own_enumerator(
 #[cfg(not(windows))]
 pub(super) unsafe fn own_value(context: *mut Context, mut value: Variant) -> Result<Variant, i32> {
     for _ in 0..64 {
-        let Some(object) = value.as_object_ref().filter(foreign) else {
+        let Some(object) = value
+            .as_object_ref()
+            .filter(|object| foreign(object) || portable(object))
+        else {
             return Ok(value);
         };
         let call = DynamicMemberCall {
@@ -104,12 +180,14 @@ pub(super) unsafe fn own_value(context: *mut Context, mut value: Variant) -> Res
         };
         // SAFETY: inherited; a failure is published as the frame's error.
         value = unsafe {
-            calcvba_com::late_dispatch::invoke(
+            own_dispatch(
+                super::services::host(context).as_ref(),
                 &object,
                 &call,
                 &mut [],
                 &mut *context.cast::<TypedContext>(),
             )
+            .unwrap_or_else(|| Err(fault(438)))
             .map_err(|fault| {
                 super::execution::typed_fault(context, fault)
                     .err()
@@ -365,6 +443,7 @@ pub unsafe extern "C" fn cvb_variant_index(
             } else if receiver.is_project_instance() {
                 return Err(fault(438));
             } else if let Some(result) = own_dispatch(
+                super::services::host(context).as_ref(),
                 &receiver,
                 &call,
                 &mut actuals,
@@ -1000,7 +1079,7 @@ unsafe fn invoke(
                 } else if receiver.is_project_instance() {
                     field_member(&receiver, &dynamic, actuals)
                 } else if let Some(result) =
-                    own_dispatch(&receiver, &dynamic, actuals, typed_context)
+                    own_dispatch(host.as_ref(), &receiver, &dynamic, actuals, typed_context)
                 {
                     result
                 } else {

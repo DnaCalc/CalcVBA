@@ -140,9 +140,8 @@ assembly's manifest gives before the registered ones.
 
 `Debug.Print` writes to standard error. A program reads its input and writes its
 output with `FileSystemObject.GetStandardStream(StdIn)` and `(StdOut)`. On Windows
-that is Microsoft's own class. Under `run` on other systems the streams are UTF-8,
-or UTF-16 when `Unicode` is True; an Exe built there can't call a FileSystemObject's
-members yet.
+that is Microsoft's own class. On other systems the streams are UTF-8, or UTF-16
+when `Unicode` is True.
 
 On GNU/Linux x86-64, NativeLibrary writes `<Project>.so` and Exe writes
 `<Project>`. The shipped ELF templates require glibc 2.39 or later. Shared-library

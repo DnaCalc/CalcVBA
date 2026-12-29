@@ -153,6 +153,29 @@ fn class_call_arity(callee: &CalcFunc, count: usize) -> ClassCallArity {
     }
 }
 
+/// Whether a late-bound call hands a ByRef parameter a variable of another type: error 13 at run
+/// time, and only when the receiver is of this class ([`calcvba_rt_abi::require_byref_type`]).
+fn passes_other_byref_type(
+    program: &CalcProgram,
+    caller: &CalcFunc,
+    callee: &CalcFunc,
+    args: &[CalcCallArg],
+) -> bool {
+    args.iter()
+        .zip(&callee.locals[1..callee.param_count])
+        .any(|(argument, parameter)| {
+            let CalcCallArg::ByRef(place) = argument else {
+                return false;
+            };
+            let declared = match place {
+                CalcPlace::Local(id) => &caller.locals[id.0].ty,
+                CalcPlace::Global(id) => &program.globals[id.0].ty,
+                CalcPlace::Temp(_) => return false,
+            };
+            calcvba_rt_abi::require_byref_type(parameter, declared, None).is_err()
+        })
+}
+
 fn problem(func: &CalcFunc, detail: impl std::fmt::Display) -> JitError {
     JitError::unsupported(format!("native export procedure {}: {detail}", func.name))
 }
@@ -361,6 +384,9 @@ pub fn compile_native_scalars(
                                     ));
                                 }
                             }
+                            if passes_other_byref_type(program, func, callee, args) {
+                                continue;
+                            }
                             for (argument, parameter) in
                                 args.iter().zip(&callee.locals[1..callee.param_count])
                             {
@@ -400,8 +426,10 @@ pub fn compile_native_scalars(
                                 // runtime copy raises Type mismatch for text that is no number);
                                 // a late call site may name several classes, and only the one
                                 // selected at run time converts.
-                                let convertible =
-                                    |ty: ScalarType| numeric(ty) || ty == ScalarType::String;
+                                let convertible = |ty: ScalarType| {
+                                    numeric(ty)
+                                        || matches!(ty, ScalarType::String | ScalarType::Variant)
+                                };
                                 if from != to
                                     && (alias
                                         || !(to == ScalarType::Variant
@@ -1235,6 +1263,18 @@ pub fn compile_native_scalars(
                                 let parameters = program.funcs[procedure.0].param_count - 1;
                                 let number = if args.len() > parameters { 450 } else { 449 };
                                 let status = b.ins().iconst(types::I32, number);
+                                lower.check_status(&mut b, status);
+                                b.ins().jump(end, &[]);
+                                b.switch_to_block(next);
+                                continue;
+                            }
+                            if passes_other_byref_type(
+                                program,
+                                func,
+                                &program.funcs[procedure.0],
+                                args,
+                            ) {
+                                let status = b.ins().iconst(types::I32, 13);
                                 lower.check_status(&mut b, status);
                                 b.ins().jump(end, &[]);
                                 b.switch_to_block(next);

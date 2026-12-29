@@ -11,13 +11,17 @@ use std::collections::BTreeMap;
 
 use calcvba_symbol::ResolutionContext;
 use calcvba_symbol::catalog::{ALL_INTRINSICS, intrinsic_entry};
-use calcvba_symbol::model::{ScopeKind, SymbolId, SymbolKind, Visibility, fold_identifier};
+use calcvba_symbol::model::{
+    ScopeId, ScopeKind, SymbolId, SymbolKind, Visibility, fold_identifier,
+};
 use calcvba_symbol::signature::VarTypeRef;
 use calcvba_syntax::SyntaxNode;
 
 use crate::bound::symbol_id;
+use crate::libraries::{Libraries, library_references};
 use crate::resolve::{
     ModuleView, NameKind, Receiver, Resolved, Resolver, Target, VBA_LIBRARY_MEMBERS,
+    app_object_type,
 };
 use crate::workspace::{ModuleId, ProjectId, Solution};
 use calcvba_bind::SymbolKey;
@@ -47,6 +51,29 @@ impl Solution {
     /// The names that can be written at `offset`, sorted case-insensitively.
     /// Nothing inside a string or a comment.
     pub fn completions(&self, module: ModuleId, offset: u32) -> Vec<CompletionItem> {
+        self.completions_from(module, offset, None)
+    }
+
+    /// [`Self::completions`], and where any name in scope is asked for, after
+    /// those the names of the referenced libraries and of the members of
+    /// their application objects (`Excel`, `Range`), sorted too. `libraries`
+    /// says which members are hidden: they are left out until it has read the
+    /// library.
+    pub fn completions_with_libraries(
+        &self,
+        module: ModuleId,
+        offset: u32,
+        libraries: &Libraries,
+    ) -> Vec<CompletionItem> {
+        self.completions_from(module, offset, Some(libraries))
+    }
+
+    fn completions_from(
+        &self,
+        module: ModuleId,
+        offset: u32,
+        libraries: Option<&Libraries>,
+    ) -> Vec<CompletionItem> {
         let Some(text) = self.module_text(module) else {
             return Vec::new();
         };
@@ -65,14 +92,24 @@ impl Solution {
         };
         let path = path_at(view.root, offset);
         let mut items = BTreeMap::new();
+        let mut from_libraries = BTreeMap::new();
         match request {
             Request::Member(receiver) => {
                 member_items(&resolver, &view, &path, &receiver, &mut items)
             }
             Request::Type => type_items(&resolver, &mut items),
-            Request::Scope => scope_items(&resolver, &view, &path, &mut items),
+            Request::Scope => {
+                scope_items(&resolver, &view, &path, &mut items);
+                if let Some(libraries) = libraries {
+                    let scope = resolver.scope_of(&view, &path);
+                    from_libraries = library_items(&resolver, scope, libraries, &items);
+                }
+            }
         }
-        items.into_values().collect()
+        items
+            .into_values()
+            .chain(from_libraries.into_values())
+            .collect()
     }
 }
 
@@ -342,6 +379,49 @@ fn scope_items(
             }
         });
     }
+}
+
+/// The names of the referenced libraries and of the members of their
+/// application objects, without the names in `own`.
+fn library_items(
+    resolver: &Resolver<'_>,
+    scope: ScopeId,
+    libraries: &Libraries,
+    own: &BTreeMap<String, CompletionItem>,
+) -> BTreeMap<String, CompletionItem> {
+    let env = resolver.env;
+    let context = ResolutionContext::at(scope);
+    let mut items = BTreeMap::new();
+    for reference in library_references(&resolver.analysis.manifest) {
+        let missing = env
+            .unavailable_type_libraries()
+            .iter()
+            .any(|name| name.eq_ignore_ascii_case(&reference.name));
+        if missing {
+            continue;
+        }
+        if !own.contains_key(&fold_identifier(&reference.name))
+            && !env.is_project_name(&reference.name)
+        {
+            add(&mut items, &reference.name, NameKind::Library, None);
+        }
+        for name in libraries
+            .app_names(&reference, resolver.ws.typelibs())
+            .iter()
+        {
+            // Kept only when the compiler takes the name for this member.
+            if !own.contains_key(&fold_identifier(name))
+                && let Some(binding) = env.resolve(&context, name)
+                && app_object_type(&binding).is_some()
+            {
+                let kind = library_kind(&binding.route);
+                let id = SymbolKey::of_binding(env, &binding, name)
+                    .and_then(|key| key_id(resolver, kind, &key, true));
+                add(&mut items, name, kind, id);
+            }
+        }
+    }
+    items
 }
 
 /// The members of the receiver written before the caret.

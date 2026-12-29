@@ -341,6 +341,15 @@ fn a_file_in_no_project_is_checked_against_excel() {
     let items = editor.request("textDocument/completion", at(&loose, 4, 6));
     let items = items["items"].as_array().unwrap();
     assert!(items.iter().any(|i| i["label"] == "Address"), "{items:?}");
+    // An editor puts a library's names after the project's own.
+    let items = editor.request("textDocument/completion", at(&loose, 5, 4));
+    let order = |label: &str| {
+        let items = items["items"].as_array().unwrap();
+        let item = items.iter().find(|i| i["label"] == label);
+        item.unwrap_or_else(|| panic!("no {label}"))["sortText"].clone()
+    };
+    let (own, library) = (order("r"), order("Excel"));
+    assert!(own.as_str() < library.as_str(), "{own} {library}");
     editor.exit();
     std::fs::remove_dir_all(folder).unwrap();
 }

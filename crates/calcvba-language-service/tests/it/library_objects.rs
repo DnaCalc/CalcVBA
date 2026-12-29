@@ -4,9 +4,13 @@
 
 use crate::common;
 
-use std::sync::Arc;
+use std::sync::mpsc::channel;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
-use calcvba_language_service::{ModuleId, ModuleKind, Workspace};
+use calcvba_com::library_names::embedded_library_names;
+use calcvba_language_service::libraries::{Libraries, Library, LibraryState, library_references};
+use calcvba_language_service::{CompletionItem, ModuleId, ModuleKind, NameKind, Workspace};
 use calcvba_symbol::manifest::ProjectReference;
 use calcvba_symbol::provider::EmbeddedTypeLibResolver;
 use common::*;
@@ -225,4 +229,136 @@ fn hover_shows_the_declaration_of_the_application_object_s_members() {
     let (ws, probe) = excel(text);
     let hover = ws.hover(probe, find(text, "Range", 0).start);
     assert_ne!(hover.map(|h| h.text).as_deref(), Some(range));
+}
+
+/// Libraries read from the descriptions shipped with the engine, each after `wait`.
+fn shipped_libraries(wait: impl Fn() + Send + Sync + 'static) -> Libraries {
+    Libraries::with_reader(move |request| {
+        wait();
+        Ok(Library {
+            names: embedded_library_names(request).ok_or("no description")?,
+            path: None,
+            platforms: Vec::new(),
+        })
+    })
+}
+
+/// Waits until each library `probe`'s project references has been read.
+fn read_all(ws: &Workspace, probe: ModuleId, libraries: &Libraries) {
+    let project = ws.module_project(probe).unwrap();
+    for reference in library_references(&ws.compiler_manifest(project)) {
+        for _ in 0..2_000 {
+            if !matches!(libraries.get(&reference), LibraryState::Pending) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(
+            matches!(libraries.get(&reference), LibraryState::Ready(_)),
+            "{}",
+            reference.name
+        );
+    }
+}
+
+fn labels(items: &[CompletionItem]) -> Vec<&str> {
+    items.iter().map(|item| item.label.as_str()).collect()
+}
+
+#[test]
+fn the_application_object_s_names_come_after_the_project_s() {
+    let text = "Sub Main()\r\n    Range(\"A1\").Select\r\nEnd Sub\r\n";
+    let (ws, probe) = excel(text);
+    let libraries = shipped_libraries(|| ());
+    read_all(&ws, probe, &libraries);
+    let caret = find(text, "Range", 0).start;
+    let own = ws.completions(probe, caret);
+    let all = ws.completions_with_libraries(probe, caret, &libraries);
+    assert_eq!(all[..own.len()], own);
+    let added = &all[own.len()..];
+    let names = labels(added);
+    for name in [
+        "Application",
+        "Range",
+        "ActiveWorkbook",
+        "Cells",
+        "Union",
+        "Excel",
+        "VBA",
+    ] {
+        assert!(names.contains(&name), "{name}: {names:?}");
+    }
+    // Hidden in Excel's library, or not a name without a receiver.
+    for name in [
+        "ActiveDialog",
+        "Assistant",
+        "_Evaluate",
+        "_Run2",
+        "Quit",
+        "Offset",
+    ] {
+        assert!(!names.contains(&name), "{name}: {names:?}");
+    }
+    let mut sorted = names.clone();
+    sorted.sort_by_key(|name| name.to_ascii_lowercase());
+    sorted.dedup();
+    assert_eq!(names, sorted);
+    // The item is the symbol that navigation finds.
+    let range = added.iter().find(|item| item.label == "Range").unwrap();
+    let (_, symbol) = ws.symbol_at(probe, caret).unwrap();
+    assert_eq!(range.symbol_id.as_deref(), Some(symbol.id.as_str()));
+    // After a dot or `As` only what belongs there.
+    let text = "Sub Main()\r\n    Dim c As Counter\r\n    c.\r\nEnd Sub\r\n";
+    let (ws, probe) = excel(text);
+    for after in ["c.", "As "] {
+        let caret = find(text, after, 0);
+        let caret = caret.start + after.len() as u32;
+        assert_eq!(
+            ws.completions_with_libraries(probe, caret, &libraries),
+            ws.completions(probe, caret),
+            "{after}"
+        );
+    }
+}
+
+#[test]
+fn the_project_s_own_names_win_over_a_library_s() {
+    let text = "Function Cells() As Long\r\nEnd Function\r\n\
+                Sub Main()\r\n    Dim Range As Counter, Excel As Long\r\n    \r\nEnd Sub\r\n";
+    let (ws, probe) = excel(text);
+    let libraries = shipped_libraries(|| ());
+    read_all(&ws, probe, &libraries);
+    let caret = find(text, "    \r\n", 0).start + 4;
+    let items = ws.completions_with_libraries(probe, caret, &libraries);
+    for (name, kind) in [
+        ("Cells", NameKind::Function),
+        ("Range", NameKind::Variable),
+        ("Excel", NameKind::Variable),
+        ("Rows", NameKind::LibraryFunction),
+    ] {
+        let kinds: Vec<NameKind> = items
+            .iter()
+            .filter(|item| item.label.eq_ignore_ascii_case(name))
+            .map(|item| item.kind)
+            .collect();
+        assert_eq!(kinds, [kind], "{name}");
+    }
+}
+
+#[test]
+fn completion_does_not_wait_for_a_library() {
+    let text = "Sub Main()\r\n    \r\nEnd Sub\r\n";
+    let (ws, probe) = excel(text);
+    let (go, wait) = channel::<()>();
+    let wait = Mutex::new(wait);
+    let libraries = shipped_libraries(move || wait.lock().unwrap().recv().unwrap());
+    let caret = find(text, "    \r\n", 0).start + 4;
+    let early = ws.completions_with_libraries(probe, caret, &libraries);
+    let early = labels(&early);
+    assert!(early.contains(&"Excel"), "{early:?}");
+    assert!(!early.contains(&"Range"), "{early:?}");
+    go.send(()).unwrap();
+    read_all(&ws, probe, &libraries);
+    let later = ws.completions_with_libraries(probe, caret, &libraries);
+    assert!(labels(&later).contains(&"Range"));
 }

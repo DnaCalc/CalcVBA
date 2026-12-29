@@ -2,13 +2,15 @@
 //! a thread of its own, since a large one takes seconds, and kept by its identity and version:
 //! projects that reference the same one share it, and a changed reference is another library.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use calcvba_com::library_names::{LibraryNames, read_library_names};
 use calcvba_com::{InstalledTypeLib, TypeLibResolveRequest};
+use calcvba_symbol::TypeLibResolver;
 use calcvba_symbol::manifest::{ProjectReference, SymbolProjectManifest};
+use calcvba_symbol::model::fold_identifier;
 
 /// After this long a library that could not be read is tried again: it may be registered now.
 const RETRY_AFTER: Duration = Duration::from_secs(30);
@@ -147,6 +149,7 @@ type Reader = dyn Fn(&TypeLibResolveRequest) -> Result<Library, String> + Send +
 pub struct Libraries {
     reader: Arc<Reader>,
     states: Arc<Mutex<HashMap<Key, (LibraryState, Instant)>>>,
+    app_names: Mutex<HashMap<Key, Arc<Vec<String>>>>,
 }
 
 impl Default for Libraries {
@@ -164,7 +167,29 @@ impl Libraries {
         Self {
             reader: Arc::new(reader),
             states: Arc::default(),
+            app_names: Mutex::default(),
         }
+    }
+
+    /// The names code can use without the library's application object (Excel's `Range`), but
+    /// for hidden ones. None while the library is read; asked for on each key, so kept.
+    pub(crate) fn app_names(
+        &self,
+        reference: &LibraryReference,
+        typelibs: &dyn TypeLibResolver,
+    ) -> Arc<Vec<String>> {
+        let (Source::TypeLibrary(request), LibraryState::Ready(library)) =
+            (&reference.source, self.get(reference))
+        else {
+            return Arc::default();
+        };
+        let key = reference.key();
+        if let Some(known) = locked(&self.app_names).get(&key) {
+            return known.clone();
+        }
+        let names = Arc::new(app_names(request, &library.names, typelibs));
+        locked(&self.app_names).insert(key, names.clone());
+        names
     }
 
     /// The library `reference` names, which starts to be read when it is first asked for.
@@ -204,6 +229,53 @@ impl Libraries {
         }
         LibraryState::Pending
     }
+}
+
+/// The names of [`Libraries::app_names`]: the members the compiler finds without a receiver,
+/// where `library` says which of them are hidden.
+fn app_names(
+    request: &TypeLibResolveRequest,
+    library: &LibraryNames,
+    typelibs: &dyn TypeLibResolver,
+) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut seen = HashSet::new();
+    let objects = typelibs
+        .resolve(request)
+        .map(|blob| blob.app_objects)
+        .unwrap_or_default();
+    for object in objects {
+        // The Excel description shipped with the engine has no `Global`, only `Application`,
+        // whose members those of `Global` are.
+        let declared = [object.coclass.as_str(), "Application"]
+            .into_iter()
+            .find_map(|name| {
+                library
+                    .types
+                    .iter()
+                    .find(|ty| ty.name.eq_ignore_ascii_case(name))
+            });
+        let hidden: HashSet<String> = declared
+            .into_iter()
+            .flat_map(|ty| &ty.members)
+            .filter(|member| member.hidden)
+            .map(|member| fold_identifier(&member.name))
+            .collect();
+        let members = typelibs
+            .resolve(&TypeLibResolveRequest {
+                requested_coclass: Some(object.coclass),
+                ..request.clone()
+            })
+            .map(|blob| blob.members)
+            .unwrap_or_default();
+        for member in members {
+            let folded = fold_identifier(&member.name);
+            if !member.name.starts_with('_') && !hidden.contains(&folded) && seen.insert(folded) {
+                found.push(member.name);
+            }
+        }
+    }
+    found
 }
 
 /// A thread that panicked left whole values behind: each insert is one step.

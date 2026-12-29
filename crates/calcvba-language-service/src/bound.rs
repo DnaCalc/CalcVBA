@@ -21,6 +21,8 @@ use crate::workspace::{ModuleId, ProjectId, Solution};
 
 /// A name at a position and the symbol it binds to.
 pub(crate) struct Bound {
+    /// The project whose code the name is in, which gives the symbol's key its meaning.
+    pub(crate) project: ProjectId,
     /// The name's text range.
     pub(crate) range: TextRange,
     pub(crate) symbol: SemanticSymbol,
@@ -69,39 +71,58 @@ impl Solution {
         }
         let (range, key) = found?;
         Some(Bound {
+            project,
             range,
             symbol: model.symbol(key)?.clone(),
         })
     }
 
     /// The symbol whose key is spelled `key`, from the first project's
-    /// analysis that has it.
+    /// analysis that has it, and that project.
     pub(crate) fn bound_symbol(&self, key: &str) -> Option<(ProjectId, SemanticSymbol)> {
-        self.projects().into_iter().find_map(|project| {
-            let analysis = self.analysis(project);
-            let symbol = analysis
-                .semantic(self)
-                .symbols
-                .iter()
-                .find(|s| s.key.as_str() == key)?
-                .clone();
-            Some((project, symbol))
-        })
-    }
-
-    /// Whether a project's model has the symbol `key`.
-    pub(crate) fn has_bound_symbol(&self, key: &SymbolKey) -> bool {
         self.projects()
             .into_iter()
-            .any(|project| self.analysis(project).semantic(self).symbol(key).is_some())
+            .find_map(|project| Some((project, self.bound_symbol_in(project, key)?)))
     }
 
-    /// Every bound use of the symbol `key` in the workspace (not its
-    /// declaration), in module and text order. Each project's own modules
-    /// answer from that project's analysis.
-    pub(crate) fn bound_references(&self, key: &SymbolKey) -> Vec<Location> {
+    /// The symbol whose key is spelled `key` in `project`'s own analysis.
+    pub(crate) fn bound_symbol_in(&self, project: ProjectId, key: &str) -> Option<SemanticSymbol> {
+        self.analysis(project)
+            .semantic(self)
+            .symbols
+            .iter()
+            .find(|s| s.key.as_str() == key)
+            .cloned()
+    }
+
+    /// Whether `project`'s model has the symbol `key`, or the model of the
+    /// project that declares it.
+    pub(crate) fn has_bound_symbol(&self, project: ProjectId, key: &SymbolKey) -> bool {
+        let has = |project| self.analysis(project).semantic(self).symbol(key).is_some();
+        has(project) || self.key_owner(project, key).is_some_and(has)
+    }
+
+    /// The open project that declares the symbol `key` of `project`'s
+    /// analysis. A key starts with its project's name, which means one
+    /// project in `project` and may mean another elsewhere. `None` for a
+    /// library's symbol and for a name called at run time.
+    pub(crate) fn key_owner(&self, project: ProjectId, key: &SymbolKey) -> Option<ProjectId> {
+        let key = key.as_str();
+        self.visible_project(project, key.split_once('.').map_or(key, |(owner, _)| owner))
+    }
+
+    /// Every bound use of the symbol `key` of `project`'s analysis (not its
+    /// declaration), in module and text order: in the project that declares
+    /// it and the projects that reference that one, or for a library's
+    /// symbol in every open project. Each project's own modules answer from
+    /// that project's analysis.
+    pub(crate) fn bound_references(&self, project: ProjectId, key: &SymbolKey) -> Vec<Location> {
+        let owner = self.key_owner(project, key);
         let mut out = Vec::new();
         for project in self.projects() {
+            if self.key_owner(project, key) != owner {
+                continue;
+            }
             let analysis = self.analysis(project);
             for reference in analysis.semantic(self).references_to(key) {
                 // A referenced project's bodies are bound by its own analysis.
@@ -109,7 +130,7 @@ impl Solution {
                     .location
                     .project
                     .eq_ignore_ascii_case(self.project_name(project))
-                    && let Some(location) = self.location_of(&reference.location)
+                    && let Some(location) = self.location_of(project, &reference.location)
                 {
                     out.push(location);
                 }
@@ -120,17 +141,21 @@ impl Solution {
         out
     }
 
-    /// Where `symbol` is declared: its declared
+    /// Where `symbol` of `project`'s analysis is declared: its declared
     /// name, or for a module the empty range at its start. `None` for a
     /// library member.
-    pub(crate) fn bound_declaration(&self, symbol: &SemanticSymbol) -> Option<Location> {
+    pub(crate) fn bound_declaration(
+        &self,
+        project: ProjectId,
+        symbol: &SemanticSymbol,
+    ) -> Option<Location> {
         if let Some(declaration) = &symbol.declaration {
-            return self.location_of(declaration);
+            return self.location_of(project, declaration);
         }
         match symbol.kind {
             SemanticSymbolKind::Declared(SymbolKind::Module | SymbolKind::Class) => {
                 let mut path = symbol.key.as_str().split('.');
-                let owner = self.project_by_name(path.next()?)?;
+                let owner = self.visible_project(project, path.next()?)?;
                 let name = path.next()?;
                 if path.next().is_some() {
                     return None;
@@ -148,14 +173,15 @@ impl Solution {
         }
     }
 
-    /// What kind of thing `symbol` is, as the language service names kinds.
-    pub(crate) fn bound_kind(&self, symbol: &SemanticSymbol) -> NameKind {
+    /// What kind of thing `symbol` of `project`'s analysis is, as the
+    /// language service names kinds.
+    pub(crate) fn bound_kind(&self, project: ProjectId, symbol: &SemanticSymbol) -> NameKind {
         match symbol.kind {
             SemanticSymbolKind::Declared(kind) => match kind {
                 SymbolKind::Project => NameKind::Project,
                 SymbolKind::Module => {
                     let is_class = self
-                        .bound_declaration(symbol)
+                        .bound_declaration(project, symbol)
                         .and_then(|l| self.module_kind(l.module))
                         .is_some_and(|k| k != ModuleKind::Procedural);
                     if is_class {
@@ -199,9 +225,13 @@ impl Solution {
         }
     }
 
-    /// The workspace place of a model location.
-    pub(crate) fn location_of(&self, location: &SourceLocation) -> Option<Location> {
-        let project = self.project_by_name(&location.project)?;
+    /// The workspace place of a location in `project`'s model.
+    pub(crate) fn location_of(
+        &self,
+        project: ProjectId,
+        location: &SourceLocation,
+    ) -> Option<Location> {
+        let project = self.visible_project(project, &location.project)?;
         let module = self.modules(project).into_iter().find(|m| {
             self.scanned_module_name(*m)
                 .eq_ignore_ascii_case(&location.module)

@@ -110,7 +110,7 @@ fn reference_json(reference: &calcvba_office::Reference) -> serde_json::Value {
 fn usage(command: &str) -> String {
     match command {
         "inspect-vba"=>"usage: calcvba-cli inspect-vba <workbook> (JSON output)",
-        "export-vba"=>"usage: calcvba-cli export-vba <workbook> --out-dir <new-folder>",
+        "export-vba"=>"usage: calcvba-cli export-vba <workbook> --out-dir <new-or-empty-folder>",
         _=>"usage: calcvba-cli write-vba <workbook> --project <project.basproj> --out <new-workbook>",
     }.into()
 }

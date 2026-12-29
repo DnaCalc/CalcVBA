@@ -545,7 +545,7 @@ fn run_build(args: Vec<String>) {
         || parsed.com_library
     {
         let options = calcvba_build::NativeLibraryBuildOptions {
-            project_path: parsed.project_path,
+            project_path: parsed.project_path.clone(),
             out_dir: parsed.out_dir,
             template_path: None,
         };
@@ -582,11 +582,7 @@ fn run_build(args: Vec<String>) {
             Err(error) => {
                 emit_diagnostic(
                     "calcvba-cli build",
-                    &Diagnostic::error(
-                        "BUILD-E-NATIVE-EXPORT",
-                        DiagnosticPhase::Host,
-                        error.to_string(),
-                    ),
+                    &build_diagnostic("BUILD-E-NATIVE-EXPORT", &parsed.project_path, &error),
                     parsed.diagnostic_format,
                 );
                 std::process::exit(1);
@@ -600,7 +596,7 @@ fn run_build(args: Vec<String>) {
             Err(err) => {
                 emit_diagnostic(
                     "calcvba-cli build",
-                    &Diagnostic::error("BUILD-E-OXIMAGE", DiagnosticPhase::Host, err.to_string()),
+                    &build_diagnostic("BUILD-E-OXIMAGE", &parsed.project_path, &err),
                     parsed.diagnostic_format,
                 );
                 std::process::exit(1);
@@ -634,6 +630,19 @@ fn run_build(args: Vec<String>) {
             emit_diagnostic("calcvba-cli build", &diagnostic, parsed.diagnostic_format);
             std::process::exit(1);
         }
+    }
+}
+
+/// A build's error, with its file and line when it is about a place in the code.
+fn build_diagnostic(
+    code: &'static str,
+    project: &Path,
+    error: &calcvba_build::BuildError,
+) -> Diagnostic {
+    let diagnostic = Diagnostic::error(code, DiagnosticPhase::Host, error.to_string());
+    match calcvba_build::error_place(project, error) {
+        Some(place) => diagnostic.with_source(place),
+        None => diagnostic,
     }
 }
 

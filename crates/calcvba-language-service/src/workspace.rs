@@ -39,6 +39,13 @@ use crate::text::LineIndex;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ProjectId(pub(crate) u32);
 
+/// A spelling of the id, which no other project of the workspace ever has.
+impl std::fmt::Display for ProjectId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "project-{}", self.0)
+    }
+}
+
 /// A module in the workspace; stable across edits of its text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ModuleId(pub(crate) u32);
@@ -55,6 +62,12 @@ pub enum WorkspaceError {
         open: Option<PathBuf>,
         /// The file asked for.
         requested: PathBuf,
+    },
+    /// Two projects of one name among a project and what it references,
+    /// directly or not: its code could not tell them apart.
+    SameNameInReferences {
+        project: String,
+        name: String,
     },
     DuplicateModule(String),
     UnknownModule,
@@ -95,6 +108,10 @@ impl std::fmt::Display for WorkspaceError {
                     requested.display()
                 )
             }
+            WorkspaceError::SameNameInReferences { project, name } => write!(
+                f,
+                "`{project}` and the projects it references must have different names: more than one is named `{name}`"
+            ),
             WorkspaceError::DuplicateModule(name) => {
                 write!(f, "the project already has a module named `{name}`")
             }
@@ -258,6 +275,8 @@ fn excluded_lines(text: &str, source: &str, header: usize) -> Vec<ExcludedLine> 
 pub struct Solution {
     typelibs: SharedTypeLibResolver,
     mode: Option<Mode>,
+    /// Whether a project may open beside another of its name.
+    same_names: bool,
     snapshot: u64,
     pub(crate) projects: Vec<Arc<ProjectState>>,
     pub(crate) modules: Vec<Option<Arc<ModuleState>>>,
@@ -271,6 +290,7 @@ impl Solution {
         Self {
             typelibs,
             mode: None,
+            same_names: false,
             snapshot: next_snapshot(),
             projects: Vec::new(),
             modules: Vec::new(),
@@ -457,8 +477,20 @@ impl Solution {
                 )));
             }
             let name = next.project_name(referenced).to_string();
+            let own = next.project_name(project);
+            let folded = fold_identifier(&name);
             let origin = next.project_origin(referenced).map(Path::to_path_buf);
-            origins.push((fold_identifier(&name), origin));
+            // Two references of one name: looked up by name, the second would be the first.
+            let taken = origins
+                .iter()
+                .any(|(other, file)| *other == folded && *file != origin);
+            if taken || fold_identifier(own) == folded {
+                return Err(WorkspaceError::SameNameInReferences {
+                    project: own.to_string(),
+                    name,
+                });
+            }
+            origins.push((folded, origin));
             bound.push(ProjectReference::Project {
                 referenced_project_name: name,
             });
@@ -478,6 +510,7 @@ impl Solution {
         state.manifest.reference_projects.clear();
         state.reference_origins = origins;
         next.changed();
+        next.check_reference_names()?;
         Ok(next)
     }
 
@@ -514,7 +547,9 @@ impl Solution {
         mut documents: HashMap<String, (PathBuf, String)>,
         referenced: Vec<(String, Option<PathBuf>)>,
     ) -> Result<ProjectId, WorkspaceError> {
-        if let Some(open) = self.project_by_name(&manifest.project_name) {
+        if !self.same_names
+            && let Some(open) = self.project_by_name(&manifest.project_name)
+        {
             return Err(match origin {
                 Some(requested) => WorkspaceError::ProjectNameTaken {
                     name: manifest.project_name,
@@ -563,11 +598,69 @@ impl Solution {
     }
 
     /// The open project a reference of `project` named `name` binds: the
-    /// open project of that name, read from the file the reference names
-    /// when it was read from a project file. A reference whose file is
-    /// closed finds nothing, though another file's project has the name.
+    /// open project read from the file the reference names, or for a
+    /// reference made without a file the only open project of that name. A
+    /// reference whose file is closed finds nothing, though another file's
+    /// project has the name; so does one to a project of `project`'s own
+    /// name, which its code could not tell from itself.
     pub(crate) fn referenced_project(&self, project: ProjectId, name: &str) -> Option<ProjectId> {
-        self.reference_target(&self.projects[project.0 as usize].reference_origins, name)
+        let state = &self.projects[project.0 as usize];
+        if fold_identifier(&state.manifest.project_name) == fold_identifier(name) {
+            return None;
+        }
+        self.reference_target(&state.reference_origins, name)
+    }
+
+    /// Check that no project sees two of one name among itself and the
+    /// projects it references. Only a solution that lets projects of one
+    /// name open side by side can.
+    fn check_reference_names(&self) -> Result<(), WorkspaceError> {
+        let folded = |project| fold_identifier(self.project_name(project));
+        let mut names = HashSet::new();
+        if self
+            .projects()
+            .into_iter()
+            .all(|project| names.insert(folded(project)))
+        {
+            return Ok(());
+        }
+        for project in self.projects() {
+            let mut names = HashSet::new();
+            for seen in self.project_closure(project) {
+                if !names.insert(folded(seen)) {
+                    return Err(WorkspaceError::SameNameInReferences {
+                        project: self.project_name(project).to_string(),
+                        name: self.project_name(seen).to_string(),
+                    });
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The open project that `project` means by `name`: itself, one it
+    /// references, or one of theirs in turn. A project's name is its own
+    /// among these only, so this and not [`Self::project_by_name`] gives
+    /// the project of a name in `project`'s analysis.
+    pub(crate) fn visible_project(&self, project: ProjectId, name: &str) -> Option<ProjectId> {
+        let folded = fold_identifier(name);
+        let mut seen = vec![project];
+        let mut next = 0;
+        while let Some(&at) = seen.get(next) {
+            let state = &self.projects[at.0 as usize];
+            if fold_identifier(&state.manifest.project_name) == folded {
+                return Some(at);
+            }
+            for name in referenced_names(&state.manifest) {
+                if let Some(found) = self.referenced_project(at, name)
+                    && !seen.contains(&found)
+                {
+                    seen.push(found);
+                }
+            }
+            next += 1;
+        }
+        None
     }
 
     fn reference_target(
@@ -575,15 +668,17 @@ impl Solution {
         origins: &[(String, Option<PathBuf>)],
         name: &str,
     ) -> Option<ProjectId> {
-        let open = self.project_by_name(name)?;
         let folded = fold_identifier(name);
         match origins.iter().find(|(n, _)| *n == folded) {
-            Some((_, Some(file))) => {
-                (self.project_origin(open) == Some(file.as_path())).then_some(open)
-            }
+            Some((_, Some(file))) => self
+                .project_by_origin(file)
+                .filter(|open| fold_identifier(self.project_name(*open)) == folded),
             // A saved reference whose path was refused binds no open project of its name.
             Some((_, None)) => None,
-            None => Some(open),
+            None => match self.projects_by_name(name).as_slice() {
+                [only] => Some(*only),
+                _ => None,
+            },
         }
     }
 
@@ -598,6 +693,21 @@ impl Solution {
     fn load_project_file(&mut self, path: &Path) -> Result<Vec<ProjectId>, WorkspaceError> {
         let closure = calcvba_project::load_project_closure_files(path)
             .map_err(|error| WorkspaceError::Load(error.to_string()))?;
+        if self.same_names {
+            let mut names = HashSet::new();
+            for project in &closure {
+                let name = &project.manifest.project_name;
+                if !names.insert(fold_identifier(name)) {
+                    return Err(WorkspaceError::SameNameInReferences {
+                        project: closure
+                            .last()
+                            .map(|root| root.manifest.project_name.clone())
+                            .unwrap_or_default(),
+                        name: name.clone(),
+                    });
+                }
+            }
+        }
         let mut ids = Vec::new();
         for project in closure {
             if let Some(open) = self.project_by_origin(&project.path) {
@@ -636,6 +746,7 @@ impl Solution {
             Arc::make_mut(&mut self.projects[id.0 as usize]).entry_point = project.entry_point;
             ids.push(id);
         }
+        self.check_reference_names()?;
         Ok(ids)
     }
 
@@ -739,18 +850,25 @@ impl Solution {
         };
         let scope = origin.parent().unwrap_or(&origin);
         let root = self.add_office_project(&origin, office, scope, None)?;
+        self.check_reference_names()?;
         let mut pending = VecDeque::from(self.projects[root.0 as usize].reference_origins.clone());
         let mut tried = HashSet::new();
         while let Some((name, file)) = pending.pop_front() {
             let Some(file) = file else {
                 continue;
             };
+            let before = self.clone();
             if self.project_by_origin(&file).is_none()
                 && tried.insert((name.clone(), file.clone()))
                 && file.is_file()
                 && let Ok(office) = calcvba_office::OfficeFile::open(&file)
                 && let Ok(project) = self.add_office_project(&file, &office, scope, Some(&name))
             {
+                // Refused as a reference, not with the document that has it.
+                if self.check_reference_names().is_err() {
+                    *self = before;
+                    continue;
+                }
                 pending.extend(
                     self.projects[project.0 as usize]
                         .reference_origins
@@ -889,12 +1007,19 @@ impl Solution {
         self.projects[project.0 as usize].entry_point.as_deref()
     }
 
+    /// The open project named `name`, the first opened when several are
+    /// ([`Workspace::allow_same_project_names`]).
     pub fn project_by_name(&self, name: &str) -> Option<ProjectId> {
+        self.projects_by_name(name).first().copied()
+    }
+
+    /// The open projects named `name`, in the order they were opened.
+    pub fn projects_by_name(&self, name: &str) -> Vec<ProjectId> {
         let folded = fold_identifier(name);
-        self.projects
-            .iter()
-            .position(|p| !p.closed && fold_identifier(&p.manifest.project_name) == folded)
-            .map(|i| ProjectId(i as u32))
+        self.projects()
+            .into_iter()
+            .filter(|project| fold_identifier(self.project_name(*project)) == folded)
+            .collect()
     }
 
     pub fn modules(&self, project: ProjectId) -> Vec<ModuleId> {
@@ -1139,6 +1264,26 @@ pub struct Workspace {
     current: Solution,
 }
 
+/// The names of the projects `manifest` references.
+fn referenced_names(manifest: &SymbolProjectManifest) -> impl Iterator<Item = &str> {
+    manifest
+        .references
+        .iter()
+        .filter_map(|reference| match reference {
+            ProjectReference::Project {
+                referenced_project_name,
+            } => Some(referenced_project_name.as_str()),
+            ProjectReference::ExcelSolver => Some("Solver"),
+            _ => None,
+        })
+        .chain(
+            manifest
+                .reference_projects
+                .iter()
+                .map(|referenced| referenced.project_name.as_str()),
+        )
+}
+
 /// A wrapped Windows path in a REFERENCEPROJECT record. Resolve the saved
 /// relative path within the directory tree of the document being opened.
 fn saved_office_reference_path(
@@ -1244,6 +1389,14 @@ impl Workspace {
     /// Compile every project in `mode`, or in the host's choice for it (`None`).
     pub fn set_portability_mode(&mut self, mode: Option<Mode>) {
         self.current.set_portability_mode(mode);
+    }
+
+    /// Whether later opens may open a project beside another of its name
+    /// (many workbooks' projects are named `VBAProject`). Not at first: a
+    /// name then names one project. A project and those it references must
+    /// have different names either way.
+    pub fn allow_same_project_names(&mut self, allow: bool) {
+        self.current.same_names = allow;
     }
 
     /// Open a project from the compiler's manifest. Add referenced projects

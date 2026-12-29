@@ -21,7 +21,7 @@ use serde_json::{Map, Value, json};
 use calcvba_skills::sha256::sha256_hex;
 
 use crate::convert::{Encoding, PositionError, offset_of, range_json};
-use crate::protocol::{COMMANDS, PROTOCOL_VERSION, SERVER_NAME, codes};
+use crate::protocol::{CAPABILITIES, COMMANDS, PROTOCOL_VERSION, SERVER_NAME, codes};
 use crate::run::{RunRequest, Runner, argument, backend_arg};
 
 /// One response line, and whether the service should now exit.
@@ -95,15 +95,17 @@ pub struct Client {
     diagnostics_events: bool,
     /// Whether the client asked for `module_text` events.
     text_events: bool,
+    /// Whether the client tells projects of one name apart by `project_id`:
+    /// it may open a project beside another of its name.
+    same_names: bool,
     /// The solution whose module texts the client has: as of its own last
     /// request (whose edits it made itself) or the last `module_text`
     /// events it was sent.
     texts_seen: Option<Solution>,
     /// The snapshot the last events were for.
     published_snapshot: Option<u64>,
-    /// Each project's last published diagnostics, by folded project name:
-    /// the name as written and the diagnostics' JSON text.
-    published: BTreeMap<String, (String, String)>,
+    /// Each project's last published diagnostics.
+    published: BTreeMap<PublishedKey, Published>,
     /// The projects this client opened (`workspace.open`,
     /// `workspace.open_inline`): with `--listen` they stay open while a
     /// client that opened them is connected ([`Server::release`]).
@@ -114,6 +116,19 @@ pub struct Client {
     owed: Vec<ModuleId>,
     /// How many of [`Server::referenced`] this client has taken account of.
     adopted: usize,
+}
+
+/// A project of a client's `diagnostics` events: its folded name, then the
+/// project for a client that tells projects of one name apart.
+type PublishedKey = (String, Option<ProjectId>);
+
+/// A project's diagnostics as last published.
+struct Published {
+    /// The project's name as written.
+    name: String,
+    project: ProjectId,
+    /// The diagnostics' JSON text.
+    diagnostics: String,
 }
 
 impl Default for Server {
@@ -196,6 +211,7 @@ impl Server {
             match self.check_snapshot(&args) {
                 Err(failure) => Err(failure),
                 Ok(()) => {
+                    self.ws.allow_same_project_names(self.client.same_names);
                     let outcome = self.dispatch(&command, &args, &mut snapshot);
                     if self.client.initialized && snapshot.is_none() {
                         snapshot = Some(self.ws.snapshot());
@@ -300,6 +316,7 @@ impl Server {
                 }
                 let mut data = json!({
                     "project": current.project_name(project),
+                    "project_id": project.to_string(),
                     "module": name,
                     "text": text,
                     "version": current.module_version(module),
@@ -315,6 +332,7 @@ impl Server {
                 if current.module_text(module).is_none() {
                     lines.push(event(json!({
                         "project": seen.project_name(project),
+                        "project_id": project.to_string(),
                         "module": seen.module_name(module),
                         "text": Value::Null,
                         "removed": true,
@@ -327,7 +345,8 @@ impl Server {
 
     /// With diagnostics events on and the snapshot moved, a `diagnostics`
     /// event for each project whose diagnostics changed (empty for a closed
-    /// project).
+    /// project). A client that knows projects by name alone hears, of
+    /// several with one name, only of its own.
     fn diagnostics_events(&mut self) -> Vec<String> {
         let snapshot = self.ws.snapshot();
         if !self.client.diagnostics_events || self.client.published_snapshot == Some(snapshot) {
@@ -337,31 +356,49 @@ impl Server {
         let mut current = BTreeMap::new();
         for project in self.ws.projects() {
             let name = self.ws.project_name(project).to_string();
+            if !self.client.same_names
+                && !self.client.opened.contains(&project)
+                && self.ws.projects_by_name(&name).len() > 1
+            {
+                continue;
+            }
             let diagnostics = self.diagnostics_json(&self.ws.diagnostics(project));
             current.insert(
-                name.to_ascii_lowercase(),
-                (name, Value::Array(diagnostics).to_string()),
+                (
+                    name.to_ascii_lowercase(),
+                    self.client.same_names.then_some(project),
+                ),
+                Published {
+                    name,
+                    project,
+                    diagnostics: Value::Array(diagnostics).to_string(),
+                },
             );
         }
         let mut lines = Vec::new();
-        let event = |name: &str, diagnostics: &str| {
+        let event = |of: &Published, diagnostics: &str| {
             let diagnostics: Value = serde_json::from_str(diagnostics).unwrap_or_default();
             json!({
                 "event": "diagnostics",
                 "protocol": PROTOCOL_VERSION,
                 "snapshot": snapshot,
-                "data": {"project": name, "diagnostics": diagnostics},
+                "data": {
+                    "project": of.name,
+                    "project_id": of.project.to_string(),
+                    "diagnostics": diagnostics,
+                },
             })
             .to_string()
         };
-        for (key, (name, diagnostics)) in &current {
-            if self.client.published.get(key).map(|(_, text)| text) != Some(diagnostics) {
-                lines.push(event(name, diagnostics));
+        for (key, now) in &current {
+            let before = self.client.published.get(key).map(|p| &p.diagnostics);
+            if before != Some(&now.diagnostics) {
+                lines.push(event(now, &now.diagnostics));
             }
         }
-        for (key, (name, _)) in &self.client.published {
+        for (key, before) in &self.client.published {
             if !current.contains_key(key) {
-                lines.push(event(name, "[]"));
+                lines.push(event(before, "[]"));
             }
         }
         self.client.published = current;
@@ -581,8 +618,19 @@ impl Server {
             }
             Some(_) => return Err(fail(codes::INVALID_ARGS, "`events` is an array")),
         }
+        let same_names = match args.get("same_project_names") {
+            None | Some(Value::Null) => false,
+            Some(Value::Bool(same_names)) => *same_names,
+            Some(_) => {
+                return Err(fail(
+                    codes::INVALID_ARGS,
+                    "`same_project_names` is a boolean",
+                ));
+            }
+        };
         self.client.encoding = encoding;
         self.client.initialized = true;
+        self.client.same_names = same_names;
         self.client.diagnostics_events = events.contains(&"diagnostics");
         self.client.text_events = events.contains(&"module_text");
         self.client.texts_seen = Some(self.ws.current_solution());
@@ -594,6 +642,7 @@ impl Server {
             "server": {"name": SERVER_NAME, "version": env!("CARGO_PKG_VERSION")},
             "position_encoding": encoding.as_str(),
             "commands": COMMANDS,
+            "capabilities": CAPABILITIES,
             "events": events,
             "workspace": match self.workspace {
                 WorkspaceKind::Shared => "shared",
@@ -1065,6 +1114,7 @@ impl Server {
             .module_project(module)
             .map(|p| self.ws.project_name(p).to_string())
             .unwrap_or_default();
+        let project_id = self.project_id_of(module);
         let Some(path) = self.ws.module_file(module).map(Path::to_path_buf) else {
             return Err(fail(
                 codes::NOT_EDITABLE,
@@ -1171,6 +1221,7 @@ impl Server {
         Ok(json!({
             "module": name,
             "project": project,
+            "project_id": project_id,
             "file": path.to_string_lossy(),
             "sha256": sha,
         }))
@@ -1506,6 +1557,7 @@ impl Server {
                 });
                 if let Some(module) = d.module {
                     out["project"] = json!(self.project_of(module));
+                    out["project_id"] = json!(self.project_id_of(module));
                     out["module"] = json!(self.ws.module_name(module));
                     if let (Some(range), Some(index)) = (d.range, self.ws.line_index(module)) {
                         out["range"] = range_json(&index, self.client.encoding, range);
@@ -1551,22 +1603,17 @@ impl Server {
             ),
             None => None,
         };
-        let project = match args.get("project") {
-            Some(_) => Some(self.project_arg(args)?),
-            None => None,
+        let project = if args.get("project").is_some() || project_id_arg(args)?.is_some() {
+            Some(self.project_arg(args)?)
+        } else {
+            None
         };
         let symbols: Vec<Value> = self
             .ws
             .find_symbols(name)
             .iter()
             .filter(|s| kind.is_none_or(|k| s.kind == k))
-            .filter(|s| {
-                project.is_none_or(|p| {
-                    s.id.split_once(':')
-                        .and_then(|(_, q)| q.split('.').next())
-                        .is_some_and(|name| name.eq_ignore_ascii_case(self.ws.project_name(p)))
-                })
-            })
+            .filter(|s| project.is_none() || s.project == project)
             .map(|s| self.symbol_json(s))
             .collect();
         Ok(json!({"symbols": symbols}))
@@ -1787,6 +1834,7 @@ impl Server {
             current = Some(edit.module);
             out.push(json!({
                 "project": solution.module_project(edit.module).map(|p| solution.project_name(p)),
+                "project_id": solution.module_project(edit.module).map(|p| p.to_string()),
                 "module": solution.module_name(edit.module),
                 "edits": [edit_json],
             }));
@@ -1797,8 +1845,11 @@ impl Server {
     // ---- Arguments ---------------------------------------------------------
 
     fn project_arg(&self, args: &Value) -> Result<ProjectId, Failure> {
+        if let Some(id) = project_id_arg(args)? {
+            return self.project_with_id(id);
+        }
         match args.get("project").and_then(Value::as_str) {
-            Some(name) => self.ws.project_by_name(name).ok_or_else(|| {
+            Some(name) => self.project_named(name)?.ok_or_else(|| {
                 fail(
                     codes::PROJECT_NOT_FOUND,
                     format!("no open project `{name}`"),
@@ -1818,30 +1869,125 @@ impl Server {
         }
     }
 
+    /// The open project whose `project_id` is `id`.
+    fn project_with_id(&self, id: &str) -> Result<ProjectId, Failure> {
+        self.ws
+            .projects()
+            .into_iter()
+            .find(|project| project.to_string() == id)
+            .ok_or_else(|| {
+                fail(
+                    codes::PROJECT_NOT_FOUND,
+                    format!("no open project has the id `{id}`"),
+                )
+            })
+    }
+
+    /// The open project named `name`: among those the client opened, else
+    /// among all. Several are an error, never the first of them.
+    fn project_named(&self, name: &str) -> Result<Option<ProjectId>, Failure> {
+        self.one_project(name, self.ws.projects_by_name(name))
+    }
+
+    /// The one of `projects`, all named `name`, that the client can mean.
+    fn one_project(
+        &self,
+        name: &str,
+        projects: Vec<ProjectId>,
+    ) -> Result<Option<ProjectId>, Failure> {
+        match self.own_or_all(projects, |project| *project).as_slice() {
+            [] => Ok(None),
+            [only] => Ok(Some(*only)),
+            several => Err(self.ambiguous_project(name, several)),
+        }
+    }
+
+    /// Those of `found` in projects the client opened, or all when none is.
+    fn own_or_all<T: Copy>(&self, found: Vec<T>, project: impl Fn(&T) -> ProjectId) -> Vec<T> {
+        let own: Vec<T> = found
+            .iter()
+            .copied()
+            .filter(|item| self.client.opened.contains(&project(item)))
+            .collect();
+        if own.is_empty() { found } else { own }
+    }
+
+    fn ambiguous_project(&self, name: &str, projects: &[ProjectId]) -> Failure {
+        let listed: Vec<Value> = projects
+            .iter()
+            .map(|project| {
+                let mut out = json!({
+                    "project": self.ws.project_name(*project),
+                    "project_id": project.to_string(),
+                });
+                if let Some(path) = self.ws.project_origin(*project) {
+                    out["path"] = json!(path.to_string_lossy());
+                }
+                out
+            })
+            .collect();
+        Failure {
+            code: codes::AMBIGUOUS_PROJECT,
+            message: format!(
+                "{} open projects are named `{name}`: give the `project_id`",
+                projects.len()
+            ),
+            details: Some(json!({"projects": listed})),
+        }
+    }
+
     fn module_arg(&self, args: &Value) -> Result<ModuleId, Failure> {
         let name = str_arg(args, "module")?;
         let not_found = || fail(codes::MODULE_NOT_FOUND, format!("no module `{name}`"));
+        if let Some(id) = project_id_arg(args)? {
+            let project = self.project_with_id(id)?;
+            // `Project.Module` too, as without the id.
+            let module = match name.split_once('.') {
+                Some((owner, module))
+                    if owner.eq_ignore_ascii_case(self.ws.project_name(project)) =>
+                {
+                    module
+                }
+                _ => name,
+            };
+            return self
+                .ws
+                .module_by_name(project, module)
+                .ok_or_else(not_found);
+        }
         if let Some(project) = args.get("project").and_then(Value::as_str) {
-            let project = self.ws.project_by_name(project).ok_or_else(not_found)?;
+            let project = self.project_named(project)?.ok_or_else(not_found)?;
             return self.ws.module_by_name(project, name).ok_or_else(not_found);
         }
         if let Some((project, module)) = name.split_once('.')
-            && let Some(project) = self.ws.project_by_name(project)
+            && let Some(project) = self.project_named(project)?
         {
             return self
                 .ws
                 .module_by_name(project, module)
                 .ok_or_else(not_found);
         }
-        let found: Vec<ModuleId> = self
+        let found: Vec<(ProjectId, ModuleId)> = self
             .ws
             .projects()
             .into_iter()
-            .filter_map(|p| self.ws.module_by_name(p, name))
+            .filter_map(|p| Some((p, self.ws.module_by_name(p, name)?)))
             .collect();
+        let found = self.own_or_all(found, |(project, _)| *project);
         match found.as_slice() {
-            [only] => Ok(*only),
+            [(_, only)] => Ok(*only),
             [] => Err(not_found()),
+            // `Project.Module` would not tell these apart.
+            [(first, _), rest @ ..]
+                if rest.iter().all(|(other, _)| {
+                    self.ws
+                        .project_name(*other)
+                        .eq_ignore_ascii_case(self.ws.project_name(*first))
+                }) =>
+            {
+                let projects: Vec<ProjectId> = found.iter().map(|(project, _)| *project).collect();
+                Err(self.ambiguous_project(self.ws.project_name(*first), &projects))
+            }
             _ => Err(fail(
                 codes::MODULE_NOT_FOUND,
                 format!("`{name}` names a module in more than one project: write `Project.{name}`"),
@@ -1902,10 +2048,23 @@ impl Server {
     /// The symbol named by `symbol_id`, or at `module` + `position`.
     fn symbol_arg(&self, args: &Value) -> Result<Symbol, Failure> {
         if let Some(id) = args.get("symbol_id").and_then(Value::as_str) {
-            return self
-                .ws
-                .symbol_by_id(id)
-                .ok_or_else(|| fail(codes::SYMBOL_NOT_FOUND, format!("no symbol `{id}`")));
+            // The id's project is meant by name: in the project given, or
+            // where several have the name, in the client's own.
+            let project = match project_id_arg(args)? {
+                Some(project) => Some(self.project_with_id(project)?),
+                None => match self.ws.symbol_id_projects(id) {
+                    several if several.len() > 1 => {
+                        let name = self.ws.project_name(several[0]);
+                        self.one_project(name, several)?
+                    }
+                    _ => None,
+                },
+            };
+            return match project {
+                Some(project) => self.ws.symbol_by_id_in(project, id),
+                None => self.ws.symbol_by_id(id),
+            }
+            .ok_or_else(|| fail(codes::SYMBOL_NOT_FOUND, format!("no symbol `{id}`")));
         }
         let (module, offset) = self.position_arg(args)?;
         self.ws
@@ -1930,6 +2089,10 @@ impl Server {
             .map(|p| self.ws.project_name(p))
     }
 
+    fn project_id_of(&self, module: ModuleId) -> Option<String> {
+        self.ws.module_project(module).map(|p| p.to_string())
+    }
+
     fn range_json(&self, module: ModuleId, range: TextRange) -> Value {
         match self.ws.line_index(module) {
             Some(index) => range_json(&index, self.client.encoding, range),
@@ -1940,6 +2103,7 @@ impl Server {
     fn location_json(&self, location: Location) -> Value {
         json!({
             "project": self.project_of(location.module),
+            "project_id": self.project_id_of(location.module),
             "module": self.ws.module_name(location.module),
             "range": self.range_json(location.module, location.range),
         })
@@ -1951,6 +2115,9 @@ impl Server {
             "name": symbol.name,
             "kind": symbol.kind.as_str(),
         });
+        if let Some(project) = symbol.project {
+            out["project_id"] = json!(project.to_string());
+        }
         if let Some(container) = &symbol.container {
             out["container"] = json!(container);
         }
@@ -1970,6 +2137,7 @@ impl Server {
         let mut info = json!({
             "name": self.ws.module_name(module),
             "project": self.project_of(module),
+            "project_id": self.project_id_of(module),
             "kind": self.ws.module_kind(module).map(module_kind_name),
             "version": self.ws.module_version(module),
             "line_count": self.ws.line_index(module).map(|i| i.line_count()),
@@ -2001,11 +2169,16 @@ impl Server {
                         | ProjectReference::Native { name, .. } => name.clone(),
                     })
                     .collect();
-                json!({
+                let mut info = json!({
                     "name": self.ws.project_name(*project),
+                    "project_id": project.to_string(),
                     "modules": self.ws.modules(*project).into_iter().map(|m| self.module_info(m)).collect::<Vec<_>>(),
                     "references": references,
-                })
+                });
+                if let Some(path) = self.ws.project_origin(*project) {
+                    info["path"] = json!(path.to_string_lossy());
+                }
+                info
             })
             .collect()
     }
@@ -2082,6 +2255,15 @@ fn str_arg<'a>(args: &'a Value, name: &str) -> Result<&'a str, Failure> {
     args.get(name)
         .and_then(Value::as_str)
         .ok_or_else(|| fail(codes::INVALID_ARGS, format!("missing `{name}` (a string)")))
+}
+
+/// The request's `project_id`, when it has one.
+fn project_id_arg(args: &Value) -> Result<Option<&str>, Failure> {
+    match args.get("project_id") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(id)) => Ok(Some(id)),
+        Some(_) => Err(fail(codes::INVALID_ARGS, "`project_id` is a string")),
+    }
 }
 
 /// A completion item: `label`, `kind`, and `symbol_id` when it has one.
@@ -2220,7 +2402,9 @@ fn available_references() -> Value {
 
 fn workspace_failure(error: WorkspaceError) -> Failure {
     match error {
-        WorkspaceError::DuplicateProject(_) | WorkspaceError::ProjectNameTaken { .. } => {
+        WorkspaceError::DuplicateProject(_)
+        | WorkspaceError::ProjectNameTaken { .. }
+        | WorkspaceError::SameNameInReferences { .. } => {
             fail(codes::DUPLICATE_PROJECT, error.to_string())
         }
         WorkspaceError::DuplicateModule(_) => fail(codes::DUPLICATE_MODULE, error.to_string()),

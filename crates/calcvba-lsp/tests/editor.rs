@@ -475,3 +475,100 @@ fn an_editor_and_another_program_work_on_one_text() {
     assert_eq!(now["text"], theirs);
     std::fs::remove_dir_all(folder).unwrap();
 }
+
+/// A folder with a project named VBAProject, whose Module1 has `procedure`.
+fn same_named(procedure: &str) -> (PathBuf, String) {
+    let folder = folder();
+    std::fs::write(
+        folder.join("Book.basproj"),
+        "<Project><PropertyGroup><ProjectName>VBAProject</ProjectName><OutputType>Library</OutputType></PropertyGroup><ItemGroup><Module Include=\"Module1.bas\"/></ItemGroup></Project>",
+    )
+    .unwrap();
+    let text = format!(
+        "Attribute VB_Name = \"Module1\"\r\nOption Explicit\r\nPublic Function {procedure}() As Long\r\n    {procedure} = 1\r\nEnd Function\r\nPublic Sub Main()\r\n    Debug.Print {procedure}()\r\nEnd Sub\r\n"
+    );
+    std::fs::write(folder.join("Module1.bas"), &text).unwrap();
+    (folder, text)
+}
+
+/// Break the document's call, wait for its error, and put it back.
+fn is_checked(editor: &mut Editor, uri: &str, text: &str) {
+    for (version, text, errors) in [
+        (2, text.replace("Debug.Print ", "Debug.Print Missing + "), 1),
+        (3, text.to_string(), 0),
+    ] {
+        editor.notify(
+            "textDocument/didChange",
+            json!({"textDocument": {"uri": uri, "version": version}, "contentChanges": [{"text": text}]}),
+        );
+        editor.diagnostics(uri, |found| found.len() == errors);
+    }
+}
+
+#[test]
+fn two_folders_with_projects_of_one_name_are_apart_in_one_editor() {
+    let (one, one_text) = same_named("Total");
+    let (two, two_text) = same_named("Total");
+    let mut editor = Editor::start(Some(&one), Backend::Private);
+    let first = editor.open(&one.join("Module1.bas"), &one_text);
+    // Its project file is found beside it.
+    let second = editor.open(&two.join("Module1.bas"), &two_text);
+    for uri in [&first, &second] {
+        let mut place = at(uri, 6, 17);
+        let definition = editor.request("textDocument/definition", place.clone());
+        assert_eq!(definition["uri"], **uri);
+        let uses = editor.request("textDocument/references", place.clone());
+        let uses = uses.as_array().unwrap();
+        assert_eq!(uses.len(), 3, "{uses:?}");
+        assert!(uses.iter().all(|found| found["uri"] == **uri), "{uses:?}");
+        place["newName"] = json!("Sum");
+        let renamed = editor.request("textDocument/rename", place);
+        let changes = renamed["changes"].as_object().unwrap();
+        assert_eq!(changes.keys().collect::<Vec<_>>(), [uri]);
+        assert_eq!(changes[uri].as_array().unwrap().len(), 3);
+    }
+    is_checked(&mut editor, &first, &one_text);
+    is_checked(&mut editor, &second, &two_text);
+    editor.exit();
+    std::fs::remove_dir_all(one).unwrap();
+    std::fs::remove_dir_all(two).unwrap();
+}
+
+#[test]
+fn two_editors_of_one_service_have_projects_of_one_name() {
+    let (one, one_text) = same_named("First");
+    let (two, two_text) = same_named("Second");
+    let endpoint = if cfg!(windows) {
+        format!(r"\\.\pipe\calcvba-lsp-names-{}", std::process::id())
+    } else {
+        one.join("service").to_string_lossy().into_owned()
+    };
+    {
+        let endpoint = endpoint.clone();
+        std::thread::spawn(move || {
+            calcvba_service::listen(&endpoint, calcvba_service::Server::new()).unwrap();
+        });
+    }
+    while calcvba_service::connect(&endpoint).is_err() {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let mut left = Editor::start(Some(&one), Backend::Endpoint(endpoint.clone()));
+    let mut right = Editor::start(Some(&two), Backend::Endpoint(endpoint));
+    let first = left.open(&one.join("Module1.bas"), &one_text);
+    let second = right.open(&two.join("Module1.bas"), &two_text);
+    for (editor, uri) in [(&mut left, &first), (&mut right, &second)] {
+        let uses = editor.request("textDocument/references", at(uri, 6, 17));
+        let uses = uses.as_array().unwrap();
+        assert_eq!(uses.len(), 3, "{uses:?}");
+        assert!(uses.iter().all(|found| found["uri"] == **uri), "{uses:?}");
+    }
+    is_checked(&mut left, &first, &one_text);
+    is_checked(&mut right, &second, &two_text);
+    left.exit();
+    // The first editor's project went with it; the second's is still there.
+    let uses = right.request("textDocument/references", at(&second, 6, 17));
+    assert_eq!(uses.as_array().unwrap().len(), 3);
+    right.exit();
+    std::fs::remove_dir_all(one).unwrap();
+    std::fs::remove_dir_all(two).unwrap();
+}

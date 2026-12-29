@@ -99,7 +99,7 @@ snake_case keys):
   "id": 7,
   "ok": true,
   "command": "symbol.at",
-  "protocol": "1.9",
+  "protocol": "1.10",
   "snapshot": 12,
   "data": { },
   "errors": [],
@@ -132,11 +132,13 @@ diagnostics are not the ones it last sent, and an empty list for a project
 that closed:
 
 ```json
-{"event": "diagnostics", "protocol": "1.9", "snapshot": 13, "data": {"project": "VBAProject", "diagnostics": [ ]}}
+{"event": "diagnostics", "protocol": "1.10", "snapshot": 13, "data": {"project": "VBAProject", "project_id": "project-0", "diagnostics": [ ]}}
 ```
 
 `diagnostics` is what the `diagnostics` command returns for the project at
-that snapshot. A query makes no event.
+that snapshot. A query makes no event. Of several open projects with one
+name, a client that did not ask for `same_project_names` gets events only
+for the one it opened (see [Projects of one name](#projects-of-one-name)).
 
 A client that asks for `module_text` events (1.3) gets one, before any
 `diagnostics` events, for each module of a project it opened (with the
@@ -156,7 +158,7 @@ carry) make no `module_text` event for it. An IDE on the shared service
 uses it to replace the text of a document another client changed:
 
 ```json
-{"event": "module_text", "protocol": "1.9", "snapshot": 21, "data": {"project": "Shared", "module": "Module2", "text": "Attribute VB_Name = ...", "version": 3}}
+{"event": "module_text", "protocol": "1.10", "snapshot": 21, "data": {"project": "Shared", "project_id": "project-2", "module": "Module2", "text": "Attribute VB_Name = ...", "version": 3}}
 ```
 
 A rename from another connection includes `previous_module` with the old
@@ -171,7 +173,8 @@ name and `module` with the new name, along with the updated text.
 | `protocol_mismatch` | `initialize` asked for another major version |
 | `unknown_command` | the command id is not in the catalogue |
 | `invalid_args` | a required argument is missing or has the wrong type |
-| `project_not_found` | no open project has that name |
+| `project_not_found` | no open project has that name or `project_id` |
+| `ambiguous_project` (1.10) | several open projects have that name; `details.projects` lists each with its `project_id` and `path` |
 | `module_not_found` | no module has that name, or the name is ambiguous |
 | `position_out_of_range` | the position is past the end of the module, or an edit range is reversed or splits a character |
 | `symbol_not_found` | nothing resolves at the position, or the symbol id is unknown |
@@ -195,17 +198,18 @@ name and `module` with the new name, along with the updated text.
 The first request on a session is `initialize`:
 
 ```json
-{"id": 1, "command": "initialize", "args": {"protocol": "1.9", "client": {"name": "dnakode", "version": "0.1"}, "position_encoding": "utf-16", "events": ["diagnostics"]}}
+{"id": 1, "command": "initialize", "args": {"protocol": "1.10", "client": {"name": "dnakode", "version": "0.1"}, "position_encoding": "utf-16", "events": ["diagnostics"], "same_project_names": true}}
 ```
 
 The response data:
 
 ```json
 {
-  "protocol": "1.9",
+  "protocol": "1.10",
   "server": {"name": "calcvba-service", "version": "0.1.0"},
   "position_encoding": "utf-16",
   "commands": ["initialize", "shutdown", "ping", "workspace.open", "..."],
+  "capabilities": ["class_headers", "same_project_names"],
   "events": ["diagnostics"],
   "workspace": "shared"
 }
@@ -216,11 +220,20 @@ The response data:
   (1.1 added `skills.call`, 1.2 `edit.pretty_list` and `pretty_list` on
   the module commands, 1.3 the `module_text` event and `module.save`, 1.4
   `workspace`, 1.5 `linked` on `module.set_text` and `module.change`, 1.6
-  `watch.check`, 1.7 a disk `path` on `module.add` and `module.rename`, and
-  1.8 `project.set_references` and `reference.available`, and 1.9
+  `watch.check`, 1.7 a disk `path` on `module.add` and `module.rename`,
+  1.8 `project.set_references` and `reference.available`, 1.9
   `declaration_errors` on `symbol.declared`, `library.types`,
   `library.members`, `project.members` and `symbol.search`, and the symbol
-  kind `library`).
+  kind `library`, and 1.10 `capabilities`, `same_project_names` and
+  `project_id`).
+- `capabilities` (1.10) names what the service can do beside its
+  `commands`. A client asks whether a name is there and compares no
+  versions. `class_headers`: a class or form module's text is its file's,
+  export header included (since 1.3). `same_project_names`: see [Projects
+  of one name](#projects-of-one-name). A later change that adds no command
+  adds a name.
+- `same_project_names` (1.10, default `false`) says that the client tells
+  projects of one name apart by `project_id`.
 - `position_encoding` is `utf-16` (the default: C# strings, Roslyn offsets)
   or `utf-8` (byte offsets). It sets what `column` and `offset` count.
 - `events` lists the events the client wants (`diagnostics`,
@@ -256,6 +269,9 @@ Names:
 
 - `project`: a project name, case-insensitive (`"VBAProject"`). Optional
   when one project is open.
+- `project_id` (1.10): an open project, as results name it. It goes beside
+  `project`, `module` or `symbol_id` in any command, and wins over the
+  project they name.
 - `module`: a module name (`"Module1"`), or `"Project.Module"` when two open
   projects have a module of that name. Case-insensitive.
 - `symbol_id`: a symbol's stable id (see Symbols).
@@ -263,6 +279,32 @@ Names:
 Any command may carry `"if_snapshot": N`: the command fails with
 `stale_snapshot` unless the current snapshot is `N`. Edits use it for
 optimistic concurrency (Roslyn's `TryApplyChanges`).
+
+### Projects of one name
+
+Many workbooks' projects are named `VBAProject`. From 1.10 two such projects
+can be open side by side, for a client that sends `"same_project_names":
+true` in `initialize`. For another client the second open is
+`duplicate_project`, as before.
+
+- `project_id` is an opaque string, valid while the service runs and never
+  given to another project. It is returned wherever a project's name is: in
+  `ProjectInfo`, `ModuleInfo`, declarations, references, changes,
+  diagnostics, symbols, search results, `module.save` and both events. Every
+  client gets it.
+- A plain project or module name is looked up among the projects the client
+  opened, then among all. When several match the command fails with
+  `ambiguous_project`; it never takes the first.
+- A `project_id` whose project is closed is `project_not_found`.
+- A `symbol_id` starts with its project's name, so it needs the `project_id`
+  beside it where names are equal. The project it is read from may also be
+  one that references the symbol's.
+- A project and the projects it references, directly or not, must still have
+  different names: the open, or the `project.set_references`, is
+  `duplicate_project`. An Office file opens all the same when a workbook it
+  references has the name of one already there; that reference is then not
+  found.
+- A reference with a file is found by that file, not by its name.
 
 ## Symbols
 
@@ -277,8 +319,9 @@ member of a referenced type library).
   "symbol_id": "function:vbaproject.module1.twice",
   "name": "Twice",
   "kind": "function",
+  "project_id": "project-0",
   "container": "VBAProject.Module1",
-  "declaration": {"module": "Module1", "range": {"start": {}, "end": {}}},
+  "declaration": {"project": "VBAProject", "project_id": "project-0", "module": "Module1", "range": {"start": {}, "end": {}}},
   "type": "Long",
   "signature": "Public Function Twice(ByVal x As Long) As Long"
 }
@@ -302,6 +345,8 @@ member of a referenced type library).
   (it is not checked, so an id still finds a `Sub` made a `Function`).
   Every name answers from the binder's error-tolerant semantic model, so
   a name refers to exactly what the compiler binds it to.
+- `project_id` (1.10) is the open project that declares the symbol, absent
+  for a library member.
 - `container` is the containing path as declared
   (`VBAProject.Module1.Main`), for display.
 - `kind` is one of `project`, `module`, `class`, `sub`, `function`,
@@ -335,7 +380,7 @@ the next run on it; 73 ms from process start to exit.
 
 | command | args | data |
 |---|---|---|
-| `workspace.open` | `path`: a `.basproj` or `.vbp`, or an Office file (`.xlsm`, `.xlam`, `.xlsb`, `.xls`, `.docm`, `.pptm`, ...) | `{projects: [ProjectInfo]}`, the requested project last; `duplicate_project` (nothing opened) when a project of the closure has the name of an open project read from another file or made in memory |
+| `workspace.open` | `path`: a `.basproj` or `.vbp`, or an Office file (`.xlsm`, `.xlam`, `.xlsb`, `.xls`, `.docm`, `.pptm`, ...) | `{projects: [ProjectInfo]}`, the requested project last; `duplicate_project` (nothing opened) when a project of the closure has the name of an open project read from another file or made in memory, unless the client sent `same_project_names` |
 | `workspace.close` | `project` | `{closed}`; its modules leave the workspace and projects referencing it no longer find it. On a listening service, a project another connected client opened stays open for it: `closed: false` (1.3) |
 | `workspace.open_inline` | `project: {name, modules: [{name, kind, text}], references?: [name]}` | `{projects: [ProjectInfo]}` |
 | `workspace.status` | | `{projects: [ProjectInfo]}` |
@@ -359,10 +404,12 @@ the workspace; the file is not written.
 | `module.remove` | `module` | `{}` |
 | `module.set_text` | `module`, `text`, `version?`, `pretty_list?`, `linked?` | `ModuleInfo` |
 | `module.change` | `module`, `changes: [{range, text}]`, `version?`, `pretty_list?`, `linked?` | `ModuleInfo` |
-| `module.save` | `module`, `expected_sha256?` | `{module, project, file, sha256}` |
+| `module.save` | `module`, `expected_sha256?` | `{module, project, project_id, file, sha256}` |
 
-- `ProjectInfo` is `{name, modules: [ModuleInfo], references: [name]}`;
-  `ModuleInfo` is `{name, project, kind, version, line_count, file?}`.
+- `ProjectInfo` is `{name, project_id, path?, modules: [ModuleInfo],
+  references: [name]}`; `path` (1.10) is the file the project was read from.
+  `ModuleInfo` is `{name, project, project_id, kind, version, line_count,
+  file?}`.
 - `kind` is `standard`, `class`, `document` or `form`.
 - `project.set_references` (1.8) gives an open project the references listed,
   in place of the ones it has, in one snapshot. Every module keeps its text,

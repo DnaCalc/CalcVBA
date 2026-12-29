@@ -119,7 +119,12 @@ pub fn rename_symbol(session: &mut Session, args: &Args) -> Result<Value, Comman
     let anchor = nav::anchor(session, args)?;
     let symbol = nav::target_symbol(session, &anchor)?;
     let key = symbol.key.as_str().to_string();
-    let plan = match session.ws.rename_symbol(&key, &new_name) {
+    // The key names its project as the anchor's project does.
+    let renamed = match session.ws.module_project(anchor.module) {
+        Some(project) => session.ws.rename_symbol_in(project, &key, &new_name),
+        None => session.ws.rename_symbol(&key, &new_name),
+    };
+    let plan = match renamed {
         Ok(plan) => plan,
         Err(error) => return Err(refusal(session, error, &symbol, &key)),
     };

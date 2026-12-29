@@ -593,6 +593,27 @@ impl Session {
         self.ws.module_name(module).unwrap_or("?")
     }
 
+    /// The project named `name`: this workspace's own, else the only other
+    /// project of the name that the service has open.
+    pub(crate) fn project_named(&self, name: &str) -> Option<ProjectId> {
+        let named = self.ws.projects_by_name(name);
+        let own = named.iter().find(|p| self.projects.contains(p));
+        own.or(match named.as_slice() {
+            [only] => Some(only),
+            _ => None,
+        })
+        .copied()
+    }
+
+    /// Whether `module`'s project can be told by its name here: a project
+    /// the service has open beside this workspace can have the name of one
+    /// of its own, and is then another workspace's to work on.
+    fn can_name(&self, module: ModuleId) -> bool {
+        self.ws.module_project(module).is_some_and(|project| {
+            self.project_named(self.ws.project_name(project)) == Some(project)
+        })
+    }
+
     /// `Project.Module`, or just `Module` in a one-project workspace.
     pub fn qualified_module(&self, module: ModuleId) -> String {
         let name = self.module_name(module);
@@ -653,7 +674,10 @@ impl Session {
                     Some(container.join(path.file_name()?))
                 });
                 if let Some(resolved) = resolved
-                    && let Some((module, _)) = self.files.iter().find(|(_, f)| f.path == resolved)
+                    && let Some((module, _)) = self
+                        .files
+                        .iter()
+                        .find(|(m, f)| f.path == resolved && self.can_name(**m))
                 {
                     return Ok(*module);
                 }
@@ -662,10 +686,11 @@ impl Session {
                 let named: Vec<ModuleId> = self
                     .files
                     .iter()
-                    .filter(|(_, f)| {
-                        f.path
-                            .file_name()
-                            .is_some_and(|n| n.eq_ignore_ascii_case(candidate.as_os_str()))
+                    .filter(|(m, f)| {
+                        self.can_name(**m)
+                            && f.path
+                                .file_name()
+                                .is_some_and(|n| n.eq_ignore_ascii_case(candidate.as_os_str()))
                     })
                     .map(|(m, _)| *m)
                     .collect();
@@ -679,10 +704,11 @@ impl Session {
             ));
         }
         let (project, module_name) = match name.split_once('.') {
-            Some((project, module)) if self.ws.project_by_name(project).is_some() => {
-                (self.ws.project_by_name(project), module)
-            }
-            _ => (None, name),
+            Some((project, module)) => match self.project_named(project) {
+                Some(project) => (Some(project), module),
+                None => (None, name),
+            },
+            None => (None, name),
         };
         let projects: Vec<ProjectId> = match project {
             Some(p) => vec![p],

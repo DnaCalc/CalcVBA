@@ -250,7 +250,7 @@ pub fn resolve(session: &Session, symbol: &str) -> Result<Vec<Decl>, CommandErro
     }
     let mut scopes: Vec<(Vec<ModuleId>, &[&str])> = Vec::new();
     if parts.len() >= 2
-        && let Some(project) = session.ws.project_by_name(parts[0])
+        && let Some(project) = session.project_named(parts[0])
         && let Some(module) = session.ws.module_by_name(project, parts[1])
     {
         scopes.push((vec![module], &parts[2..]));

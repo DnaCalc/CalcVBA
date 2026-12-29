@@ -137,7 +137,7 @@ impl Solution {
         let mut kind_of = |symbol: &calcvba_bind::SemanticSymbol| {
             *kinds
                 .entry(symbol.key.as_str().to_string())
-                .or_insert_with(|| self.bound_kind(symbol))
+                .or_insert_with(|| self.bound_kind(project, symbol))
         };
         for symbol in &model.symbols {
             if let Some(declaration) = symbol.declaration.as_ref().filter(|d| here(d)) {

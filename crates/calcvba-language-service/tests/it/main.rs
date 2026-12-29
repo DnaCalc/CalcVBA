@@ -20,5 +20,6 @@ mod robustness;
 mod signature;
 mod snapshots;
 mod symbols;
+mod type_libraries;
 mod types;
 mod vbe_compile;

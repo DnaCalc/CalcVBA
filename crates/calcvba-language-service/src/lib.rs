@@ -26,6 +26,7 @@ pub mod signature;
 pub mod symbols;
 mod syntax;
 pub mod text;
+pub mod type_libraries;
 mod vba_library;
 pub mod workspace;
 

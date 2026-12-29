@@ -705,6 +705,84 @@ End Sub\n",
     );
 }
 
+/// A class's public variables answer through an Object variable too: they convert what they are
+/// given, take only what fits, and hide what is private.
+#[test]
+fn linux_native_public_variables_are_late_bound() {
+    let directory = Directory::new("late-field");
+    let options = directory.project_modules(
+        "Exe",
+        "",
+        &[
+            (
+                "Code.bas",
+                "Attribute VB_Name = \"Code\"\n\
+Public Sub Main()\n\
+    Dim r As Object, v As Variant, n As Long\n\
+    Set r = New Rec\n\
+    Debug.Print \"start\"; r.Value; \"[\"; r.Name; \"]\"; IsEmpty(r.Anything); r.Other Is Nothing\n\
+    r.Value = 3: r.Name = 12: r.Anything = \"text\"\n\
+    r.value = r.Value + 1.5\n\
+    Debug.Print \"set\"; r.Value; r.Name; \" \"; r.Anything; \" \"; TypeName(r.Value); \" \"; TypeName(r.Name)\n\
+    Set r.Other = New Other\n\
+    r.Other.Value = 7: n = r.Other.Value\n\
+    Debug.Print \"nested\"; n; TypeName(r.Other)\n\
+    Set v = r: v.Value = \"8\"\n\
+    Debug.Print \"variant\"; v.Value\n\
+    CallByName r, \"Value\", VbLet, 9\n\
+    Debug.Print \"by name\"; CallByName(r, \"Value\", VbGet)\n\
+    Set r.Items = New Collection: r.Items.Add \"first\"\n\
+    Debug.Print \"index \"; r.Items(1); r.Items.Count\n\
+    On Error Resume Next\n\
+    r.Value = \"text\": Say r.Value\n\
+    r.Hidden = 1: Say r.Value\n\
+    n = r.Hidden: Say n\n\
+    r.Missing = 1: Say 0\n\
+    Set r.Value = New Rec: Say r.Value\n\
+    n = r.Value(1): Say n\n\
+    Set r = Nothing: r.Value = 1: Say 0\n\
+End Sub\n\
+Private Sub Say(ByVal value As Variant)\n\
+    Debug.Print \"error\"; Err.Number; value\n\
+    Err.Clear\n\
+End Sub\n",
+            ),
+            (
+                "Rec.cls",
+                "VERSION 1.0 CLASS\nBEGIN\n  MultiUse = -1\nEND\nAttribute VB_Name = \"Rec\"\n\
+Public Value As Double\nPublic Name As String\nPublic Anything As Variant\n\
+Public Other As Object\nPublic Items As Collection\nPrivate Hidden As Long\n",
+            ),
+            (
+                "Other.cls",
+                "VERSION 1.0 CLASS\nBEGIN\n  MultiUse = -1\nEND\nAttribute VB_Name = \"Other\"\n\
+Private held As Long\n\
+Public Property Get Value() As Variant\nValue = held\nEnd Property\n\
+Public Property Let Value(ByVal v As Variant)\nheld = v * 10\nEnd Property\n",
+            ),
+        ],
+    );
+    let lines = executable_matches_the_engines(&options);
+    assert_eq!(
+        lines,
+        [
+            "start 0 []TrueTrue",
+            "set 4.5 12 text Double String",
+            "nested 70 Other",
+            "variant 8",
+            "by name 9",
+            "index first 1",
+            "error 13  9",
+            "error 438  9",
+            "error 438  70",
+            "error 438  0",
+            "error 438  9",
+            "error 451  70",
+            "error 91  0"
+        ]
+    );
+}
+
 /// Excel stores the infinity in the element or field and raises the error after that, so an
 /// index out of range (9) comes before the error of the expression.
 #[test]

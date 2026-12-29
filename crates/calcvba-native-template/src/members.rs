@@ -661,6 +661,104 @@ fn prepared_value(
     Ok(value)
 }
 
+/// A late-bound read or write of a project object's public variable. The calls of its procedures
+/// are compiled, so any other member that gets here is one the object doesn't have (438).
+/// Arguments of a read index the object that the variable holds; see [`indexed_field`].
+fn field_member(
+    receiver: &ObjectRef,
+    call: &DynamicMemberCall,
+    values: &[Variant],
+) -> Result<Variant, TypedFault> {
+    use calcvba_runtime::{RuntimeMemberBacking, RuntimeMemberInvokeKind, RuntimeValueType};
+    let standard = |error: calcvba_rt_abi::Fault| fault(error.code);
+    let kind = match call.kind {
+        DynamicMemberKind::Method => RuntimeMemberInvokeKind::Method,
+        DynamicMemberKind::Get => RuntimeMemberInvokeKind::PropertyGet,
+        DynamicMemberKind::Let => RuntimeMemberInvokeKind::PropertyLet,
+        DynamicMemberKind::Set => RuntimeMemberInvokeKind::PropertySet,
+    };
+    let descriptor = receiver.class_descriptor();
+    let member = match call.name.as_deref() {
+        Some(name) => calcvba_rt_abi::resolve_project_member_for_call(
+            &mut calcvba_runtime::RuntimeDispatchPlanCache::default(),
+            descriptor,
+            None,
+            name,
+            kind,
+            values.is_empty(),
+            calcvba_rt_abi::MemberAccess::of_call(false, true),
+        ),
+        None => calcvba_rt_abi::resolve_project_default_member(
+            descriptor,
+            kind,
+            values.is_empty(),
+            true,
+        ),
+    }
+    .map_err(standard)?;
+    let RuntimeMemberBacking::Field(field) = member.backing else {
+        return Err(fault(438));
+    };
+    match (kind, values) {
+        (RuntimeMemberInvokeKind::Method | RuntimeMemberInvokeKind::PropertyGet, []) => {
+            let value = receiver
+                .project_field_get(field)
+                .unwrap_or_else(Variant::empty);
+            let target = member.return_type.unwrap_or(RuntimeValueType::Variant);
+            calcvba_rt_abi::coerce_value_for_runtime_type(&value, target).map_err(standard)
+        }
+        (RuntimeMemberInvokeKind::PropertyLet, [value]) => {
+            if value.vtype() == calcvba_runtime::VarType::Object {
+                return Err(fault(438));
+            }
+            let target = member
+                .params
+                .last()
+                .map_or(RuntimeValueType::Variant, |parameter| parameter.value_type);
+            let value =
+                calcvba_rt_abi::coerce_value_for_runtime_type(value, target).map_err(standard)?;
+            receiver.project_field_set(field, value);
+            Ok(Variant::empty())
+        }
+        (RuntimeMemberInvokeKind::PropertySet, [value]) => {
+            if value.vtype() != calcvba_runtime::VarType::Object {
+                return Err(fault(424));
+            }
+            receiver.project_field_set(field, value.clone());
+            Ok(Variant::empty())
+        }
+        _ => Err(fault(450)),
+    }
+}
+
+/// The object that the arguments of a late-bound read index, as in `bag.Things(1)`, where
+/// `Things` is a public variable: its default member takes them.
+fn indexed_field(
+    receiver: &ObjectRef,
+    call: &DynamicMemberCall,
+) -> Option<Result<ObjectRef, TypedFault>> {
+    let reads = matches!(
+        call.kind,
+        DynamicMemberKind::Method | DynamicMemberKind::Get
+    );
+    if !reads
+        || call.arguments.is_empty()
+        || !receiver.is_project_instance()
+        || receiver.native_collection_snapshot().is_some()
+    {
+        return None;
+    }
+    let read = DynamicMemberCall {
+        name: call.name.clone(),
+        kind: DynamicMemberKind::Get,
+        arguments: Vec::new(),
+    };
+    Some(field_member(receiver, &read, &[]).and_then(|value| {
+        let value = calcvba_rt_abi::indexed_object(value).map_err(|error| fault(error.code))?;
+        value.as_object_ref().ok_or_else(|| fault(91))
+    }))
+}
+
 unsafe fn invoke(
     context: *mut Context,
     metadata: *const u8,
@@ -872,10 +970,18 @@ unsafe fn invoke(
                 {
                     value.by_ref = false;
                 }
-                let dynamic = DynamicMemberCall {
+                let mut dynamic = DynamicMemberCall {
                     name,
                     kind,
                     arguments: specs,
+                };
+                let receiver = match indexed_field(&receiver, &dynamic) {
+                    Some(object) => {
+                        dynamic.name = None;
+                        dynamic.kind = DynamicMemberKind::Get;
+                        object?
+                    }
+                    None => receiver,
                 };
                 let actuals = &mut values[base..];
                 let result = if receiver.native_collection_snapshot().is_some() {
@@ -892,7 +998,7 @@ unsafe fn invoke(
                     )
                     .map_err(fault)
                 } else if receiver.is_project_instance() {
-                    Err(fault(438))
+                    field_member(&receiver, &dynamic, actuals)
                 } else if let Some(result) =
                     own_dispatch(&receiver, &dynamic, actuals, typed_context)
                 {

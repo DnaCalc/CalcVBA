@@ -19,12 +19,21 @@ use crate::SharedTypeLibResolver;
 const RECHECK_AFTER: Duration = Duration::from_secs(1);
 
 /// How much is kept: types, with each library counted as one more. Excel has 275 that a project
-/// can reach. The library looked at longest ago goes first.
+/// can reach. The library looked at longest ago goes first. More is kept for as long as the
+/// libraries that make it up are in use ([`IN_USE_FOR`]).
 const MOST_KEPT: usize = 2_000;
+
+/// A library looked at within this time is in use and stays, also over the limit: else the
+/// libraries of one large project push each other out, and each analysis reads them all again.
+const IN_USE_FOR: Duration = Duration::from_secs(60);
 
 /// The registered libraries and those the engine describes, one cache for the process.
 pub(crate) fn installed() -> SharedTypeLibResolver {
     static INSTALLED: OnceLock<Arc<CachedTypeLibraries>> = OnceLock::new();
+    // A browser has no registered libraries, and `Instant::now` panics there.
+    if cfg!(target_family = "wasm") {
+        return Arc::new(CatalogTypeLibResolver);
+    }
     INSTALLED
         .get_or_init(|| Arc::new(CachedTypeLibraries::installed(RECHECK_AFTER)))
         .clone()
@@ -71,6 +80,7 @@ pub struct CachedTypeLibraries {
     read: Box<Read>,
     recheck_after: Duration,
     limit: usize,
+    in_use_for: Duration,
     /// By the request for the whole library.
     libraries: Mutex<HashMap<Key, Library>>,
 }
@@ -128,13 +138,19 @@ impl CachedTypeLibraries {
             }),
             recheck_after,
             limit: MOST_KEPT,
+            in_use_for: IN_USE_FOR,
             libraries: Mutex::default(),
         }
     }
 
-    /// Keeps no more than `limit` types and libraries together, but always the library in use.
-    pub fn limited_to(self, limit: usize) -> Self {
-        Self { limit, ..self }
+    /// Keeps no more than `limit` types and libraries together, except for libraries looked at
+    /// within `in_use_for`.
+    pub fn limited_to(self, limit: usize, in_use_for: Duration) -> Self {
+        Self {
+            limit,
+            in_use_for,
+            ..self
+        }
     }
 
     /// What [`CatalogTypeLibResolver`] reads.
@@ -199,7 +215,9 @@ impl CachedTypeLibraries {
         while kept > self.limit {
             let oldest = libraries
                 .iter()
-                .filter(|(key, _)| *key != in_use)
+                .filter(|(key, library)| {
+                    *key != in_use && library.checked.elapsed() >= self.in_use_for
+                })
                 .min_by_key(|(_, library)| library.checked)
                 .map(|(key, _)| key.clone());
             let Some(library) = oldest.and_then(|key| libraries.remove(&key)) else {

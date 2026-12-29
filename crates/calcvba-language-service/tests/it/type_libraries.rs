@@ -354,13 +354,15 @@ fn stdole_gives_a_font_and_then_a_picture() {
 /// The types of a library have one list of constants, and an analysis is given what was kept.
 #[test]
 fn what_is_kept_is_shared() {
-    let cache = CachedTypeLibraries::installed(HOUR);
-    let ask = |ty| {
-        cache
-            .resolve_shared(&library(SCRIPTING, "Scripting", ty))
-            .unwrap()
+    // The engine describes Excel where no library is registered.
+    let (guid, name, class) = if cfg!(windows) {
+        (SCRIPTING, "Scripting", "Dictionary")
+    } else {
+        (EXCEL, "Excel", "Range")
     };
-    let (whole, one, again) = (ask(None), ask(Some("Dictionary")), ask(Some("Dictionary")));
+    let cache = CachedTypeLibraries::installed(HOUR);
+    let ask = |ty| cache.resolve_shared(&library(guid, name, ty)).unwrap();
+    let (whole, one, again) = (ask(None), ask(Some(class)), ask(Some(class)));
     assert!(Arc::ptr_eq(one.metadata(), again.metadata()));
     if cfg!(windows) {
         assert!(!whole.metadata().constants.is_empty());
@@ -447,7 +449,8 @@ fn a_changed_registration_is_read_again() {
 #[test]
 fn only_so_much_is_kept() {
     let read = Recorded::new(EmbeddedTypeLibResolver);
-    let cache = CachedTypeLibraries::new(read.clone(), unchanged, HOUR).limited_to(6);
+    let cache =
+        CachedTypeLibraries::new(read.clone(), unchanged, HOUR).limited_to(6, Duration::ZERO);
     let ask = |name: &str, ty: &str| {
         assert!(cache.resolve(&library(EXCEL, name, Some(ty))).is_some());
         read.count()
@@ -476,6 +479,29 @@ fn only_so_much_is_kept() {
         assert_eq!(ask("E", ty), before, "{ty}");
     }
     assert_eq!(ask("A", "Range"), before + 1);
+}
+
+/// They are in use together, so neither pushes the other out.
+#[test]
+fn the_libraries_of_one_project_are_kept_over_the_limit() {
+    let text = "Sub Main()\r\n    Dim a As Excel.Range, b As Other.Worksheet\r\nEnd Sub\r\n";
+    let mut manifest = with_reference("Excel", EXCEL, text);
+    let other = with_reference("Other", EXCEL, text);
+    manifest.references.extend(other.references);
+    let read = Recorded::new(EmbeddedTypeLibResolver);
+    let cache = CachedTypeLibraries::new(read.clone(), unchanged, HOUR).limited_to(6, HOUR);
+    let first = bound(&manifest, &cache);
+    assert!(first.is_ok(), "{first:?}");
+    let reads = read.count();
+    for name in ["Excel", "Other"] {
+        let asked = read.asked.lock().unwrap();
+        let types = asked
+            .iter()
+            .filter(|request| request.reference_name == name);
+        assert!(types.count() > 6, "{name}");
+    }
+    assert_eq!(bound(&manifest, &cache), first);
+    assert_eq!(read.count(), reads, "read again");
 }
 
 fn with_reference(name: &str, guid: &str, text: &str) -> SymbolProjectManifest {

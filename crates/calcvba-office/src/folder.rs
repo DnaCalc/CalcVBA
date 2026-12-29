@@ -4,6 +4,7 @@ use crate::{
 };
 use std::{
     collections::BTreeMap,
+    io::Write,
     path::{Path, PathBuf},
 };
 
@@ -145,7 +146,7 @@ fn inside(root: &Path, include: &str) -> Result<PathBuf> {
 }
 
 impl Project {
-    /// Export to a new directory. Source Attributes are never duplicated in XML.
+    /// Export to a new or empty directory. Source Attributes are never duplicated in XML.
     pub fn export_folder(&self, destination: impl AsRef<Path>) -> Result<PathBuf> {
         self.validate()?;
         crate::storage::check_protection(&self.project_stream)?;
@@ -153,8 +154,11 @@ impl Project {
             return Err(invalid("project name cannot be used as a filename"));
         }
         let destination = destination.as_ref();
-        if destination.exists() {
-            return Err(invalid("project export directory already exists"));
+        let made = destination.exists();
+        if made && !(destination.is_dir() && std::fs::read_dir(destination)?.next().is_none()) {
+            return Err(invalid(
+                "project export directory already exists and is not an empty folder",
+            ));
         }
         let mut files = Vec::<(String, Vec<u8>)>::new();
         let mut xml = "<Project Sdk=\"CalcVBA.Sdk\">\n  <PropertyGroup>\n".to_owned();
@@ -345,9 +349,12 @@ impl Project {
         // Check the generated file through the ordinary project parser too.
         calcvba_project::parse_basproj_xml(&xml).map_err(invalid)?;
         files.push((name.clone(), xml.into_bytes()));
-        std::fs::create_dir(destination)?;
+        if !made {
+            std::fs::create_dir(destination)?;
+        }
         for (name, bytes) in files {
-            std::fs::write(destination.join(name), bytes)?;
+            // Never over a file that has come there since the folder was looked at.
+            std::fs::File::create_new(destination.join(name))?.write_all(&bytes)?;
         }
         Ok(destination.join(name))
     }

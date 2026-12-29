@@ -2518,6 +2518,9 @@ pub(crate) fn registered_clsid_from_prog_id(
     if prog_id.is_empty() || prog_id.contains(['\\', '\0']) {
         return Err(format!("invalid ProgID `{prog_id}`"));
     }
+    if let Some(clsid) = manifest_clsid_from_prog_id(prog_id) {
+        return Ok(clsid);
+    }
     // CLSIDFromProgID can register an OLE 1 identity for an unknown name.
     // Activation and metadata discovery must only read existing registration.
     let text = reg_query_default_string(&format!("{prog_id}\\CLSID")).map_err(|error| {
@@ -2535,6 +2538,79 @@ pub(crate) fn registered_clsid_from_prog_id(
         data3: id.data3,
         data4: id.data4,
     })
+}
+
+/// The class a program's manifest gives `prog_id`, which comes before the registry's: that is
+/// how a component beside a program serves it without being registered.
+#[cfg(target_os = "windows")]
+fn manifest_clsid_from_prog_id(prog_id: &str) -> Option<windows_sys::core::GUID> {
+    use windows_sys::Win32::System::{
+        ApplicationInstallationAndServicing::{
+            ACTCTX_SECTION_KEYED_DATA, FindActCtxSectionStringW,
+        },
+        Com::CLSIDFromProgID,
+    };
+    /// ACTIVATION_CONTEXT_SECTION_COM_PROGID_REDIRECTION (winnt.h).
+    const PROG_IDS: u32 = 7;
+    let name: Vec<u16> = prog_id.encode_utf16().chain(Some(0)).collect();
+    // SAFETY: the name is NUL-terminated, both results are plain data of this frame, and no
+    // reference to the context is asked for. CLSIDFromProgID runs only for a name the active
+    // context holds, so it answers from there and registers nothing.
+    unsafe {
+        let mut found: ACTCTX_SECTION_KEYED_DATA = std::mem::zeroed();
+        found.cbSize = std::mem::size_of::<ACTCTX_SECTION_KEYED_DATA>() as u32;
+        if FindActCtxSectionStringW(0, std::ptr::null(), PROG_IDS, name.as_ptr(), &mut found) == 0 {
+            return None;
+        }
+        let mut clsid = std::mem::zeroed();
+        (CLSIDFromProgID(name.as_ptr(), &mut clsid) >= 0).then_some(clsid)
+    }
+}
+
+#[cfg(all(test, target_os = "windows"))]
+#[test]
+fn a_manifest_names_a_class_that_is_not_registered() {
+    use windows_sys::Win32::System::ApplicationInstallationAndServicing::{
+        ACTCTXW, ActivateActCtx, CreateActCtxW, DeactivateActCtx, ReleaseActCtx,
+    };
+    let name = format!("CalcVBA.ManifestOnly{}", std::process::id());
+    let path = std::env::temp_dir().join(format!("{name}.manifest"));
+    std::fs::write(
+        &path,
+        format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <assemblyIdentity type="win32" name="{name}" version="1.0.0.0" processorArchitecture="amd64" />
+  <file name="absent.dll"><comClass clsid="{{4B0C5E0B-6B1B-4B39-9E0F-0C2A35D7A111}}" progid="{name}" threadingModel="Apartment" /></file>
+</assembly>
+"#
+        ),
+    )
+    .unwrap();
+    let source: Vec<u16> = path
+        .to_string_lossy()
+        .encode_utf16()
+        .chain(Some(0))
+        .collect();
+    assert!(registered_clsid_from_prog_id(&name).is_err());
+    // SAFETY: the description lives through the call, and the context is left and released
+    // on this thread.
+    let found = unsafe {
+        let mut description: ACTCTXW = std::mem::zeroed();
+        description.cbSize = std::mem::size_of::<ACTCTXW>() as u32;
+        description.lpSource = source.as_ptr();
+        let context = CreateActCtxW(&description);
+        assert_ne!(context as isize, -1);
+        let mut cookie = 0;
+        assert_ne!(ActivateActCtx(context, &mut cookie), 0);
+        let found = registered_clsid_from_prog_id(&name);
+        DeactivateActCtx(0, cookie);
+        ReleaseActCtx(context);
+        found
+    };
+    std::fs::remove_file(path).unwrap();
+    assert!(found.is_ok());
+    assert!(registered_clsid_from_prog_id(&name).is_err());
 }
 
 #[cfg(all(test, target_os = "windows"))]

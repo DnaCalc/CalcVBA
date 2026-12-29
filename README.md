@@ -134,6 +134,10 @@ checks the private Counter server with early-bound C#, VM3, JIT and AOT clients,
 then unregisters its HKCU entries. Add `-OracleSession <owned-session>` to check
 the same server with Office in an existing owned Excel session.
 
+On Windows a COM component can lie beside a program without being registered: name its
+assembly in `<Program>.exe.manifest`, and `CreateObject` finds the ProgIDs that
+assembly's manifest gives before the registered ones.
+
 `Debug.Print` writes to standard error. A program reads its input and writes its
 output with `FileSystemObject.GetStandardStream(StdIn)` and `(StdOut)`. On Windows
 that is Microsoft's own class. Under `run` on other systems the streams are UTF-8,

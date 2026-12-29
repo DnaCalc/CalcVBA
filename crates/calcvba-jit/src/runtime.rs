@@ -2360,8 +2360,11 @@ pub(crate) unsafe fn order_project_member_call_args(
     Ok((ordered, rest))
 }
 
-/// The default values of the objects a member call gives to parameters of a plain type, read
-/// before the callee's frame is made because each read may run code.
+/// The arguments of a member call that reads the default value of an object for a parameter of a
+/// plain type, each converted for its parameter; empty for a call that reads none. A read may run
+/// code, so they are worked out before the callee's frame is made, and in their order: one that
+/// doesn't convert stops the call before the next is read, and one that is a variable's value
+/// has the value from before the reads after it.
 /// # Safety
 /// State and run are the matching live roots of the current compiled call, with no borrow live.
 pub(crate) unsafe fn member_argument_defaults(
@@ -2370,37 +2373,88 @@ pub(crate) unsafe fn member_argument_defaults(
     func: &CalcFunc,
     args: &[JitCallArgDesc],
 ) -> Result<Vec<Option<Variant>>, i32> {
-    let mut defaults = Vec::new();
-    for (index, (arg, formal)) in args
-        .iter()
-        .zip(
-            func.locals
-                .iter()
-                .skip(hidden_me_receiver_param_count(func)),
-        )
-        .enumerate()
-    {
-        let copied = match arg.kind {
-            JIT_CALL_ARG_BYVAL_VARIANT | JIT_CALL_ARG_BYREF_COPY => true,
-            JIT_CALL_ARG_BYREF_ALIAS => formal.param.as_ref().is_some_and(|param| !param.by_ref),
-            _ => false,
+    let formals = &func.locals[hidden_me_receiver_param_count(func)..];
+    let copied = |arg: &JitCallArgDesc, formal: &CalcLocal| {
+        let Some(param) = formal.param.as_ref().filter(|param| !param.variadic) else {
+            return false;
         };
-        if !copied {
-            continue;
+        match arg.kind {
+            JIT_CALL_ARG_BYVAL_VARIANT | JIT_CALL_ARG_BYREF_COPY => true,
+            JIT_CALL_ARG_BYREF_ALIAS => !param.by_ref,
+            _ => false,
         }
-        // SAFETY: the borrow ends before the default value is read.
-        let value = call_arg_variant_value(unsafe { &*run }, *arg);
-        if let Some(value) = value
-            && calcvba_rt_abi::argument_reads_default_value(&value, formal)
-        {
-            defaults.resize(index, None);
-            // SAFETY: the caller's contract, and no borrow of the run is live.
-            defaults.push(Some(unsafe {
-                crate::helpers::arithmetic_value_for_jit(state, run, value)
-            }?));
+    };
+    {
+        // SAFETY: the caller's contract; the borrow ends before any default value is read.
+        let run = unsafe { &*run };
+        let reads = args.iter().zip(formals).any(|(arg, formal)| {
+            copied(arg, formal)
+                && call_arg_variant_value(run, *arg).is_some_and(|value| {
+                    calcvba_rt_abi::argument_reads_default_value(&value, formal)
+                })
+        });
+        if !reads {
+            return Ok(Vec::new());
         }
     }
-    Ok(defaults)
+    let mut converted = Vec::with_capacity(args.len());
+    for (arg, formal) in args.iter().zip(formals) {
+        if arg.kind == JIT_CALL_ARG_BYREF_ALIAS {
+            // SAFETY: the caller's contract; the borrow ends with this check.
+            let run = unsafe { &*run };
+            if let Some(alias) = current_frame_slot(run, arg.area as u32, arg.index as u32) {
+                require_alias_type(run, alias, formal)
+                    // SAFETY: the caller's contract.
+                    .map_err(|error| unsafe {
+                        calcvba_rt_abi::seat_fault(state, Fault::from_arith(error))
+                    })?;
+            }
+        }
+        let value = copied(arg, formal)
+            // SAFETY: the borrow ends before the default value is read.
+            .then(|| call_arg_variant_value(unsafe { &*run }, *arg))
+            .flatten();
+        let Some(mut value) = value else {
+            converted.push(None);
+            continue;
+        };
+        if calcvba_rt_abi::argument_reads_default_value(&value, formal) {
+            // SAFETY: the caller's contract, and no borrow of the run is live.
+            value = unsafe { crate::helpers::arithmetic_value_for_jit(state, run, value) }?;
+        }
+        converted.push(Some(
+            if formal.param.as_ref().is_some_and(|param| param.by_ref) {
+                // SAFETY: the caller's contract.
+                unsafe { coerce_call_arg_for_param(state, &formal.ty, value) }?
+            } else {
+                calcvba_rt_abi::coerce_project_argument(&value, formal)
+                    // SAFETY: the caller's contract.
+                    .map_err(|error| unsafe {
+                        calcvba_rt_abi::seat_fault(state, Fault::from_arith(error))
+                    })?
+            },
+        ));
+    }
+    Ok(converted)
+}
+
+/// [`calcvba_rt_abi::require_byref_type`] for the caller's slot `alias`. A temporary is a variable
+/// only as the reference to an element or a field.
+fn require_alias_type(
+    run: &JitRun,
+    alias: SlotAlias,
+    formal: &CalcLocal,
+) -> Result<(), calcvba_eval::arith::ArithError> {
+    let Some(cell) = slot_alias_ref(run, alias) else {
+        return Ok(());
+    };
+    if alias.area == AREA_TEMP && cell.byref_target().is_none() {
+        return Ok(());
+    }
+    match alias_declared_type(run, alias) {
+        Some(declared) => calcvba_rt_abi::require_byref_type(formal, declared, Some(cell)),
+        None => Ok(()),
+    }
 }
 
 // SAFETY CONTRACT: `state` must be null or the exact live, uniquely borrowed,
@@ -2527,15 +2581,10 @@ pub(crate) unsafe fn seed_jit_member_frame_args(
                     area: arg.area as u32,
                     index: arg.index as u32,
                 };
-                let Some(cell) = slot_alias_ref(run, alias) else {
+                if slot_alias_ref(run, alias).is_none() {
                     return ST_FAULT;
-                };
-                // A temporary is a variable only as the reference to an element or a field.
-                if (alias.area != AREA_TEMP || cell.byref_target().is_some())
-                    && let Some(declared) = alias_declared_type(run, alias)
-                    && let Err(error) =
-                        calcvba_rt_abi::require_byref_type(param, declared, Some(cell))
-                {
+                }
+                if let Err(error) = require_alias_type(run, alias, param) {
                     // SAFETY: the enclosing call owns the live same-thread error state.
                     return unsafe { calcvba_rt_abi::seat_fault(state, Fault::from_arith(error)) };
                 }

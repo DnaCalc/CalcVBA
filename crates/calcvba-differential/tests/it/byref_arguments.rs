@@ -201,3 +201,75 @@ End Sub
         ]
     );
 }
+
+/// A late-bound call converts its arguments one after the other: after one that fails, no
+/// default property of a later one is read. Each line has the error and the number of reads.
+#[test]
+fn a_failed_member_argument_stops_the_reads_after_it() {
+    let lines = said(
+        r#"Public reads As Long, changes As Long
+Sub Main()
+    Dim p As Object, missing As Object, s As String, n As Long
+    Set p = New Rec
+    On Error Resume Next
+    p.Take "bad", p: Told "later"
+    p.Take p, "bad": Told "earlier"
+    p.Take 7, p: Told "good"
+    p.Take p, p: Told "both"
+    p.Take "bad", missing: Told "Nothing later"
+    p.Take 7, missing: Told "Nothing"
+    CallByName p, "Take", VbMethod, "bad", p: Told "by name"
+    p.Take y:=p, x:="bad": Told "named"
+    p.Cell("bad") = p: Told "Let"
+    changes = 3: p.Take changes, p: Told "variable before"
+    changes = 3: p.Take p, changes: Told "variable after"
+    p.Three n, "bad", p: Told "ByRef"
+    s = "1": p.Three s, 2, p: Told "other ByRef type"
+    p.Three n, p, s: Told "other ByRef type later"
+    CallByName p, "Three", VbMethod, n, p, s: Told "the same by name"
+End Sub
+Private Sub Told(ByVal what As String)
+    Say what & ":", Err.Number, reads
+    Err.Clear: reads = 0
+End Sub
+"#,
+        r#"Public Sub Take(ByVal x As Long, ByVal y As Long)
+    Say x, y
+End Sub
+Public Sub Three(x As Long, ByVal y As Long, z As Double)
+End Sub
+Public Property Let Cell(ByVal row As Long, ByVal value As Long)
+End Property
+Public Property Get Amount() As Long
+    reads = reads + 1
+    changes = 40
+    Amount = 1
+End Property
+Attribute Amount.VB_UserMemId = 0
+"#,
+    );
+    assert_eq!(
+        lines,
+        [
+            "later: 13 0",
+            "earlier: 13 1",
+            "7 1",
+            "good: 0 1",
+            "1 1",
+            "both: 0 2",
+            "Nothing later: 13 0",
+            "Nothing: 91 0",
+            "by name: 13 0",
+            "named: 13 0",
+            "Let: 13 0",
+            "3 1",
+            "variable before: 0 1",
+            "1 40",
+            "variable after: 0 1",
+            "ByRef: 13 0",
+            "other ByRef type: 13 0",
+            "other ByRef type later: 13 1",
+            "the same by name: 13 1",
+        ]
+    );
+}

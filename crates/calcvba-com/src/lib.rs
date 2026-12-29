@@ -111,6 +111,7 @@ pub use typelib_catalog::{
     resolve_known_typelib_identity, resolve_member_token_and_spec_from_typelib_metadata_name,
     resolve_typelib_identity_for_prog_id_name, resolve_typelib_interface_metadata,
     resolve_typelib_interface_metadata_from_identity, source_interface_event_spec_supported,
+    typelib_read_authorized,
 };
 #[cfg(target_os = "windows")]
 pub use windows_bridge::{WindowsComBridge, WindowsComBridgeDispatchError};

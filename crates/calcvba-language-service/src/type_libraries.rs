@@ -8,27 +8,25 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
 use calcvba_com::{
-    ComInterfaceIid, TypeLibAppObject, TypeLibConstantMetadata, TypeLibMetadataBlob,
-    TypeLibResolveRequest, TypeLibResolvedIdentity, authorize_native_com,
+    ComInterfaceIid, TypeLibMetadataBlob, TypeLibRead, TypeLibResolveRequest,
+    TypeLibResolvedIdentity, TypeLibWhole, typelib_read_authorized,
 };
-use calcvba_symbol::{CatalogTypeLibResolver, DictionarySource, TypeLibResolver};
+use calcvba_symbol::{CatalogTypeLibResolver, DictionarySource, SharedTypeLib, TypeLibResolver};
 
 use crate::SharedTypeLibResolver;
 
 /// How long a library counts as unchanged before its registration and file are looked at again.
 const RECHECK_AFTER: Duration = Duration::from_secs(1);
 
+/// How much is kept: types, with each library counted as one more. Excel has 275 that a project
+/// can reach. The library looked at longest ago goes first.
+const MOST_KEPT: usize = 2_000;
+
 /// The registered libraries and those the engine describes, one cache for the process.
 pub(crate) fn installed() -> SharedTypeLibResolver {
     static INSTALLED: OnceLock<Arc<CachedTypeLibraries>> = OnceLock::new();
     INSTALLED
-        .get_or_init(|| {
-            Arc::new(CachedTypeLibraries::new(
-                Arc::new(CatalogTypeLibResolver),
-                registered,
-                RECHECK_AFTER,
-            ))
-        })
+        .get_or_init(|| Arc::new(CachedTypeLibraries::installed(RECHECK_AFTER)))
         .clone()
 }
 
@@ -38,6 +36,8 @@ pub struct Registered {
     pub identity: TypeLibResolvedIdentity,
     /// None for a library the engine describes.
     pub file: Option<FileStamp>,
+    /// What its classes are registered under, which can change while the file does not.
+    pub class_prog_ids: Vec<(String, String)>,
 }
 
 /// A file, and what changes when it is replaced.
@@ -60,12 +60,17 @@ impl FileStamp {
 }
 
 type Look = dyn Fn(&TypeLibResolveRequest) -> Option<Registered> + Send + Sync;
+type Read = dyn Fn(&TypeLibResolveRequest, &Registered, Option<&TypeLibWhole>) -> Option<TypeLibRead>
+    + Send
+    + Sync;
 
 /// What `inner` reads, kept until the library changes. Its answers are the same.
 pub struct CachedTypeLibraries {
     inner: SharedTypeLibResolver,
     look: Box<Look>,
+    read: Box<Read>,
     recheck_after: Duration,
+    limit: usize,
     /// By the request for the whole library.
     libraries: Mutex<HashMap<Key, Library>>,
 }
@@ -83,40 +88,17 @@ type Key = (
 struct Library {
     registered: Arc<Registered>,
     checked: Instant,
-    whole: Vec<Arc<Whole>>,
+    first: Option<First>,
     /// By type; none for the library itself.
-    types: HashMap<Option<String>, Kept>,
+    types: HashMap<Option<String>, SharedTypeLib>,
 }
 
-/// What each answer repeats of the whole library: kept once.
-#[derive(PartialEq, Eq)]
-struct Whole {
-    constants: Arc<[TypeLibConstantMetadata]>,
-    coclass_names: Vec<String>,
-    enum_type_names: Vec<String>,
-    coclass_prog_ids: Vec<(String, String)>,
-    app_objects: Vec<TypeLibAppObject>,
-}
-
+/// The first type read of a library, and what that read found in the whole of it: the types
+/// read after it share both.
 #[derive(Clone)]
-struct Kept {
-    /// Without what is in `whole`.
-    own: Arc<TypeLibMetadataBlob>,
-    whole: Arc<Whole>,
-    iid: Option<ComInterfaceIid>,
-}
-
-impl Kept {
-    fn blob(&self) -> TypeLibMetadataBlob {
-        TypeLibMetadataBlob {
-            constants: self.whole.constants.clone(),
-            coclass_names: self.whole.coclass_names.clone(),
-            enum_type_names: self.whole.enum_type_names.clone(),
-            coclass_prog_ids: self.whole.coclass_prog_ids.clone(),
-            app_objects: self.whole.app_objects.clone(),
-            ..(*self.own).clone()
-        }
-    }
+struct First {
+    whole: Arc<TypeLibWhole>,
+    ty: SharedTypeLib,
 }
 
 impl CachedTypeLibraries {
@@ -127,11 +109,39 @@ impl CachedTypeLibraries {
         look: impl Fn(&TypeLibResolveRequest) -> Option<Registered> + Send + Sync + 'static,
         recheck_after: Duration,
     ) -> Self {
+        let reader = inner.clone();
         Self {
             inner,
             look: Box::new(look),
+            read: Box::new(move |request, _, _| {
+                let blob = reader.resolve(request)?;
+                // A library that could not be read has nothing in it.
+                let complete = !(blob.coclass_names.is_empty()
+                    && blob.constants.is_empty()
+                    && blob.members.is_empty()
+                    && blob.events.is_empty());
+                Some(TypeLibRead {
+                    blob,
+                    whole: None,
+                    complete,
+                })
+            }),
             recheck_after,
+            limit: MOST_KEPT,
             libraries: Mutex::default(),
+        }
+    }
+
+    /// Keeps no more than `limit` types and libraries together, but always the library in use.
+    pub fn limited_to(self, limit: usize) -> Self {
+        Self { limit, ..self }
+    }
+
+    /// What [`CatalogTypeLibResolver`] reads.
+    pub fn installed(recheck_after: Duration) -> Self {
+        Self {
+            read: Box::new(read_installed),
+            ..Self::new(Arc::new(CatalogTypeLibResolver), registered, recheck_after)
         }
     }
 
@@ -145,10 +155,17 @@ impl CachedTypeLibraries {
             return Some(library.registered.clone());
         }
         let checked = Instant::now();
-        let now = (self.look)(&TypeLibResolveRequest {
+        let library = TypeLibResolveRequest {
             requested_coclass: None,
             ..request.clone()
-        });
+        };
+        let now = (self.look)(&library);
+        // One that may not read sees another library, or none: that says nothing about this one.
+        if let Some(now) = &now
+            && !typelib_read_authorized(request, &now.identity)
+        {
+            return None;
+        }
         let mut libraries = locked(&self.libraries);
         let Some(now) = now else {
             libraries.remove(&key);
@@ -162,87 +179,139 @@ impl CachedTypeLibraries {
         }
         let registered = Arc::new(now);
         libraries.insert(
-            key,
+            key.clone(),
             Library {
                 registered: registered.clone(),
                 checked,
-                whole: Vec::new(),
+                first: None,
                 types: HashMap::new(),
             },
         );
+        self.drop_oldest(&mut libraries, &key);
         Some(registered)
     }
 
-    fn kept(&self, request: &TypeLibResolveRequest, current: &Arc<Registered>) -> Option<Kept> {
+    fn drop_oldest(&self, libraries: &mut HashMap<Key, Library>, in_use: &Key) {
+        let mut kept: usize = libraries
+            .values()
+            .map(|library| 1 + library.types.len())
+            .sum();
+        while kept > self.limit {
+            let oldest = libraries
+                .iter()
+                .filter(|(key, _)| *key != in_use)
+                .min_by_key(|(_, library)| library.checked)
+                .map(|(key, _)| key.clone());
+            let Some(library) = oldest.and_then(|key| libraries.remove(&key)) else {
+                break;
+            };
+            kept -= 1 + library.types.len();
+        }
+    }
+
+    /// The library `request` is for, where this thread may read it. One that may not gets what
+    /// the engine describes, which is neither kept nor answered from what others read.
+    fn usable(&self, request: &TypeLibResolveRequest) -> Option<Arc<Registered>> {
+        // Without an id each type is looked up by its own ProgID, in whichever library has it.
+        request.libid_hint.as_ref()?;
+        // Before anything is looked up: what a refused lookup finds must not replace the library.
+        let named = TypeLibResolvedIdentity {
+            reference_name: request.reference_name.clone(),
+            requested_coclass: None,
+            importlib: request
+                .importlib_hint
+                .clone()
+                .unwrap_or_else(|| request.reference_name.clone()),
+            libid: request.libid_hint.clone(),
+            major_version: 0,
+            minor_version: 0,
+            lcid: None,
+            cache_key: String::new(),
+        };
+        if !typelib_read_authorized(request, &named) {
+            return None;
+        }
+        let current = self.current(request)?;
+        typelib_read_authorized(request, &current.identity).then_some(current)
+    }
+
+    fn kept(
+        &self,
+        request: &TypeLibResolveRequest,
+        current: &Arc<Registered>,
+    ) -> (Option<SharedTypeLib>, Option<First>) {
         let libraries = locked(&self.libraries);
-        let library = libraries.get(&key(request))?;
-        Arc::ptr_eq(&library.registered, current)
-            .then(|| library.types.get(&request.requested_coclass).cloned())?
+        match libraries.get(&key(request)) {
+            Some(library) if Arc::ptr_eq(&library.registered, current) => (
+                library.types.get(&request.requested_coclass).cloned(),
+                library.first.clone(),
+            ),
+            _ => (None, None),
+        }
     }
 
     fn keep(
         &self,
         request: &TypeLibResolveRequest,
         current: &Arc<Registered>,
-        blob: &TypeLibMetadataBlob,
+        ty: &SharedTypeLib,
+        whole: Option<TypeLibWhole>,
     ) {
-        let mut own = blob.clone();
-        let whole = Whole {
-            constants: std::mem::take(&mut own.constants),
-            coclass_names: std::mem::take(&mut own.coclass_names),
-            enum_type_names: std::mem::take(&mut own.enum_type_names),
-            coclass_prog_ids: std::mem::take(&mut own.coclass_prog_ids),
-            app_objects: std::mem::take(&mut own.app_objects),
-        };
+        let key = key(request);
         let mut libraries = locked(&self.libraries);
-        let Some(library) = libraries.get_mut(&key(request)) else {
-            return;
-        };
-        // Read from a library that has changed since.
-        if !Arc::ptr_eq(&library.registered, current) {
-            return;
-        }
-        let whole = match library.whole.iter().find(|known| ***known == whole) {
-            Some(known) => known.clone(),
-            None => {
-                let whole = Arc::new(whole);
-                library.whole.push(whole.clone());
-                whole
+        // Else it was read from a library that has changed since.
+        if let Some(library) = libraries.get_mut(&key)
+            && Arc::ptr_eq(&library.registered, current)
+        {
+            if library.first.is_none()
+                && let Some(whole) = whole
+            {
+                library.first = Some(First {
+                    whole: Arc::new(whole),
+                    ty: ty.clone(),
+                });
             }
-        };
-        let kept = Kept {
-            own: Arc::new(own),
-            whole,
-            iid: None,
-        };
-        library
-            .types
-            .insert(request.requested_coclass.clone(), kept);
+            library
+                .types
+                .insert(request.requested_coclass.clone(), ty.clone());
+            self.drop_oldest(&mut libraries, &key);
+        }
     }
 }
 
 impl TypeLibResolver for CachedTypeLibraries {
     fn resolve(&self, request: &TypeLibResolveRequest) -> Option<TypeLibMetadataBlob> {
-        // Without an id each type is looked up by its own ProgID, in whichever library has it.
-        if request.libid_hint.is_none() || !permitted(request) {
+        if self.usable(request).is_none() {
             return self.inner.resolve(request);
         }
-        let Some(current) = self.current(request) else {
-            return self.inner.resolve(request);
+        Some((**self.resolve_shared(request)?.metadata()).clone())
+    }
+
+    fn resolve_shared(&self, request: &TypeLibResolveRequest) -> Option<SharedTypeLib> {
+        let Some(current) = self.usable(request) else {
+            return self.inner.resolve_shared(request);
         };
-        if let Some(kept) = self.kept(request, &current) {
-            return Some(kept.blob());
+        let (kept, first) = self.kept(request, &current);
+        if kept.is_some() {
+            return kept;
         }
-        let blob = self.inner.resolve(request)?;
-        // A library that could not be read has nothing in it: the next request tries again.
-        let read = !(blob.coclass_names.is_empty()
-            && blob.constants.is_empty()
-            && blob.members.is_empty()
-            && blob.events.is_empty());
-        if read {
-            self.keep(request, &current, &blob);
+        let known = first.as_ref().map(|first| &*first.whole);
+        let read = (self.read)(request, &current, known)?;
+        let iid = self.inner.interface_iid(request, &read.blob);
+        // An interface's id is read apart from it, and that failed. A class has none to read.
+        let class = request.requested_coclass.as_ref().is_some_and(|ty| {
+            let classes = &read.blob.coclass_names;
+            classes.iter().any(|name| name.eq_ignore_ascii_case(ty))
+        });
+        let complete = read.complete && (class || iid.is_some() || !reads_iid(&read.blob));
+        let ty = match &first {
+            Some(first) => SharedTypeLib::with_sibling(read.blob, iid, &first.ty),
+            None => SharedTypeLib::new(read.blob, iid),
+        };
+        if complete && typelib_read_authorized(request, &current.identity) {
+            self.keep(request, &current, &ty, read.whole);
         }
-        Some(blob)
+        Some(ty)
     }
 
     fn dictionary_source(&self) -> DictionarySource {
@@ -254,40 +323,20 @@ impl TypeLibResolver for CachedTypeLibraries {
         request: &TypeLibResolveRequest,
         blob: &TypeLibMetadataBlob,
     ) -> Option<ComInterfaceIid> {
-        // Only an interface with events alone is read for this.
-        let reads = blob.members.is_empty() && !blob.events.is_empty();
-        if !reads || request.libid_hint.is_none() || !permitted(request) {
-            return self.inner.interface_iid(request, blob);
-        }
-        let current = self.current(request);
-        let kept = current
-            .as_ref()
-            .and_then(|current| self.kept(request, current));
-        if let Some(iid) = kept.and_then(|kept| kept.iid) {
-            return Some(iid);
-        }
-        let iid = self.inner.interface_iid(request, blob);
-        if let (Some(iid), Some(current)) = (iid, current)
-            && let Some(library) = locked(&self.libraries).get_mut(&key(request))
-            && Arc::ptr_eq(&library.registered, &current)
-            && let Some(kept) = library.types.get_mut(&request.requested_coclass)
+        if reads_iid(blob)
+            && let Some(current) = self.usable(request)
+            && let (Some(kept), _) = self.kept(request, &current)
+            && **kept.metadata() == *blob
         {
-            kept.iid = Some(iid);
+            return kept.interface_iid();
         }
-        iid
+        self.inner.interface_iid(request, blob)
     }
 }
 
-/// Whether this thread's policy lets the library be read. One that does not gets what the
-/// engine describes, which is neither kept nor answered from what others read.
-fn permitted(request: &TypeLibResolveRequest) -> bool {
-    let name = request
-        .importlib_hint
-        .as_deref()
-        .unwrap_or(&request.reference_name);
-    ["typelib.resolve", "typelib.load.registry", "typelib.load"]
-        .into_iter()
-        .all(|op| authorize_native_com(op, name).is_ok())
+/// Whether the type's id is read from the library: only that of a type with events alone is.
+fn reads_iid(blob: &TypeLibMetadataBlob) -> bool {
+    blob.members.is_empty() && !blob.events.is_empty()
 }
 
 fn key(request: &TypeLibResolveRequest) -> Key {
@@ -309,7 +358,35 @@ fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 fn registered(request: &TypeLibResolveRequest) -> Option<Registered> {
     let identity = calcvba_com::resolve_known_typelib_identity(request)?;
     let file = registered_file(&identity).and_then(|path| FileStamp::of(&path));
-    Some(Registered { identity, file })
+    let class_prog_ids = calcvba_com::registered_class_prog_ids(&identity);
+    Some(Registered {
+        identity,
+        file,
+        class_prog_ids,
+    })
+}
+
+/// As [`CatalogTypeLibResolver`] reads it, except for what `known` has.
+fn read_installed(
+    request: &TypeLibResolveRequest,
+    current: &Registered,
+    known: Option<&TypeLibWhole>,
+) -> Option<TypeLibRead> {
+    let library = |identity: &TypeLibResolvedIdentity| {
+        (
+            identity.importlib.clone(),
+            identity.libid.clone(),
+            identity.major_version,
+            identity.minor_version,
+            identity.lcid,
+        )
+    };
+    let identity = calcvba_com::resolve_known_typelib_identity(request)?;
+    // It can have been registered anew since it was looked at.
+    let same = library(&identity) == library(&current.identity);
+    let mut read = calcvba_com::read_typelib_metadata(&identity, known.filter(|_| same));
+    read.complete &= same;
+    Some(read)
 }
 
 /// The file Windows loads the library from.

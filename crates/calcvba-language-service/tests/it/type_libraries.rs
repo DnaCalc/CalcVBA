@@ -9,7 +9,7 @@ use calcvba_com::{
 };
 use calcvba_language_service::type_libraries::{CachedTypeLibraries, FileStamp, Registered};
 use calcvba_language_service::{ModuleKind, SharedTypeLibResolver, Workspace};
-use calcvba_symbol::manifest::ProjectReference;
+use calcvba_symbol::manifest::{ProjectReference, SymbolProjectManifest};
 use calcvba_symbol::provider::EmbeddedTypeLibResolver;
 use calcvba_symbol::{CatalogTypeLibResolver, TypeLibResolver};
 
@@ -62,6 +62,7 @@ fn unchanged(request: &TypeLibResolveRequest) -> Option<Registered> {
     Some(Registered {
         identity,
         file: None,
+        class_prog_ids: Vec::new(),
     })
 }
 
@@ -117,7 +118,7 @@ fn an_edit_reads_no_library_again_and_the_answers_are_the_same() {
 /// The library as Windows has it, where there is one.
 #[test]
 fn a_registered_library_is_the_same_from_the_cache() {
-    let cache = CachedTypeLibraries::new(Arc::new(CatalogTypeLibResolver), unchanged, HOUR);
+    let cache = CachedTypeLibraries::installed(HOUR);
     for ty in [
         None,
         Some("Dictionary"),
@@ -250,4 +251,256 @@ fn two_clients_ask_at_once() {
             });
         }
     });
+}
+
+/// The registered library itself: after one that may read it, and before.
+#[test]
+fn a_refused_caller_and_a_permitted_one_do_not_get_each_others_answer() {
+    let request = library(SCRIPTING, "Scripting", Some("Dictionary"));
+    let refused = |typelibs: &dyn TypeLibResolver| {
+        let _denied = ComPolicyScope::enter(|_, _| Err("no COM".into()));
+        typelibs.resolve(&request)
+    };
+    let (allowed, denied) = (
+        CatalogTypeLibResolver.resolve(&request),
+        refused(&CatalogTypeLibResolver),
+    );
+    for refused_first in [true, false] {
+        let cache = CachedTypeLibraries::installed(HOUR);
+        for turn in 0..4 {
+            if (turn % 2 == 0) == refused_first {
+                assert_eq!(refused(&cache), denied, "{turn}");
+            } else {
+                assert_eq!(cache.resolve(&request), allowed, "{turn}");
+            }
+        }
+    }
+}
+
+/// Only reading the file is refused, not finding out which file: what the engine describes is
+/// not kept as the library.
+#[test]
+fn a_refusal_of_one_step_is_not_kept() {
+    let request = library(SCRIPTING, "Scripting", Some("Dictionary"));
+    let cache = CachedTypeLibraries::installed(HOUR);
+    for step in [
+        "typelib.load",
+        "typelib.load.registry",
+        "typelib.resolve",
+        "typelib.interface",
+    ] {
+        let _denied = ComPolicyScope::enter(move |op, _| {
+            if op == step {
+                Err("refused".into())
+            } else {
+                Ok(())
+            }
+        });
+        assert_eq!(
+            cache.resolve(&request),
+            CatalogTypeLibResolver.resolve(&request),
+            "{step}"
+        );
+    }
+    assert_eq!(
+        cache.resolve(&request),
+        CatalogTypeLibResolver.resolve(&request)
+    );
+}
+
+#[test]
+fn one_library_under_two_names_answers_to_each() {
+    let cache = CachedTypeLibraries::installed(HOUR);
+    for _ in 0..2 {
+        for name in ["Scripting", "Files"] {
+            for ty in [None, Some("Dictionary")] {
+                let request = library(SCRIPTING, name, ty);
+                assert_eq!(
+                    cache.resolve(&request),
+                    CatalogTypeLibResolver.resolve(&request)
+                );
+            }
+        }
+    }
+    let cache: SharedTypeLibResolver = Arc::new(cache);
+    let bind = |name: &str, typelibs: &dyn TypeLibResolver| {
+        let text = format!(
+            "Option Explicit\r\nSub Main()\r\n    Dim f As {name}.FileSystemObject\r\n    Set f = New {name}.FileSystemObject\r\n    Debug.Print f.FileExists(\"a\"), {name}.ForReading\r\nEnd Sub\r\n"
+        );
+        bound(&with_reference(name, SCRIPTING, &text), typelibs)
+    };
+    for name in ["Scripting", "Files", "Scripting"] {
+        assert_eq!(bind(name, &*cache), bind(name, &CatalogTypeLibResolver));
+    }
+}
+
+/// Both have the same `cache_key`.
+#[test]
+fn stdole_gives_a_font_and_then_a_picture() {
+    let cache = CachedTypeLibraries::installed(HOUR);
+    let ask = |ty: &str| {
+        let request = library("{00020430-0000-0000-C000-000000000046}", "stdole", Some(ty));
+        let kept = cache.resolve_shared(&request).unwrap();
+        let direct = CatalogTypeLibResolver.resolve_shared(&request).unwrap();
+        assert_eq!(kept.metadata(), direct.metadata());
+        assert_eq!(kept.interface_iid(), direct.interface_iid());
+        kept
+    };
+    let (font, picture) = (ask("StdFont"), ask("StdPicture"));
+    assert_ne!(font.metadata().members, picture.metadata().members);
+    assert!(Arc::ptr_eq(font.metadata(), ask("StdFont").metadata()));
+}
+
+/// The types of a library have one list of constants, and an analysis is given what was kept.
+#[test]
+fn what_is_kept_is_shared() {
+    let cache = CachedTypeLibraries::installed(HOUR);
+    let ask = |ty| {
+        cache
+            .resolve_shared(&library(SCRIPTING, "Scripting", ty))
+            .unwrap()
+    };
+    let (whole, one, again) = (ask(None), ask(Some("Dictionary")), ask(Some("Dictionary")));
+    assert!(Arc::ptr_eq(one.metadata(), again.metadata()));
+    if cfg!(windows) {
+        assert!(!whole.metadata().constants.is_empty());
+        assert!(Arc::ptr_eq(
+            &whole.metadata().constants,
+            &one.metadata().constants
+        ));
+    }
+}
+
+/// A reference without an id goes past the cache.
+#[test]
+fn a_host_reference_to_one_class_is_answered_as_without_the_cache() {
+    for text in [
+        "Sub Main()\r\n    Application.Visible = True\r\nEnd Sub\r\n",
+        "Option Explicit\r\nSub Main()\r\n    Dim n As Long\r\n    n = xlUp\r\nEnd Sub\r\n",
+    ] {
+        let mut manifest = project(
+            "Book",
+            vec![module("Main", ModuleKind::Procedural, text)],
+            &[],
+        );
+        manifest.references.push(ProjectReference::HostInjected {
+            referenced_project_name: "Excel.Application".into(),
+        });
+        let direct = bound(&manifest, &CatalogTypeLibResolver);
+        let cache = CachedTypeLibraries::installed(HOUR);
+        for _ in 0..2 {
+            assert_eq!(bound(&manifest, &cache), direct);
+        }
+    }
+}
+
+/// With an empty cache and with a filled one, on Excel's own library where it is installed.
+#[test]
+fn a_program_compiles_the_same_with_an_empty_and_a_filled_cache() {
+    let good = "Option Explicit\r\nSub Main()\r\n    Dim r As Range, w As Excel.Worksheet\r\n    Set w = ActiveWorkbook.Worksheets(1)\r\n    Set r = w.Range(\"A1\").End(xlDown)\r\n    r.Value = Application.WorksheetFunction.Sum(r) + xlUp\r\n    r.Font.Bold = True\r\nEnd Sub\r\n";
+    let bad = "Option Explicit\r\nSub Main()\r\n    Dim r As Range\r\n    r.Rwo = 1\r\n    n = xlNothing\r\nEnd Sub\r\n";
+    for text in [good, bad] {
+        let manifest = with_reference("Excel", EXCEL, text);
+        let cache: SharedTypeLibResolver = Arc::new(CachedTypeLibraries::installed(HOUR));
+        let direct = bound(&manifest, &CatalogTypeLibResolver);
+        assert_eq!(bound(&manifest, &*cache), direct, "empty");
+        assert_eq!(bound(&manifest, &*cache), direct, "filled");
+        let diagnostics = |typelibs: SharedTypeLibResolver| {
+            let mut ws = Workspace::with_type_libraries(typelibs);
+            let book = ws.add_project(manifest.clone()).unwrap();
+            format!("{:?}", ws.diagnostics(book))
+        };
+        let direct = diagnostics(Arc::new(CatalogTypeLibResolver));
+        let empty = Arc::new(CachedTypeLibraries::installed(HOUR));
+        assert_eq!(diagnostics(empty.clone()), direct, "empty");
+        assert_eq!(diagnostics(empty), direct, "filled");
+    }
+}
+
+/// A class registered under another ProgID, in the same file.
+#[test]
+fn a_changed_registration_is_read_again() {
+    let read = Recorded::new(EmbeddedTypeLibResolver);
+    let name = Arc::new(Mutex::new("Excel.Application"));
+    let now = name.clone();
+    let cache = CachedTypeLibraries::new(
+        read.clone(),
+        move |request| {
+            Some(Registered {
+                class_prog_ids: vec![("Application".into(), now.lock().unwrap().to_string())],
+                ..unchanged(request)?
+            })
+        },
+        Duration::ZERO,
+    );
+    let request = library(EXCEL, "Excel", Some("Range"));
+    let reads = || {
+        assert!(cache.resolve(&request).is_some());
+        read.count()
+    };
+    assert_eq!((reads(), reads()), (1, 1));
+    *name.lock().unwrap() = "Excel.Application.16";
+    assert_eq!((reads(), reads()), (2, 2));
+}
+
+/// Names a project gives a library while it is typed do not add up, nor do large libraries.
+#[test]
+fn only_so_much_is_kept() {
+    let read = Recorded::new(EmbeddedTypeLibResolver);
+    let cache = CachedTypeLibraries::new(read.clone(), unchanged, HOUR).limited_to(6);
+    let ask = |name: &str, ty: &str| {
+        assert!(cache.resolve(&library(EXCEL, name, Some(ty))).is_some());
+        read.count()
+    };
+    // Each is a library and a type.
+    for (n, name) in ["A", "B", "C", "D"].into_iter().enumerate() {
+        assert_eq!(ask(name, "Range"), n + 1);
+    }
+    assert_eq!(ask("D", "Range"), 4, "the last is kept");
+    assert_eq!(ask("A", "Range"), 5, "the first is not");
+    // One library that is larger than the limit leaves no room for others, and stays.
+    let types = [
+        "Range",
+        "Workbook",
+        "Worksheet",
+        "Application",
+        "Font",
+        "Name",
+        "Window",
+    ];
+    for ty in types {
+        ask("E", ty);
+    }
+    let before = read.count();
+    for ty in types {
+        assert_eq!(ask("E", ty), before, "{ty}");
+    }
+    assert_eq!(ask("A", "Range"), before + 1);
+}
+
+fn with_reference(name: &str, guid: &str, text: &str) -> SymbolProjectManifest {
+    let mut manifest = project(
+        "Book",
+        vec![module("Main", ModuleKind::Procedural, text)],
+        &[],
+    );
+    manifest.references.push(ProjectReference::TypeLibrary {
+        name: name.into(),
+        guid: Some(guid.into()),
+        version_major: None,
+        version_minor: None,
+        lcid: None,
+        import_lib: None,
+    });
+    manifest
+}
+
+/// The program with its bindings, or the error.
+fn bound(
+    manifest: &SymbolProjectManifest,
+    typelibs: &dyn TypeLibResolver,
+) -> Result<String, String> {
+    calcvba_bind::bind_program(manifest, typelibs)
+        .map(|program| format!("{program:?}"))
+        .map_err(|error| format!("{error:?}"))
 }

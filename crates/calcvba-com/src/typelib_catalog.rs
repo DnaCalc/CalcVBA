@@ -210,6 +210,35 @@ pub fn registered_class_prog_ids(identity: &TypeLibResolvedIdentity) -> Vec<(Str
     live_class_prog_ids(identity).unwrap_or_default()
 }
 
+/// Whether this thread may do all that reading the library `request` names does. A caller that
+/// answers from what was read before asks this each time: a policy belongs to a thread and a run.
+pub fn typelib_read_authorized(
+    request: &TypeLibResolveRequest,
+    identity: &TypeLibResolvedIdentity,
+) -> bool {
+    let name = request
+        .importlib_hint
+        .as_deref()
+        .unwrap_or(&request.reference_name);
+    let id = identity.libid.as_deref().map(|id| {
+        let id = normalize_guid_like(id).to_ascii_uppercase();
+        format!("{{{id}}}")
+    });
+    let load = match &id {
+        Some(id) => ("typelib.load.registry", id.as_str()),
+        None => ("typelib.load.path", identity.importlib.as_str()),
+    };
+    [
+        ("typelib.resolve", name),
+        ("typelib.resolve", "resolve_typelib_identity_from_registry"),
+        ("typelib.load", identity.importlib.as_str()),
+        ("typelib.interface", identity.importlib.as_str()),
+        load,
+    ]
+    .into_iter()
+    .all(|(op, detail)| crate::authorize_native_com(op, detail).is_ok())
+}
+
 /// Everything the library `request` names declares, from the descriptions shipped with the
 /// engine; those have only part of stdole.
 pub(crate) fn library_names(

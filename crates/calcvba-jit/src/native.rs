@@ -202,9 +202,11 @@ fn basic_numeric(ty: ScalarType) -> bool {
 
 /// Compile the complete reachable closure, or return an explicit refusal. The
 /// returned functions use (TypedContext*, typed parameters..., result*)->status.
+#[allow(clippy::too_many_arguments)]
 pub fn compile_native_scalars(
     module: &mut impl Module,
     program: &CalcProgram,
+    copies: &calcvba_ir::ByRefCopies,
     roots: &[FuncId],
     library_helpers: &HashMap<NativeImplId, ClifFuncId>,
     long_from_f64: ClifFuncId,
@@ -229,6 +231,11 @@ pub fn compile_native_scalars(
             ScalarLayout::with_native_program(func, program).map_err(|e| problem(func, e))?;
         if let Some(index) = layout.param_array {
             layout.by_ref_parameters[index] = true;
+        }
+        for (site, procedure, _) in &mut layout.class_calls {
+            if let CalcInst::ComCallLate { args, .. } | CalcInst::CallByName { args, .. } = site {
+                *procedure = copies.member(program, func, *procedure, args);
+            }
         }
         if !layout.slots.iter().copied().all(|ty| {
             numeric(ty)
@@ -1820,9 +1827,8 @@ fn emit_native_call(
             }
         } else {
             match (arg, by_ref) {
-                (CalcArg::ByRef(place), true) => {
-                    values.address(b, values.lower.layout.slot(*place).unwrap())
-                }
+                // The storage itself; an `As New` variable has its object by then.
+                (CalcArg::ByRef(_), true) => values.cell(module, b, &operand),
                 (CalcArg::ByVal(op), true) => {
                     let record = if *ty == ScalarType::Record {
                         Some(callee.unwrap().layout.record_slots[&argument_index].as_ref())

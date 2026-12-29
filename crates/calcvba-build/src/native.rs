@@ -240,11 +240,15 @@ pub fn check_native_program(
     program: &calcvba_ir::CalcProgram,
     roots: &[calcvba_ir::FuncId],
 ) -> Result<(), BuildError> {
+    let mut program = program.clone();
+    let copies = calcvba_ir::specialize_byref_variants(&mut program);
+    let program = &program;
     let mut module = native_module()?;
     let imports = native_body_imports(&mut module, program)?;
     calcvba_jit::native::compile_native_scalars(
         &mut module,
         program,
+        &copies,
         roots,
         &imports.library_helpers,
         imports.long_from_f64,
@@ -357,7 +361,8 @@ fn build_native_artifact(
             byref_references: false,
         },
     )?;
-    let linked = crate::native_link::link(&image.programs).map_err(native_error)?;
+    let mut linked = crate::native_link::link(&image.programs).map_err(native_error)?;
+    let copies = calcvba_ir::specialize_byref_variants(&mut linked);
     let program = &linked;
     let mut roots = Vec::new();
     if required == OutputType::Exe {
@@ -530,6 +535,7 @@ fn build_native_artifact(
     let plans = calcvba_jit::native::compile_native_scalars(
         &mut module,
         program,
+        &copies,
         &roots,
         &library_helpers,
         long_from_f64,

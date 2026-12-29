@@ -783,6 +783,30 @@ Public Property Let Value(ByVal v As Variant)\nheld = v * 10\nEnd Property\n",
     );
 }
 
+/// A typed variable passed to a ByRef Variant parameter is the callee's own storage: it reads the
+/// variable's type, an assignment converts to it, and one that does not convert raises there and
+/// leaves the variable as it was. Direct and class calls, arrays, objects, aliases and handlers.
+#[test]
+fn linux_native_byref_variants_refer_to_typed_variables() {
+    let directory = Directory::new("byref-variant");
+    let options = directory.project_modules(
+        "Exe",
+        "",
+        &[
+            (
+                "Code.bas",
+                include_str!("../support/byref-variant/Code.bas"),
+            ),
+            ("Rec.cls", include_str!("../support/byref-variant/Rec.cls")),
+        ],
+    );
+    let printed = executable_matches_the_engines(&options);
+    assert!(
+        printed.contains(&"error 13 Long 17".to_string()),
+        "{printed:?}"
+    );
+}
+
 /// A late-bound call converts a Variant for a ByVal parameter, and refuses a variable of another
 /// type for a ByRef one (13), as `run` does.
 #[test]

@@ -28,6 +28,7 @@
 
 pub mod align;
 pub mod analysis;
+pub mod byref_copies;
 pub mod com;
 pub mod elaborate;
 pub mod ids;
@@ -35,6 +36,7 @@ pub mod image;
 pub mod inst;
 pub mod packed;
 pub mod passes;
+pub mod places;
 pub mod program;
 pub mod source_map;
 pub mod ty;
@@ -42,6 +44,7 @@ pub mod value;
 pub mod verify;
 
 pub use analysis::{EscapeFacts, apply_escape_analysis, escape_facts};
+pub use byref_copies::{ByRefCopies, specialize_byref_variants};
 pub use com::{ComInterface, ComMethodRef, ProjectIfaceMethod, ProjectInterface};
 pub use elaborate::{
     NameResolver, ResolvedTypeName, lower_declared_var_type_with_longptr_width,
@@ -53,6 +56,7 @@ pub use inst::{
     CalcBlock, CalcInst, CalcTerminator, ErrorHandler, terminator_operands, terminator_successors,
 };
 pub use passes::normalize_assigns;
+pub use places::{PlaceUse, visit_places_mut};
 pub use program::{
     CalcClass, CalcClassField, CalcClassMethod, CalcFunc, CalcGlobal, CalcLocal, CalcParamInfo,
     CalcProgram,

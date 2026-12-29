@@ -22,6 +22,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
+use calcvba_symbol::TypeLibResolver;
 use calcvba_symbol::cond_comp;
 use calcvba_symbol::manifest::{
     ModuleAttributes, ModuleKind, ModuleUnit, ProjectReference, ReferencedProjectManifest,
@@ -29,7 +30,6 @@ use calcvba_symbol::manifest::{
 };
 use calcvba_symbol::model::fold_identifier;
 use calcvba_symbol::portability::Mode;
-use calcvba_symbol::{CatalogTypeLibResolver, TypeLibResolver};
 use calcvba_syntax::Parse;
 
 use crate::analysis::ProjectAnalysis;
@@ -1205,7 +1205,7 @@ impl Workspace {
     /// compiling each project in the portability mode the host selects for it
     /// (`Mode::for_project`).
     pub fn new() -> Self {
-        Self::with_type_libraries(Arc::new(CatalogTypeLibResolver))
+        Self::with_type_libraries(crate::type_libraries::installed())
     }
 
     pub fn with_type_libraries(typelibs: SharedTypeLibResolver) -> Self {

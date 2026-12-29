@@ -36,3 +36,4 @@ pub use provider::{
     ResolutionEnvironment, TypeLibResolver, build_resolution_environment,
     build_resolution_environment_located, build_resolution_environment_with_project_surfaces,
 };
+pub use providers::com::SharedTypeLib;

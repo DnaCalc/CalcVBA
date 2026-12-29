@@ -120,7 +120,7 @@ Set `CALCVBA_SERVICE=off` to keep an editor's text to itself.
 
 - The controls of a UserForm are not known to the checks, so code that names
   them shows errors.
-- There is no completion after `Range("A1").` or `Application.`; a variable
-  declared `As Range` has it.
+- There is no completion after `Worksheets(1).`, which Excel declares as
+  `Object`; a variable declared `As Worksheet` has it.
 - Files changed by another program are read again only if the editor reports
   them (LSP's `workspace/didChangeWatchedFiles`).

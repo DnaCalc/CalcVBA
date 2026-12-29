@@ -376,6 +376,12 @@ impl calcvba_symbol::TypeLibResolver for BuildTypes {
     ) -> Option<calcvba_com::TypeLibMetadataBlob> {
         calcvba_symbol::CatalogTypeLibResolver.resolve(request)
     }
+    fn resolve_shared(
+        &self,
+        request: &calcvba_com::TypeLibResolveRequest,
+    ) -> Option<calcvba_symbol::SharedTypeLib> {
+        calcvba_symbol::CatalogTypeLibResolver.resolve_shared(request)
+    }
     fn interface_iid(
         &self,
         request: &calcvba_com::TypeLibResolveRequest,

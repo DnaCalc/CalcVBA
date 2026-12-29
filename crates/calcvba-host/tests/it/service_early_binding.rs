@@ -151,7 +151,7 @@ impl TypeLibResolver for TwoLibResolver {
             let coclasses = vec!["Root".into(), "SheetDoc".into(), "Item".into()];
             let Some(coclass) = request.requested_coclass.as_deref() else {
                 return Some(TypeLibMetadataBlob {
-                    constants: vec![],
+                    constants: Default::default(),
                     identity: id("AlphaLib", None),
                     activation_prog_id: None,
                     member_name_to_token: vec![],
@@ -350,7 +350,7 @@ impl TypeLibResolver for TwoLibResolver {
                 _ => return None,
             };
             return Some(TypeLibMetadataBlob {
-                constants: vec![],
+                constants: Default::default(),
                 identity: id("AlphaLib", Some(coclass)),
                 activation_prog_id: None,
                 member_name_to_token: members.iter().map(|m| (m.name.clone(), m.token)).collect(),
@@ -367,7 +367,7 @@ impl TypeLibResolver for TwoLibResolver {
             let coclasses = vec!["Panel".into(), "Content".into()];
             let Some(coclass) = request.requested_coclass.as_deref() else {
                 return Some(TypeLibMetadataBlob {
-                    constants: vec![],
+                    constants: Default::default(),
                     identity: id("BetaLib", None),
                     activation_prog_id: None,
                     member_name_to_token: vec![],
@@ -421,7 +421,7 @@ impl TypeLibResolver for TwoLibResolver {
                 _ => return None,
             };
             return Some(TypeLibMetadataBlob {
-                constants: vec![],
+                constants: Default::default(),
                 identity: id("BetaLib", Some(coclass)),
                 activation_prog_id: None,
                 member_name_to_token: members.iter().map(|m| (m.name.clone(), m.token)).collect(),

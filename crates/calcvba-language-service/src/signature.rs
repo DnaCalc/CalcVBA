@@ -19,7 +19,9 @@ use calcvba_symbol::model::SymbolImpl;
 use calcvba_syntax::{SyntaxKind, SyntaxNode};
 
 use crate::completion::{path_at, receiver_text};
-use crate::resolve::{ModuleView, Receiver, Resolver, find_in_scope_any, walk_with_path};
+use crate::resolve::{
+    ModuleView, Receiver, Resolver, app_object_type, find_in_scope_any, walk_with_path,
+};
 use crate::syntax::{header_text, name_text};
 use crate::text::TextRange;
 use crate::workspace::{ModuleId, Solution};
@@ -89,7 +91,9 @@ impl Solution {
         let binding: Binding = match expr.kind() {
             SyntaxKind::IdentExpr => {
                 let token = expr.ident_name_token()?;
-                env.resolve(&ResolutionContext::at(scope), name_text(&token))?
+                let name = name_text(&token);
+                let binding = env.resolve(&ResolutionContext::at(scope), name)?;
+                resolver.app_object_member(scope, binding, name)
             }
             SyntaxKind::MemberExpr => {
                 let token = expr.member_name_token()?;
@@ -104,8 +108,9 @@ impl Solution {
                         let symbol = find_in_scope_any(env, module_scope, name)?;
                         return self.symbol_signature(resolver, symbol, name);
                     }
-                    Receiver::Project(project) => {
-                        env.resolve_qualified(&[project.as_str(), name])?
+                    Receiver::Project(qualifier) | Receiver::Library(qualifier) => {
+                        let binding = env.resolve_qualified(&[qualifier.as_str(), name])?;
+                        resolver.app_object_member(scope, binding, name)
                     }
                     Receiver::Value(ty) => env.resolve_member_from_scope(scope, &ty, name, None)?,
                     Receiver::Enum(_) => return None,
@@ -256,9 +261,9 @@ impl Solution {
 
 impl Solution {
     /// The type-library member named at `offset` (`w.Count`, `w.Caption = x`,
-    /// `.Move 1`): the name's range and the member's declaration from the
-    /// library's descriptor. The target of an assignment is the member's `Let`
-    /// (or its `Set`, in a `Set` statement).
+    /// `.Move 1`, or `Range` of the application object): the name's range and
+    /// the member's declaration from the library's descriptor. The target of an
+    /// assignment is the member's `Let` (or its `Set`, in a `Set` statement).
     pub(crate) fn library_member_at(
         &self,
         module: ModuleId,
@@ -266,30 +271,39 @@ impl Solution {
     ) -> Option<(TextRange, String)> {
         let text = self.module_text(module)?;
         let (start, end) = name_bounds(text, offset as usize)?;
-        if !text[..start].ends_with('.') {
-            return None;
-        }
-        let callee = receiver_text(&text[..end]);
         let project = self.module_project(module)?;
         let analysis = self.analysis(project);
         let resolver = Resolver::new(self, &analysis)?;
         let view = resolver.view(module)?;
         let path = path_at(view.root, start as u32);
-        let parse = calcvba_syntax::parse_expression(&callee);
-        let expr = parse
-            .syntax()
-            .child_nodes()
-            .into_iter()
-            .find(|n| n.kind() == SyntaxKind::MemberExpr)?;
-        let token = expr.member_name_token()?;
-        let receiver = match expr.member_receiver() {
-            Some(inner) => resolver.receiver_of(&view, inner, &path)?,
-            None => resolver.with_receiver(&view, &path)?,
-        };
-        let Receiver::Value(ty) = receiver else {
-            return None;
-        };
         let scope = resolver.scope_of(&view, &path);
+        let name = &text[start..end];
+        let ty = if text[..start].ends_with('.') {
+            let parse = calcvba_syntax::parse_expression(&receiver_text(&text[..end]));
+            let expr = parse
+                .syntax()
+                .child_nodes()
+                .into_iter()
+                .find(|n| n.kind() == SyntaxKind::MemberExpr)?;
+            let receiver = match expr.member_receiver() {
+                Some(inner) => resolver.receiver_of(&view, inner, &path)?,
+                None => resolver.with_receiver(&view, &path)?,
+            };
+            match receiver {
+                Receiver::Value(ty) => ty,
+                Receiver::Library(library) => {
+                    let binding = resolver.env.resolve_qualified(&[library.as_str(), name])?;
+                    app_object_type(&binding)?
+                }
+                _ => return None,
+            }
+        } else {
+            if path.last()?.kind() != SyntaxKind::IdentExpr {
+                return None;
+            }
+            let binding = resolver.env.resolve(&ResolutionContext::at(scope), name)?;
+            app_object_type(&binding)?
+        };
         let (read, write) = (None, Some(ProjectMemberKind::PropertyLet));
         let set = Some(ProjectMemberKind::PropertySet);
         let wants = match assignment_of(&path, text, start, end) {
@@ -300,7 +314,7 @@ impl Solution {
         let binding = wants.into_iter().find_map(|want| {
             resolver
                 .env
-                .resolve_member_from_scope(scope, &ty, name_text(&token), want)
+                .resolve_member_from_scope(scope, &ty, name, want)
         })?;
         let DispatchRoute::ComMember {
             member_name,

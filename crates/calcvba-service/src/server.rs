@@ -69,7 +69,7 @@ pub struct Server {
     /// finding 8): every connection's of a `--listen` service, or this
     /// stdio client's alone.
     workspace: WorkspaceKind,
-    /// The referenced libraries read for the object browser's requests.
+    /// The referenced libraries read for the object browser's requests and completion.
     libraries: calcvba_language_service::libraries::Libraries,
 }
 
@@ -1600,7 +1600,7 @@ impl Server {
         let (module, offset) = self.position_arg(args)?;
         let items: Vec<Value> = self
             .ws
-            .completions(module, offset)
+            .completions_with_libraries(module, offset, &self.libraries)
             .iter()
             .map(completion_item_json)
             .collect();

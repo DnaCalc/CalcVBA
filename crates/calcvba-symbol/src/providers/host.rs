@@ -4,6 +4,8 @@
 //! There are no static Excel/Word stubs here — those are host COM metadata, not
 //! the VBA language.
 
+use std::sync::Arc;
+
 use calcvba_bundle::ProjectMemberKind;
 use calcvba_com::TypeLibMetadataBlob;
 
@@ -13,16 +15,19 @@ use crate::providers::com::ComTypeLibProvider;
 use crate::signature::VarTypeRef;
 
 pub struct HostProvider {
-    blobs: Vec<ComTypeLibProvider>,
+    blobs: Vec<Arc<ComTypeLibProvider>>,
 }
 
 impl HostProvider {
-    pub(crate) fn from_providers(blobs: Vec<ComTypeLibProvider>) -> Self {
+    pub(crate) fn from_providers(blobs: Vec<Arc<ComTypeLibProvider>>) -> Self {
         Self { blobs }
     }
     pub fn new(blobs: Vec<TypeLibMetadataBlob>) -> Self {
         Self {
-            blobs: blobs.into_iter().map(ComTypeLibProvider::new).collect(),
+            blobs: blobs
+                .into_iter()
+                .map(|blob| Arc::new(ComTypeLibProvider::new(blob)))
+                .collect(),
         }
     }
 }

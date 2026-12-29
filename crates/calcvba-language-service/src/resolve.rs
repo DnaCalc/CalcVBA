@@ -7,8 +7,10 @@
 
 use calcvba_bind::SymbolKey;
 use calcvba_bundle::ProjectMemberKind;
+use calcvba_com::{ComInterfaceIid, OptionalParamDefault};
 use calcvba_symbol::ResolutionContext;
 use calcvba_symbol::ResolutionEnvironment;
+use calcvba_symbol::binding::{Binding, DispatchRoute};
 use calcvba_symbol::model::{
     ScopeId, ScopeKind, SymbolId, SymbolImpl, SymbolKind, SymbolNamespace, fold_identifier,
 };
@@ -115,6 +117,8 @@ pub(crate) struct Resolved {
     pub(crate) target: Target,
     pub(crate) kind: NameKind,
     pub(crate) ty: Option<VarTypeRef>,
+    /// Whether it has parameters. If not, arguments written after it index its value.
+    pub(crate) takes_arguments: bool,
     /// The binder's key for what the name resolved to, when it has one.
     pub(crate) key: Option<SymbolKey>,
 }
@@ -151,6 +155,8 @@ pub(crate) enum Receiver {
     Value(VarTypeRef),
     Module(String),
     Project(String),
+    /// A referenced library (`Excel` in `Excel.Range`).
+    Library(String),
     Enum(SymbolId),
 }
 
@@ -243,6 +249,7 @@ impl<'a> Resolver<'a> {
                 .unwrap_or_else(|| Target::External(ExternalName::bare(name))),
             kind: self.kind_of(symbol),
             ty: self.type_of_symbol(symbol),
+            takes_arguments: self.symbol_takes_arguments(symbol),
             key: Some(SymbolKey::of_symbol(self.env, symbol)),
         }
     }
@@ -267,8 +274,101 @@ impl<'a> Resolver<'a> {
             ty: view
                 .is_class
                 .then(|| VarTypeRef::Object(view.name.to_string())),
+            takes_arguments: false,
             key: None,
         })
+    }
+
+    /// `binding`, or for a member of a library's application object named without that object
+    /// (`Range`, `Excel.Range`) the member as the object's type declares it.
+    pub(crate) fn app_object_member(
+        &self,
+        scope: ScopeId,
+        binding: Binding,
+        name: &str,
+    ) -> Binding {
+        app_object_type(&binding)
+            .and_then(|ty| self.env.resolve_member_from_scope(scope, &ty, name, None))
+            .unwrap_or(binding)
+    }
+
+    /// The type of what `name` denotes when `binding`, not a source symbol, says what it is.
+    fn type_of_binding(&self, scope: ScopeId, binding: &Binding, name: &str) -> Option<VarTypeRef> {
+        match self.app_object_member(scope, binding.clone(), name).route {
+            DispatchRoute::ComMember { member, .. } => {
+                Some(calcvba_bind::com_member_return_type(&member))
+            }
+            DispatchRoute::ComObjectRoot { type_name, .. } => Some(VarTypeRef::Object(type_name)),
+            DispatchRoute::ExternMember {
+                declared_return_type,
+                ..
+            } => declared_return_type,
+            _ => None,
+        }
+    }
+
+    /// What `binding`, not a source symbol, says about `name`.
+    fn resolved_external(
+        &self,
+        scope: ScopeId,
+        binding: &Binding,
+        name: &str,
+        target: ExternalName,
+    ) -> Resolved {
+        Resolved {
+            target: Target::External(target),
+            kind: external_kind(&binding.route),
+            ty: self.type_of_binding(scope, binding, name),
+            takes_arguments: self.binding_takes_arguments(scope, binding, name),
+            key: SymbolKey::of_binding(self.env, binding, name),
+        }
+    }
+
+    fn binding_takes_arguments(&self, scope: ScopeId, binding: &Binding, name: &str) -> bool {
+        if let Some(symbol) = binding.symbol {
+            return self.symbol_takes_arguments(symbol);
+        }
+        match self.app_object_member(scope, binding.clone(), name).route {
+            // The locale parameter is not one that code gives.
+            DispatchRoute::ComMember { member, .. } => (0..member.parameter_types.len()).any(|i| {
+                !matches!(
+                    member.parameter_optional_defaults.get(i),
+                    Some(OptionalParamDefault::Lcid)
+                )
+            }),
+            DispatchRoute::ExternMember { param_names, .. } => !param_names.is_empty(),
+            _ => false,
+        }
+    }
+
+    fn symbol_takes_arguments(&self, symbol: SymbolId) -> bool {
+        let signature = match self.env.symbols.symbol(symbol).map(|s| &s.imp) {
+            Some(SymbolImpl::Signature(signature)) => Some(*signature),
+            Some(SymbolImpl::Property(group)) => group.get,
+            _ => None,
+        };
+        signature
+            .and_then(|signature| self.env.signatures.get(signature))
+            .is_some_and(|signature| !signature.params.is_empty())
+    }
+
+    /// What `ty(index)` is: the type of the default member of `ty`.
+    fn indexed_type(&self, scope: ScopeId, ty: VarTypeRef) -> Option<VarTypeRef> {
+        let Some(binding) = self.env.resolve_default_member_from_scope(scope, &ty) else {
+            return Some(ty);
+        };
+        if let Some(symbol) = binding.symbol {
+            return self.type_of_symbol(symbol);
+        }
+        // Excel declares the default member of Range as Variant, since without an index it is the
+        // cell's value. With one (`Cells(1, 1)`) it is always a Range, so its members are offered,
+        // which the declaration alone would not allow.
+        if let DispatchRoute::ComMember { member, .. } = &binding.route
+            && member.interface_iid == ComInterfaceIid::parse(EXCEL_RANGE)
+        {
+            return Some(ty);
+        }
+        self.type_of_binding(scope, &binding, "")
     }
 
     /// The receiver an expression denotes.
@@ -290,10 +390,7 @@ impl<'a> Resolver<'a> {
                 }
                 if let Some(binding) = self.env.resolve(&ResolutionContext::at(scope), name)
                     && binding.symbol.is_none()
-                    && matches!(
-                        binding.route,
-                        calcvba_symbol::DispatchRoute::PredeclaredObject(_)
-                    )
+                    && matches!(binding.route, DispatchRoute::PredeclaredObject(_))
                 {
                     return Some(Receiver::Value(VarTypeRef::Object(name.to_string())));
                 }
@@ -307,6 +404,11 @@ impl<'a> Resolver<'a> {
                         SymbolKind::Enum => Some(Receiver::Enum(symbol)),
                         _ => self.type_of_symbol(symbol).map(Receiver::Value),
                     };
+                }
+                if let Some(binding) = self.env.resolve(&ResolutionContext::at(scope), name)
+                    && let Some(ty) = self.type_of_binding(scope, &binding, name)
+                {
+                    return Some(Receiver::Value(ty));
                 }
                 if let Some(view) = self
                     .views()
@@ -322,32 +424,47 @@ impl<'a> Resolver<'a> {
                 if self.env.is_project_name(name) {
                     return Some(Receiver::Project(name.to_string()));
                 }
-                None
+                self.env
+                    .is_library_name(name)
+                    .then(|| Receiver::Library(name.to_string()))
             }
             SyntaxKind::MemberExpr => {
-                let token = node.member_name_token()?;
-                let receiver = match node.member_receiver() {
-                    Some(inner) => self.receiver_of(view, inner, path)?,
-                    None => self.with_receiver(view, path)?,
-                };
-                let resolved = self.resolve_member(scope, &receiver, name_text(&token))?;
-                match resolved.kind {
-                    NameKind::Module => Some(Receiver::Module(name_text(&token).to_string())),
-                    NameKind::Enum => match &resolved.target {
-                        Target::Site { .. } => self
-                            .enum_symbol_named(name_text(&token))
-                            .map(Receiver::Enum),
-                        Target::External(_) => None,
-                    },
-                    _ => resolved.ty.map(Receiver::Value),
-                }
+                let (member, name) = self.member_of(view, node, path)?;
+                self.member_receiver(member, name)
             }
             SyntaxKind::IndexExpr | SyntaxKind::CallExpr => {
                 let base = node.index_base().or_else(|| node.first_expr_child())?;
-                match self.receiver_of(view, base, path)? {
+                // Whether the arguments are those of `base` (`Range("A1")`) or an index into its
+                // value (`Worksheets(1)`).
+                let (receiver, own_arguments) = match base.kind() {
+                    SyntaxKind::MemberExpr => {
+                        let (member, name) = self.member_of(view, base, path)?;
+                        let own = member.takes_arguments;
+                        (self.member_receiver(member, name)?, own)
+                    }
+                    SyntaxKind::IdentExpr => {
+                        let token = base.ident_name_token()?;
+                        let name = name_text(&token);
+                        let own = self
+                            .env
+                            .resolve(&ResolutionContext::at(scope), name)
+                            .is_some_and(|b| self.binding_takes_arguments(scope, &b, name));
+                        (self.receiver_of(view, base, path)?, own)
+                    }
+                    _ => (self.receiver_of(view, base, path)?, false),
+                };
+                match receiver {
                     Receiver::Value(VarTypeRef::Array(element))
                     | Receiver::Value(VarTypeRef::FixedArray { element, .. }) => {
                         Some(Receiver::Value(*element))
+                    }
+                    Receiver::Value(ty @ VarTypeRef::Object(_))
+                        if !own_arguments
+                            && node
+                                .index_arg_list()
+                                .is_some_and(|list| !list.arg_items().is_empty()) =>
+                    {
+                        self.indexed_type(scope, ty).map(Receiver::Value)
                     }
                     other => Some(other),
                 }
@@ -355,6 +472,34 @@ impl<'a> Resolver<'a> {
             SyntaxKind::ParenExpr => self.receiver_of(view, node.paren_inner()?, path),
             SyntaxKind::NewExpr => Some(Receiver::Value(VarTypeRef::Object(node.new_type_name()?))),
             _ => None,
+        }
+    }
+
+    /// The member a `MemberExpr` names, and its name as written.
+    fn member_of(
+        &self,
+        view: &ModuleView<'a>,
+        node: SyntaxNode<'a>,
+        path: &[SyntaxNode<'a>],
+    ) -> Option<(Resolved, &'a str)> {
+        let receiver = match node.member_receiver() {
+            Some(inner) => self.receiver_of(view, inner, path)?,
+            None => self.with_receiver(view, path)?,
+        };
+        let name = name_text(&node.member_name_token()?);
+        let member = self.resolve_member(self.scope_of(view, path), &receiver, name)?;
+        Some((member, name))
+    }
+
+    /// `member`, written `name`, as a receiver.
+    fn member_receiver(&self, member: Resolved, name: &str) -> Option<Receiver> {
+        match member.kind {
+            NameKind::Module => Some(Receiver::Module(name.to_string())),
+            NameKind::Enum => match &member.target {
+                Target::Site { .. } => self.enum_symbol_named(name).map(Receiver::Enum),
+                Target::External(_) => None,
+            },
+            _ => member.ty.map(Receiver::Value),
         }
     }
 
@@ -398,13 +543,12 @@ impl<'a> Resolver<'a> {
                     .or_else(|| self.env.resolve(&ResolutionContext::at(scope), name))?;
                 Some(match binding.symbol {
                     Some(symbol) => self.resolved_symbol(symbol, name),
-                    None => Resolved {
-                        target: Target::External(ExternalName::bare(name)),
-                        kind: external_kind(&binding.route),
-                        ty: None,
-                        key: SymbolKey::of_binding(self.env, &binding, name),
-                    },
+                    None => self.resolved_external(scope, &binding, name, ExternalName::bare(name)),
                 })
+            }
+            Receiver::Library(library) => {
+                let binding = self.env.resolve_qualified(&[library.as_str(), name])?;
+                Some(self.resolved_external(scope, &binding, name, ExternalName::bare(name)))
             }
             Receiver::Enum(enum_symbol) => {
                 let symbol = self.env.symbols.symbol(*enum_symbol)?;
@@ -433,26 +577,12 @@ impl<'a> Resolver<'a> {
                 Some(match binding.symbol {
                     Some(symbol) => self.resolved_symbol(symbol, name),
                     None => {
-                        let (member, ty) = match &binding.route {
-                            calcvba_symbol::DispatchRoute::ComMember {
-                                member_name,
-                                member,
-                                ..
-                            } => (
-                                member_name.as_str(),
-                                Some(calcvba_bind::com_member_return_type(member)),
-                            ),
-                            _ => (name, None),
+                        let member = match &binding.route {
+                            DispatchRoute::ComMember { member_name, .. } => member_name.as_str(),
+                            _ => name,
                         };
-                        Resolved {
-                            target: Target::External(ExternalName::member(
-                                &self.type_display(type_name),
-                                member,
-                            )),
-                            kind: external_kind(&binding.route),
-                            ty,
-                            key: SymbolKey::of_binding(self.env, &binding, name),
-                        }
+                        let target = ExternalName::member(&self.type_display(type_name), member);
+                        self.resolved_external(scope, &binding, name, target)
                     }
                 })
             }
@@ -484,6 +614,7 @@ impl<'a> Resolver<'a> {
                             },
                             kind: NameKind::Field,
                             ty,
+                            takes_arguments: false,
                             key: Some(SymbolKey::of_udt_field(self.env, type_name, field)),
                         });
                     }
@@ -613,8 +744,20 @@ impl<'a> Resolver<'a> {
     }
 }
 
-fn external_kind(route: &calcvba_symbol::DispatchRoute) -> NameKind {
-    use calcvba_symbol::DispatchRoute;
+/// The interface id of Excel's Range.
+const EXCEL_RANGE: &str = "{00020846-0000-0000-C000-000000000046}";
+
+/// The type of the application object whose member `binding` is, named without the object.
+pub(crate) fn app_object_type(binding: &Binding) -> Option<VarTypeRef> {
+    match &binding.route {
+        DispatchRoute::AppObjectMember { type_name, .. } => {
+            Some(VarTypeRef::Object(type_name.clone()))
+        }
+        _ => None,
+    }
+}
+
+fn external_kind(route: &DispatchRoute) -> NameKind {
     match route {
         DispatchRoute::ConstValue(_) | DispatchRoute::Value => NameKind::LibraryConst,
         DispatchRoute::PredeclaredObject(_) => NameKind::LibraryObject,

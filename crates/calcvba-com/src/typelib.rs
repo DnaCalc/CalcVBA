@@ -51,10 +51,33 @@ pub struct TypeLibResolvedIdentity {
     pub cache_key: String,
 }
 
+/// What a registered library declares besides the members of one type. Each of its types' blobs
+/// repeats this, and reading it takes most of the time a type takes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TypeLibWhole {
+    pub constants: std::sync::Arc<[TypeLibConstantMetadata]>,
+    pub coclass_names: Vec<String>,
+    /// From the registration of the classes, not from the library.
+    pub coclass_prog_ids: Vec<(String, String)>,
+    pub app_objects: Vec<TypeLibAppObject>,
+}
+
+/// A read of a library's metadata ([`crate::read_typelib_metadata`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TypeLibRead {
+    pub blob: TypeLibMetadataBlob,
+    /// For the next read of the same library; none for one that CalcVBA describes.
+    pub whole: Option<TypeLibWhole>,
+    /// `false` where a registered library could not be read, or this thread may not read it, and
+    /// `blob` is what CalcVBA knows without it. Such an answer is not to be kept.
+    pub complete: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TypeLibMetadataBlob {
-    /// Compile-time constants from TKIND_ENUM/TKIND_MODULE VARDESCs.
-    pub constants: Vec<TypeLibConstantMetadata>,
+    /// Compile-time constants from TKIND_ENUM/TKIND_MODULE VARDESCs: the whole library's, also
+    /// where the blob is scoped to one type, so its types share them.
+    pub constants: std::sync::Arc<[TypeLibConstantMetadata]>,
     pub identity: TypeLibResolvedIdentity,
     pub activation_prog_id: Option<String>,
     pub member_name_to_token: Vec<(String, i32)>,
@@ -1217,7 +1240,7 @@ mod tests {
     #[test]
     fn typelib_metadata_projects_to_runtime_dispatch_descriptor() {
         let metadata = TypeLibMetadataBlob {
-            constants: Vec::new(),
+            constants: Default::default(),
             identity: identity(),
             activation_prog_id: Some("OxVba.TestDispatch".to_string()),
             member_name_to_token: vec![("Value".to_string(), 0), ("NewEnum".to_string(), -4)],

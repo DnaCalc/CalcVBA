@@ -1,3 +1,5 @@
+use std::io::{BufRead, Read};
+
 use calcvba_com::DynamicCallArg;
 use calcvba_runtime::ansi::{ansi_decode_units, ansi_encode_units};
 use calcvba_runtime::{VarType, Variant, coerce::coerce_to, variant_to_vba_string};
@@ -5,21 +7,74 @@ use calcvba_runtime::{VarType, Variant, coerce::coerce_to, variant_to_vba_string
 use super::{BuiltinObject, com_file_error, com_file_path, fault, ordered_arguments};
 use crate::adapters::standard::StandardHostServices;
 use crate::adapters::standard::local_fs::{Opening, WriteStream};
-use crate::{Capability, HalResult, capability::authorize_host_operation};
+use crate::{Capability, CapabilityId, HalError, HalResult, capability::authorize_host_operation};
 
 pub(in crate::adapters::standard) enum TextStream {
     Input {
         units: Vec<u16>,
         offset: usize,
+        /// Standard input, which gives more units as they are asked for.
+        source: Option<StandardInput>,
+        /// Line and Column at the first of `units`.
+        start: Position,
     },
     Output {
         file: WriteStream,
-        path: std::path::PathBuf,
-        unicode: bool,
+        /// `None` for standard output and standard error.
+        path: Option<std::path::PathBuf>,
+        encoding: Encoding,
         /// Line and Column after what has been written.
         position: Position,
     },
     Closed,
+}
+
+/// How a stream's text is stored.
+#[derive(Clone, Copy, PartialEq)]
+pub(in crate::adapters::standard) enum Encoding {
+    Ansi,
+    Utf16,
+    /// Standard streams off Windows, as terminals and other programs there expect.
+    Utf8,
+}
+
+impl Encoding {
+    fn of(unicode: bool) -> Self {
+        if unicode { Self::Utf16 } else { Self::Ansi }
+    }
+}
+
+/// The process's standard input, taken a line at a time so that a person can answer.
+pub(in crate::adapters::standard) struct StandardInput {
+    encoding: Encoding,
+    ended: bool,
+}
+
+impl StandardInput {
+    /// Adds the next line to `units`, or marks the end.
+    fn pull(&mut self, units: &mut Vec<u16>) -> std::io::Result<()> {
+        let mut input = std::io::stdin().lock();
+        let before = units.len();
+        if self.encoding == Encoding::Utf16 {
+            let mut unit = [0; 2];
+            while units[before..].last() != Some(&10) {
+                match input.read_exact(&mut unit) {
+                    Ok(()) => units.push(u16::from_le_bytes(unit)),
+                    Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => break,
+                    Err(error) => return Err(error),
+                }
+            }
+        } else {
+            let mut line = Vec::new();
+            input.read_until(b'\n', &mut line)?;
+            match std::str::from_utf8(&line) {
+                Ok(text) => units.extend(text.encode_utf16()),
+                Err(_) => units.extend(ansi_decode_units(&line)),
+            }
+        }
+        self.ended = units.len() == before;
+        Ok(())
+    }
 }
 
 /// A stream position as Line and Column count it: an LF ends a line, with or without a CR
@@ -100,8 +155,8 @@ impl TextStream {
         BuiltinObject::TextStream(
             Self::Output {
                 file,
-                path: file_path,
-                unicode,
+                path: Some(file_path),
+                encoding: Encoding::of(unicode),
                 position: Position::START,
             }
             .into(),
@@ -151,7 +206,12 @@ impl TextStream {
                 } else {
                     ansi_decode_units(&data)
                 };
-                Self::Input { units, offset: 0 }
+                Self::Input {
+                    units,
+                    offset: 0,
+                    source: None,
+                    start: Position::START,
+                }
             }
             2 | 8 => {
                 let opening = if mode == 2 {
@@ -170,14 +230,103 @@ impl TextStream {
                 }
                 Self::Output {
                     file,
-                    path,
-                    unicode,
+                    path: Some(path),
+                    encoding: Encoding::of(unicode),
                     position: Position::START,
                 }
             }
             _ => return Err(fault(host, 5)),
         };
         BuiltinObject::TextStream(stream.into()).retain(host)
+    }
+
+    /// `GetStandardStream(StandardStreamType, [Unicode])`: a console program's own streams.
+    /// A host without them answers as Microsoft's class does in a program without a console.
+    pub(super) fn standard(
+        host: &StandardHostServices,
+        args: &[DynamicCallArg],
+    ) -> HalResult<Variant> {
+        const INVALID_HANDLE: i32 = 0x8007_0006_u32 as i32;
+        let [kind, unicode] = ordered_arguments(host, args, ["standardstreamtype", "unicode"])?;
+        let kind = long_arg(host, Some(kind.ok_or_else(|| fault(host, 449))?), 0)?;
+        let encoding = if bool_arg(host, unicode, false)? {
+            Encoding::Utf16
+        } else {
+            Encoding::Utf8
+        };
+        if !(0..=2).contains(&kind) {
+            return Err(fault(host, 5));
+        }
+        let absent = || {
+            HalError::adapter_fault(
+                host.profile,
+                CapabilityId::ConsoleIo,
+                "fso_get_standard_stream",
+                "The handle is invalid.",
+            )
+            .with_host_error_code(INVALID_HANDLE)
+        };
+        if !host.policy.standard_streams {
+            return Err(absent());
+        }
+        let stream = if kind == 0 {
+            Self::Input {
+                units: Vec::new(),
+                offset: 0,
+                source: Some(StandardInput {
+                    encoding,
+                    ended: false,
+                }),
+                start: Position::START,
+            }
+        } else {
+            Self::Output {
+                file: WriteStream::standard(kind == 2).map_err(|_| absent())?,
+                path: None,
+                encoding,
+                position: Position::START,
+            }
+        };
+        BuiltinObject::TextStream(stream.into()).retain(host)
+    }
+
+    /// Takes from standard input what `member` needs before it can answer.
+    fn supply(
+        &mut self,
+        host: &StandardHostServices,
+        member: &str,
+        args: &[DynamicCallArg],
+    ) -> HalResult<()> {
+        let Self::Input {
+            units,
+            offset,
+            source: Some(source),
+            start,
+        } = self
+        else {
+            return Ok(());
+        };
+        let wanted = match member {
+            "read" | "skip" => {
+                let [characters] = ordered_arguments(host, args, ["characters"])?;
+                usize::try_from(long_arg(host, characters, 0)?).unwrap_or(0)
+            }
+            "readall" => usize::MAX,
+            "readline" | "skipline" | "atendofstream" | "atendofline" => 1,
+            _ => 0,
+        };
+        if source.ended || units.len() - *offset >= wanted {
+            return Ok(());
+        }
+        *start = start.advance(&units[..*offset]);
+        units.drain(..std::mem::take(offset));
+        while !source.ended && units.len() < wanted {
+            source.pull(units).map_err(|error| {
+                let input = std::path::Path::new("");
+                com_file_error(host, "fso_text_stream_read", input, error)
+            })?;
+        }
+        Ok(())
     }
 
     pub(super) fn call(
@@ -190,6 +339,7 @@ impl TextStream {
             *self = Self::Closed;
             return Ok(Variant::empty());
         }
+        self.supply(host, member, args)?;
         match self {
             // Excel 16.0.20625 (portable-host-shm1/tstream): error 91 after Close, 54 for a
             // member the stream was not opened for, 62 for reading at the end of the file.
@@ -202,7 +352,12 @@ impl TextStream {
             }
             Self::Input { .. } if WRITING.contains(&member) => Err(fault(host, 54)),
             Self::Output { .. } if READING.contains(&member) => Err(fault(host, 54)),
-            Self::Input { units, offset } => match member {
+            Self::Input {
+                units,
+                offset,
+                start,
+                ..
+            } => match member {
                 "readall" if args.is_empty() => {
                     if *offset == units.len() {
                         return Err(fault(host, 62));
@@ -252,7 +407,7 @@ impl TextStream {
                     [] | [10, ..] | [13, 10, ..]
                 ))),
                 "line" | "column" if args.is_empty() => {
-                    let position = Position::START.advance(&units[..*offset]);
+                    let position = start.advance(&units[..*offset]);
                     Ok(Variant::from_i32(if member == "line" {
                         position.line
                     } else {
@@ -271,14 +426,16 @@ impl TextStream {
             Self::Output {
                 file,
                 path,
-                unicode,
+                encoding,
                 position,
             } if matches!(member, "write" | "writeline" | "writeblanklines") => {
-                authorize_host_operation(
-                    Capability::FsWrite,
-                    "fso_text_stream_write",
-                    &path.to_string_lossy(),
-                )?;
+                if let Some(path) = path {
+                    authorize_host_operation(
+                        Capability::FsWrite,
+                        "fso_text_stream_write",
+                        &path.to_string_lossy(),
+                    )?;
+                }
                 let units = if member == "writeblanklines" {
                     let [lines] = ordered_arguments(host, args, ["lines"])?;
                     let Some(lines) = lines else {
@@ -290,7 +447,7 @@ impl TextStream {
                     const PART: usize = 32_768;
                     let part = [13, 10].repeat(lines.min(PART));
                     for _ in 1..lines.div_ceil(PART) {
-                        write_units(host, file, *unicode, &part)?;
+                        write_units(host, file, *encoding, &part)?;
                         *position = position.advance(&part);
                     }
                     part[..2 * (lines - lines.saturating_sub(1) / PART * PART)].to_vec()
@@ -309,7 +466,7 @@ impl TextStream {
                     }
                     units
                 };
-                write_units(host, file, *unicode, &units)?;
+                write_units(host, file, *encoding, &units)?;
                 *position = position.advance(&units);
                 Ok(Variant::empty())
             }
@@ -322,13 +479,13 @@ impl TextStream {
 fn write_units(
     host: &StandardHostServices,
     file: &mut WriteStream,
-    unicode: bool,
+    encoding: Encoding,
     units: &[u16],
 ) -> HalResult<()> {
-    let bytes = if unicode {
-        units.iter().copied().flat_map(u16::to_le_bytes).collect()
-    } else {
-        ansi_encode_units(units)
+    let bytes = match encoding {
+        Encoding::Utf16 => units.iter().copied().flat_map(u16::to_le_bytes).collect(),
+        Encoding::Ansi => ansi_encode_units(units),
+        Encoding::Utf8 => String::from_utf16_lossy(units).into_bytes(),
     };
     file.write(&bytes, host.file_time()).map_err(|error| {
         com_file_error(

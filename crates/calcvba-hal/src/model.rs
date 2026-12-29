@@ -173,6 +173,10 @@ pub struct HostPolicy {
     /// zero-based parameter index. The function must finish using the callback before returning.
     pub synchronous_native_callbacks:
         std::collections::BTreeSet<(std::path::PathBuf, String, usize)>,
+    /// `FileSystemObject.GetStandardStream` gives this process's own streams off Windows, as
+    /// Microsoft's class does there. For a program with a command line of its own: a server or
+    /// an editor's helper may speak a protocol on them.
+    pub standard_streams: bool,
     pub allow_com_activation: bool,
     pub deterministic_mode: bool,
     pub ui_virtualization: UiVirtualizationMode,
@@ -222,6 +226,7 @@ impl HostPolicy {
             allow_dynamic_link: true,
             native_library_dirs: Vec::new(),
             synchronous_native_callbacks: Default::default(),
+            standard_streams: false,
             allow_com_activation: true,
             deterministic_mode: false,
             ui_virtualization: UiVirtualizationMode::Disabled,
@@ -368,6 +373,7 @@ impl Default for HostPolicy {
             allow_dynamic_link: false,
             native_library_dirs: Vec::new(),
             synchronous_native_callbacks: Default::default(),
+            standard_streams: false,
             allow_com_activation: true,
             deterministic_mode: true,
             ui_virtualization: UiVirtualizationMode::ScriptedResponses,

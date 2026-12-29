@@ -315,6 +315,9 @@ impl BuiltinObject {
                 TextStream::create(host, args)
             }
             Self::FileSystem if member == "opentextfile" && !put => TextStream::open(host, args),
+            Self::FileSystem if member == "getstandardstream" && !put => {
+                TextStream::standard(host, args)
+            }
             Self::Drive(letter) if !put => drive::property(host, *letter, member, args),
             Self::Drives if !put => drive::collection(host, member, args),
             Self::TextStream(stream) if !put => stream.borrow_mut().call(host, member, args),

@@ -36,7 +36,7 @@ const FACTORY: GUID = GUID::from_u128(0x00000001_0000_0000_c000_000000000046);
 type Construct = unsafe extern "system" fn(*mut *mut c_void) -> i32;
 type ReleaseInstance = unsafe extern "system" fn(*mut *mut c_void) -> i32;
 
-fn guid(text: &str) -> Result<GUID, String> {
+pub(super) fn guid(text: &str) -> Result<GUID, String> {
     let digits = text
         .chars()
         .filter(|c| !matches!(c, '{' | '}' | '-'))
@@ -57,7 +57,7 @@ unsafe fn add_ref_raw(object: *mut c_void) {
         call(object);
     }
 }
-unsafe fn release_raw(object: *mut c_void) {
+pub(super) unsafe fn release_raw(object: *mut c_void) {
     if object.is_null() {
         return;
     }
@@ -413,6 +413,18 @@ pub(super) fn run() -> Result<(), String> {
         &std::fs::read(executable.with_extension("native-com.json")).map_err(|e| e.to_string())?,
     )
     .map_err(|e| e.to_string())?;
+    // COM itself starts the program with `/Embedding` or `-Embedding`.
+    for argument in std::env::args().skip(1) {
+        match argument
+            .trim_start_matches(['/', '-'])
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "regserver" => return crate::registration::register(&executable, &descriptor),
+            "unregserver" => return crate::registration::unregister(&executable, &descriptor),
+            _ => {}
+        }
+    }
     // SAFETY: the process main thread owns initialization, registration, message
     // dispatch, every VBA activation, revocation and final shutdown in this scope.
     unsafe {

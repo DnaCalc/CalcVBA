@@ -35,6 +35,26 @@ pub(super) enum WriteStream {
 
 #[cfg(not(windows))]
 impl WriteStream {
+    /// This process's standard output or standard error.
+    pub(super) fn standard(error: bool) -> io::Result<Self> {
+        #[cfg(unix)]
+        {
+            use std::os::fd::AsFd;
+            let owned = if error {
+                io::stderr().as_fd().try_clone_to_owned()
+            } else {
+                io::Write::flush(&mut io::stdout())?;
+                io::stdout().as_fd().try_clone_to_owned()
+            };
+            owned.map(|owned| Self::Host(owned.into()))
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = error;
+            Err(io::ErrorKind::Unsupported.into())
+        }
+    }
+
     pub(super) fn write(&mut self, bytes: &[u8], modified: f64) -> io::Result<()> {
         match self {
             Self::Host(file) => io::Write::write_all(file, bytes),

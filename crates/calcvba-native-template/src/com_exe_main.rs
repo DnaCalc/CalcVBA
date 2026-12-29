@@ -1,6 +1,8 @@
 //! Out-of-process COM startup. All VBA entries are already compiled in this
 //! image; this binary contains no source loader, interpreter or JIT.
 #[cfg(windows)]
+mod registration;
+#[cfg(windows)]
 mod server;
 #[cfg(windows)]
 fn main() -> std::process::ExitCode {

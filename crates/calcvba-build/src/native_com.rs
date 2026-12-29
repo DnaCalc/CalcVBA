@@ -317,6 +317,9 @@ pub(super) fn prepare(
         loaded.native_exports.push(export("CvbComRelease".into()));
     }
     let mut server = NativeComServer {
+        libid: descriptor.libid.clone(),
+        version_major: descriptor.version_major,
+        version_minor: descriptor.version_minor,
         classes: Vec::new(),
     };
     let mut receiver_exports = HashSet::new();
@@ -438,6 +441,7 @@ pub(super) fn prepare(
             });
         server.classes.push(NativeComClass {
             name: class.class_name.clone(),
+            prog_id: class.prog_id.clone(),
             clsid: class.clsid.clone(),
             iid: class.default_interface_iid.clone(),
             constructor,

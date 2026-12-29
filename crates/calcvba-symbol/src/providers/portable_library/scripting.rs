@@ -22,7 +22,7 @@ pub(super) const SCRIPTING: Library = Library {
     ],
     engine_types: &["Dictionary", "IDictionary"],
     refused_types: &["Encoder"],
-    refused_members: &["GetStandardStream", "GetFileVersion"],
+    refused_members: &["GetFileVersion"],
 };
 
 /// The file-system classes, which the Windows Script Host's library has too.

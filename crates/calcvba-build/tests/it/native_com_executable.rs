@@ -158,3 +158,66 @@ fn com_executable_has_compiled_factories_dual_slots_and_matching_class_bodies() 
     );
     assert!(!directory.0.join("refused").exists());
 }
+
+/// `/regserver` lets COM find the program for this user, and `/unregserver` takes it all out.
+/// A name of another program's stays as it is.
+#[test]
+#[ignore = "writes this user's registry; run it by name"]
+fn com_executable_registers_and_unregisters_itself_for_this_user() {
+    use std::process::Command;
+
+    let directory = Directory::new();
+    let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/native/comexe");
+    let built = build_native_com_executable(&NativeLibraryBuildOptions {
+        project_path: fixture.join("NativeCounter.basproj"),
+        out_dir: directory.0.join("server"),
+        template_path: None,
+    })
+    .unwrap();
+    let descriptor: calcvba_rt_abi::native_export::NativeComServer = serde_json::from_slice(
+        &std::fs::read(built.exe_path.with_extension("native-com.json")).unwrap(),
+    )
+    .unwrap();
+    let class = &descriptor.classes[0];
+    let name = format!("HKCU\\Software\\Classes\\{}", class.prog_id);
+    let server = format!(
+        "HKCU\\Software\\Classes\\CLSID\\{{{}}}\\LocalServer32",
+        class.clsid
+    );
+    let registry = |arguments: &[&str]| {
+        let output = Command::new("reg").args(arguments).output().unwrap();
+        (
+            output.status.success(),
+            String::from_utf8_lossy(&output.stdout).into_owned(),
+        )
+    };
+    let program = |argument: &str| {
+        Command::new(&built.exe_path)
+            .arg(argument)
+            .output()
+            .unwrap()
+            .status
+            .success()
+    };
+    assert!(!registry(&["query", &name]).0, "{name} exists already");
+
+    assert!(program("/regserver"));
+    let (found, text) = registry(&["query", &server, "/ve"]);
+    assert!(
+        found && text.contains(&*built.exe_path.to_string_lossy()),
+        "{text}"
+    );
+    assert!(program("/regserver"), "a second time changes nothing");
+    assert!(program("/unregserver"));
+    assert!(!registry(&["query", &name]).0);
+    assert!(!registry(&["query", &server]).0);
+
+    let owner = format!("{name}\\CLSID");
+    let other = "{00000000-0000-0000-0000-000000000001}";
+    assert!(registry(&["add", &owner, "/ve", "/d", other, "/f"]).0);
+    let refused = !program("/regserver");
+    let kept = program("/unregserver") && registry(&["query", &owner, "/ve"]).1.contains(other);
+    assert!(registry(&["delete", &name, "/f"]).0);
+    assert!(refused && kept);
+    assert!(!registry(&["query", &server]).0);
+}

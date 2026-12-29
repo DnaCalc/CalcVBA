@@ -342,7 +342,7 @@ fn run_project(args: &Args, project_file: &Path) -> Result<RunOutcome, String> {
             }
         }
     }
-    let engine = Engine::new(HostConfig::default());
+    let engine = debug_engine(project_file.parent());
     let module = calcvba_host::Module::load_project_graph_for_debugging(
         &solution.compiler_closure(project),
         solution.type_libraries(),
@@ -412,6 +412,19 @@ fn run_project(args: &Args, project_file: &Path) -> Result<RunOutcome, String> {
     Ok(outcome)
 }
 
+/// An engine whose program has this process's streams and finds a `Declare`d library beside
+/// its source, as `run` and `run-project` give it.
+fn debug_engine(folder: Option<&Path>) -> Engine {
+    let mut engine = Engine::new(HostConfig::default());
+    let mut policy = engine.host_policy().clone();
+    policy.standard_streams = true;
+    policy
+        .native_library_dirs
+        .extend(folder.map(Path::to_path_buf));
+    engine.set_host_policy(policy);
+    engine
+}
+
 fn run(args: &[String]) -> Result<RunOutcome, String> {
     let args = parse(args)?;
     if let [file] = args.files.as_slice()
@@ -442,7 +455,7 @@ fn run(args: &[String]) -> Result<RunOutcome, String> {
         conditional_compilation_target: Default::default(),
         codepage: None,
     };
-    let engine = Engine::new(HostConfig::default());
+    let engine = debug_engine(args.files.first().and_then(|file| Path::new(file).parent()));
     let (program, map) = engine
         .compile_with_source_map(&manifest)
         .map_err(|diagnostic| diagnostic.diagnostic().render_human())?;

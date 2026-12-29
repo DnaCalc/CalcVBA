@@ -29,11 +29,16 @@ pub const E_WRONG_THREAD: i32 = 0x8001010eu32 as i32;
 /// instructions. The EXE resolves these compiled exports in its own image.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct NativeComServer {
+    /// The type library beside the program.
+    pub libid: String,
+    pub version_major: u16,
+    pub version_minor: u16,
     pub classes: Vec<NativeComClass>,
 }
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct NativeComClass {
     pub name: String,
+    pub prog_id: String,
     pub clsid: String,
     pub iid: String,
     pub constructor: String,

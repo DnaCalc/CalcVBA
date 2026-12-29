@@ -403,7 +403,7 @@ fn early_bound_scripting_reference_distinguishes_portable_dictionary_from_other_
         );
     }
 
-    // The standard streams and file versions are Windows'.
+    // File versions are Windows'.
     let version = check_project(
         &[make_project(
             "Sub Main()\nDim fso As New Scripting.FileSystemObject\nDebug.Print fso.GetFileVersion(\"a\")\nEnd Sub\n",

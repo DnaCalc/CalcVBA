@@ -36,7 +36,6 @@ pub(super) const WSH: Library = Library {
         "RemovePrinterConnection",
         "EnumPrinterConnections",
         "SetDefaultPrinter",
-        "GetStandardStream",
         "GetFileVersion",
     ],
 };

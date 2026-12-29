@@ -963,3 +963,74 @@ fn faithful_folder_copies_and_wildcards_stay_inside_the_mapped_drive() {
     assert_eq!(written, 1, "nothing written outside the mapped drive");
     assert!(!deep, "the link cycle was copied");
 }
+
+/// `run` gives a program its own streams. A host that did not offer them, such as a page or an
+/// editor's service, answers as Microsoft's class does without a console.
+#[test]
+fn standard_streams_belong_to_programs_with_a_command_line() {
+    let source = "Attribute VB_Name = \"Probe\"\nSub Main()\nOn Error Resume Next\n\
+         CreateObject(\"Scripting.FileSystemObject\").GetStandardStream(1).Write \"out\"\n\
+         Debug.Print Hex$(Err.Number)\nEnd Sub\n";
+    assert_eq!(browser_output(source).trim(), "80070006");
+    let path = std::env::temp_dir().join(format!("calcvba-streams-{}.bas", std::process::id()));
+    fs::write(&path, source).unwrap();
+    for backend in ["vm3", "jit"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_calcvba-cli"))
+            .args(["run", path.to_str().unwrap(), "--backend", backend])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "out", "{backend}");
+    }
+    fs::remove_file(path).unwrap();
+}
+
+/// The streams are UTF-8 with the line ends every TextStream writes. A last line without an end
+/// counts, reading on is error 62 and reading from an output is 54.
+#[test]
+fn standard_input_is_read_as_it_comes() {
+    use std::io::Write;
+
+    let source = r#"Attribute VB_Name = "Probe"
+Sub Main()
+    Dim fso As Object, source As Object, target As Object
+    Set fso = CreateObject("Scripting.FileSystemObject")
+    Set source = fso.GetStandardStream(0)
+    Set target = fso.GetStandardStream(1)
+    target.Write source.Read(2) & "|"
+    target.WriteLine source.ReadLine & "|" & source.Line
+    Do Until source.AtEndOfStream
+        target.WriteLine "[" & source.ReadLine & "]"
+    Loop
+    fso.GetStandardStream(2).Write "to error" & vbLf
+    On Error Resume Next
+    source.ReadLine
+    target.Write Err.Number & "|"
+    Err.Clear
+    target.ReadLine
+    target.Write Err.Number & "|" & target.Line
+End Sub
+"#;
+    let path = std::env::temp_dir().join(format!("calcvba-stdin-{}.bas", std::process::id()));
+    fs::write(&path, source).unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_calcvba-cli"))
+        .args(["run", path.to_str().unwrap()])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    input
+        .write_all("first\r\nZoë €\n\nlast".as_bytes())
+        .unwrap();
+    drop(input);
+    let result = child.wait_with_output().unwrap();
+    fs::remove_file(path).unwrap();
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&result.stdout),
+        "fi|rst|2\r\n[Zoë €]\r\n[]\r\n[last]\r\n62|54|5"
+    );
+    assert_eq!(String::from_utf8_lossy(&result.stderr), "to error\n");
+}

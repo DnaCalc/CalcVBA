@@ -626,7 +626,7 @@ fn excel_blob(coclass: Option<&str>) -> TypeLibMetadataBlob {
         };
     let member_name_to_token = members.iter().map(|m| (m.name.clone(), m.token)).collect();
     TypeLibMetadataBlob {
-        constants,
+        constants: constants.into(),
         identity: identity(coclass),
         activation_prog_id,
         member_name_to_token,

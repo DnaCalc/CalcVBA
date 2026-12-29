@@ -42,6 +42,7 @@ const PICTURE_PROPERTIES: &[(&str, i32, TypeLibParamType, bool)] = &[
 pub(super) fn populate_dispatch_metadata(blob: &mut TypeLibMetadataBlob) {
     let Some(name) = blob.identity.requested_coclass.as_deref() else {
         blob.coclass_names = vec!["StdFont".into(), "StdPicture".into()];
+        let mut constants = Vec::new();
         for (owner, members) in [
             (
                 "OLE_TRISTATE",
@@ -59,7 +60,7 @@ pub(super) fn populate_dispatch_metadata(blob: &mut TypeLibMetadataBlob) {
             ),
         ] {
             blob.enum_type_names.push(owner.into());
-            blob.constants.extend(
+            constants.extend(
                 members
                     .iter()
                     .map(|&(name, value)| TypeLibConstantMetadata {
@@ -69,6 +70,7 @@ pub(super) fn populate_dispatch_metadata(blob: &mut TypeLibMetadataBlob) {
                     }),
             );
         }
+        blob.constants = constants.into();
         return;
     };
     let (iid, properties) = match name.to_ascii_lowercase().as_str() {

@@ -3516,7 +3516,7 @@ impl TypeLibResolver for WidgetTypeLibs {
         _request: &calcvba_com::TypeLibResolveRequest,
     ) -> Option<calcvba_com::TypeLibMetadataBlob> {
         Some(calcvba_com::TypeLibMetadataBlob {
-            constants: Vec::new(),
+            constants: Default::default(),
             identity: calcvba_com::TypeLibResolvedIdentity {
                 reference_name: "Widget".into(),
                 requested_coclass: None,
@@ -4338,7 +4338,7 @@ impl TypeLibResolver for ScopedEventTypeLibs {
         request: &calcvba_com::TypeLibResolveRequest,
     ) -> Option<calcvba_com::TypeLibMetadataBlob> {
         Some(calcvba_com::TypeLibMetadataBlob {
-            constants: Vec::new(),
+            constants: Default::default(),
             identity: calcvba_com::TypeLibResolvedIdentity {
                 reference_name: "Excel".into(),
                 requested_coclass: request.requested_coclass.clone(),
@@ -4434,7 +4434,7 @@ impl TypeLibResolver for ScopedWorkbookEventTypeLibs {
             Vec::new()
         };
         Some(calcvba_com::TypeLibMetadataBlob {
-            constants: Vec::new(),
+            constants: Default::default(),
             identity: calcvba_com::TypeLibResolvedIdentity {
                 reference_name: "Excel".into(),
                 requested_coclass: request.requested_coclass.clone(),
@@ -4736,7 +4736,7 @@ impl TypeLibResolver for DefaultValueTypeLibs {
         _request: &calcvba_com::TypeLibResolveRequest,
     ) -> Option<calcvba_com::TypeLibMetadataBlob> {
         Some(calcvba_com::TypeLibMetadataBlob {
-            constants: Vec::new(),
+            constants: Default::default(),
             identity: calcvba_com::TypeLibResolvedIdentity {
                 reference_name: "Widget".into(),
                 requested_coclass: None,
@@ -4860,11 +4860,12 @@ fn semantic_model_links_imported_constants_to_their_library_and_enum() {
             request: &calcvba_com::TypeLibResolveRequest,
         ) -> Option<calcvba_com::TypeLibMetadataBlob> {
             let mut blob = DefaultValueTypeLibs.resolve(request)?;
-            blob.constants.push(calcvba_com::TypeLibConstantMetadata {
+            blob.constants = [calcvba_com::TypeLibConstantMetadata {
                 owner: "Choice".into(),
                 name: "ChosenValue".into(),
                 value: calcvba_com::ComDefaultValue::Int(-4101),
-            });
+            }]
+            .into();
             Some(blob)
         }
     }
@@ -4921,7 +4922,7 @@ impl TypeLibResolver for ApplicationTypeLibs {
         _request: &calcvba_com::TypeLibResolveRequest,
     ) -> Option<calcvba_com::TypeLibMetadataBlob> {
         Some(calcvba_com::TypeLibMetadataBlob {
-            constants: Vec::new(),
+            constants: Default::default(),
             identity: calcvba_com::TypeLibResolvedIdentity {
                 reference_name: "Excel".into(),
                 requested_coclass: Some("Application".into()),
@@ -5074,7 +5075,7 @@ impl TypeLibResolver for ChainedComTypeLibs {
                 .is_some_and(|name| name.eq_ignore_ascii_case("Workbooks"))
         {
             return Some(calcvba_com::TypeLibMetadataBlob {
-                constants: Vec::new(),
+                constants: Default::default(),
                 identity: calcvba_com::TypeLibResolvedIdentity {
                     reference_name: "Excel".into(),
                     requested_coclass: Some("Workbooks".into()),
@@ -5122,7 +5123,7 @@ impl TypeLibResolver for ChainedComTypeLibs {
                 .is_some_and(|name| name.eq_ignore_ascii_case("Workbook"))
         {
             return Some(calcvba_com::TypeLibMetadataBlob {
-                constants: Vec::new(),
+                constants: Default::default(),
                 identity: calcvba_com::TypeLibResolvedIdentity {
                     reference_name: "Excel".into(),
                     requested_coclass: Some("Workbook".into()),
@@ -5154,7 +5155,7 @@ impl TypeLibResolver for ChainedComTypeLibs {
         }
         if request.reference_name.eq_ignore_ascii_case("Excel") {
             return Some(calcvba_com::TypeLibMetadataBlob {
-                constants: Vec::new(),
+                constants: Default::default(),
                 identity: calcvba_com::TypeLibResolvedIdentity {
                     reference_name: "Excel".into(),
                     requested_coclass: request.requested_coclass.clone(),
@@ -6465,7 +6466,7 @@ impl TypeLibResolver for AppObjectTypeLibs {
             Vec::new()
         };
         Some(calcvba_com::TypeLibMetadataBlob {
-            constants: Vec::new(),
+            constants: Default::default(),
             identity: calcvba_com::TypeLibResolvedIdentity {
                 reference_name: "Host".into(),
                 requested_coclass: request.requested_coclass.clone(),

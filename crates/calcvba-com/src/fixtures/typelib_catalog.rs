@@ -2614,7 +2614,7 @@ pub fn build_typelib_metadata(identity: &TypeLibResolvedIdentity) -> TypeLibMeta
     };
 
     TypeLibMetadataBlob {
-        constants: Vec::new(),
+        constants: Default::default(),
         identity: {
             if effective_identity.requested_coclass.is_none()
                 && (effective_identity

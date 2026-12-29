@@ -985,9 +985,15 @@ impl Server {
             .as_array()
             .into_iter()
             .flatten()
-            .map(|item| {
+            .enumerate()
+            .map(|(at, item)| {
                 let kind = item["kind"].as_str().unwrap_or("");
-                json!({"label": item["label"], "kind": convert::completion_kind(kind)})
+                json!({
+                    "label": item["label"],
+                    "kind": convert::completion_kind(kind),
+                    // An editor sorts by label otherwise, and a library's names come last.
+                    "sortText": format!("{at:05}"),
+                })
             })
             .collect();
         Ok(json!({"isIncomplete": false, "items": items}))

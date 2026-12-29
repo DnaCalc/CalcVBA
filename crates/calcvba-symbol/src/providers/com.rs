@@ -4,6 +4,7 @@
 //! binder picks early vs late by the receiver's static type.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use calcvba_bundle::ProjectMemberKind;
 use calcvba_com::{TypeLibMemberInvokeKind, TypeLibMemberMetadata, TypeLibMetadataBlob};
@@ -13,9 +14,56 @@ use crate::model::fold_identifier;
 use crate::provider::Provider;
 use crate::signature::VarTypeRef;
 
+/// What a type library reference stands for, with the tables names are looked up in. It never
+/// changes, so analyses share it: a clone is another handle to the same one.
+#[derive(Clone)]
+pub struct SharedTypeLib(Arc<ComTypeLibProvider>);
+
+impl SharedTypeLib {
+    /// `interface_iid`: what the resolver's `interface_iid` says for the same request.
+    pub fn new(
+        blob: impl Into<Arc<TypeLibMetadataBlob>>,
+        interface_iid: Option<calcvba_com::ComInterfaceIid>,
+    ) -> Self {
+        Self(Arc::new(ComTypeLibProvider::with_interface_iid(
+            blob,
+            interface_iid,
+        )))
+    }
+
+    /// [`Self::new`] for another type of `sibling`'s library: where the two share their
+    /// constants, they share the table of them too.
+    pub fn with_sibling(
+        blob: impl Into<Arc<TypeLibMetadataBlob>>,
+        interface_iid: Option<calcvba_com::ComInterfaceIid>,
+        sibling: &SharedTypeLib,
+    ) -> Self {
+        let blob = blob.into();
+        let constants_by_name = Arc::ptr_eq(&blob.constants, &sibling.0.blob.constants)
+            .then(|| sibling.0.constants_by_name.clone());
+        Self(Arc::new(ComTypeLibProvider::build(
+            blob,
+            interface_iid,
+            constants_by_name,
+        )))
+    }
+
+    pub fn metadata(&self) -> &Arc<TypeLibMetadataBlob> {
+        &self.0.blob
+    }
+
+    pub fn interface_iid(&self) -> Option<calcvba_com::ComInterfaceIid> {
+        self.0.interface_iid
+    }
+
+    pub(crate) fn provider(self) -> Arc<ComTypeLibProvider> {
+        self.0
+    }
+}
+
 pub struct ComTypeLibProvider {
-    blob: TypeLibMetadataBlob,
-    constants_by_name: HashMap<String, Vec<usize>>,
+    blob: Arc<TypeLibMetadataBlob>,
+    constants_by_name: Arc<HashMap<String, Vec<usize>>>,
     /// Folded names this blob answers to (its reference name, requested coclass,
     /// activation ProgID, and library-level coclasses).
     type_names: Vec<String>,
@@ -95,7 +143,8 @@ impl ComTypeLibProvider {
             })
             .collect()
     }
-    pub fn new(blob: TypeLibMetadataBlob) -> Self {
+    pub fn new(blob: impl Into<Arc<TypeLibMetadataBlob>>) -> Self {
+        let blob = blob.into();
         let iid = blob
             .members
             .first()
@@ -104,8 +153,15 @@ impl ComTypeLibProvider {
         Self::with_interface_iid(blob, iid)
     }
     pub fn with_interface_iid(
-        blob: TypeLibMetadataBlob,
+        blob: impl Into<Arc<TypeLibMetadataBlob>>,
         interface_iid: Option<calcvba_com::ComInterfaceIid>,
+    ) -> Self {
+        Self::build(blob.into(), interface_iid, None)
+    }
+    fn build(
+        blob: Arc<TypeLibMetadataBlob>,
+        interface_iid: Option<calcvba_com::ComInterfaceIid>,
+        constants_by_name: Option<Arc<HashMap<String, Vec<usize>>>>,
     ) -> Self {
         let reference = fold_identifier(&blob.identity.reference_name);
         let mut type_names = vec![reference.clone()];
@@ -131,13 +187,16 @@ impl ComTypeLibProvider {
         type_names.dedup();
         member_type_names.sort();
         member_type_names.dedup();
-        let mut constants_by_name = HashMap::<_, Vec<_>>::new();
-        for (index, constant) in blob.constants.iter().enumerate() {
-            constants_by_name
-                .entry(fold_identifier(&constant.name))
-                .or_default()
-                .push(index);
-        }
+        let constants_by_name = constants_by_name.unwrap_or_else(|| {
+            let mut by_name = HashMap::<_, Vec<_>>::new();
+            for (index, constant) in blob.constants.iter().enumerate() {
+                by_name
+                    .entry(fold_identifier(&constant.name))
+                    .or_default()
+                    .push(index);
+            }
+            Arc::new(by_name)
+        });
         Self {
             blob,
             constants_by_name,

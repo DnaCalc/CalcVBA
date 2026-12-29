@@ -71,7 +71,7 @@ impl calcvba_symbol::TypeLibResolver for Types {
         members.push(sum);
         members.push(make("Opaque", 15, K::PropertyGet, vec![], Some(P::Object)));
         Some(calcvba_com::TypeLibMetadataBlob {
-            constants: Vec::new(),
+            constants: Default::default(),
             identity: calcvba_com::TypeLibResolvedIdentity {
                 reference_name: "Dispatch".into(),
                 requested_coclass: Some("Native".into()),

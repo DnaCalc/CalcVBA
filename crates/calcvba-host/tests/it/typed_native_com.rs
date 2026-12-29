@@ -1974,7 +1974,7 @@ impl calcvba_symbol::TypeLibResolver for FixtureTypes {
             })
             .collect();
         Some(calcvba_com::TypeLibMetadataBlob {
-            constants: Vec::new(),
+            constants: Default::default(),
             identity: calcvba_com::TypeLibResolvedIdentity {
                 reference_name: request.reference_name.clone(),
                 requested_coclass: request.requested_coclass.clone(),

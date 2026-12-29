@@ -4704,6 +4704,17 @@ pub fn build_metadata_blob_from_typelib(
     ptlib: *mut c_void,
     identity: TypeLibResolvedIdentity,
 ) -> Result<TypeLibMetadataBlob, String> {
+    build_type_metadata(ptlib, identity, None)
+}
+
+/// [`build_metadata_blob_from_typelib`], where `known` is what an earlier read of this library
+/// found in the whole of it.
+#[cfg(target_os = "windows")]
+pub(crate) fn build_type_metadata(
+    ptlib: *mut c_void,
+    identity: TypeLibResolvedIdentity,
+    known: Option<&crate::TypeLibWhole>,
+) -> Result<TypeLibMetadataBlob, String> {
     let members = if let Some(coclass_name) = requested_coclass_name(&identity) {
         let scoped = enumerate_typelib_members_for_coclass(ptlib, &coclass_name)?;
         if !scoped.is_empty() {
@@ -4727,7 +4738,6 @@ pub fn build_metadata_blob_from_typelib(
     } else {
         Vec::new()
     };
-    let coclass_names = enumerate_typelib_coclass_names(ptlib);
     let activation_prog_id = if let Some(coclass_name) = requested_coclass_name(&identity) {
         extract_coclass_prog_id_for_name(ptlib, &coclass_name)
     } else {
@@ -4738,23 +4748,33 @@ pub fn build_metadata_blob_from_typelib(
     let extensible = requested_coclass_name(&identity)
         .is_some_and(|name| requested_type_extensible(ptlib, &name));
 
+    let whole = match known {
+        Some(known) => known.clone(),
+        None => crate::TypeLibWhole {
+            constants: enumerate_typelib_constants(ptlib)?.into(),
+            coclass_names: enumerate_typelib_coclass_names(ptlib),
+            coclass_prog_ids: enumerate_typelib_coclass_prog_ids(ptlib),
+            app_objects: enumerate_typelib_app_objects(ptlib),
+        },
+    };
+
     Ok(TypeLibMetadataBlob {
-        constants: enumerate_typelib_constants(ptlib)?,
+        constants: whole.constants,
         identity,
         activation_prog_id,
         member_name_to_token,
         members,
         events,
-        coclass_names,
+        coclass_names: whole.coclass_names,
         enum_type_names: Vec::new(),
-        coclass_prog_ids: enumerate_typelib_coclass_prog_ids(ptlib),
-        app_objects: enumerate_typelib_app_objects(ptlib),
+        coclass_prog_ids: whole.coclass_prog_ids,
+        app_objects: whole.app_objects,
         extensible,
     })
 }
 
 #[cfg(target_os = "windows")]
-fn enumerate_typelib_coclass_prog_ids(ptlib: *mut c_void) -> Vec<(String, String)> {
+pub(crate) fn enumerate_typelib_coclass_prog_ids(ptlib: *mut c_void) -> Vec<(String, String)> {
     use windows_sys::Win32::System::Com::{CoTaskMemFree, ProgIDFromCLSID};
     let mut names = Vec::new();
     // SAFETY: the loader retains the typelib; each type attribute, ITypeInfo and
@@ -5005,7 +5025,7 @@ pub unsafe fn build_metadata_blob_from_dispatch(
     // its single owning Release.
     unsafe { release_typelib(local_ptlib) };
     Some(TypeLibMetadataBlob {
-        constants: Vec::new(),
+        constants: Default::default(),
         identity,
         activation_prog_id: None,
         member_name_to_token: Vec::new(),

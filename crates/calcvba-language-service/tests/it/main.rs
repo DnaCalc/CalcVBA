@@ -10,6 +10,7 @@ mod classify;
 mod completion;
 mod diagnostics;
 mod document;
+mod library_objects;
 mod navigate;
 mod outline;
 mod pretty;

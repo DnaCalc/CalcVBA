@@ -457,7 +457,7 @@ pub(crate) fn receiver_items(
             // matches): candidates kept only when the compiler resolves them.
             candidates.extend(VBA_LIBRARY_MEMBERS.iter().map(|n| n.to_string()));
         }
-        Receiver::Value(_) => {}
+        Receiver::Library(_) | Receiver::Value(_) => {}
     }
     for name in candidates {
         if let Some(resolved) = resolver.resolve_member(scope, receiver, &name)

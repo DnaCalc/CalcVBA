@@ -5,7 +5,7 @@ use crate::ComMemberToken;
 use crate::runtime_state::{ComEventPath, ComEventSpec, ComMemberSpec};
 use crate::typelib::{
     TypeLibEventMetadata, TypeLibInterfaceMetadata, TypeLibMemberMetadata, TypeLibMetadataBlob,
-    TypeLibResolveRequest, TypeLibResolvedIdentity,
+    TypeLibRead, TypeLibResolveRequest, TypeLibResolvedIdentity, TypeLibWhole,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -155,20 +155,59 @@ pub fn resolve_typelib_identity_for_prog_id_name(
 }
 
 pub fn build_typelib_metadata(identity: &TypeLibResolvedIdentity) -> TypeLibMetadataBlob {
+    read_typelib_metadata(identity, None).blob
+}
+
+/// [`build_typelib_metadata`], for a caller that reads several types of one library: `known` is
+/// what an earlier read of the same library gave ([`TypeLibRead::whole`]), as long as neither the
+/// library nor the registration of its classes has changed.
+pub fn read_typelib_metadata(
+    identity: &TypeLibResolvedIdentity,
+    known: Option<&TypeLibWhole>,
+) -> TypeLibRead {
     #[cfg(any(test, feature = "fixture-typelibs"))]
     if is_fixture_typelib_identity(identity) {
-        return crate::fixture_typelib_catalog::build_typelib_metadata(identity);
+        return TypeLibRead {
+            blob: crate::fixture_typelib_catalog::build_typelib_metadata(identity),
+            whole: None,
+            complete: true,
+        };
     }
 
-    if identity.importlib != office::IMPORTLIB
-        && let Some(blob) = crate::authorize_native_com("typelib.load", &identity.importlib)
-            .ok()
-            .and_then(|()| try_live_typelib_metadata(identity))
+    let registered = identity.importlib != office::IMPORTLIB;
+    let allowed =
+        registered && crate::authorize_native_com("typelib.load", &identity.importlib).is_ok();
+    if allowed && let Some(blob) = try_live_typelib_metadata(identity, known) {
+        let whole = TypeLibWhole {
+            constants: blob.constants.clone(),
+            coclass_names: blob.coclass_names.clone(),
+            coclass_prog_ids: blob.coclass_prog_ids.clone(),
+            app_objects: blob.app_objects.clone(),
+        };
+        return TypeLibRead {
+            blob,
+            whole: Some(whole),
+            complete: true,
+        };
+    }
+
+    TypeLibRead {
+        blob: embedded_metadata(identity),
+        whole: None,
+        // Elsewhere than on Windows there is no registered library to fail.
+        complete: !registered || (allowed && !cfg!(target_os = "windows")),
+    }
+}
+
+/// The ProgIDs the library's classes are registered under now ([`TypeLibWhole`] has them as they
+/// were). Empty where the library cannot be read.
+pub fn registered_class_prog_ids(identity: &TypeLibResolvedIdentity) -> Vec<(String, String)> {
+    if identity.importlib == office::IMPORTLIB
+        || crate::authorize_native_com("typelib.load", &identity.importlib).is_err()
     {
-        return blob;
+        return Vec::new();
     }
-
-    embedded_metadata(identity)
+    live_class_prog_ids(identity).unwrap_or_default()
 }
 
 /// Everything the library `request` names declares, from the descriptions shipped with the
@@ -186,7 +225,7 @@ pub(crate) fn library_names(
 
 fn embedded_metadata(identity: &TypeLibResolvedIdentity) -> TypeLibMetadataBlob {
     let mut blob = TypeLibMetadataBlob {
-        constants: Vec::new(),
+        constants: Default::default(),
         identity: identity.clone(),
         activation_prog_id: None,
         member_name_to_token: Vec::new(),
@@ -275,39 +314,59 @@ fn resolve_live_typelib_interface_metadata(
 }
 
 #[cfg(target_os = "windows")]
-fn try_live_typelib_metadata(identity: &TypeLibResolvedIdentity) -> Option<TypeLibMetadataBlob> {
+fn try_live_typelib_metadata(
+    identity: &TypeLibResolvedIdentity,
+    known: Option<&TypeLibWhole>,
+) -> Option<TypeLibMetadataBlob> {
+    with_live_typelib(identity, |ptlib| {
+        crate::windows_typelib_loader::build_type_metadata(ptlib, identity.clone(), known).ok()
+    })
+}
+
+#[cfg(target_os = "windows")]
+fn live_class_prog_ids(identity: &TypeLibResolvedIdentity) -> Option<Vec<(String, String)>> {
+    with_live_typelib(identity, |ptlib| {
+        Some(crate::windows_typelib_loader::enumerate_typelib_coclass_prog_ids(ptlib))
+    })
+}
+
+/// Loads the library for `read`, which only borrows it.
+#[cfg(target_os = "windows")]
+fn with_live_typelib<T>(
+    identity: &TypeLibResolvedIdentity,
+    read: impl FnOnce(*mut std::ffi::c_void) -> Option<T>,
+) -> Option<T> {
     use crate::windows_typelib_loader;
 
-    if let Some(ref libid_str) = identity.libid {
+    let ptlib = if let Some(ref libid_str) = identity.libid {
         let guid = crate::windows_client::parse_guid_canonical(libid_str)?;
-        let ptlib = windows_typelib_loader::load_typelib_from_registry(
+        windows_typelib_loader::load_typelib_from_registry(
             &guid,
             identity.major_version,
             identity.minor_version,
             identity.lcid.unwrap_or(0),
         )
-        .ok()?;
-        let blob =
-            windows_typelib_loader::build_metadata_blob_from_typelib(ptlib, identity.clone()).ok();
-        // SAFETY: `ptlib` is the live ITypeLib* reference handed to this caller by
-        // load_typelib_from_registry above; build_metadata_blob_from_typelib only
-        // borrows it, and this is its single owning Release on this path.
-        unsafe { windows_typelib_loader::release_typelib(ptlib) };
-        return blob;
-    }
-
-    let ptlib = windows_typelib_loader::load_typelib_from_path(&identity.importlib).ok()?;
-    let blob =
-        windows_typelib_loader::build_metadata_blob_from_typelib(ptlib, identity.clone()).ok();
-    // SAFETY: `ptlib` is the live ITypeLib* reference handed to this caller by
-    // load_typelib_from_path above; build_metadata_blob_from_typelib only borrows
-    // it, and this is its single owning Release on this path.
+        .ok()?
+    } else {
+        windows_typelib_loader::load_typelib_from_path(&identity.importlib).ok()?
+    };
+    let result = read(ptlib);
+    // SAFETY: `ptlib` is the live ITypeLib* reference one of the loads above handed to this
+    // caller; `read` only borrows it, and this is its single owning Release.
     unsafe { windows_typelib_loader::release_typelib(ptlib) };
-    blob
+    result
 }
 
 #[cfg(not(target_os = "windows"))]
-fn try_live_typelib_metadata(_identity: &TypeLibResolvedIdentity) -> Option<TypeLibMetadataBlob> {
+fn try_live_typelib_metadata(
+    _identity: &TypeLibResolvedIdentity,
+    _known: Option<&TypeLibWhole>,
+) -> Option<TypeLibMetadataBlob> {
+    None
+}
+
+#[cfg(not(target_os = "windows"))]
+fn live_class_prog_ids(_identity: &TypeLibResolvedIdentity) -> Option<Vec<(String, String)>> {
     None
 }
 
@@ -441,4 +500,78 @@ fn an_import_filename_cannot_substitute_a_different_libid() {
         lcid_hint: None,
     };
     assert!(resolve_known_typelib_identity(&request).is_none());
+}
+
+/// A type read after another of its library is what it is when read alone, and has the same
+/// constants, not a copy.
+#[cfg(all(test, target_os = "windows"))]
+#[test]
+fn a_type_read_with_what_is_known_of_its_library_is_the_same() {
+    for (name, libid, types) in [
+        (
+            "Scripting",
+            "{420B2830-E718-11CF-893D-00A0C9054228}",
+            ["Dictionary", "IFileSystem", "Nothing"],
+        ),
+        (
+            "Excel",
+            "{00020813-0000-0000-C000-000000000046}",
+            ["Application", "Range", "Global"],
+        ),
+    ] {
+        let identity = |ty: Option<&str>| {
+            resolve_known_typelib_identity(&TypeLibResolveRequest {
+                reference_name: name.into(),
+                requested_coclass: ty.map(str::to_string),
+                importlib_hint: None,
+                libid_hint: Some(libid.into()),
+                major_version_hint: None,
+                minor_version_hint: None,
+                lcid_hint: None,
+            })
+            .expect("an identity")
+        };
+        let library = read_typelib_metadata(&identity(None), None);
+        // None where this machine has no such library.
+        let Some(whole) = library.whole else { continue };
+        assert!(library.complete);
+        assert_eq!(library.blob, build_typelib_metadata(&identity(None)));
+        assert_eq!(
+            whole.coclass_prog_ids,
+            registered_class_prog_ids(&identity(None))
+        );
+        for ty in types {
+            let read = read_typelib_metadata(&identity(Some(ty)), Some(&whole));
+            assert!(read.complete);
+            assert!(std::sync::Arc::ptr_eq(
+                &read.blob.constants,
+                &whole.constants
+            ));
+            assert_eq!(
+                read.blob,
+                build_typelib_metadata(&identity(Some(ty))),
+                "{name}.{ty}"
+            );
+        }
+    }
+}
+
+/// What a refused read gives is marked, so that nobody keeps it.
+#[cfg(all(test, target_os = "windows"))]
+#[test]
+fn a_refused_read_is_not_complete() {
+    let request = TypeLibResolveRequest {
+        reference_name: "stdole".into(),
+        requested_coclass: Some("StdFont".into()),
+        importlib_hint: None,
+        libid_hint: Some(STDOLE_LIBID.into()),
+        major_version_hint: None,
+        minor_version_hint: None,
+        lcid_hint: None,
+    };
+    let identity = resolve_known_typelib_identity(&request).expect("stdole");
+    assert!(read_typelib_metadata(&identity, None).complete);
+    let _deny = crate::ComPolicyScope::enter(|_, _| Err("no native metadata".into()));
+    let refused = read_typelib_metadata(&identity, None);
+    assert!(!refused.complete && refused.whole.is_none());
 }

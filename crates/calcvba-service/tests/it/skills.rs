@@ -102,11 +102,12 @@ fn skills_call_uses_the_hosts_type_library_for_diagnostics_and_navigation() {
                     lcid: None,
                     cache_key: format!("host descriptor: {}", request.reference_name),
                 },
-                constants: vec![TypeLibConstantMetadata {
+                constants: [TypeLibConstantMetadata {
                     owner: "InventoryNumbers".into(),
                     name: "stockLimit".into(),
                     value: ComDefaultValue::Int(42),
-                }],
+                }]
+                .into(),
                 activation_prog_id: None,
                 member_name_to_token: Vec::new(),
                 members: Vec::new(),

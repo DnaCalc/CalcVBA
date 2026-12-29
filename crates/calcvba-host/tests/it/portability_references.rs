@@ -330,7 +330,7 @@ mod types_only {
                 vtable_slot_bound: Some(7),
             };
             Some(TypeLibMetadataBlob {
-                constants: Vec::new(),
+                constants: Default::default(),
                 identity: TypeLibResolvedIdentity {
                     reference_name: request.reference_name.clone(),
                     requested_coclass: request.requested_coclass.clone(),

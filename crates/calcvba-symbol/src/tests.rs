@@ -882,7 +882,7 @@ fn win32_longptr_const_above_long_rejects() {
 
 fn widget_blob() -> TypeLibMetadataBlob {
     TypeLibMetadataBlob {
-        constants: Vec::new(),
+        constants: Default::default(),
         identity: TypeLibResolvedIdentity {
             reference_name: "Widget".into(),
             requested_coclass: None,
@@ -987,17 +987,24 @@ fn widget_put_before_get_default_blob() -> TypeLibMetadataBlob {
     blob.members = vec![putter, getter];
     blob
 }
+fn add_constant(blob: &mut TypeLibMetadataBlob, constant: calcvba_com::TypeLibConstantMetadata) {
+    blob.constants = blob.constants.iter().cloned().chain([constant]).collect();
+}
+
 #[test]
 fn imported_constants_resolve_bare_library_owner_and_fully_qualified_names() {
     use crate::provider::Provider;
     use crate::providers::com::ComTypeLibProvider;
     let mut blob = widget_blob();
     let library = blob.identity.reference_name.clone();
-    blob.constants.push(calcvba_com::TypeLibConstantMetadata {
-        owner: "Choice".into(),
-        name: "chosenValue".into(),
-        value: calcvba_com::ComDefaultValue::Int(-4101),
-    });
+    add_constant(
+        &mut blob,
+        calcvba_com::TypeLibConstantMetadata {
+            owner: "Choice".into(),
+            name: "chosenValue".into(),
+            value: calcvba_com::ComDefaultValue::Int(-4101),
+        },
+    );
     let provider = ComTypeLibProvider::new(blob.clone());
     for binding in [
         provider.resolve("chosenValue"),
@@ -1017,11 +1024,14 @@ fn imported_constants_resolve_bare_library_owner_and_fully_qualified_names() {
             .resolve_qualified(&["Other", "Choice", "chosenValue"])
             .is_none()
     );
-    blob.constants.push(calcvba_com::TypeLibConstantMetadata {
-        owner: "OtherChoice".into(),
-        name: "chosenValue".into(),
-        value: calcvba_com::ComDefaultValue::Int(42),
-    });
+    add_constant(
+        &mut blob,
+        calcvba_com::TypeLibConstantMetadata {
+            owner: "OtherChoice".into(),
+            name: "chosenValue".into(),
+            value: calcvba_com::ComDefaultValue::Int(42),
+        },
+    );
     let provider = ComTypeLibProvider::new(blob);
     assert!(provider.has_ambiguous_unqualified_name("chosenValue"));
     assert!(provider.resolve("chosenValue").is_none());

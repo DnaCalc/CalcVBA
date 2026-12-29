@@ -95,9 +95,9 @@ pub use typelib::{
     ComDefaultValue, ComInterfaceIid, InstalledTypeLib, OptionalParamDefault, SourceTypeKind,
     TypeLibAppObject, TypeLibCacheScope, TypeLibConstantMetadata, TypeLibEventDispatchPath,
     TypeLibEventMetadata, TypeLibInterfaceMetadata, TypeLibMemberInvokeKind, TypeLibMemberMetadata,
-    TypeLibMetadataBlob, TypeLibParamType, TypeLibRecordField, TypeLibRecordFieldKind,
+    TypeLibMetadataBlob, TypeLibParamType, TypeLibRead, TypeLibRecordField, TypeLibRecordFieldKind,
     TypeLibRecordInfo, TypeLibRecordLayout, TypeLibResolveRequest, TypeLibResolvedIdentity,
-    TypeLibWireType, runtime_class_descriptor_from_typelib_metadata,
+    TypeLibWhole, TypeLibWireType, runtime_class_descriptor_from_typelib_metadata,
 };
 pub use typelib_cache::TypeLibMetadataCacheState;
 #[cfg(target_os = "windows")]
@@ -106,9 +106,9 @@ pub use typelib_catalog::{
     TypeLibMemberLookupResult, activation_prog_id_from_typelib_metadata, build_typelib_metadata,
     embedded_typelib_metadata, event_spec_from_typelib_metadata,
     known_typelib_identity_for_prog_id_name, member_spec_from_typelib_metadata,
-    member_token_and_spec_from_typelib_metadata_name,
-    resolve_default_member_token_and_spec_from_typelib_metadata, resolve_known_typelib_identity,
-    resolve_member_token_and_spec_from_typelib_metadata_name,
+    member_token_and_spec_from_typelib_metadata_name, read_typelib_metadata,
+    registered_class_prog_ids, resolve_default_member_token_and_spec_from_typelib_metadata,
+    resolve_known_typelib_identity, resolve_member_token_and_spec_from_typelib_metadata_name,
     resolve_typelib_identity_for_prog_id_name, resolve_typelib_interface_metadata,
     resolve_typelib_interface_metadata_from_identity, source_interface_event_spec_supported,
 };

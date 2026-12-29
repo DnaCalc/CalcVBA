@@ -187,7 +187,7 @@ impl TypeLibResolver for Late {
         match self.0.fetch_add(1, Ordering::Relaxed) {
             0 => None,
             1 => {
-                blob.constants.clear();
+                blob.constants = Default::default();
                 blob.coclass_names.clear();
                 blob.members.clear();
                 blob.events.clear();

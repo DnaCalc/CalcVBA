@@ -91,7 +91,7 @@ struct Library {
 /// What each answer repeats of the whole library: kept once.
 #[derive(PartialEq, Eq)]
 struct Whole {
-    constants: Vec<TypeLibConstantMetadata>,
+    constants: Arc<[TypeLibConstantMetadata]>,
     coclass_names: Vec<String>,
     enum_type_names: Vec<String>,
     coclass_prog_ids: Vec<(String, String)>,

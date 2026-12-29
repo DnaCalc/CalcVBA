@@ -1,6 +1,10 @@
 # JIT can run a property getter after an earlier argument should have stopped the call
 
-**Open · 2026-12-29 · JIT differs from VM3**
+**Repaired in [7b168006e](https://github.com/DnaCalc/CalcVBA/commit/7b168006edfd7f666313d02928dfe567da9fc30f) · 2026-12-29**
+
+Verified on a clean Linux build of that commit. Both engines now print `VALUES:i32:13|i32:0`. They also agree on all the controls below, including error 13 with a missing second object, and on 36 combinations of direct, named and `CallByName` arguments. The getter runs only for arguments reached before a failure.
+
+## Original failure
 
 A macro passes two arguments to a method through an `Object`. The first cannot become a number. Even though the method body never runs, the JIT executes user code to read the second argument. This can change a workbook or replace the error that the caller handles.
 
@@ -11,7 +15,7 @@ Reproduced with a clean build of CalcVBA master `c95f5e977e47ec21530ec2fbcb1a7b0
 The [project](cases/member-arguments/Caller.basproj) consists of [Main.bas](cases/member-arguments/Main.bas) and [Pair.cls](cases/member-arguments/Pair.cls). From the repository root, run
 
 ```sh
-cargo build --locked -p calcvba-cli
+cargo build -p calcvba-cli
 for engine in vm3 jit
 do
     target/debug/calcvba-cli run-project docs/reviews/codex/cases/member-arguments/Caller.basproj \

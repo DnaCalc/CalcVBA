@@ -8126,6 +8126,33 @@ unsafe fn store_operator_answer(
     store_slot(state, slot, value)
 }
 
+/// Store what `work` puts in a Variant of its own: the slot may refer to a typed variable
+/// (`For v = …` on a ByRef Variant parameter), which a store straight into the cell would cut
+/// off. An overflow leaves its infinity in the slot, as VM3 does, and is raised after it.
+///
+/// # Safety
+/// `state` and `run` are the live roots, and no borrow of `run` is held.
+unsafe fn store_result(
+    state: *mut RawExecState,
+    run: *mut JitRun,
+    dst_area: u32,
+    dst_index: u32,
+    work: impl FnOnce(*mut Variant) -> i32,
+) -> i32 {
+    let mut value = Variant::empty();
+    let status = work(&mut value);
+    if status != ST_OK && value.vtype() == VarType::Empty {
+        return status;
+    }
+    // SAFETY: as this function's contract.
+    let run = unsafe { &mut *run };
+    let Some(slot) = slot_mut(run, dst_area, dst_index) else {
+        return ST_FAULT;
+    };
+    let stored = store_slot(state, slot, value);
+    if status != ST_OK { status } else { stored }
+}
+
 /// Run a [`CalcInst::Real`] or [`CalcInst::RaiseNumber`] on operands in their slots.
 pub(crate) unsafe extern "C" fn rt_jit_real_to_slot(
     state: *mut RawExecState,
@@ -8253,13 +8280,13 @@ pub(crate) unsafe extern "C" fn rt_jit_arith_v_to_slot(
             Ok(v) => v,
             Err(s) => return s,
         };
-        // SAFETY: null was rejected and operand clones no longer borrow from `run`.
-        let run = unsafe { &mut *run };
-        let Some(out) = slot_mut(run, dst_area, dst_index) else {
-            return ST_FAULT;
-        };
-        // SAFETY: the enclosing JIT boundary validated the live state and all Variant input/output pointers are initialized, live, and nonaliasing.
-        unsafe { rt_arith_v(state, op, mode, &lhs, &rhs, out) }
+        // SAFETY: the operands own their carriers and nothing borrows from `run`; the helper
+        // writes one initialized Variant.
+        unsafe {
+            store_result(state, run, dst_area, dst_index, |out| {
+                rt_arith_v(state, op, mode, &lhs, &rhs, out)
+            })
+        }
     })
 }
 
@@ -8358,13 +8385,13 @@ pub(crate) unsafe extern "C" fn rt_jit_neg_v_to_slot(
             Ok(v) => v,
             Err(s) => return s,
         };
-        // SAFETY: null was rejected and the source clone no longer borrows from `run`.
-        let run = unsafe { &mut *run };
-        let Some(out) = slot_mut(run, dst_area, dst_index) else {
-            return ST_FAULT;
-        };
-        // SAFETY: the enclosing JIT boundary validated the live state and all Variant input/output pointers are initialized, live, and nonaliasing.
-        unsafe { rt_neg_v(state, mode, &src, out) }
+        // SAFETY: the operands own their carriers and nothing borrows from `run`; the helper
+        // writes one initialized Variant.
+        unsafe {
+            store_result(state, run, dst_area, dst_index, |out| {
+                rt_neg_v(state, mode, &src, out)
+            })
+        }
     })
 }
 
@@ -8590,13 +8617,13 @@ pub(crate) unsafe extern "C" fn rt_jit_logical_v_to_slot(
             Ok(value) => value,
             Err(status) => return status,
         };
-        // SAFETY: null was rejected and operand clones no longer borrow from `run`.
-        let run = unsafe { &mut *run };
-        let Some(out) = slot_mut(run, dst_area, dst_index) else {
-            return ST_FAULT;
-        };
-        // SAFETY: the enclosing JIT boundary validated the live state and all Variant input/output pointers are initialized, live, and nonaliasing.
-        unsafe { rt_logical_v(state, op, &lhs, &rhs, out) }
+        // SAFETY: the operands own their carriers and nothing borrows from `run`; the helper
+        // writes one initialized Variant.
+        unsafe {
+            store_result(state, run, dst_area, dst_index, |out| {
+                rt_logical_v(state, op, &lhs, &rhs, out)
+            })
+        }
     })
 }
 
@@ -8625,13 +8652,13 @@ pub(crate) unsafe extern "C" fn rt_jit_not_v_to_slot(
             Ok(value) => value,
             Err(status) => return status,
         };
-        // SAFETY: null was rejected and operand clone no longer borrows from `run`.
-        let run = unsafe { &mut *run };
-        let Some(out) = slot_mut(run, dst_area, dst_index) else {
-            return ST_FAULT;
-        };
-        // SAFETY: the enclosing JIT boundary validated the live state and all Variant input/output pointers are initialized, live, and nonaliasing.
-        unsafe { rt_not_v(state, &src, out) }
+        // SAFETY: the operands own their carriers and nothing borrows from `run`; the helper
+        // writes one initialized Variant.
+        unsafe {
+            store_result(state, run, dst_area, dst_index, |out| {
+                rt_not_v(state, &src, out)
+            })
+        }
     })
 }
 
@@ -8671,8 +8698,7 @@ pub(crate) unsafe extern "C" fn rt_jit_truthy_v_to_bool_slot(
         let Some(out) = slot_mut(run, dst_area, dst_index) else {
             return ST_FAULT;
         };
-        *out = Variant::from_bool(truthy != 0);
-        ST_OK
+        store_slot(state, out, Variant::from_bool(truthy != 0))
     })
 }
 
@@ -8729,13 +8755,13 @@ pub(crate) unsafe extern "C" fn rt_jit_coerce_numeric_v_to_slot(
             Ok(value) => value,
             Err(status) => return status,
         };
-        // SAFETY: null was rejected and operand clone no longer borrows from `run`.
-        let run = unsafe { &mut *run };
-        let Some(out) = slot_mut(run, dst_area, dst_index) else {
-            return ST_FAULT;
-        };
-        // SAFETY: the enclosing JIT boundary validated the live state and all Variant input/output pointers are initialized, live, and nonaliasing.
-        unsafe { rt_coerce_numeric_v(state, target, &src, out) }
+        // SAFETY: the operands own their carriers and nothing borrows from `run`; the helper
+        // writes one initialized Variant.
+        unsafe {
+            store_result(state, run, dst_area, dst_index, |out| {
+                rt_coerce_numeric_v(state, target, &src, out)
+            })
+        }
     })
 }
 
@@ -8775,8 +8801,7 @@ pub(crate) unsafe extern "C" fn rt_jit_coerce_string_v_to_slot(
         let Some(out) = slot_mut(run, dst_area, dst_index) else {
             return ST_FAULT;
         };
-        *out = coerced;
-        ST_OK
+        store_slot(state, out, coerced)
     })
 }
 
@@ -8817,8 +8842,7 @@ pub(crate) unsafe extern "C" fn rt_jit_coerce_fixed_string_v_to_slot(
         let Some(out) = slot_mut(run, dst_area, dst_index) else {
             return ST_FAULT;
         };
-        *out = coerced;
-        ST_OK
+        store_slot(state, out, coerced)
     })
 }
 

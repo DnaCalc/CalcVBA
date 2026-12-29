@@ -126,3 +126,78 @@ End Sub
         ]
     );
 }
+
+/// An argument that VBA passes as a copy goes back to the place it came from, whatever the
+/// callee did to the variables that named the place.
+#[test]
+fn a_copied_byref_argument_returns_to_its_own_element() {
+    let lines = said(
+        r#"Public i As Long
+Private Type Row
+    Item As Collection
+    Loose As Object
+End Type
+Private rows(1) As Row
+Sub Main()
+    Dim a(1) As Collection, b(1) As Object, m(1, 1) As Collection, k, o As New Rec
+    Assign a(i): Pair "class", a(0), a(1)
+    i = 0: Assign b(i): Pair "Object", b(0), b(1)
+    i = 0: Assign m(i, 1 - i): Pair "two indexes", m(0, 1), m(1, 0)
+    i = 0: Assign rows(i).Item: Pair "field", rows(0).Item, rows(1).Item
+    i = 0: Assign rows(i).Loose: Pair "Object field", rows(0).Loose, rows(1).Loose
+    o.Own
+    Erase a: i = 0: o.Take a(i): Pair "member", a(0), a(1)
+    Erase b: i = 0: o.Take b(i): Pair "member, Object", b(0), b(1)
+    Erase a: i = 0: Assign x:=a(i): Pair "named", a(0), a(1)
+    Erase a: i = 0: Assign a(Index()): Pair "function", a(0), a(1)
+    Erase a: k = 0: AssignLocal a(k), k: Pair "Variant index", a(0), a(1)
+    Set a(1) = New Collection: a(1).Add 42
+    i = 0: Assign a(i): Say "the other keeps its item", a(1).Count
+End Sub
+Private Function Index() As Long
+    Say "once"
+    Index = i
+End Function
+Public Sub Assign(ByRef x As Collection)
+    Set x = New Collection
+    i = 1
+End Sub
+Private Sub AssignLocal(ByRef x As Collection, k)
+    Set x = New Collection
+    k = 1
+End Sub
+Public Sub Pair(ByVal what As String, x As Object, y As Object)
+    Say what & ":", TypeName(x), TypeName(y)
+End Sub
+"#,
+        r#"Private held(1) As Collection
+Public Sub Own()
+    i = 0
+    Assign held(i)
+    Pair "own array", held(0), held(1)
+End Sub
+Public Sub Take(ByRef x As Collection)
+    Set x = New Collection
+    i = 1
+End Sub
+"#,
+    );
+    assert_eq!(
+        lines,
+        [
+            "class: Collection Nothing",
+            "Object: Collection Nothing",
+            "two indexes: Collection Nothing",
+            "field: Collection Nothing",
+            "Object field: Collection Nothing",
+            "own array: Collection Nothing",
+            "member: Collection Nothing",
+            "member, Object: Collection Nothing",
+            "named: Collection Nothing",
+            "once",
+            "function: Collection Nothing",
+            "Variant index: Collection Nothing",
+            "the other keeps its item 1",
+        ]
+    );
+}

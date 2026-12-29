@@ -2,6 +2,7 @@
 //! one binary. Add a new test file here and list it below:
 //! `cargo test -p calcvba-cli --test it <module>::`.
 
+mod build_errors;
 mod debug_adapter;
 mod declare_excel;
 mod environ;

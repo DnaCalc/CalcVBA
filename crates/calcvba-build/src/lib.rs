@@ -11,12 +11,14 @@ mod idl;
 mod native;
 mod native_com;
 mod native_link;
+mod place;
 pub use native::{
     NativeExecutableBuildOptions, NativeExecutableBuildOutput, NativeLibraryBuildOptions,
     NativeLibraryBuildOutput, build_native_com_executable, build_native_com_library,
     build_native_executable, build_native_library, check_native_image, check_native_program,
     write_native_template,
 };
+pub use place::error_place;
 #[cfg(target_os = "windows")]
 mod oleaut_typelib;
 

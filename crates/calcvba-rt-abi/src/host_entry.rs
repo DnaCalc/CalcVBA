@@ -1239,7 +1239,7 @@ impl ScalarLayout {
                     invoke_kind,
                     default_member,
                     args,
-                    ..
+                    dst,
                 } = lookup
                 {
                     let ty = match place {
@@ -1327,6 +1327,17 @@ impl ScalarLayout {
                                     ) && functions
                                         .get(m.proc.0)
                                         .is_some_and(|func| func.return_local.is_some()))
+                                    // `x = o.P(n)` looks like a method call and reaches a
+                                    // Property Get with a parameter too.
+                                    || (dst.is_some()
+                                        && matches!(inst, CalcInst::ComCallLate { .. })
+                                        && matches!(
+                                            (m.kind, invoke_kind),
+                                            (
+                                                calcvba_bundle::ProjectMemberKind::PropertyGet,
+                                                calcvba_com::TypeLibMemberInvokeKind::Method
+                                            )
+                                        ))
                                     || matches!(
                                         (m.kind, invoke_kind),
                                         (

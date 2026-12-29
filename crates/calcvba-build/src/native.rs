@@ -234,6 +234,52 @@ fn native_body_imports(
     })
 }
 
+/// What to add to `message` when the refused procedure uses the objects of the application
+/// around it, as `Range` and `ActiveSheet` do without an object before them, and what is
+/// refused is a call to a COM object. The native compiler names only the call's signature.
+fn needs_host(program: &calcvba_ir::CalcProgram, message: &str) -> Option<String> {
+    use calcvba_ir::{CalcCallArg, CalcConst, CalcInst, CalcNativeCallee, CalcOperand};
+    if !message.contains("typed COM") && !message.contains("typed host") {
+        return None;
+    }
+    let class = program
+        .funcs
+        .iter()
+        .filter(|function| message.contains(&format!("procedure {}:", function.name)))
+        .flat_map(|function| &function.blocks)
+        .flat_map(|block| &block.instrs)
+        .find_map(|instruction| match instruction {
+            CalcInst::CallNative {
+                callee: CalcNativeCallee::Builtin(calcvba_bundle::NativeImplId::AppObject),
+                args,
+                ..
+            } => match args.first() {
+                Some(CalcCallArg::Operand(CalcOperand::Const(CalcConst::Str(class)))) => {
+                    Some(class.to_ascii_uppercase())
+                }
+                _ => None,
+            },
+            _ => None,
+        })?;
+    // The class is the CLSID of the library's `Global`.
+    let host = match class.as_str() {
+        "{00020812-0000-0000-C000-000000000046}" => "Excel",
+        "{000209B9-0000-0000-C000-000000000046}" => "Word",
+        _ => {
+            return Some(
+                "This code uses the own objects of the application it was written for, which are \
+                 there only when it runs in that application"
+                    .to_owned(),
+            );
+        }
+    };
+    Some(format!(
+        "This code uses {host}'s own objects, which are there only when it runs in {host}: a \
+         built program starts {host} with CreateObject(\"{host}.Application\") and works on the \
+         object that returns"
+    ))
+}
+
 /// Compile procedure bodies without publishing a DLL. The conformance census
 /// uses exactly the same compiler and runtime imports as NativeLibrary builds.
 pub fn check_native_program(
@@ -537,8 +583,13 @@ fn build_native_artifact(
         &foreign_states,
     )
     .map_err(|error| {
-        let message = error.to_string();
-        for source in &loaded.manifest.modules {
+        let mut message = error.to_string();
+        if let Some(why) = needs_host(program, &message) {
+            message = format!("{message}. {why}");
+        }
+        // The loader's own module that starts the program has a `Sub Main` too.
+        let modules = loaded.manifest.modules.iter();
+        for source in modules.filter(|module| !module.module_name.starts_with("__OxVba")) {
             for (index, line) in source.source.lines().enumerate() {
                 let words: Vec<_> = line
                     .split(|c: char| !c.is_alphanumeric() && c != '_')

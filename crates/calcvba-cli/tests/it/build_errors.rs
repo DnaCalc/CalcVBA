@@ -118,3 +118,20 @@ fn an_error_about_no_place_has_none() {
     let error = project.error("Exe");
     assert!(error.get("source").is_none(), "{error}");
 }
+
+#[test]
+fn code_that_needs_excel_around_it_is_told_so() {
+    let main =
+        "Attribute VB_Name = \"Main\"\r\nSub Main()\r\n    Range(\"A1\").Value = 1\r\nEnd Sub\r\n";
+    let items = "<Module Include=\"Main.bas\"/><COMReference Include=\"Excel\">\
+        <Guid>00020813-0000-0000-C000-000000000046</Guid><Intrinsic>true</Intrinsic></COMReference>";
+    let project = Project::new("excel", items, &[("Main.bas", main)]);
+    let error = project.error("Exe");
+    let message = error["message"].as_str().unwrap();
+    assert!(
+        message.contains("uses Excel's own objects")
+            && message.contains("CreateObject(\"Excel.Application\")"),
+        "{message}"
+    );
+    assert_place(&error, &project.0.join("Main.bas"), 2, 1);
+}

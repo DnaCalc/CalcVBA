@@ -20,24 +20,68 @@ pub(crate) struct Document {
     /// The module, or why there is none.
     pub module: Option<ModuleName>,
     /// The project made for this one file, when no project file includes it.
-    pub own_project: Option<String>,
+    pub own_project: Option<ProjectName>,
+}
+
+/// An open project. Two can have one name (`VBAProject`): the service's
+/// `project_id` tells them apart.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ProjectName {
+    pub name: String,
+    /// `None` with a service older than the id.
+    pub id: Option<String>,
+}
+
+impl ProjectName {
+    /// The project whose name `value` has under `name`.
+    pub fn of(value: &Value, name: &str) -> Option<ProjectName> {
+        Some(ProjectName {
+            name: value[name].as_str()?.to_string(),
+            id: value["project_id"].as_str().map(str::to_string),
+        })
+    }
+
+    /// What the project is looked up by.
+    pub fn key(&self) -> String {
+        self.id.clone().unwrap_or_else(|| self.name.to_lowercase())
+    }
+
+    /// What names the project in a request.
+    pub fn args(&self) -> Value {
+        json!({"project": self.name, "project_id": self.id})
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ModuleName {
-    pub project: String,
+    pub project: ProjectName,
     pub module: String,
 }
 
 impl ModuleName {
-    /// What names the module in a request.
+    /// The module `value` names: its project, and the module under `module`.
+    pub fn of(value: &Value, module: &str) -> Option<ModuleName> {
+        Some(ModuleName {
+            project: ProjectName::of(value, "project")?,
+            module: value[module].as_str()?.to_string(),
+        })
+    }
+
+    /// `Project.Module`, as a symbol's container is written.
     pub fn qualified(&self) -> String {
-        format!("{}.{}", self.project, self.module)
+        format!("{}.{}", self.project.name, self.module)
     }
 
     /// Names are case-insensitive: what the module is looked up by.
     pub fn key(&self) -> String {
-        self.qualified().to_lowercase()
+        format!("{}.{}", self.project.key(), self.module.to_lowercase())
+    }
+
+    /// What names the module in a request.
+    pub fn args(&self) -> Value {
+        let mut args = self.project.args();
+        args["module"] = json!(self.module);
+        args
     }
 }
 

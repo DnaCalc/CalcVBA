@@ -9,14 +9,22 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use calcvba_com::library_names::embedded_library_names;
+use calcvba_com::{TypeLibMetadataBlob, TypeLibResolveRequest};
 use calcvba_language_service::libraries::{Libraries, Library, LibraryState, library_references};
-use calcvba_language_service::{CompletionItem, ModuleId, ModuleKind, NameKind, Workspace};
+use calcvba_language_service::{
+    CompletionItem, ModuleId, ModuleKind, NameKind, SharedTypeLibResolver, Workspace,
+};
+use calcvba_symbol::TypeLibResolver;
 use calcvba_symbol::manifest::ProjectReference;
 use calcvba_symbol::provider::EmbeddedTypeLibResolver;
 use common::*;
 
 /// A project with a reference to Excel, the module `Probe` and two classes.
 fn excel(source: &str) -> (Workspace, ModuleId) {
+    excel_read_by(source, Arc::new(EmbeddedTypeLibResolver))
+}
+
+fn excel_read_by(source: &str, typelibs: SharedTypeLibResolver) -> (Workspace, ModuleId) {
     let shelf = "Public Property Get Item(ByVal i As Long) As Counter\r\nEnd Property\r\n\
                  Attribute Item.VB_UserMemId = 0\r\nPublic Sub Clear()\r\nEnd Sub\r\n";
     let counter = "Public Sub Bump()\r\nEnd Sub\r\n";
@@ -37,7 +45,7 @@ fn excel(source: &str) -> (Workspace, ModuleId) {
         lcid: Some(0),
         import_lib: None,
     });
-    let mut ws = Workspace::with_type_libraries(Arc::new(EmbeddedTypeLibResolver));
+    let mut ws = Workspace::with_type_libraries(typelibs);
     let project = ws.add_project(manifest).unwrap();
     let probe = module_id(&ws, project, "Probe");
     (ws, probe)
@@ -361,4 +369,37 @@ fn completion_does_not_wait_for_a_library() {
     read_all(&ws, probe, &libraries);
     let later = ws.completions_with_libraries(probe, caret, &libraries);
     assert!(labels(&later).contains(&"Range"));
+}
+
+/// Excel, whose application object cannot be read.
+struct NoApplication;
+
+impl TypeLibResolver for NoApplication {
+    fn resolve(&self, request: &TypeLibResolveRequest) -> Option<TypeLibMetadataBlob> {
+        let library = EmbeddedTypeLibResolver.resolve(&TypeLibResolveRequest {
+            requested_coclass: None,
+            ..request.clone()
+        })?;
+        let unread = library
+            .app_objects
+            .iter()
+            .any(|object| request.requested_coclass.as_ref() == Some(&object.coclass));
+        (!unread).then(|| EmbeddedTypeLibResolver.resolve(request))?
+    }
+}
+
+/// The names are not those of the first time for as long as the service runs.
+#[test]
+fn a_library_that_changes_has_its_names_offered_anew() {
+    let text = "Sub Main()\r\n    \r\nEnd Sub\r\n";
+    let caret = find(text, "    \r\n", 0).start + 4;
+    let libraries = shipped_libraries(|| ());
+    let offered = |typelibs: SharedTypeLibResolver| {
+        let (ws, probe) = excel_read_by(text, typelibs);
+        read_all(&ws, probe, &libraries);
+        let items = ws.completions_with_libraries(probe, caret, &libraries);
+        labels(&items).contains(&"Range")
+    };
+    assert!(!offered(Arc::new(NoApplication)));
+    assert!(offered(Arc::new(EmbeddedTypeLibResolver)));
 }

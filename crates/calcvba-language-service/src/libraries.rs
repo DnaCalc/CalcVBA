@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use calcvba_com::library_names::{LibraryNames, read_library_names};
-use calcvba_com::{InstalledTypeLib, TypeLibResolveRequest};
+use calcvba_com::{InstalledTypeLib, TypeLibMetadataBlob, TypeLibResolveRequest};
 use calcvba_symbol::TypeLibResolver;
 use calcvba_symbol::manifest::{ProjectReference, SymbolProjectManifest};
 use calcvba_symbol::model::fold_identifier;
@@ -145,11 +145,21 @@ pub enum LibraryState {
 
 type Reader = dyn Fn(&TypeLibResolveRequest) -> Result<Library, String> + Send + Sync;
 
+/// The names of [`Libraries::app_names`], and what they were taken from.
+struct AppNames {
+    from: AppObjects,
+    names: Arc<Vec<String>>,
+}
+
+/// A library's application objects, each with what the compiler knows of its class. Two are
+/// equal at no cost while the resolver keeps the library.
+type AppObjects = Vec<(String, Option<Arc<TypeLibMetadataBlob>>)>;
+
 /// The libraries read so far.
 pub struct Libraries {
     reader: Arc<Reader>,
     states: Arc<Mutex<HashMap<Key, (LibraryState, Instant)>>>,
-    app_names: Mutex<HashMap<Key, Arc<Vec<String>>>>,
+    app_names: Mutex<HashMap<Key, AppNames>>,
 }
 
 impl Default for Libraries {
@@ -172,7 +182,8 @@ impl Libraries {
     }
 
     /// The names code can use without the library's application object (Excel's `Range`), but
-    /// for hidden ones. None while the library is read; asked for on each key, so kept.
+    /// for hidden ones. None while the library is read; asked for on each key, so kept until the
+    /// compiler's library changes.
     pub(crate) fn app_names(
         &self,
         reference: &LibraryReference,
@@ -184,11 +195,18 @@ impl Libraries {
             return Arc::default();
         };
         let key = reference.key();
-        if let Some(known) = locked(&self.app_names).get(&key) {
-            return known.clone();
+        let from = app_objects(request, typelibs);
+        if let Some(known) = locked(&self.app_names).get(&key)
+            && known.from == from
+        {
+            return known.names.clone();
         }
-        let names = Arc::new(app_names(request, &library.names, typelibs));
-        locked(&self.app_names).insert(key, names.clone());
+        let names = Arc::new(app_names(&from, &library.names));
+        let kept = AppNames {
+            from,
+            names: names.clone(),
+        };
+        locked(&self.app_names).insert(key, kept);
         names
     }
 
@@ -231,23 +249,34 @@ impl Libraries {
     }
 }
 
+fn app_objects(request: &TypeLibResolveRequest, typelibs: &dyn TypeLibResolver) -> AppObjects {
+    let resolve = |request: &TypeLibResolveRequest| {
+        let library = typelibs.resolve_shared(request)?;
+        Some(library.metadata().clone())
+    };
+    let Some(library) = resolve(request) else {
+        return Vec::new();
+    };
+    let class = |name: &String| {
+        let request = TypeLibResolveRequest {
+            requested_coclass: Some(name.clone()),
+            ..request.clone()
+        };
+        (name.clone(), resolve(&request))
+    };
+    let objects = library.app_objects.iter();
+    objects.map(|object| class(&object.coclass)).collect()
+}
+
 /// The names of [`Libraries::app_names`]: the members the compiler finds without a receiver,
 /// where `library` says which of them are hidden.
-fn app_names(
-    request: &TypeLibResolveRequest,
-    library: &LibraryNames,
-    typelibs: &dyn TypeLibResolver,
-) -> Vec<String> {
+fn app_names(objects: &AppObjects, library: &LibraryNames) -> Vec<String> {
     let mut found = Vec::new();
     let mut seen = HashSet::new();
-    let objects = typelibs
-        .resolve(request)
-        .map(|blob| blob.app_objects)
-        .unwrap_or_default();
-    for object in objects {
+    for (class, metadata) in objects {
         // The Excel description shipped with the engine has no `Global`, only `Application`,
         // whose members those of `Global` are.
-        let declared = [object.coclass.as_str(), "Application"]
+        let declared = [class.as_str(), "Application"]
             .into_iter()
             .find_map(|name| {
                 library
@@ -261,17 +290,10 @@ fn app_names(
             .filter(|member| member.hidden)
             .map(|member| fold_identifier(&member.name))
             .collect();
-        let members = typelibs
-            .resolve(&TypeLibResolveRequest {
-                requested_coclass: Some(object.coclass),
-                ..request.clone()
-            })
-            .map(|blob| blob.members)
-            .unwrap_or_default();
-        for member in members {
+        for member in metadata.iter().flat_map(|metadata| &metadata.members) {
             let folded = fold_identifier(&member.name);
             if !member.name.starts_with('_') && !hidden.contains(&folded) && seen.insert(folded) {
-                found.push(member.name);
+                found.push(member.name.clone());
             }
         }
     }

@@ -2275,3 +2275,36 @@ fn a_print_list_reaches_the_ide_as_the_host_prints_it() {
     client.finish();
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
+
+/// A program under the debugger has the files, environment and components an ordinary run has.
+#[test]
+fn a_debugged_program_has_the_host_of_an_ordinary_run() {
+    let source = "Attribute VB_Name = \"Demo\"\r\nSub Main()\r\n\
+        Open Environ$(\"CALCVBA_DAP_PROBE\") For Output As #1\r\nPrint #1, \"x\"\r\nClose #1\r\n\
+        Debug.Print CreateObject(\"Scripting.FileSystemObject\").FileExists(Environ$(\"CALCVBA_DAP_PROBE\"))\r\n\
+        End Sub\r\n";
+    let path = module_file("host", source);
+    let folder = path.parent().unwrap();
+    let project = folder.join("Demo.basproj");
+    std::fs::write(
+        &project,
+        r#"<Project><PropertyGroup><OutputType>Exe</OutputType><ProjectName>Demo1</ProjectName><EntryPoint>Demo.Main</EntryPoint></PropertyGroup><ItemGroup><Module Include="Demo.bas"/></ItemGroup></Project>"#,
+    )
+    .unwrap();
+    for program in [&path, &project] {
+        let written = folder.join("written.txt");
+        let _ = std::fs::remove_file(&written);
+        let mut client = Client::start_with(|adapter| {
+            adapter.env("CALCVBA_DAP_PROBE", &written);
+        });
+        client.request("initialize", json!({"adapterID": "calcvba"}));
+        client.request("launch", json!({"program": program}));
+        client.event("initialized");
+        client.request("configurationDone", json!({}));
+        assert_eq!(client.event("output")["output"], "True\n", "{program:?}");
+        client.event("terminated");
+        assert!(written.is_file());
+        client.finish();
+    }
+    std::fs::remove_dir_all(folder).unwrap();
+}

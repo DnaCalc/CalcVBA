@@ -10,7 +10,10 @@ use calcvba_debug_agent::hosted::Options;
 use calcvba_debug_agent::standalone::{self, Connection, DebugProgram};
 use calcvba_debug_agent::{DebugCompiler, Launch, LaunchedDebugger, ModuleSource};
 use calcvba_debug_wire::RunOutcome;
-use calcvba_engine::{Engine, HostConfig};
+use calcvba_engine::{
+    Engine, HostConfig,
+    runner::{RunnerBootstrapOptions, resolve_runner_bootstrap},
+};
 use calcvba_host::{Backend, BoundProcedure, OwnedSession, ProcedureKind, Visibility};
 use calcvba_ir::source_map::{FrameCode, SourceMap};
 use calcvba_ir::{CalcProgram, FuncId};
@@ -342,7 +345,9 @@ fn run_project(args: &Args, project_file: &Path) -> Result<RunOutcome, String> {
             }
         }
     }
-    let engine = debug_engine(project_file.parent());
+    let described =
+        calcvba_project::load_basproj(project_file).map_err(|err| err.to_diagnostic().message)?;
+    let engine = debug_engine(project_file.parent(), Some(&described))?;
     let module = calcvba_host::Module::load_project_graph_for_debugging(
         &solution.compiler_closure(project),
         solution.type_libraries(),
@@ -412,17 +417,33 @@ fn run_project(args: &Args, project_file: &Path) -> Result<RunOutcome, String> {
     Ok(outcome)
 }
 
-/// An engine whose program has this process's streams and finds a `Declare`d library beside
-/// its source, as `run` and `run-project` give it.
-fn debug_engine(folder: Option<&Path>) -> Engine {
+/// The engine `run` and `run-project` would use for this source, so that a program under the
+/// debugger has the same files, environment, components and libraries.
+fn debug_engine(
+    folder: Option<&Path>,
+    project: Option<&calcvba_project::LoadedProject>,
+) -> Result<Engine, String> {
+    let env = |key: &str| std::env::var(key).ok();
+    let options = RunnerBootstrapOptions::default();
+    let resolved = match project {
+        Some(project) => crate::resolve_project_runner_bootstrap(project, &options, env),
+        None => resolve_runner_bootstrap(&options, env),
+    }?;
     let mut engine = Engine::new(HostConfig::default());
-    let mut policy = engine.host_policy().clone();
-    policy.standard_streams = true;
-    policy
-        .native_library_dirs
-        .extend(folder.map(Path::to_path_buf));
-    engine.set_host_policy(policy);
-    engine
+    engine.set_runtime_profile(resolved.runtime_profile);
+    engine.set_host_policy(resolved.policy);
+    crate::apply_policy(
+        &mut engine,
+        folder,
+        project.is_some_and(|project| {
+            project.manifest.project_kind == calcvba_project::manifest::ProjectKind::Host
+        }),
+        project.is_some_and(|project| {
+            project.conditional_compilation_target.host
+                == calcvba_symbol::cond_comp::ConditionalCompilationHost::Mac
+        }),
+    );
+    Ok(engine)
 }
 
 fn run(args: &[String]) -> Result<RunOutcome, String> {
@@ -455,7 +476,10 @@ fn run(args: &[String]) -> Result<RunOutcome, String> {
         conditional_compilation_target: Default::default(),
         codepage: None,
     };
-    let engine = debug_engine(args.files.first().and_then(|file| Path::new(file).parent()));
+    let engine = debug_engine(
+        args.files.first().and_then(|file| Path::new(file).parent()),
+        None,
+    )?;
     let (program, map) = engine
         .compile_with_source_map(&manifest)
         .map_err(|diagnostic| diagnostic.diagnostic().render_human())?;

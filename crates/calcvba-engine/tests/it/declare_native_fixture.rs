@@ -335,6 +335,27 @@ End Sub
     assert_result(probe, policy, PolicyMode::Full, "5:55");
 }
 
+/// A host can admit every function, as Excel does.
+#[test]
+fn a_host_can_let_every_function_take_address_of() {
+    let fixture = Fixture::new();
+    let library = fixture.compile("native_callbacks.c", "callbacks", "nat1_callbacks", 0);
+    let source = include_str!("../support/native_callbacks.bas").replace(
+        "NAT1_LIBRARY",
+        library.to_str().expect("UTF-8 fixture path"),
+    );
+    let policy = HostPolicy {
+        any_native_callback: true,
+        ..faithful_policy()
+    };
+    assert_result(
+        &source,
+        policy,
+        PolicyMode::Full,
+        "-2,1,4,4|3:-2:4294967303;-1:4294967303;0:4294967303;|17|55:17:-2;-1;",
+    );
+}
+
 #[test]
 fn address_of_requires_a_synchronous_native_contract() {
     let fixture = Fixture::new();

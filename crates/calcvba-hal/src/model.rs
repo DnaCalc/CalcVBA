@@ -175,6 +175,9 @@ pub struct HostPolicy {
     /// The path is that of the file [`HostPolicy::native_library`] finds for the Declare.
     pub synchronous_native_callbacks:
         std::collections::BTreeSet<(std::path::PathBuf, String, usize)>,
+    /// Every function that a Declare may call on Linux and macOS may take `AddressOf`, as in Excel, without a
+    /// contract of its own. The address still ends with the call: a function that uses it later ends the process.
+    pub any_native_callback: bool,
     pub allow_com_activation: bool,
     pub deterministic_mode: bool,
     pub ui_virtualization: UiVirtualizationMode,
@@ -259,6 +262,7 @@ impl HostPolicy {
             allow_dynamic_link: true,
             native_library_dirs: Vec::new(),
             synchronous_native_callbacks: Default::default(),
+            any_native_callback: false,
             allow_com_activation: true,
             deterministic_mode: false,
             ui_virtualization: UiVirtualizationMode::Disabled,
@@ -405,6 +409,7 @@ impl Default for HostPolicy {
             allow_dynamic_link: false,
             native_library_dirs: Vec::new(),
             synchronous_native_callbacks: Default::default(),
+            any_native_callback: false,
             allow_com_activation: true,
             deterministic_mode: true,
             ui_virtualization: UiVirtualizationMode::ScriptedResponses,

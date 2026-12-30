@@ -20,6 +20,9 @@ pub fn is_synchronous(
     descriptor: &ExternalCallDescriptor,
     parameter: usize,
 ) -> bool {
+    if TYPED_THUNKS && policy.any_native_callback {
+        return true;
+    }
     if descriptor.ordinal_alias {
         return false;
     }

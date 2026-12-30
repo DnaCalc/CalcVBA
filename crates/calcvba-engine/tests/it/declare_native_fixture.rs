@@ -296,6 +296,45 @@ fn native_callbacks_sort_enumerate_and_keep_the_caller_error() {
     );
 }
 
+/// A contract holds for the file that the Declare's Windows name finds, and for no other of that name.
+#[test]
+fn a_callback_contract_follows_the_library_that_a_windows_name_finds() {
+    let fixture = Fixture::new();
+    let library = fixture.compile("native_callbacks.c", "configured", "nat1_callbacks", 0);
+    let source = include_str!("../support/native_callbacks.bas")
+        .replace("NAT1_LIBRARY", "nat1_callbacks.dll");
+    let mut policy = HostPolicy {
+        native_library_dirs: vec![fixture.0.join("configured")],
+        ..callback_policy(&library)
+    };
+    assert_result(
+        &source,
+        policy.clone(),
+        PolicyMode::Full,
+        "-2,1,4,4|3:-2:4294967303;-1:4294967303;0:4294967303;|17|55:17:-2;-1;",
+    );
+    fixture.compile("native_callbacks.c", "first", "nat1_callbacks", 0);
+    policy
+        .native_library_dirs
+        .insert(0, fixture.0.join("first"));
+    let probe = r#"Private Declare PtrSafe Function CallProbe Lib "nat1_callbacks.dll" Alias "ProbeFault" (ByVal visit As LongPtr) As Long
+Public result As String
+
+Private Function VisitItem(ByVal item As Long, ByVal context As LongPtr) As Long
+    VisitItem = item
+End Function
+
+Public Sub Main()
+    Dim value As Long
+    value = 55
+    On Error Resume Next
+    value = CallProbe(AddressOf VisitItem)
+    result = CStr(Err.Number) & ":" & CStr(value)
+End Sub
+"#;
+    assert_result(probe, policy, PolicyMode::Full, "5:55");
+}
+
 #[test]
 fn address_of_requires_a_synchronous_native_contract() {
     let fixture = Fixture::new();

@@ -242,52 +242,16 @@ fn open_native_library(host: &StandardHostServices, name: &str) -> HalResult<Own
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn open_native_library(host: &StandardHostServices, name: &str) -> HalResult<OwnedLibrary> {
-    use std::path::Path;
-
     let missing = || dll_fault(host, 53, format!("File not found: {name}"));
-    let lower = name.to_ascii_lowercase();
-    let versioned_so = lower.rsplit_once(".so.").is_some_and(|(_, version)| {
-        version
-            .split('.')
-            .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
-    });
-    if name.contains('/') || lower.ends_with(".so") || versioned_so || lower.ends_with(".dylib") {
-        let path = Path::new(name);
-        return OwnedLibrary::load_exact(path.as_os_str()).map_err(|message| {
-            if path.is_file() {
-                dll_fault(host, 48, message)
-            } else {
-                missing()
-            }
-        });
-    }
-
-    let stem = match lower.rsplit_once('.') {
-        Some((_, "dll")) => &name[..name.len() - 4],
-        Some(_) => return Err(missing()),
-        None => name,
-    };
-    if stem.is_empty() || stem.contains(['\\', ':']) {
-        return Err(missing());
-    }
-    let extension = std::env::consts::DLL_EXTENSION;
-    let candidates = [
-        format!("{stem}.{extension}"),
-        format!("lib{stem}.{extension}"),
-    ];
-    for directory in &host.policy.native_library_dirs {
-        for candidate in &candidates {
-            let path = directory.join(candidate);
-            if path.is_file() {
-                // A path containing a slash prevents dlopen from consulting the library path.
-                let absolute = std::path::absolute(path)
-                    .map_err(|error| dll_fault(host, 48, error.to_string()))?;
-                return OwnedLibrary::load_exact(absolute.as_os_str())
-                    .map_err(|message| dll_fault(host, 48, message));
-            }
+    let path = host.policy.native_library(name).ok_or_else(missing)?;
+    // A path containing a slash prevents dlopen from consulting the library path.
+    OwnedLibrary::load_exact(path.as_os_str()).map_err(|message| {
+        if path.is_file() {
+            dll_fault(host, 48, message)
+        } else {
+            missing()
         }
-    }
-    Err(missing())
+    })
 }
 
 /// Loads (or reuses) the plan for `descriptor`.

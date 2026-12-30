@@ -170,7 +170,7 @@ pub struct HostPolicy {
     /// macOS.
     /// The host puts the workbook directory before any additional configured directories.
     pub native_library_dirs: Vec<std::path::PathBuf>,
-    /// Linux native callback contracts, keyed by absolute library path, exported name and
+    /// Native callback contracts of Linux and macOS, keyed by absolute library path, exported name and
     /// zero-based parameter index. The function must finish using the callback before returning.
     pub synchronous_native_callbacks:
         std::collections::BTreeSet<(std::path::PathBuf, String, usize)>,

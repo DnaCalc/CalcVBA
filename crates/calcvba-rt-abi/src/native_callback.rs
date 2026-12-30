@@ -10,7 +10,8 @@ use calcvba_runtime::{
 use std::path::Path;
 use std::ptr::NonNull;
 
-pub const LINUX_THUNKS: bool = cfg!(all(target_os = "linux", target_arch = "x86_64"));
+/// Whether callbacks have the native types of their procedure, and a contract of the host for each.
+pub const TYPED_THUNKS: bool = cfg!(any(all(target_os = "linux", target_arch = "x86_64"), target_os = "macos"));
 
 pub fn is_synchronous(
     policy: &HostPolicy,
@@ -20,7 +21,7 @@ pub fn is_synchronous(
     if descriptor.ordinal_alias {
         return false;
     }
-    if LINUX_THUNKS {
+    if TYPED_THUNKS {
         let declared_path = Path::new(&descriptor.library);
         return declared_path.is_absolute()
             && policy

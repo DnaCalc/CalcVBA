@@ -6,13 +6,14 @@
 
 #[cfg(any(
     all(target_os = "windows", target_arch = "x86_64"),
-    all(target_os = "linux", target_arch = "x86_64")
+    all(target_os = "linux", target_arch = "x86_64"),
+    target_os = "macos"
 ))]
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::{cell::RefCell, fmt, marker::PhantomData, ptr::NonNull, rc::Rc};
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-mod linux;
+#[cfg(any(all(target_os = "linux", target_arch = "x86_64"), target_os = "macos"))]
+mod unix;
 
 const MAX_CALLBACK_SLOTS: usize = 32;
 
@@ -68,7 +69,8 @@ struct CallbackSlot {
     #[cfg_attr(
         not(any(
             all(target_os = "windows", target_arch = "x86_64"),
-            all(target_os = "linux", target_arch = "x86_64")
+            all(target_os = "linux", target_arch = "x86_64"),
+            target_os = "macos"
         )),
         expect(
             dead_code,
@@ -79,7 +81,8 @@ struct CallbackSlot {
     #[cfg_attr(
         not(any(
             all(target_os = "windows", target_arch = "x86_64"),
-            all(target_os = "linux", target_arch = "x86_64")
+            all(target_os = "linux", target_arch = "x86_64"),
+            target_os = "macos"
         )),
         expect(
             dead_code,
@@ -90,8 +93,8 @@ struct CallbackSlot {
     ref_count: u32,
     address: usize,
     signature: Option<CallbackSignature>,
-    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-    _thunk: linux::Thunk,
+    #[cfg(any(all(target_os = "linux", target_arch = "x86_64"), target_os = "macos"))]
+    _thunk: unix::Thunk,
 }
 
 thread_local! {
@@ -150,7 +153,7 @@ pub unsafe fn register_callback<T: CallbackExecutor>(
     unsafe { register_callback_with_signature(owner, proc_token, executor, None) }
 }
 
-/// Register a synchronous callback with the procedure's ABI types on Linux.
+/// Register a synchronous callback with the procedure's ABI types on Linux and macOS.
 ///
 /// # Safety
 /// The executor follows the same contract as [register_callback]. The supplied signature must
@@ -192,14 +195,14 @@ pub unsafe fn register_callback_with_signature<T: CallbackExecutor>(
             }
             for (index, entry) in slots.iter_mut().enumerate() {
                 if entry.is_none() {
-                    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-                    let thunk = linux::Thunk::new(
+                    #[cfg(any(all(target_os = "linux", target_arch = "x86_64"), target_os = "macos"))]
+                    let thunk = unix::Thunk::new(
                         index,
                         signature.ok_or(CallbackThunkError::UnsupportedPlatform)?,
                     )?;
-                    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+                    #[cfg(any(all(target_os = "linux", target_arch = "x86_64"), target_os = "macos"))]
                     let address = thunk.address();
-                    #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+                    #[cfg(not(any(all(target_os = "linux", target_arch = "x86_64"), target_os = "macos")))]
                     let address = callback_address(index)?;
                     *entry = Some(CallbackSlot {
                         owner,
@@ -209,7 +212,7 @@ pub unsafe fn register_callback_with_signature<T: CallbackExecutor>(
                         ref_count: 1,
                         address,
                         signature: signature.cloned(),
-                        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+                        #[cfg(any(all(target_os = "linux", target_arch = "x86_64"), target_os = "macos"))]
                         _thunk: thunk,
                     });
                     return Ok(Some((index, address)));
@@ -237,7 +240,8 @@ fn callback_address(slot: usize) -> Result<usize, CallbackThunkError> {
 
 #[cfg(not(any(
     all(target_os = "windows", target_arch = "x86_64"),
-    all(target_os = "linux", target_arch = "x86_64")
+    all(target_os = "linux", target_arch = "x86_64"),
+    target_os = "macos"
 )))]
 fn callback_address(_slot: usize) -> Result<usize, CallbackThunkError> {
     Err(CallbackThunkError::UnsupportedPlatform)
@@ -245,7 +249,8 @@ fn callback_address(_slot: usize) -> Result<usize, CallbackThunkError> {
 
 #[cfg(any(
     all(target_os = "windows", target_arch = "x86_64"),
-    all(target_os = "linux", target_arch = "x86_64")
+    all(target_os = "linux", target_arch = "x86_64"),
+    target_os = "macos"
 ))]
 fn invoke_slot(slot: usize, args: &[isize]) -> isize {
     // Native code may call while the thread ends or a slot is being taken: then nothing runs.

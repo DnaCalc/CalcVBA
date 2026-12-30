@@ -11,7 +11,10 @@ use std::path::Path;
 use std::ptr::NonNull;
 
 /// Whether callbacks have the native types of their procedure, and a contract of the host for each.
-pub const TYPED_THUNKS: bool = cfg!(any(all(target_os = "linux", target_arch = "x86_64"), target_os = "macos"));
+pub const TYPED_THUNKS: bool = cfg!(any(
+    all(target_os = "linux", target_arch = "x86_64"),
+    target_os = "macos"
+));
 
 pub fn is_synchronous(
     policy: &HostPolicy,

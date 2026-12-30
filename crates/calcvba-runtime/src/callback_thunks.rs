@@ -195,14 +195,23 @@ pub unsafe fn register_callback_with_signature<T: CallbackExecutor>(
             }
             for (index, entry) in slots.iter_mut().enumerate() {
                 if entry.is_none() {
-                    #[cfg(any(all(target_os = "linux", target_arch = "x86_64"), target_os = "macos"))]
+                    #[cfg(any(
+                        all(target_os = "linux", target_arch = "x86_64"),
+                        target_os = "macos"
+                    ))]
                     let thunk = unix::Thunk::new(
                         index,
                         signature.ok_or(CallbackThunkError::UnsupportedPlatform)?,
                     )?;
-                    #[cfg(any(all(target_os = "linux", target_arch = "x86_64"), target_os = "macos"))]
+                    #[cfg(any(
+                        all(target_os = "linux", target_arch = "x86_64"),
+                        target_os = "macos"
+                    ))]
                     let address = thunk.address();
-                    #[cfg(not(any(all(target_os = "linux", target_arch = "x86_64"), target_os = "macos")))]
+                    #[cfg(not(any(
+                        all(target_os = "linux", target_arch = "x86_64"),
+                        target_os = "macos"
+                    )))]
                     let address = callback_address(index)?;
                     *entry = Some(CallbackSlot {
                         owner,
@@ -212,7 +221,10 @@ pub unsafe fn register_callback_with_signature<T: CallbackExecutor>(
                         ref_count: 1,
                         address,
                         signature: signature.cloned(),
-                        #[cfg(any(all(target_os = "linux", target_arch = "x86_64"), target_os = "macos"))]
+                        #[cfg(any(
+                            all(target_os = "linux", target_arch = "x86_64"),
+                            target_os = "macos"
+                        ))]
                         _thunk: thunk,
                     });
                     return Ok(Some((index, address)));

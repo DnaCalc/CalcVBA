@@ -9641,7 +9641,7 @@ impl<'h> Vm3<'h> {
             if !native_callback::is_synchronous(self.exec.host.policy(), descriptor, index) {
                 // A missing callback contract is a call error even on WebAssembly,
                 // where no native thunk can be installed.
-                if native_callback::LINUX_THUNKS || cfg!(target_family = "wasm") {
+                if native_callback::TYPED_THUNKS || cfg!(target_family = "wasm") {
                     return Err(Vm3Error::Fault(Fault::internal(
                         "AddressOf needs a synchronous native callback contract",
                     )));
@@ -9650,7 +9650,7 @@ impl<'h> Vm3<'h> {
                     what: "AddressOf proc passed to a non-synchronous Declare callback parameter",
                 });
             }
-            let signature = if native_callback::LINUX_THUNKS {
+            let signature = if native_callback::TYPED_THUNKS {
                 Some(
                     self.exec
                         .programs

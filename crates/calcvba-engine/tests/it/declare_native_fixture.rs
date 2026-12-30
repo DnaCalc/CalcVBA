@@ -96,7 +96,6 @@ fn faithful_policy() -> HostPolicy {
     }
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn callback_policy(library: &Path) -> HostPolicy {
     let mut policy = faithful_policy();
     for (name, parameter) in [
@@ -283,7 +282,6 @@ fn a_library_that_cannot_be_loaded_is_error_48() {
     }
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[test]
 fn native_callbacks_sort_enumerate_and_keep_the_caller_error() {
     let fixture = Fixture::new();
@@ -298,7 +296,6 @@ fn native_callbacks_sort_enumerate_and_keep_the_caller_error() {
     );
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[test]
 fn address_of_requires_a_synchronous_native_contract() {
     let fixture = Fixture::new();
@@ -328,7 +325,6 @@ End Sub
     );
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[test]
 fn nested_linked_callbacks_keep_their_own_signature() {
     use calcvba_symbol::manifest as sym;
@@ -409,7 +405,6 @@ End Sub
     }
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[test]
 fn native_callback_on_another_thread_cannot_enter_vba() {
     let fixture = Fixture::new();

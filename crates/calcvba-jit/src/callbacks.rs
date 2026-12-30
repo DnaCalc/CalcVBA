@@ -69,7 +69,7 @@ pub(crate) unsafe fn register_callbacks(
         // SAFETY: the run and its installed program stay live throughout this Declare call.
         let (program, image) = current_program_image(unsafe { &*run })
             .ok_or_else(|| Fault::internal("missing native callback program"))?;
-        let signature = if native_callback::LINUX_THUNKS {
+        let signature = if native_callback::TYPED_THUNKS {
             // SAFETY: the program pointer is installed by the owning CompiledImage.
             let signature = unsafe { image.program.as_ref() }
                 .and_then(|program| program.funcs.get(proc_token))

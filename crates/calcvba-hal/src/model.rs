@@ -172,6 +172,7 @@ pub struct HostPolicy {
     pub native_library_dirs: Vec<std::path::PathBuf>,
     /// Native callback contracts of Linux and macOS, keyed by absolute library path, exported name and
     /// zero-based parameter index. The function must finish using the callback before returning.
+    /// The path is that of the file [`HostPolicy::native_library`] finds for the Declare.
     pub synchronous_native_callbacks:
         std::collections::BTreeSet<(std::path::PathBuf, String, usize)>,
     pub allow_com_activation: bool,
@@ -203,6 +204,41 @@ pub struct WindowsDriveMount {
 }
 
 impl HostPolicy {
+    /// The file that a Declare's library name stands for on Linux and macOS: a path or a name with the
+    /// system's own ending as it is, else the first match for a Windows name in `native_library_dirs`.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub fn native_library(&self, name: &str) -> Option<std::path::PathBuf> {
+        let lower = name.to_ascii_lowercase();
+        let versioned_so = lower.rsplit_once(".so.").is_some_and(|(_, version)| {
+            version
+                .split('.')
+                .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
+        });
+        if name.contains('/') || lower.ends_with(".so") || versioned_so || lower.ends_with(".dylib")
+        {
+            return Some(name.into());
+        }
+        let stem = match lower.rsplit_once('.') {
+            Some((_, "dll")) => &name[..name.len() - 4],
+            Some(_) => return None,
+            None => name,
+        };
+        if stem.is_empty() || stem.contains(['\\', ':']) {
+            return None;
+        }
+        let extension = std::env::consts::DLL_EXTENSION;
+        self.native_library_dirs
+            .iter()
+            .flat_map(|directory| {
+                [
+                    directory.join(format!("{stem}.{extension}")),
+                    directory.join(format!("lib{stem}.{extension}")),
+                ]
+            })
+            .find(|path| path.is_file())
+            .and_then(|path| std::path::absolute(path).ok())
+    }
+
     /// Enable the native host services for ordinary Office-style execution.
     pub fn native() -> Self {
         Self {

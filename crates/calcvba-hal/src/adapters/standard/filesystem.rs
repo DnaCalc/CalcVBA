@@ -4204,6 +4204,45 @@ mod vba_file_tests {
         assert_eq!(code(host.dir_variant(Variant::empty(), int(0))), Some(5));
     }
 
+    /// A Mac's usual disk takes `Report.TXT` and `report.txt` for one file. Dir, Kill and Name do so too.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn letter_case_of_a_name_counts_as_the_disk_says() {
+        let dir = Scratch::new("case");
+        let host = host();
+        std::fs::write(dir.0.join("Report.TXT"), b"").unwrap();
+        std::fs::write(dir.0.join("other.txt"), b"").unwrap();
+        if !dir.0.join("report.txt").exists() {
+            // A disk that keeps `Report.TXT` and `report.txt` apart: so does Dir.
+            assert_eq!(dir_all(&host, dir.path("*.txt"), 0), ["other.txt"]);
+            assert_eq!(dir_all(&host, dir.path("report.txt"), 0), [""; 0]);
+            return;
+        }
+        assert_eq!(
+            dir_all(&host, dir.path("*.txt"), 0),
+            ["other.txt", "Report.TXT"]
+        );
+        // The name as it is on the disk, which is what Dir gives on Windows.
+        assert_eq!(dir_all(&host, dir.path("report.txt"), 0), ["Report.TXT"]);
+        host.name_variant(dir.path("Report.TXT"), dir.path("report.txt"))
+            .unwrap();
+        assert_eq!(dir_all(&host, dir.path("R*"), 0), ["report.txt"]);
+        // Another file of that name is still never replaced.
+        assert_eq!(
+            code(host.name_variant(dir.path("other.txt"), dir.path("REPORT.txt"))),
+            Some(58)
+        );
+        // Nor is the file that a link of nearly its name leads to.
+        std::fs::create_dir(dir.0.join("sub")).unwrap();
+        std::os::unix::fs::symlink(dir.0.join("report.txt"), dir.0.join("sub/REPORT.txt")).unwrap();
+        assert_eq!(
+            code(host.name_variant(dir.path("sub/REPORT.txt"), dir.path("report.txt"))),
+            Some(58)
+        );
+        host.kill_variant(dir.path("REP*.TXT")).unwrap();
+        assert_eq!(dir_all(&host, dir.path("*"), 0), ["other.txt"]);
+    }
+
     #[test]
     fn dir_with_vb_directory_finds_nothing_in_a_missing_folder() {
         // The VBA reference: "Dir returns a zero-length string if pathname is not found";

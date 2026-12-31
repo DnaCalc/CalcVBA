@@ -1,3 +1,115 @@
+//! The names a Mac's disk gives. A file's name may have its accents apart there (`e` and U+0301 for `é`): Finder
+//! and other programs store it so, and the disk takes both spellings for one file. A macro's text has the accented
+//! letter whole, as the names on Windows do, so the names are made whole before a macro sees or compares them.
+
+use std::{
+    borrow::Cow,
+    ffi::OsString,
+    path::{Path, PathBuf},
+};
+
+/// `text` with its accents whole (Unicode's form C) on a Mac, and as it is elsewhere.
+pub(super) fn whole_text(text: &str) -> Cow<'_, str> {
+    #[cfg(target_os = "macos")]
+    if !text.is_ascii()
+        && let Some(whole) = mac::composed(text)
+        && whole != text
+    {
+        return Cow::Owned(whole);
+    }
+    Cow::Borrowed(text)
+}
+
+/// `path` with its accents whole, where that names the same file. A disk that tells the two spellings apart
+/// keeps its own.
+pub(super) fn whole_path(path: PathBuf) -> PathBuf {
+    let whole = match path.to_str().map(whole_text) {
+        Some(Cow::Owned(whole)) => PathBuf::from(whole),
+        _ => return path,
+    };
+    if same_entry(&path, &whole) {
+        whole
+    } else {
+        path
+    }
+}
+
+/// The name of an entry of `folder` with its accents whole, by the rule of [`whole_path`].
+pub(super) fn whole_name(folder: &Path, name: OsString) -> OsString {
+    let whole = match name.to_str().map(whole_text) {
+        Some(Cow::Owned(whole)) => OsString::from(whole),
+        _ => return name,
+    };
+    if same_entry(&folder.join(&name), &folder.join(&whole)) {
+        whole
+    } else {
+        name
+    }
+}
+
+#[cfg(unix)]
+fn same_entry(left: &Path, right: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let entry = |path| {
+        std::fs::symlink_metadata(path)
+            .map(|entry| (entry.dev(), entry.ino()))
+            .ok()
+    };
+    entry(left).is_some_and(|left| entry(right) == Some(left))
+}
+
+#[cfg(not(unix))]
+fn same_entry(_left: &Path, _right: &Path) -> bool {
+    false
+}
+
+#[cfg(target_os = "macos")]
+mod mac {
+    use std::ffi::c_void;
+
+    const FORM_C: isize = 2;
+
+    #[link(name = "CoreFoundation", kind = "framework")]
+    unsafe extern "C" {
+        fn CFStringCreateMutable(allocator: *const c_void, longest: isize) -> *mut c_void;
+        fn CFStringAppendCharacters(text: *mut c_void, units: *const u16, count: isize);
+        fn CFStringNormalize(text: *mut c_void, form: isize);
+        fn CFStringGetLength(text: *const c_void) -> isize;
+        fn CFStringGetCharacters(text: *const c_void, range: Range, units: *mut u16);
+        fn CFRelease(object: *const c_void);
+    }
+
+    #[repr(C)]
+    struct Range {
+        start: isize,
+        count: isize,
+    }
+
+    /// `text` in Unicode's form C, by macOS's own tables.
+    pub(super) fn composed(text: &str) -> Option<String> {
+        let units: Vec<u16> = text.encode_utf16().collect();
+        // SAFETY: a null allocator is the default one, and a longest length of 0 sets no limit.
+        let string = unsafe { CFStringCreateMutable(std::ptr::null(), 0) };
+        if string.is_null() {
+            return None;
+        }
+        // SAFETY: string is a live mutable string of this function, and units holds that many units.
+        unsafe {
+            CFStringAppendCharacters(string, units.as_ptr(), units.len() as isize);
+            CFStringNormalize(string, FORM_C);
+        }
+        // SAFETY: string is live.
+        let count = unsafe { CFStringGetLength(string) };
+        let mut whole = vec![0; count as usize];
+        // SAFETY: whole has room for the count units of the string, which is released once and not used again.
+        unsafe {
+            CFStringGetCharacters(string, Range { start: 0, count }, whole.as_mut_ptr());
+            CFRelease(string);
+        }
+        String::from_utf16(&whole).ok()
+    }
+}
+
 #[cfg(all(test, target_os = "macos"))]
 mod tests {
     use crate::{

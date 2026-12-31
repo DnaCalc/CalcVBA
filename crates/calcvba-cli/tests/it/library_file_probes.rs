@@ -2,7 +2,7 @@
 //! on Linux in windows-faithful mode, through `calcvba-cli run-project`: C: is the project
 //! folder and TEMP a folder under it, as the probes keep their files under %TEMP%\cvp-lib. Each
 //! answer line is compared with Excel's `<Module>.excel.txt` on VM3 and the JIT.
-#![cfg(target_os = "linux")]
+#![cfg(any(target_os = "linux", target_os = "macos"))]
 
 use std::{fs, path::Path, process::Command};
 
@@ -77,7 +77,7 @@ fn run_module(probes: &Path, module: &str, backend: &str) -> String {
             "--backend",
             backend,
             "--profile",
-            "linux-stdio",
+            crate::PROFILE,
             "--portability-mode",
             "windows-faithful",
         ])

@@ -514,18 +514,20 @@ mod tests {
         let macos = host_backed_profile_matches_host(HalProfileId::MacOs);
         let wasm = host_backed_profile_matches_host(HalProfileId::Wasm);
         let null = host_backed_profile_matches_host(HalProfileId::Null);
-        assert!(!macos);
         assert!(!wasm);
         assert!(!null);
         if cfg!(target_os = "windows") {
             assert!(windows);
             assert!(!linux);
+            assert!(!macos);
         } else if cfg!(target_os = "linux") {
             assert!(!windows);
             assert!(linux);
+            assert!(!macos);
         } else {
             assert!(!windows);
             assert!(!linux);
+            assert_eq!(macos, cfg!(target_os = "macos"));
         }
     }
 }

@@ -332,7 +332,7 @@ fn observe(
             policy.deterministic_mode = false;
             policy.allow_filesystem_mutation = true;
             let inner = HostBuilder::new()
-                .profile(calcvba_hal::HalProfileId::Linux)
+                .profile(calcvba_hal::model::native_host_profile())
                 .policy(policy.with_windows_drive_root('C', &scratch.0))
                 .callbacks(callbacks)
                 .build();
@@ -474,10 +474,10 @@ pub fn compare_entry_with_excel(programs: &[CalcProgram]) -> Comparison {
 
 /// Compare a reviewed fixture with C: mapped to a fresh scratch folder per engine.
 pub fn compare_entry_with_files(programs: &[CalcProgram]) -> io::Result<Comparison> {
-    if !cfg!(target_os = "linux") {
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
         return Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "scratch drive mapping requires Linux",
+            "scratch drive mapping requires Linux or macOS",
         ));
     }
     Ok(Comparison {

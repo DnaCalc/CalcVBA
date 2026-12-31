@@ -118,7 +118,7 @@ fn provider_checks_project_graph_with_cross_project_shadowing() {
 }
 
 #[test]
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn provider_enforces_portability_mode_across_load_graph_and_reload() {
     use calcvba_host::portability::Mode;
     use calcvba_host_api::RuntimeProvider;
@@ -262,7 +262,7 @@ fn provider_enforces_portability_mode_across_load_graph_and_reload() {
 }
 
 #[test]
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn module_load_with_strict_portability_rejects_unsupported_source() {
     use calcvba_host::Module;
     use calcvba_host::portability::Mode;

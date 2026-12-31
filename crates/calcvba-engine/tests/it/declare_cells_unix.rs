@@ -2,13 +2,26 @@
 //! the C library: ByRef arguments are the caller's own storage, a ByVal String is an ANSI
 //! temporary copied back into the variable, and ByVal scalars take VBA's coercion. These mirror
 //! `declare_cells.rs` (Windows), with libc entry points in place of kernel32's.
-#![cfg(all(target_os = "linux", target_pointer_width = "64"))]
+#![cfg(all(
+    any(target_os = "linux", target_os = "macos"),
+    target_pointer_width = "64"
+))]
 
 use calcvba_engine::{Engine, HostConfig};
 use calcvba_hal::model::HostPolicy;
 use calcvba_runtime::Variant;
 
+/// The sources name Linux's C library. On a Mac it is part of libSystem.
+fn with_c_library(source: &str) -> String {
+    if cfg!(target_os = "macos") {
+        source.replace("libc.so.6", "libSystem.dylib")
+    } else {
+        source.to_owned()
+    }
+}
+
 fn run(source: &str) -> Vec<(&'static str, Vec<Variant>)> {
+    let source = &with_c_library(source);
     [("vm3", HostConfig::vm3()), ("jit", HostConfig::jit())]
         .into_iter()
         .map(|(name, config)| {
@@ -344,7 +357,7 @@ fn a_public_declare_runs_when_called_from_another_module() {
         module_name: name.into(),
         module_kind: ModuleKind::Procedural,
         attributes: ModuleAttributes::named(name),
-        source: source.into(),
+        source: with_c_library(source),
     };
     let manifest = SymbolProjectManifest {
         project_name: "Proj".into(),

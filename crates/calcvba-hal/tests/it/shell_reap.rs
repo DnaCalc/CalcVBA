@@ -1,5 +1,5 @@
-#![cfg(target_os = "linux")]
-use calcvba_hal::{HalProfileId, HostPolicy, adapters::builder::HostBuilder};
+#![cfg(any(target_os = "linux", target_os = "macos"))]
+use calcvba_hal::{HostPolicy, adapters::builder::HostBuilder, model::native_host_profile};
 use calcvba_runtime::Variant;
 use std::time::{Duration, Instant};
 
@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 #[test]
 fn shell_children_are_reaped_after_they_exit() {
     let host = HostBuilder::new()
-        .profile(HalProfileId::Linux)
+        .profile(native_host_profile())
         .policy(HostPolicy::native())
         .build();
     let pid = host

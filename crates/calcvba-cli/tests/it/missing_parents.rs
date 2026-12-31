@@ -1,4 +1,4 @@
-#![cfg(any(windows, target_os = "linux"))]
+#![cfg(any(windows, target_os = "linux", target_os = "macos"))]
 use std::{fs, process::Command};
 
 #[test]
@@ -44,16 +44,11 @@ End Sub
 "#,
     )
     .unwrap();
-    let profile = if cfg!(windows) {
-        "windows-stdio"
-    } else {
-        "linux-stdio"
-    };
     let results = ["vm3", "jit"].map(|backend| {
         let original = root.join("original.txt");
         fs::write(&original, b"keep").unwrap();
         let output = Command::new(env!("CARGO_BIN_EXE_calcvba-cli"))
-            .args(["run", "--backend", backend, "--profile", profile])
+            .args(["run", "--backend", backend, "--profile", crate::PROFILE])
             .arg(&source)
             .current_dir(&root)
             .output()

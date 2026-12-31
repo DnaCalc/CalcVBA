@@ -28,6 +28,7 @@ mod console;
 mod declare;
 mod descriptor;
 mod diagnostics;
+mod disk_names;
 mod dynlink;
 mod events;
 mod filesystem;

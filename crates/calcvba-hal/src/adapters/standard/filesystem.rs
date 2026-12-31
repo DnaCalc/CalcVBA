@@ -2875,7 +2875,7 @@ impl FileSystemHal for StandardHostServices {
                 None => std::env::current_dir(),
             };
             #[cfg(not(windows))]
-            let dir = std::env::current_dir();
+            let dir = std::env::current_dir().map(super::disk_names::whole_path);
             let dir = dir.map_err(|err| {
                 HalError::adapter_fault(self.profile, capability, "curdir", err.to_string())
             })?;
@@ -3774,6 +3774,7 @@ fn expand_host_wildcard_components(
         }
         Component::Normal(part) => {
             let text = part.to_string_lossy();
+            let text = super::disk_names::whole_text(&text);
             let has_wildcards = text.contains('*') || text.contains('?');
             if !has_wildcards {
                 let next = bases

@@ -226,7 +226,7 @@ pub(super) fn matching_entry(
         }
         Err(error) => return Err(error),
     };
-    let folded = name.to_lowercase();
+    let folded = super::disk_names::whole_text(name).to_lowercase();
     let mut existing: Option<std::ffi::OsString> = None;
     for candidate in &names {
         if candidate.to_string_lossy().to_lowercase() == folded {

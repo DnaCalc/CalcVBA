@@ -1,18 +1,24 @@
-#![cfg(target_os = "linux")]
+#![cfg(any(target_os = "linux", target_os = "macos"))]
 use calcvba_hal::{
-    HalProfileId, HostPolicy, adapters::builder::HostBuilder, model::WindowsMountAccess,
+    HostPolicy,
+    adapters::builder::HostBuilder,
+    model::{WindowsMountAccess, native_host_profile},
 };
 use calcvba_runtime::Variant;
 use std::fs;
 
 #[test]
+#[cfg_attr(
+    target_os = "macos",
+    ignore = "needs a disk that keeps Data and data apart"
+)]
 fn mapped_drive_uses_windows_case_and_remembers_project_directory() {
     let root = std::env::temp_dir().join(format!("calcvba-hal-paths-{}", std::process::id()));
     let data = root.join("Data");
     fs::create_dir_all(&data).unwrap();
     fs::write(data.join("Notes.txt"), b"notes").unwrap();
     let host = HostBuilder::new()
-        .profile(HalProfileId::Linux)
+        .profile(native_host_profile())
         .policy(HostPolicy::native().with_windows_drive_root('c', &root))
         .build();
     let path = Variant::from_string;
@@ -65,7 +71,7 @@ fn mapped_directory_suffixes_match_excel() {
     fs::create_dir(&root).unwrap();
     fs::create_dir(root.join("sub")).unwrap();
     let host = HostBuilder::new()
-        .profile(HalProfileId::Linux)
+        .profile(native_host_profile())
         .policy(HostPolicy::native().with_windows_drive_root('C', &root))
         .build();
     let path = Variant::from_string;
@@ -94,7 +100,7 @@ fn mapped_hidden_system_and_archive_bits_survive_a_new_host() {
     let path = || Variant::from_string("C:\\doc.txt");
     let make_host = || {
         HostBuilder::new()
-            .profile(HalProfileId::Linux)
+            .profile(native_host_profile())
             .policy(HostPolicy::native().with_windows_drive_root('C', &root))
             .build()
     };
@@ -122,6 +128,10 @@ fn mapped_hidden_system_and_archive_bits_survive_a_new_host() {
 }
 
 #[test]
+#[cfg_attr(
+    target_os = "macos",
+    ignore = "needs a disk that keeps Data and data apart"
+)]
 fn mapped_dir_and_kill_report_both_names_in_a_wildcard_collision() {
     let root = std::env::temp_dir().join(format!(
         "calcvba-hal-wildcard-collision-{}",
@@ -131,7 +141,7 @@ fn mapped_dir_and_kill_report_both_names_in_a_wildcard_collision() {
     fs::write(root.join("Notes.txt"), b"one").unwrap();
     fs::write(root.join("notes.TXT"), b"two").unwrap();
     let host = HostBuilder::new()
-        .profile(HalProfileId::Linux)
+        .profile(native_host_profile())
         .policy(HostPolicy::native().with_windows_drive_root('C', &root))
         .build();
     let pattern = || Variant::from_string("C:\\*.txt");
@@ -171,7 +181,7 @@ fn longest_drive_mount_resolves_relative_paths_and_enforces_read_only() {
         .with_windows_drive_mount(r"C:\Temp\Shared", &restricted, WindowsMountAccess::Read)
         .unwrap();
     let host = HostBuilder::new()
-        .profile(HalProfileId::Linux)
+        .profile(native_host_profile())
         .policy(policy)
         .build();
     let file = host.fs();
@@ -219,7 +229,7 @@ fn unc_mount_access_is_enforced_case_insensitively() {
     fs::create_dir_all(&output).unwrap();
     fs::write(input.join("Data.txt"), b"test data").unwrap();
     let host = HostBuilder::new()
-        .profile(HalProfileId::Linux)
+        .profile(native_host_profile())
         .policy(
             HostPolicy::native()
                 .with_windows_unc_mount("Server", "Input", &input, WindowsMountAccess::Read)
@@ -256,7 +266,7 @@ fn faithful_filesystem_with_no_mounts_cannot_read_host_paths() {
     let mut policy = HostPolicy::native();
     policy.windows_faithful = true;
     let host = HostBuilder::new()
-        .profile(HalProfileId::Linux)
+        .profile(native_host_profile())
         .policy(policy)
         .build();
     let error = host

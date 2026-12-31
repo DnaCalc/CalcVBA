@@ -1,4 +1,4 @@
-#![cfg(target_os = "linux")]
+#![cfg(any(target_os = "linux", target_os = "macos"))]
 
 use std::{
     fs,
@@ -104,7 +104,7 @@ fn assert_desktop_probe(case: &str, source: &str, expected: &str) {
                 "--backend",
                 backend,
                 "--profile",
-                "linux-stdio",
+                crate::PROFILE,
                 "--portability-mode",
                 "windows-faithful",
             ])
@@ -166,7 +166,7 @@ fn assert_project_probe(
                 "--backend",
                 backend,
                 "--profile",
-                "linux-stdio",
+                crate::PROFILE,
                 "--portability-mode",
                 "windows-faithful",
             ])
@@ -681,6 +681,7 @@ fn faithful_mode_adodb_stream_advances_past_the_original_bytes() {
 }
 
 #[test]
+#[cfg_attr(target_os = "macos", ignore = "macOS gives no computer name yet")]
 fn faithful_mode_wscript_network_answers_the_session_identity() {
     // WSH reference: WshNetwork's UserName, ComputerName and UserDomain name the user, the
     // computer and the user's domain: the session's USERNAME, COMPUTERNAME and USERDOMAIN, as
@@ -694,6 +695,7 @@ fn faithful_mode_wscript_network_answers_the_session_identity() {
 }
 
 #[test]
+#[cfg_attr(target_os = "macos", ignore = "macos-headless prints no message boxes")]
 fn faithful_mode_wscript_shell_uses_session_directory_and_environment() {
     assert_desktop_probe(
         "wscript-environment",
@@ -831,7 +833,7 @@ fn faithful_file_system_object_matches_excel_ww33_fso1() {
                 "--backend",
                 backend,
                 "--profile",
-                "linux-stdio",
+                crate::PROFILE,
                 "--portability-mode",
                 "windows-faithful",
             ])
@@ -847,7 +849,7 @@ fn faithful_file_system_object_matches_excel_ww33_fso1() {
 }
 
 #[test]
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn native_dom_load_reads_an_absolute_file_url() {
     // RFC 8089 file URLs: "file:///tmp/x.xml" and "file://localhost/tmp/x.xml" name the
     // absolute path /tmp/x.xml, with %20 an escaped space. A same-named file below the current
@@ -875,7 +877,7 @@ fn native_dom_load_reads_an_absolute_file_url() {
     fs::write(&path, source).unwrap();
     let outputs = ["vm3", "jit"].map(|backend| {
         Command::new(env!("CARGO_BIN_EXE_calcvba-cli"))
-            .args(["run", "--backend", backend, "--profile", "linux-stdio"])
+            .args(["run", "--backend", backend, "--profile", crate::PROFILE])
             .arg(&path)
             .current_dir(&cwd)
             .output()
@@ -949,7 +951,7 @@ fn faithful_folder_copies_and_wildcards_stay_inside_the_mapped_drive() {
     let path = root.join("Probe.bas");
     fs::write(&path, source).unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_calcvba-cli"))
-        .args(["run", "--profile", "linux-stdio"])
+        .args(["run", "--profile", crate::PROFILE])
         .args(["--portability-mode", "windows-faithful"])
         .arg(&path)
         .output()

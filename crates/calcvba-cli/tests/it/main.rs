@@ -21,3 +21,12 @@ mod portable_com_excel;
 mod settings;
 mod text_ansi;
 mod windows_paths;
+
+/// The runtime profile of the system that runs the tests, for `--profile`.
+const PROFILE: &str = if cfg!(windows) {
+    "windows-stdio"
+} else if cfg!(target_os = "macos") {
+    "macos-headless"
+} else {
+    "linux-stdio"
+};

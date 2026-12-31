@@ -1,4 +1,4 @@
-#![cfg(target_os = "linux")]
+#![cfg(any(target_os = "linux", target_os = "macos"))]
 use std::{fs, process::Command};
 
 #[test]
@@ -26,7 +26,7 @@ End Sub
     .unwrap();
     let results = ["vm3", "jit"].map(|backend| {
         let output = Command::new(env!("CARGO_BIN_EXE_calcvba-cli"))
-            .args(["run", "--backend", backend, "--profile", "linux-stdio"])
+            .args(["run", "--backend", backend, "--profile", crate::PROFILE])
             .arg(&source)
             .current_dir(&root)
             .output()
@@ -111,7 +111,7 @@ End Sub
                 "--backend",
                 backend,
                 "--profile",
-                "linux-stdio",
+                crate::PROFILE,
             ])
             .arg(&project)
             .current_dir(&root)
@@ -150,7 +150,7 @@ End Sub
     )
     .unwrap();
     let bad = Command::new(env!("CARGO_BIN_EXE_calcvba-cli"))
-        .args(["run-project", "--profile", "linux-stdio"])
+        .args(["run-project", "--profile", crate::PROFILE])
         .arg(&bad_project)
         .current_dir(&root)
         .output()
@@ -180,7 +180,7 @@ fn run_under_codepage(
             let source = root.join("main.bas");
             fs::write(&source, format!("Sub Main()\n{body}\nEnd Sub\n")).unwrap();
             let output = Command::new(env!("CARGO_BIN_EXE_calcvba-cli"))
-                .args(["run", "--backend", backend, "--profile", "linux-stdio"])
+                .args(["run", "--backend", backend, "--profile", crate::PROFILE])
                 .args(["--codepage", codepage])
                 .arg(&source)
                 .current_dir(&root)
@@ -328,7 +328,7 @@ fn cp1_code_pages_convert_as_excel() {
     // runs it whole. Both backends convert through the same runtime functions, which
     // strconv_locale_id_selects_that_locales_code_page shows on each.
     let output = Command::new(env!("CARGO_BIN_EXE_calcvba-cli"))
-        .args(["run", "--backend", "jit", "--profile", "linux-stdio"])
+        .args(["run", "--backend", "jit", "--profile", crate::PROFILE])
         .args(["--codepage", "1252"])
         .arg(&source)
         .current_dir(&root)

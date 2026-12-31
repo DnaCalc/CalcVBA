@@ -1,4 +1,4 @@
-#![cfg(target_os = "linux")]
+#![cfg(any(target_os = "linux", target_os = "macos"))]
 use std::{fs, process::Command};
 
 #[test]
@@ -229,7 +229,7 @@ fn run_mapped_path_probe(path: &std::path::Path, backend: &str) -> std::process:
             "--backend",
             backend,
             "--profile",
-            "linux-stdio",
+            crate::PROFILE,
             "--portability-mode",
             "windows-faithful",
         ])
@@ -361,7 +361,7 @@ End Sub
 }
 
 #[test]
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn faithful_declare_delete_file_removes_a_mapped_file() {
     // Win32 reference, DeleteFile: nonzero on success; "If an application attempts to delete
     // a file that does not exist, the DeleteFile function fails with ERROR_FILE_NOT_FOUND";
@@ -421,7 +421,7 @@ End Sub
 }
 
 #[test]
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn faithful_declare_private_profile_strings_read_and_write_ini_files() {
     // Win32 reference, GetPrivateProfileString/WritePrivateProfileString: a missing file or key
     // gives the default with its trailing blanks stripped (LastDllError 2 for a missing file);

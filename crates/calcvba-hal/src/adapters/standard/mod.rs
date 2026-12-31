@@ -2269,6 +2269,8 @@ mod tests {
             Some(HalProfileId::Windows)
         } else if cfg!(target_os = "linux") {
             Some(HalProfileId::Linux)
+        } else if cfg!(target_os = "macos") {
+            Some(HalProfileId::MacOs)
         } else {
             None
         }

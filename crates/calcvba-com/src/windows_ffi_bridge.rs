@@ -1194,8 +1194,13 @@ mod tests {
     #[test]
     fn repeated_loads_of_one_library_reuse_one_handle() {
         // Review row 105 (refuted): the Unix loader caches its dlopen handle by name.
-        let first = load_library("libc.so.6").expect("libc");
-        let second = load_library("LIBC.so.6").expect("libc again");
+        let (name, other_case) = if cfg!(target_os = "macos") {
+            ("libSystem.dylib", "LIBSYSTEM.dylib")
+        } else {
+            ("libc.so.6", "LIBC.so.6")
+        };
+        let first = load_library(name).expect("libc");
+        let second = load_library(other_case).expect("libc again");
         assert_eq!(first, second);
     }
 

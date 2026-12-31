@@ -236,6 +236,8 @@ mod tests {
             HalProfileId::Windows
         } else if cfg!(target_os = "linux") {
             HalProfileId::Linux
+        } else if cfg!(target_os = "macos") {
+            HalProfileId::MacOs
         } else {
             HalProfileId::Null
         }

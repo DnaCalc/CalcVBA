@@ -1,7 +1,7 @@
 //! `scripts/host-probes.py --host native` on Linux: the Excel-answered probes (spec-pass and
 //! the vba-library probes, file-system probes included) run through `calcvba-run-modules` as a
 //! host runs a project, in windows-faithful mode, and every line must be Excel's.
-#![cfg(target_os = "linux")]
+#![cfg(any(target_os = "linux", target_os = "macos"))]
 
 use std::{fs, os::unix::fs::PermissionsExt, path::Path, process::Command};
 

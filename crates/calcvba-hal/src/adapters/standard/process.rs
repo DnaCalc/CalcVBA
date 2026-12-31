@@ -834,7 +834,7 @@ impl StandardHostServices {
     ) -> HalResult<T> {
         let _ = write;
         let capability = CapabilityId::ProcessEnv;
-        #[cfg(any(target_os = "linux", target_os = "wasi"))]
+        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "wasi"))]
         if self.native_process_enabled() || self.wasi_native() {
             use super::settings_file;
             let fault = |error: std::io::Error| {

@@ -34,7 +34,7 @@ mod filesystem;
 mod local_fs;
 mod posix_paths;
 mod process;
-#[cfg(any(target_os = "linux", target_os = "wasi"))]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "wasi"))]
 mod settings_file;
 #[cfg(windows)]
 mod settings_registry;

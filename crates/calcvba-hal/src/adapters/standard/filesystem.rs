@@ -802,6 +802,45 @@ fn same_host_path(files: &LocalFileSystem, left: &Path, right: &Path) -> bool {
     }
 }
 
+/// Whether the disk takes names in `folder` that differ in letter case alone for one file. A Mac's disk
+/// usually does, and says so. The names of Windows and of mapped paths have their own comparison.
+fn disk_ignores_case(files: &LocalFileSystem, folder: &Path) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let folder = if folder.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            folder
+        };
+        !files.is_virtual()
+            && std::ffi::CString::new(folder.as_os_str().as_bytes()).is_ok_and(|folder| {
+                // SAFETY: folder is a terminated string, and pathconf only reads it.
+                (unsafe { libc::pathconf(folder.as_ptr(), libc::_PC_CASE_SENSITIVE) }) == 0
+            })
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (files, folder);
+        false
+    }
+}
+
+/// Whether `new` is `old` in other letter case, on a disk where both are one file.
+fn renames_case_only(files: &LocalFileSystem, old: &Path, new: &Path) -> bool {
+    let folder = |path: &Path| match path.parent() {
+        Some(folder) if !folder.as_os_str().is_empty() => folder.to_path_buf(),
+        _ => PathBuf::from("."),
+    };
+    let (Some(from), Some(to)) = (old.file_name(), new.file_name()) else {
+        return false;
+    };
+    from != to
+        && from.to_string_lossy().to_lowercase() == to.to_string_lossy().to_lowercase()
+        && disk_ignores_case(files, &folder(new))
+        && same_host_path(files, &folder(old), &folder(new))
+}
+
 /// The converted path and the boundaries of complete chunks written by
 /// GetShortPathNameW when its caller supplies a buffer that is too short.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -3256,7 +3295,7 @@ impl FileSystemHal for StandardHostServices {
                     .with_host_error_code(58));
                 };
                 new.set_file_name(case_only);
-            } else if self.files.entry_exists(&new) {
+            } else if self.files.entry_exists(&new) && !renames_case_only(&self.files, &old, &new) {
                 // Name never replaces an existing file or folder, on any host.
                 return Err(HalError::adapter_fault(
                     self.profile,
@@ -3489,6 +3528,25 @@ pub(super) fn dir_listing(
                 })
             {
                 return entry.file_name().to_string_lossy().to_string();
+            }
+        }
+        #[cfg(target_os = "macos")]
+        if !wildcard
+            && let (Some(parent), Some(name)) = (path.parent(), path.file_name())
+            && disk_ignores_case(files, parent)
+            && let Ok(names) = files.names(if parent.as_os_str().is_empty() {
+                Path::new(".")
+            } else {
+                parent
+            })
+        {
+            let name = name.to_string_lossy().to_lowercase();
+            if let Some(own) = names
+                .iter()
+                .map(|own| own.to_string_lossy())
+                .find(|own| own.to_lowercase() == name)
+            {
+                return own.into_owned();
             }
         }
         path.file_name()
@@ -3745,6 +3803,7 @@ fn expand_host_wildcard_components(
                 let mut names = BTreeMap::new();
                 let all = files.names(&dir)?;
                 let aliases = case_insensitive.then(|| files.short_aliases(&dir, &all));
+                let ignores_case = disk_ignores_case(files, &dir);
                 for entry_name in &all {
                     let entry_path = dir.join(entry_name);
                     let name = entry_name.to_string_lossy();
@@ -3756,7 +3815,7 @@ fn expand_host_wildcard_components(
                             || alternate_name(&name, aliases)
                                 .is_some_and(|short| windows_wildcard_match(&text, short))
                     } else {
-                        wildcard_match(&text, &name, case_insensitive)
+                        wildcard_match(&text, &name, ignores_case)
                     };
                     if !matched {
                         continue;
@@ -4202,6 +4261,45 @@ mod vba_file_tests {
         assert_eq!(dir_all(&host, folder, 0), ["a.txt"]);
         // A bare `Dir()` after the listing ended has no pattern to continue (error 5).
         assert_eq!(code(host.dir_variant(Variant::empty(), int(0))), Some(5));
+    }
+
+    /// A Mac's usual disk takes `Report.TXT` and `report.txt` for one file. Dir, Kill and Name do so too.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn letter_case_of_a_name_counts_as_the_disk_says() {
+        let dir = Scratch::new("case");
+        let host = host();
+        std::fs::write(dir.0.join("Report.TXT"), b"").unwrap();
+        std::fs::write(dir.0.join("other.txt"), b"").unwrap();
+        if !dir.0.join("report.txt").exists() {
+            // A disk that keeps `Report.TXT` and `report.txt` apart: so does Dir.
+            assert_eq!(dir_all(&host, dir.path("*.txt"), 0), ["other.txt"]);
+            assert_eq!(dir_all(&host, dir.path("report.txt"), 0), [""; 0]);
+            return;
+        }
+        assert_eq!(
+            dir_all(&host, dir.path("*.txt"), 0),
+            ["other.txt", "Report.TXT"]
+        );
+        // The name as it is on the disk, which is what Dir gives on Windows.
+        assert_eq!(dir_all(&host, dir.path("report.txt"), 0), ["Report.TXT"]);
+        host.name_variant(dir.path("Report.TXT"), dir.path("report.txt"))
+            .unwrap();
+        assert_eq!(dir_all(&host, dir.path("R*"), 0), ["report.txt"]);
+        // Another file of that name is still never replaced.
+        assert_eq!(
+            code(host.name_variant(dir.path("other.txt"), dir.path("REPORT.txt"))),
+            Some(58)
+        );
+        // Nor is the file that a link of nearly its name leads to.
+        std::fs::create_dir(dir.0.join("sub")).unwrap();
+        std::os::unix::fs::symlink(dir.0.join("report.txt"), dir.0.join("sub/REPORT.txt")).unwrap();
+        assert_eq!(
+            code(host.name_variant(dir.path("sub/REPORT.txt"), dir.path("report.txt"))),
+            Some(58)
+        );
+        host.kill_variant(dir.path("REP*.TXT")).unwrap();
+        assert_eq!(dir_all(&host, dir.path("*"), 0), ["other.txt"]);
     }
 
     #[test]

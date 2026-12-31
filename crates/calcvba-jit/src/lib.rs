@@ -118,7 +118,7 @@ pub use code::{ProcedureCode, StoredCode};
 pub use typed::TypedEntry;
 
 pub use crate::consts::JIT_NOT_IMPLEMENTED_MESSAGE;
-pub use crate::error::{JitDecline, JitError, JitFinalErr, JitOutcome};
+pub use crate::error::{JitDecline, JitError, JitFinalErr, JitOutcome, ProcedureName};
 pub use crate::runtime::{CompiledImage, JitConfiguration, JitEngine, JitSession};
 
 pub(crate) use crate::admission::*;

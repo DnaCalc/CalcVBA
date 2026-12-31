@@ -1,6 +1,6 @@
 //! What `calcvba-cli build` says of a project it cannot build: the file and line of the code
 //! at fault, and what code that only works inside Excel would need.
-#![cfg(all(windows, target_arch = "x86_64"))]
+#![cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
 
 use std::{
     fs,
@@ -134,4 +134,40 @@ fn code_that_needs_excel_around_it_is_told_so() {
         "{message}"
     );
     assert_place(&error, &project.0.join("Main.bas"), 2, 1);
+}
+
+/// docs/reviews/codex/build-comment.md on branch codex/findings.
+#[test]
+fn a_refused_procedure_is_found_where_it_is_declared() {
+    let excel = "<COMReference Include=\"Excel\"><Guid>00020813-0000-0000-C000-000000000046</Guid>\
+        <Intrinsic>true</Intrinsic></COMReference>";
+    let items = format!("<Module Include=\"Notes.bas\"/><Module Include=\"Sheets.bas\"/>{excel}");
+    let sheets = "Attribute VB_Name = \"Sheets\"\r\n\
+        Sub Main()\r\n    Fill\r\nEnd Sub\r\n\
+        Private Sub _\r\n    Fill()\r\n    Range(\"A1\").Value = 1\r\nEnd Sub\r\n";
+    for (at, other) in [
+        "' Sub Fill updates the daily total.",
+        "Rem Sub Fill updates the daily total.",
+        "Private Const HelpText As String = \"Sub Fill updates the daily total.\"",
+        "Private Sub Fill()\r\nEnd Sub",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let notes = format!("Attribute VB_Name = \"Notes\"\r\n{other}\r\n");
+        let project = Project::new(
+            &format!("declared-{at}"),
+            &items,
+            &[("Notes.bas", &notes), ("Sheets.bas", sheets)],
+        );
+        let error = project.error("Exe");
+        assert!(
+            error["message"]
+                .as_str()
+                .unwrap()
+                .contains("procedure Fill:"),
+            "{error}"
+        );
+        assert_place(&error, &project.0.join("Sheets.bas"), 5, 1);
+    }
 }

@@ -738,7 +738,6 @@ fn run_image_enforces_portability_modes_without_source_on_both_backends() {
 
 #[test]
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-#[cfg_attr(target_os = "macos", ignore = "settings are not kept on macOS yet")]
 fn faithful_mac_project_uses_posix_paths_on_both_backends() {
     let root = std::env::temp_dir().join(format!("calcvba-mac-dialect-{}", std::process::id()));
     fs::create_dir(&root).unwrap();

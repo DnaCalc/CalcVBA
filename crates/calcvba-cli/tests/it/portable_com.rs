@@ -681,7 +681,6 @@ fn faithful_mode_adodb_stream_advances_past_the_original_bytes() {
 }
 
 #[test]
-#[cfg_attr(target_os = "macos", ignore = "macOS gives no computer name yet")]
 fn faithful_mode_wscript_network_answers_the_session_identity() {
     // WSH reference: WshNetwork's UserName, ComputerName and UserDomain name the user, the
     // computer and the user's domain: the session's USERNAME, COMPUTERNAME and USERDOMAIN, as

@@ -2095,7 +2095,8 @@ fn jit_error(error: calcvba_jit::JitError) -> Error {
     match error {
         calcvba_jit::JitError::BudgetExceeded => Error::BudgetExceeded,
         calcvba_jit::JitError::VbaCompile(message) => Error::Compile(message),
-        calcvba_jit::JitError::Unsupported(reason) => Error::UnsupportedBackend(reason),
+        calcvba_jit::JitError::Unsupported(what)
+        | calcvba_jit::JitError::UnsupportedIn { what, .. } => Error::UnsupportedBackend(what),
         other => Error::Backend(other.to_string()),
     }
 }

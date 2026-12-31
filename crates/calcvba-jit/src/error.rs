@@ -31,12 +31,25 @@ pub struct JitDecline {
     pub reason: String,
 }
 
+/// A procedure of the program and the module that declares it, empty for a program built without source.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProcedureName {
+    pub module: String,
+    pub name: String,
+}
+
 #[derive(Debug, Error)]
 pub enum JitError {
     #[error("execution budget exhausted")]
     BudgetExceeded,
     #[error("jit: unsupported: {0}")]
     Unsupported(String),
+    /// As [`Self::Unsupported`], in one procedure.
+    #[error("jit: unsupported: {what}")]
+    UnsupportedIn {
+        procedure: Box<ProcedureName>,
+        what: String,
+    },
     #[error("jit compile: {0}")]
     Compile(String),
     #[error("{0}")]
@@ -52,7 +65,7 @@ impl JitError {
 
     pub fn unsupported_message(&self) -> Option<&str> {
         match self {
-            Self::Unsupported(what) => Some(what.as_str()),
+            Self::Unsupported(what) | Self::UnsupportedIn { what, .. } => Some(what.as_str()),
             _ => None,
         }
     }

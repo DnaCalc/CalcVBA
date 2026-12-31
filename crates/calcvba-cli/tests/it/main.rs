@@ -14,6 +14,7 @@ mod packaged_image;
 mod portability;
 mod portability_effects;
 mod portability_modes;
+mod native_file_system_object;
 mod portable_com;
 mod portable_com_excel;
 mod settings;

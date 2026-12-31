@@ -79,7 +79,7 @@ pub(super) fn path_text(
             ) {
                 (true, true) => path.extend(&name[1..]),
                 (false, false) => {
-                    path.push(BACKSLASH);
+                    path.push(separator(host));
                     path.extend(name);
                 }
                 _ => path.extend(name),

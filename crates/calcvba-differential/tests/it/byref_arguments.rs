@@ -273,3 +273,52 @@ Attribute Amount.VB_UserMemId = 0
         ]
     );
 }
+
+/// A late-bound call finds a ByRef argument of another type only after every other argument is
+/// worked out, and named arguments are worked out in the order written (Excel 16.0.20729,
+/// 29 December 2026).
+#[test]
+fn a_wrong_byref_type_is_found_after_every_argument_is_worked_out() {
+    let lines = said(
+        r#"Private trace As String
+Sub Main()
+    Dim o As Object, s As String, v As Variant
+    Set o = New Rec
+    s = "text": v = "text"
+    On Error Resume Next
+    o.Take s, Seen("a"), Seen("b"): Told "first"
+    o.TakeLast Seen("a"), Seen("b"), s: Told "last"
+    o.Take v, Seen("a"), Seen("b"): Told "Variant"
+    o.Take n:=s, b:=Seen("b"), a:=Seen("a"): Told "named first"
+    o.TakeLast b:=Seen("b"), n:=s, a:=Seen("a"): Told "named middle"
+    CallByName o, "Take", VbMethod, s, Seen("a"), Seen("b"): Told "by name first"
+    CallByName o, "TakeLast", VbMethod, Seen("a"), Seen("b"), s: Told "by name last"
+End Sub
+Private Function Seen(ByVal what As String) As Variant
+    trace = trace & what
+    Seen = what
+End Function
+Private Sub Told(ByVal what As String)
+    Say what & ":", Err.Number, trace
+    Err.Clear: trace = ""
+End Sub
+"#,
+        r#"Public Sub Take(ByRef n As Long, ByVal a As Variant, ByVal b As Variant)
+End Sub
+Public Sub TakeLast(ByVal a As Variant, ByVal b As Variant, ByRef n As Long)
+End Sub
+"#,
+    );
+    assert_eq!(
+        lines,
+        [
+            "first: 13 ab",
+            "last: 13 ab",
+            "Variant: 13 ab",
+            "named first: 13 ba",
+            "named middle: 13 ba",
+            "by name first: 13 ab",
+            "by name last: 13 ab",
+        ]
+    );
+}

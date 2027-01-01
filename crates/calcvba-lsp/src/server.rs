@@ -789,25 +789,49 @@ impl Server {
     fn find_modules_again(&mut self) {
         let keys: Vec<String> = self.documents.keys().cloned().collect();
         for key in keys {
-            let Some(module) = self.module_of(&key) else {
-                continue;
-            };
-            let current = self
-                .call("module.text", module.args())
-                .ok()
-                .and_then(|data| data["text"].as_str().map(str::to_string));
-            let Some(open) = self.documents.get_mut(&key) else {
-                continue;
-            };
-            let alone = open.own_project.take_if(|own| *own != module.project);
-            open.module = Some(module);
-            if let Some(current) = current {
-                open.sent = current;
-                self.unsent.insert(key);
-            }
-            if let Some(project) = alone {
-                self.close_project(&project);
-            }
+            self.find_module_again(key);
+        }
+    }
+
+    fn find_module_again(&mut self, key: String) {
+        let Some(module) = self.module_of(&key) else {
+            self.leave_project(&key);
+            return;
+        };
+        let current = self
+            .call("module.text", module.args())
+            .ok()
+            .and_then(|data| data["text"].as_str().map(str::to_string));
+        let Some(open) = self.documents.get_mut(&key) else {
+            return;
+        };
+        let alone = open.own_project.take_if(|own| *own != module.project);
+        open.module = Some(module);
+        if let Some(current) = current {
+            open.sent = current;
+            self.unsent.insert(key);
+        }
+        if let Some(project) = alone {
+            self.close_project(&project);
+        }
+    }
+
+    /// An open document whose project no longer includes it, or is gone, is
+    /// checked by itself, as one opened then is.
+    fn leave_project(&mut self, key: &str) {
+        let Some(text) = self
+            .documents
+            .get(key)
+            .filter(|open| open.module.is_some())
+            .map(|open| open.text.clone())
+        else {
+            return;
+        };
+        let module = self.open_alone(key, &text);
+        if let Some(open) = self.documents.get_mut(key) {
+            open.own_project = module.as_ref().map(|m| m.project.clone());
+            open.module = module;
+            open.sent = text;
         }
     }
 
@@ -847,6 +871,14 @@ impl Server {
         if data["removed"] == true {
             self.modules.remove(&name.key());
             self.changed_elsewhere.remove(&name.key());
+            let open = self
+                .documents
+                .iter()
+                .find(|(_, open)| open.module.as_ref() == Some(&name))
+                .map(|(key, _)| key.clone());
+            if let Some(key) = open {
+                self.find_module_again(key);
+            }
             return;
         }
         if let Some(previous) = data["previous_module"].as_str() {

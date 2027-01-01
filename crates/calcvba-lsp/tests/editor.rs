@@ -707,3 +707,183 @@ fn moves_to_its_project(name: &str, watched: bool) {
     editor.exit();
     std::fs::remove_dir_all(folder).unwrap();
 }
+
+/// A service of its own for a test, that another client can join.
+fn listening(folder: &Path, name: &str) -> String {
+    let endpoint = if cfg!(windows) {
+        format!(r"\\.\pipe\calcvba-lsp-{name}-{}", std::process::id())
+    } else {
+        folder.join("service").to_string_lossy().into_owned()
+    };
+    {
+        let endpoint = endpoint.clone();
+        std::thread::spawn(move || {
+            calcvba_service::listen(&endpoint, calcvba_service::Server::new()).unwrap();
+        });
+    }
+    while calcvba_service::connect(&endpoint).is_err() {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    endpoint
+}
+
+impl Other {
+    fn projects(&mut self) -> Vec<String> {
+        let status = self.call("workspace.status", json!({}));
+        let all = status["projects"].as_array().unwrap();
+        all.iter()
+            .map(|p| p["name"].as_str().unwrap().to_string())
+            .collect()
+    }
+}
+
+const ADDED: &str = "Attribute VB_Name = \"Added\"\r\nOption Explicit\r\nPublic Function Own() As Long\r\n    Own = 2\r\nEnd Function\r\nPublic Sub Use()\r\n    Debug.Print Total()\r\nEnd Sub\r\n";
+
+/// Write VBAProject's file with these modules, and tell an editor that watches.
+fn write_project(editor: Option<&mut Editor>, file: &Path, modules: &[&str]) {
+    let modules: String = modules
+        .iter()
+        .map(|module| format!("<Module Include=\"{module}\"/>"))
+        .collect();
+    let text = format!(
+        "<Project><PropertyGroup><ProjectName>VBAProject</ProjectName><OutputType>Library</OutputType></PropertyGroup><ItemGroup>{modules}</ItemGroup></Project>"
+    );
+    std::fs::write(file, text).unwrap();
+    if let Some(editor) = editor {
+        editor.file_changed(file);
+    }
+}
+
+impl Editor {
+    fn file_changed(&mut self, file: &Path) {
+        self.notify(
+            "workspace/didChangeWatchedFiles",
+            json!({"changes": [{"uri": uri::from_path(file), "type": 2}]}),
+        );
+    }
+
+    fn change(&mut self, uri: &str, version: u32, text: &str) {
+        self.notify(
+            "textDocument/didChange",
+            json!({"textDocument": {"uri": uri, "version": version}, "contentChanges": [{"text": text}]}),
+        );
+    }
+
+    fn outline(&mut self, uri: &str) -> Vec<String> {
+        let found = self.request(
+            "textDocument/documentSymbol",
+            json!({"textDocument": {"uri": uri}}),
+        );
+        let found = found.as_array().cloned().unwrap_or_default();
+        found
+            .iter()
+            .map(|symbol| symbol["name"].as_str().unwrap().to_string())
+            .collect()
+    }
+}
+
+#[test]
+fn a_file_taken_out_of_its_project_is_checked_by_itself() {
+    for watched in [true, false] {
+        let (folder, _) = same_named("Total");
+        let endpoint = listening(&folder, if watched { "out-watched" } else { "out" });
+        let file = folder.join("Book.basproj");
+        let path = folder.join("Added.bas");
+        std::fs::write(&path, ADDED).unwrap();
+        write_project(None, &file, &["Module1.bas", "Added.bas"]);
+        let mut editor =
+            Editor::start_watching(Some(&folder), Backend::Endpoint(endpoint.clone()), watched);
+        let uri = editor.open(&path, ADDED);
+        assert_eq!(editor.outline(&uri), ["Own", "Use"]);
+        let mut other = Other::connect(&endpoint);
+        assert_eq!(other.projects(), ["VBAProject"]);
+
+        write_project(watched.then_some(&mut editor), &file, &["Module1.bas"]);
+        assert_eq!(editor.outline(&uri), ["Own", "Use"]);
+        let errors = editor.diagnostics(&uri, |found| !found.is_empty());
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(
+            errors[0]["message"]
+                .as_str()
+                .unwrap()
+                .contains("not defined")
+        );
+        assert_eq!(other.projects().len(), 2);
+
+        // Its edits are checked.
+        let own = ADDED.replace("Print Total()", "Print Own()");
+        editor.change(&uri, 2, &own);
+        editor.diagnostics(&uri, <[Value]>::is_empty);
+        let missing = ADDED.replace("Print Total()", "Print Total() + Missing");
+        editor.change(&uri, 3, &missing);
+        editor.diagnostics(&uri, |found| !found.is_empty());
+
+        // Put back, it is the project's again, with the text not saved yet.
+        write_project(
+            watched.then_some(&mut editor),
+            &file,
+            &["Module1.bas", "Added.bas"],
+        );
+        let definition = editor.request("textDocument/definition", at(&uri, 6, 17));
+        assert_eq!(
+            definition["uri"],
+            uri::from_path(&folder.join("Module1.bas"))
+        );
+        editor.diagnostics(&uri, |found| {
+            found.len() == 1 && found[0]["message"].as_str().unwrap().contains("Missing")
+        });
+        assert_eq!(other.projects(), ["VBAProject"]);
+        editor.change(&uri, 4, ADDED);
+        editor.diagnostics(&uri, <[Value]>::is_empty);
+        editor.exit();
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+}
+
+#[test]
+fn a_module_another_program_removes_is_checked_by_itself() {
+    let (folder, _) = same_named("Total");
+    let endpoint = listening(&folder, "removed");
+    let file = folder.join("Book.basproj");
+    let path = folder.join("Added.bas");
+    std::fs::write(&path, ADDED).unwrap();
+    write_project(None, &file, &["Module1.bas", "Added.bas"]);
+    let mut editor =
+        Editor::start_watching(Some(&folder), Backend::Endpoint(endpoint.clone()), true);
+    let uri = editor.open(&path, ADDED);
+    assert_eq!(editor.outline(&uri), ["Own", "Use"]);
+    let mut other = Other::connect(&endpoint);
+    other.call(
+        "module.remove",
+        json!({"project": "VBAProject", "module": "Added"}),
+    );
+    // The server hears of it between two requests.
+    let outline = json!({"textDocument": {"uri": uri}});
+    let start = std::time::Instant::now();
+    while editor.reply("textDocument/documentSymbol", outline.clone())["result"][0]["name"] != "Own"
+        || other.projects().len() != 2
+    {
+        assert!(start.elapsed().as_secs() < 20, "it has no outline");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let errors = editor.diagnostics(&uri, |found| !found.is_empty());
+    assert!(
+        errors[0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("not defined")
+    );
+    assert_eq!(editor.outline(&uri), ["Own", "Use"]);
+    editor.change(&uri, 2, &ADDED.replace("Print Total()", "Print Own()"));
+    editor.diagnostics(&uri, <[Value]>::is_empty);
+    editor.change(&uri, 3, ADDED);
+    editor.diagnostics(&uri, |found| !found.is_empty());
+
+    // The project read again from its file has it.
+    editor.file_changed(&file);
+    editor.diagnostics(&uri, <[Value]>::is_empty);
+    assert_eq!(editor.outline(&uri), ["Own", "Use"]);
+    assert_eq!(other.projects(), ["VBAProject"]);
+    editor.exit();
+    std::fs::remove_dir_all(folder).unwrap();
+}

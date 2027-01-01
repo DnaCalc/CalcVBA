@@ -1,7 +1,7 @@
 //! Developer-built executable startup. User builds fill three RVA slots and
 //! append compiled VBA; this startup cannot compile or interpret a procedure.
 #[cfg(any(
-    windows,
+    all(windows, target_arch = "x86_64"),
     all(target_os = "linux", target_arch = "x86_64", target_env = "gnu")
 ))]
 #[repr(C)]
@@ -12,7 +12,7 @@ struct Entries {
     error: u32,
 }
 #[cfg(any(
-    windows,
+    all(windows, target_arch = "x86_64"),
     all(target_os = "linux", target_arch = "x86_64", target_env = "gnu")
 ))]
 #[used]
@@ -25,7 +25,7 @@ static ENTRIES: Entries = Entries {
 };
 
 #[cfg(any(
-    windows,
+    all(windows, target_arch = "x86_64"),
     all(target_os = "linux", target_arch = "x86_64", target_env = "gnu")
 ))]
 fn main() -> std::process::ExitCode {
@@ -40,7 +40,7 @@ fn main() -> std::process::ExitCode {
     // SAFETY: the process image is loaded throughout startup and shutdown; all
     // three patched entries have the fixed native ABI emitted by the compiler.
     let (status, shutdown) = unsafe {
-        #[cfg(windows)]
+        #[cfg(all(windows, target_arch = "x86_64"))]
         let entry = |rva: u32| {
             windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(std::ptr::null())
                 .cast::<u8>()
@@ -79,7 +79,7 @@ fn main() -> std::process::ExitCode {
 }
 
 #[cfg(not(any(
-    windows,
+    all(windows, target_arch = "x86_64"),
     all(target_os = "linux", target_arch = "x86_64", target_env = "gnu")
 )))]
 fn main() {

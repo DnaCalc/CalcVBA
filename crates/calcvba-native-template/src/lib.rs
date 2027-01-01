@@ -2,7 +2,7 @@
 //! retain helpers through linking; the finisher hides them in the final image.
 //! The runtime has no loader, dispatcher, interpreter or JIT dependency.
 #[cfg(any(
-    windows,
+    all(windows, target_arch = "x86_64"),
     all(target_os = "linux", target_arch = "x86_64", target_env = "gnu")
 ))]
 mod classes;
@@ -12,42 +12,42 @@ mod classes;
 #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
 mod com_library;
 #[cfg(any(
-    windows,
+    all(windows, target_arch = "x86_64"),
     all(target_os = "linux", target_arch = "x86_64", target_env = "gnu")
 ))]
 mod errors;
 #[cfg(any(
-    windows,
+    all(windows, target_arch = "x86_64"),
     all(target_os = "linux", target_arch = "x86_64", target_env = "gnu")
 ))]
 mod execution;
-#[cfg(windows)]
+#[cfg(all(windows, target_arch = "x86_64"))]
 mod foreign;
 #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
 #[path = "linux/foreign.rs"]
 mod foreign;
 #[cfg(any(
-    windows,
+    all(windows, target_arch = "x86_64"),
     all(target_os = "linux", target_arch = "x86_64", target_env = "gnu")
 ))]
 mod members;
 #[cfg(any(
-    windows,
+    all(windows, target_arch = "x86_64"),
     all(target_os = "linux", target_arch = "x86_64", target_env = "gnu")
 ))]
 mod parameters;
 #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
 #[path = "linux/services.rs"]
 mod services;
-#[cfg(windows)]
+#[cfg(all(windows, target_arch = "x86_64"))]
 mod services;
 #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
 #[path = "linux/values.rs"]
 mod values;
-#[cfg(windows)]
+#[cfg(all(windows, target_arch = "x86_64"))]
 mod values;
 #[cfg(any(
-    windows,
+    all(windows, target_arch = "x86_64"),
     all(target_os = "linux", target_arch = "x86_64", target_env = "gnu")
 ))]
 include!(concat!(env!("OUT_DIR"), "/native_keepalive.rs"));
@@ -138,7 +138,7 @@ pub static CVB_TEMPLATE_ABI: u64 = abi_hash(include_bytes!(
 #[unsafe(export_name = "cvb_template_features")]
 pub static CVB_TEMPLATE_FEATURES: u32 = calcvba_rt_abi::native_export::TEMPLATE_FEATURE_END;
 
-#[cfg(windows)]
+#[cfg(all(windows, target_arch = "x86_64"))]
 mod owner {
     use super::thread::LAST_ERROR;
     use calcvba_rt_abi::native_export::WRONG_THREAD;
@@ -236,7 +236,7 @@ mod owner {
 mod owner;
 
 #[cfg(any(
-    windows,
+    all(windows, target_arch = "x86_64"),
     all(target_os = "linux", target_arch = "x86_64", target_env = "gnu")
 ))]
 mod thread {
@@ -246,13 +246,13 @@ mod thread {
 
     pub(super) static LAST_ERROR: AtomicI32 = AtomicI32::new(0);
 
-    #[cfg(windows)]
+    #[cfg(all(windows, target_arch = "x86_64"))]
     pub(super) fn last_error() -> u32 {
         // SAFETY: only calling-thread state is read.
         unsafe { windows_sys::Win32::Foundation::GetLastError() }
     }
 
-    #[cfg(windows)]
+    #[cfg(all(windows, target_arch = "x86_64"))]
     pub(super) fn set_last_error(code: u32) {
         // SAFETY: only calling-thread state is written.
         unsafe { windows_sys::Win32::Foundation::SetLastError(code) }

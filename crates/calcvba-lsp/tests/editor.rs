@@ -583,7 +583,12 @@ fn two_editors_of_one_service_have_projects_of_one_name() {
 
 #[test]
 fn a_file_of_two_projects_stays_in_one_when_a_project_file_changes() {
-    for (first, second) in [("Alpha", "Beta"), ("VBAProject", "VBAProject")] {
+    for (first, second) in [
+        ("Alpha", "Beta"),
+        ("VBAProject", "VBAProject"),
+        // A name as the server gives a project of one file.
+        ("File_1_1", "VBAProject"),
+    ] {
         let folder = folder();
         let project = |file: &str, name: &str, module: &str, more: &str| {
             std::fs::write(
@@ -627,4 +632,78 @@ fn a_file_of_two_projects_stays_in_one_when_a_project_file_changes() {
         editor.exit();
         std::fs::remove_dir_all(folder).unwrap();
     }
+}
+
+// A new module is written first, and the project file that includes it last.
+#[test]
+fn a_file_opened_alone_moves_to_the_project_that_comes_to_include_it() {
+    moves_to_its_project("watched", true);
+}
+
+// As in Neovim on Linux.
+#[test]
+fn it_moves_in_an_editor_that_does_not_watch_files_too() {
+    moves_to_its_project("unwatched", false);
+}
+
+fn moves_to_its_project(name: &str, watched: bool) {
+    let (folder, _) = same_named("Total");
+    let endpoint = if cfg!(windows) {
+        format!(r"\\.\pipe\calcvba-lsp-{name}-{}", std::process::id())
+    } else {
+        folder.join("service").to_string_lossy().into_owned()
+    };
+    {
+        let endpoint = endpoint.clone();
+        std::thread::spawn(move || {
+            calcvba_service::listen(&endpoint, calcvba_service::Server::new()).unwrap();
+        });
+    }
+    while calcvba_service::connect(&endpoint).is_err() {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let mut editor =
+        Editor::start_watching(Some(&folder), Backend::Endpoint(endpoint.clone()), watched);
+    let added = "Attribute VB_Name = \"Added\"\r\nOption Explicit\r\nPublic Sub Use()\r\n    Debug.Print Total()\r\nEnd Sub\r\n";
+    let path = folder.join("Added.bas");
+    std::fs::write(&path, added).unwrap();
+    let uri = editor.open(&path, added);
+    editor.diagnostics(&uri, |found| !found.is_empty());
+    let mut other = Other::connect(&endpoint);
+    let mut projects = || -> Vec<String> {
+        let status = other.call("workspace.status", json!({}));
+        let all = status["projects"].as_array().unwrap();
+        all.iter()
+            .map(|p| p["name"].as_str().unwrap().to_string())
+            .collect()
+    };
+    assert_eq!(projects().len(), 2);
+
+    let file = folder.join("Book.basproj");
+    let text = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(
+        &file,
+        text.replace(
+            "</ItemGroup>",
+            "<Module Include=\"Added.bas\"/></ItemGroup>",
+        ),
+    )
+    .unwrap();
+    if watched {
+        editor.notify(
+            "workspace/didChangeWatchedFiles",
+            json!({"changes": [{"uri": uri::from_path(&file), "type": 2}]}),
+        );
+    }
+    let definition = editor.request("textDocument/definition", at(&uri, 3, 17));
+    assert_eq!(
+        definition["uri"],
+        uri::from_path(&folder.join("Module1.bas"))
+    );
+    editor.diagnostics(&uri, <[Value]>::is_empty);
+    // The project it was alone in is closed.
+    assert_eq!(projects(), ["VBAProject"]);
+    is_checked(&mut editor, &uri, added);
+    editor.exit();
+    std::fs::remove_dir_all(folder).unwrap();
 }

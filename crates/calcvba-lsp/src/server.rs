@@ -5,6 +5,7 @@ use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError};
+use std::time::SystemTime;
 
 use serde_json::{Value, json};
 
@@ -73,10 +74,14 @@ pub(crate) struct Server {
     unsent: BTreeSet<String>,
     /// Every module of the open projects, by [`ModuleName::key`].
     modules: HashMap<String, Module>,
+    /// The projects made for one file each ([`Self::open_alone`]), by [`ProjectName::key`].
+    alone: HashSet<String>,
     /// The file each open project was read from, by [`ProjectName::key`].
     project_paths: HashMap<String, String>,
     /// The project files opened or tried, with the project each gave.
     project_files: HashMap<PathBuf, Option<ProjectName>>,
+    /// Each of those files as it was when it was read.
+    project_stamps: HashMap<PathBuf, Option<Stamp>>,
     /// Modules whose text another client changed and no file has.
     changed_elsewhere: HashSet<String>,
     /// Diagnostics by [`ProjectName::key`], then by document.
@@ -95,6 +100,14 @@ fn document_key(uri: &str) -> String {
 fn path_key(path: &Path) -> String {
     let real = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     real.to_string_lossy().into_owned()
+}
+
+/// When a file was last written, and its length.
+type Stamp = (SystemTime, u64);
+
+fn stamp(path: &Path) -> Option<Stamp> {
+    let file = std::fs::metadata(path).ok()?;
+    Some((file.modified().ok()?, file.len()))
 }
 
 fn is_project_file(path: &Path) -> bool {
@@ -123,8 +136,10 @@ impl Server {
             documents: HashMap::new(),
             unsent: BTreeSet::new(),
             modules: HashMap::new(),
+            alone: HashSet::new(),
             project_paths: HashMap::new(),
             project_files: HashMap::new(),
+            project_stamps: HashMap::new(),
             changed_elsewhere: HashSet::new(),
             diagnostics: HashMap::new(),
         }
@@ -278,6 +293,7 @@ impl Server {
                 Ok(Value::Null)
             }
             _ => {
+                self.look_at_project_files();
                 self.send_edits();
                 self.request(method, params)
             }
@@ -347,6 +363,9 @@ impl Server {
     fn notification(&mut self, method: &str, params: &Value) {
         let document = &params["textDocument"];
         let key = document["uri"].as_str().map(document_key);
+        if key.is_some() {
+            self.look_at_project_files();
+        }
         match (method, key) {
             ("initialized", _) => self.start_workspace(),
             ("textDocument/didOpen", Some(key)) => self.did_open(&key, document),
@@ -422,6 +441,7 @@ impl Server {
 
     fn open_project(&mut self, file: &Path) {
         self.project_files.insert(file.to_path_buf(), None);
+        self.project_stamps.insert(file.to_path_buf(), stamp(file));
         match self.call("workspace.open", json!({"path": file.to_string_lossy()})) {
             Ok(data) => {
                 self.learn_projects(&data);
@@ -468,7 +488,8 @@ impl Server {
 
     /// The module a document is. A file two projects include is a module of
     /// each: the first by its name, then by its project's file. Both stay when
-    /// a project is read again; its id does not.
+    /// a project is read again; its id does not. A project made for the file
+    /// alone comes after any that includes it.
     fn module_of(&self, key: &str) -> Option<ModuleName> {
         self.modules
             .values()
@@ -476,7 +497,8 @@ impl Server {
             .min_by_key(|m| {
                 let project = m.name.project.key();
                 let path = self.project_paths.get(&project);
-                (m.name.qualified().to_lowercase(), path, project)
+                let alone = self.alone.contains(&project);
+                (alone, m.name.qualified().to_lowercase(), path, project)
             })
             .map(|m| m.name.clone())
     }
@@ -555,7 +577,9 @@ impl Server {
         let mut args = match opened {
             Ok(data) => {
                 self.learn_module(&data["projects"][0]["modules"][0], Some(key));
-                ProjectName::of(&data["projects"][0], "name")?.args()
+                let project = ProjectName::of(&data["projects"][0], "name")?;
+                self.alone.insert(project.key());
+                project.args()
             }
             Err(error) => {
                 self.warn(&format!("Cannot read this file: {}", error.message));
@@ -581,6 +605,7 @@ impl Server {
         let key = project.key();
         self.modules.retain(|_, m| m.name.project.key() != key);
         self.project_paths.remove(&key);
+        self.alone.remove(&key);
     }
 
     // ---- Documents ---------------------------------------------------------
@@ -704,6 +729,25 @@ impl Server {
             }]},
         });
         self.request_editor("workspace/applyEdit", edit);
+    }
+
+    /// An editor that does not watch files (Neovim on Linux) does not say that
+    /// a project file changed, not even when it saved the file itself: it has
+    /// no language for it. So look before each thing it asks or tells.
+    fn look_at_project_files(&mut self) {
+        if self.can_watch_files {
+            return;
+        }
+        let mut changed: Vec<PathBuf> = self
+            .project_files
+            .keys()
+            .filter(|file| self.project_stamps.get(*file) != Some(&stamp(file)))
+            .cloned()
+            .collect();
+        changed.sort();
+        for file in changed {
+            self.file_changed(&file);
+        }
     }
 
     /// A file changed on disk, by a program other than the editor.

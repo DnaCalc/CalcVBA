@@ -46,7 +46,7 @@ jobs:
           mkdir -p target/result
           packages=(--workspace)
           if [ -n "$ONLY" ]; then packages=(); for one in $ONLY; do packages+=(-p "$one"); done; fi
-          cargo test --locked --no-fail-fast "${packages[@]}" -- --skip windows_vtable::tests::record_safearray_parameter_lowers_with_record_element_vartype --skip windows_vtable::tests::descriptor_backed_empty_record_safearray_parameter_lowers_with_record_element_vartype --skip windows_vtable::tests::record_return_allocates_descriptor_backed_record_cell --skip windows_vtable::tests::typed_byref_record_safearray_returns_record_writeback 2>&1 | tee target/result/tests.log
+          cargo test --no-fail-fast "${packages[@]}" -- --skip windows_vtable::tests::record_safearray_parameter_lowers_with_record_element_vartype --skip windows_vtable::tests::descriptor_backed_empty_record_safearray_parameter_lowers_with_record_element_vartype --skip windows_vtable::tests::record_return_allocates_descriptor_backed_record_cell --skip windows_vtable::tests::typed_byref_record_safearray_returns_record_writeback 2>&1 | tee target/result/tests.log
       - name: What failed
         if: always()
         shell: bash

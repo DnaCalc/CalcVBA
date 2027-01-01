@@ -31,7 +31,7 @@ fn read(path: &str) -> Result<Option<String>, String> {
     let mut bytes = 0;
     // SAFETY: the names are NUL-terminated and the buffer has the size the first call gives.
     unsafe {
-        let mut get = |data: *mut c_void, bytes: &mut u32| {
+        let get = |data: *mut c_void, bytes: &mut u32| {
             RegGetValueW(
                 HKEY_CURRENT_USER,
                 name.as_ptr(),

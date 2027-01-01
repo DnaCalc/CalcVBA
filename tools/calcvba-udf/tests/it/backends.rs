@@ -136,6 +136,17 @@ unsafe fn render(value: &Oper) -> String {
 }
 #[test]
 fn real_com_udf_bodies_and_generated_native_wrappers_agree() {
+    // The fixture's functions take Excel's own types.
+    let excel = Command::new("reg")
+        .args([
+            "query",
+            r"HKCR\TypeLib\{00020813-0000-0000-C000-000000000046}",
+        ])
+        .output();
+    if !excel.is_ok_and(|said| said.status.success()) {
+        eprintln!("not run: Excel is not installed here");
+        return;
+    }
     let directory =
         std::env::temp_dir().join(format!("calcvba-udf-backends-{}", std::process::id()));
     fs::create_dir(&directory).unwrap();

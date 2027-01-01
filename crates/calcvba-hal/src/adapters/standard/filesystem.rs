@@ -3316,11 +3316,15 @@ impl FileSystemHal for StandardHostServices {
                         new.display()
                     ),
                 );
-                // Excel VBA's Name reports File not found for a missing file or parent.
+                // Excel VBA's Name reports File not found for a missing file or parent. Windows
+                // versions have different errors for a file in a folder's place.
                 if matches!(
                     err.kind(),
                     std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
-                ) {
+                ) || new
+                    .parent()
+                    .is_some_and(|parent| parent != Path::new("") && !self.files.is_dir(parent))
+                {
                     fault.with_host_error_code(53)
                 } else {
                     fault

@@ -911,7 +911,18 @@ End Function
             idl.contains("HRESULT EchoPing([in] IDispatch* other, [out, retval] long* result);")
         );
         #[cfg(windows)]
-        assert_office_profile_descriptor(&descriptor, &idl);
+        if std::process::Command::new("reg")
+            .args([
+                "query",
+                r"HKCR\TypeLib\{2DF8D04C-5BFA-101B-BDE5-00AA0044DE52}",
+            ])
+            .output()
+            .is_ok_and(|said| said.status.success())
+        {
+            assert_office_profile_descriptor(&descriptor, &idl);
+        } else {
+            eprintln!("the add-ins' part did not run: Office is not installed here");
+        }
 
         assert!(!output.dll_target_path.exists());
         assert!(!output.tlb_target_path.exists());

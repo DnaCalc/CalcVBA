@@ -151,6 +151,9 @@ fn metadata() -> (
 }
 #[test]
 fn installed_event_metadata_is_exact() {
+    if !crate::has_excel_library() {
+        return;
+    }
     let (change, close) = metadata();
     assert_eq!(
         change.parameter_types,

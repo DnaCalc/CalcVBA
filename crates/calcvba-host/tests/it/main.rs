@@ -13,6 +13,22 @@ mod typed_host;
 #[macro_use]
 mod engines;
 
+/// Whether a test that needs Excel's type library can run: a hosted Windows machine has none.
+#[cfg(windows)]
+fn has_excel_library() -> bool {
+    let has = std::process::Command::new("reg")
+        .args([
+            "query",
+            r"HKCR\TypeLib\{00020813-0000-0000-C000-000000000046}",
+        ])
+        .output()
+        .is_ok_and(|said| said.status.success());
+    if !has {
+        eprintln!("not run: Excel is not installed here");
+    }
+    has
+}
+
 mod allocation;
 mod array_result;
 mod automatic_events;

@@ -476,6 +476,9 @@ fn project(source: &str) -> api::Project {
 }
 #[test]
 fn installed_excel_typelib_retains_native_function_and_range_plans() {
+    if !crate::has_excel_library() {
+        return;
+    }
     let mut project = api::Project::module(
         "Api",
         "Public Function Functions(ByVal app As Excel.Application) As Excel.WorksheetFunction\nSet Functions=app.WorksheetFunction\nEnd Function\nPublic Function SumArray(ByVal functions As Excel.WorksheetFunction, ByVal value As Variant) As Double\nSumArray=functions.Sum(value)\nEnd Function\nPublic Function ReadRange(ByVal value As Excel.Range) As Variant\nReadRange=value.Value\nEnd Function\n",

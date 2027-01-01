@@ -59,6 +59,9 @@ fn object(value: api::Value) -> api::HostObject {
 }
 #[test]
 fn installed_surface_retains_compiler_metadata() {
+    if !crate::has_excel_library() {
+        return;
+    }
     let module = Provider::default().compile(&project()).unwrap();
     let range = module
         .com_interfaces()

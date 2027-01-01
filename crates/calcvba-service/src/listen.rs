@@ -942,6 +942,8 @@ mod platform {
             let name = format!(r"\\.\pipe\calcvba-service-dacl-{}", std::process::id());
             let (mut listener, _endpoint) = bind(&name).unwrap();
             let sid = user_sid().unwrap();
+            // Windows writes its own administrator, the user of GitHub's machines, as LA.
+            let sid = if sid.ends_with("-500") { "LA" } else { &sid };
             let first = listener.first.take().unwrap();
             let later = super::instance(&listener.name, &listener.security, false).unwrap();
             for handle in [&first, &later] {

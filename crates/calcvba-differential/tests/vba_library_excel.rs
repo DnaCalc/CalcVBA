@@ -449,7 +449,11 @@ fn check(executor: Executor) {
         if std::env::var("VBA_LIBRARY_USE_HOST_LOCALE").as_deref() == Ok("1") {
             compare(executor)
         } else {
-            with_settings(profile, || compare(executor))
+            // `Date` is the fixed day of the test host, so a date without a year takes its year from there too.
+            calcvba_runtime::date::with_date_clock(
+                || calcvba_runtime::date::DETERMINISTIC_DATE_SERIAL,
+                || with_settings(profile, || compare(executor)),
+            )
         };
     if let Some(path) = std::env::var_os("VBA_LIBRARY_REPORT") {
         let mut path = PathBuf::from(path);

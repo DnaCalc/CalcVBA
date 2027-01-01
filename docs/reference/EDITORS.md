@@ -122,4 +122,5 @@ Set `CALCVBA_SERVICE=off` to keep an editor's text to itself.
 - Files changed by another program are read again only if the editor reports
   them (LSP's `workspace/didChangeWatchedFiles`). A project file is also read
   again without that, as in Neovim on Linux: at your next edit, or the next
-  thing the editor asks.
+  thing the editor asks. So is a new one, for the files you have open that are
+  in no project yet.

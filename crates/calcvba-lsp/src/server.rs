@@ -5,7 +5,7 @@ use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError};
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 
 use serde_json::{Value, json};
 
@@ -26,6 +26,8 @@ const REQUEST_FAILED: i64 = -32803;
 /// How far above a file its project file is looked for, when the editor has no
 /// folder open.
 const PARENTS: usize = 4;
+/// How long to wait before looking again for a project file that is new.
+const LOOK_AGAIN: Duration = Duration::from_secs(1);
 /// The most names a search over the workspace answers.
 const SYMBOL_LIMIT: usize = 500;
 
@@ -67,6 +69,10 @@ pub(crate) struct Server {
     service_gone: bool,
     can_apply_edits: bool,
     can_watch_files: bool,
+    /// The folders whose changed files the editor reports.
+    watched: Vec<PathBuf>,
+    /// When the folders of the files in no project were last looked through.
+    looked: Option<Instant>,
     folders: Vec<PathBuf>,
     /// The documents the editor has open.
     documents: HashMap<String, Document>,
@@ -132,6 +138,8 @@ impl Server {
             service_gone: false,
             can_apply_edits: false,
             can_watch_files: false,
+            watched: Vec::new(),
+            looked: None,
             folders: Vec::new(),
             documents: HashMap::new(),
             unsent: BTreeSet::new(),
@@ -335,6 +343,9 @@ impl Server {
             .filter_map(uri::to_path)
             .collect();
         self.folders.dedup();
+        if self.can_watch_files {
+            self.watched = self.folders.iter().map(|f| real_path(f)).collect();
+        }
         Ok(json!({
             "serverInfo": {"name": "calcvba-lsp", "version": env!("CARGO_PKG_VERSION")},
             "capabilities": {
@@ -424,7 +435,7 @@ impl Server {
 
     /// Open the project files in `folder` that were not tried before.
     fn open_projects_in(&mut self, folder: &Path) {
-        let Ok(entries) = std::fs::read_dir(folder) else {
+        let Ok(entries) = std::fs::read_dir(real_path(folder)) else {
             return;
         };
         let mut files: Vec<PathBuf> = entries
@@ -452,11 +463,9 @@ impl Server {
                 self.project_files.insert(file.to_path_buf(), project);
             }
             Err(error) => {
-                self.warn(&format!(
-                    "Cannot open {}: {}",
-                    file.display(),
-                    error.message
-                ));
+                let file = file.display().to_string();
+                let file = file.replace(r"\\?\UNC\", r"\\").replace(r"\\?\", "");
+                self.warn(&format!("Cannot open {file}: {}", error.message));
             }
         }
     }
@@ -518,10 +527,17 @@ impl Server {
         }
     }
 
+    /// The module of a file in a project that includes it, not one made for
+    /// the file alone.
+    fn included_module(&self, key: &str) -> Option<ModuleName> {
+        self.module_of(key)
+            .filter(|module| !self.alone.contains(&module.project.key()))
+    }
+
     /// Find the module of a file: in the open projects, or in a project file
     /// beside it or above it.
     fn find_module(&mut self, key: &str) -> Option<ModuleName> {
-        if let Some(module) = self.module_of(key) {
+        if let Some(module) = self.included_module(key) {
             return Some(module);
         }
         let path = Path::new(key);
@@ -535,7 +551,7 @@ impl Server {
                 break;
             }
             self.open_projects_in(folder);
-            if let Some(module) = self.module_of(key) {
+            if let Some(module) = self.included_module(key) {
                 return Some(module);
             }
             if top.is_some_and(|top| folder == top) {
@@ -733,14 +749,13 @@ impl Server {
 
     /// An editor that does not watch files (Neovim on Linux) does not say that
     /// a project file changed, not even when it saved the file itself: it has
-    /// no language for it. So look before each thing it asks or tells.
+    /// no language for it. Nor does one that does, of a file outside the
+    /// folders it has open. So look before each thing it asks or tells.
     fn look_at_project_files(&mut self) {
-        if self.can_watch_files {
-            return;
-        }
         let mut changed: Vec<PathBuf> = self
             .project_files
             .keys()
+            .filter(|file| !self.is_watched(file))
             .filter(|file| self.project_stamps.get(*file) != Some(&stamp(file)))
             .cloned()
             .collect();
@@ -748,19 +763,57 @@ impl Server {
         for file in changed {
             self.file_changed(&file);
         }
+        if self.looked.is_none_or(|at| at.elapsed() >= LOOK_AGAIN)
+            && self
+                .documents
+                .iter()
+                .any(|(key, open)| open.own_project.is_some() && !self.is_watched(Path::new(key)))
+        {
+            self.look_for_new_projects();
+            self.looked = Some(Instant::now());
+        }
+    }
+
+    fn is_watched(&self, file: &Path) -> bool {
+        self.watched.iter().any(|folder| file.starts_with(folder))
+    }
+
+    /// Look for a new project file that includes an open file of no project,
+    /// where opening the file looked.
+    fn look_for_new_projects(&mut self) {
+        let mut alone: Vec<String> = self
+            .documents
+            .iter()
+            .filter(|(_, open)| open.own_project.is_some())
+            .map(|(key, _)| key.clone())
+            .collect();
+        alone.sort();
+        let mut found = false;
+        for key in alone {
+            found |= self.find_module(&key).is_some();
+        }
+        if found {
+            self.find_modules_again();
+        }
     }
 
     /// A file changed on disk, by a program other than the editor.
     fn file_changed(&mut self, path: &Path) {
         if is_project_file(path) {
-            let Some(known) = self.project_files.remove(path) else {
+            // As `open_projects_in` names it, also when it is gone.
+            let path = match (path.parent(), path.file_name()) {
+                (Some(folder), Some(name)) => real_path(folder).join(name),
+                _ => path.to_path_buf(),
+            };
+            let Some(known) = self.project_files.remove(&path) else {
+                self.look_for_new_projects();
                 return;
             };
             if let Some(project) = known {
                 self.close_project(&project);
             }
             if path.exists() {
-                self.open_project(path);
+                self.open_project(&path);
             }
             self.find_modules_again();
             return;

@@ -887,3 +887,76 @@ fn a_module_another_program_removes_is_checked_by_itself() {
     editor.exit();
     std::fs::remove_dir_all(folder).unwrap();
 }
+
+// The module is in a folder of the folder the editor has open, or in none that it has open,
+// where an editor that watches files reports nothing.
+#[test]
+fn a_new_project_file_takes_in_the_files_already_open() {
+    for (name, opened, watches) in [
+        ("new-watched", true, true),
+        ("new-unwatched", true, false),
+        ("new-outside", false, true),
+    ] {
+        let top = folder();
+        let folder = top.join("Code");
+        std::fs::create_dir(&folder).unwrap();
+        let endpoint = listening(&top, name);
+        let total = folder.join("Module1.bas");
+        std::fs::write(
+            &total,
+            "Attribute VB_Name = \"Module1\"\r\nPublic Function Total() As Long\r\nEnd Function\r\n",
+        )
+        .unwrap();
+        let path = folder.join("Added.bas");
+        std::fs::write(&path, ADDED).unwrap();
+        let mut editor = Editor::start_watching(
+            opened.then_some(top.as_path()),
+            Backend::Endpoint(endpoint.clone()),
+            watches,
+        );
+        let reported = opened && watches;
+        let uri = editor.open(&path, ADDED);
+        editor.diagnostics(&uri, |found| !found.is_empty());
+        let mut other = Other::connect(&endpoint);
+        assert_eq!(other.projects().len(), 1);
+
+        let file = folder.join("Book.basproj");
+        let joins = |editor: &mut Editor, other: &mut Other| {
+            let start = std::time::Instant::now();
+            loop {
+                let found = editor.request("textDocument/definition", at(&uri, 6, 17));
+                if found["uri"] == uri::from_path(&total) {
+                    break;
+                }
+                // Without a report the server looks for new files once a second.
+                let waited = start.elapsed().as_secs();
+                assert!(!reported && waited < 20, "{name}: {found}");
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            editor.diagnostics(&uri, <[Value]>::is_empty);
+            assert_eq!(other.projects(), ["VBAProject"], "{name}");
+        };
+        let both = ["Module1.bas", "Added.bas"];
+        write_project(reported.then_some(&mut editor), &file, &both);
+        joins(&mut editor, &mut other);
+
+        // The project found this way is read again when its file changes.
+        write_project(reported.then_some(&mut editor), &file, &["Module1.bas"]);
+        assert_eq!(editor.outline(&uri), ["Own", "Use"]);
+        editor.diagnostics(&uri, |found| !found.is_empty());
+        write_project(reported.then_some(&mut editor), &file, &both);
+        joins(&mut editor, &mut other);
+
+        // Deleted and made again, it is new again.
+        std::fs::remove_file(&file).unwrap();
+        if reported {
+            editor.file_changed(&file);
+        }
+        assert_eq!(editor.outline(&uri), ["Own", "Use"]);
+        editor.diagnostics(&uri, |found| !found.is_empty());
+        write_project(reported.then_some(&mut editor), &file, &both);
+        joins(&mut editor, &mut other);
+        editor.exit();
+        std::fs::remove_dir_all(top).unwrap();
+    }
+}

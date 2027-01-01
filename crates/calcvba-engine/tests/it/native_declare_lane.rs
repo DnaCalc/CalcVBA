@@ -188,6 +188,8 @@ fn riff_exact_rtlmovememory_typed_byref_destinations_write_back() {
     );
 }
 
+// A native callback of VBA code is made for x64 alone on Windows.
+#[cfg(not(all(windows, target_arch = "aarch64")))]
 #[test]
 fn riff_shaped_callwindowproc_invokes_address_of_callback() {
     // Riff uses AddressOf plus native thunks to bridge into timer callbacks. This

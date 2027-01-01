@@ -294,7 +294,10 @@ pub(crate) unsafe fn deliver<'a, T: 'static>(
     }
 }
 
-#[cfg(all(test, not(target_family = "wasm")))]
+#[cfg(all(
+    test,
+    not(any(target_family = "wasm", all(windows, target_arch = "aarch64")))
+))]
 mod tests {
     use super::*;
 

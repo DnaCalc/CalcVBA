@@ -964,6 +964,9 @@ fn bind_one_seeded(
     if let Err(error) = lower.attach_synthetic_class_initializers(&mut classes, &mut procs) {
         lower.tolerate(error)?;
     }
+    if let Err(error) = lower.attach_event_variable_accessors(&mut classes, &mut procs) {
+        lower.tolerate(error)?;
+    }
     if let Err(error) = lower.attach_class_as_new_fields(&mut classes) {
         lower.tolerate(error)?;
     }

@@ -91,6 +91,7 @@ mod jit_variant_numbers;
 mod jit_windows_vm3_parity;
 mod language_rows_excel;
 mod late_bound_conversions_excel;
+mod late_bound_event_variables;
 mod late_named_byref_missing;
 mod leftb_rightb_vm3;
 mod let_default_member;

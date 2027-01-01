@@ -73,6 +73,8 @@ pub(crate) struct Server {
     unsent: BTreeSet<String>,
     /// Every module of the open projects, by [`ModuleName::key`].
     modules: HashMap<String, Module>,
+    /// The file each open project was read from, by [`ProjectName::key`].
+    project_paths: HashMap<String, String>,
     /// The project files opened or tried, with the project each gave.
     project_files: HashMap<PathBuf, Option<ProjectName>>,
     /// Modules whose text another client changed and no file has.
@@ -121,6 +123,7 @@ impl Server {
             documents: HashMap::new(),
             unsent: BTreeSet::new(),
             modules: HashMap::new(),
+            project_paths: HashMap::new(),
             project_files: HashMap::new(),
             changed_elsewhere: HashSet::new(),
             diagnostics: HashMap::new(),
@@ -440,6 +443,11 @@ impl Server {
 
     fn learn_projects(&mut self, data: &Value) {
         for project in data["projects"].as_array().into_iter().flatten() {
+            if let (Some(name), Some(path)) =
+                (ProjectName::of(project, "name"), project["path"].as_str())
+            {
+                self.project_paths.insert(name.key(), path.to_string());
+            }
             for info in project["modules"].as_array().into_iter().flatten() {
                 self.learn_module(info, None);
             }
@@ -459,12 +467,17 @@ impl Server {
     }
 
     /// The module a document is. A file two projects include is a module of
-    /// each: the first by its key, so the answer does not change.
+    /// each: the first by its name, then by its project's file. Both stay when
+    /// a project is read again; its id does not.
     fn module_of(&self, key: &str) -> Option<ModuleName> {
         self.modules
             .values()
             .filter(|m| m.document.as_deref() == Some(key))
-            .min_by_key(|m| m.name.key())
+            .min_by_key(|m| {
+                let project = m.name.project.key();
+                let path = self.project_paths.get(&project);
+                (m.name.qualified().to_lowercase(), path, project)
+            })
             .map(|m| m.name.clone())
     }
 
@@ -567,6 +580,7 @@ impl Server {
         let _ = self.call("workspace.close", project.args());
         let key = project.key();
         self.modules.retain(|_, m| m.name.project.key() != key);
+        self.project_paths.remove(&key);
     }
 
     // ---- Documents ---------------------------------------------------------

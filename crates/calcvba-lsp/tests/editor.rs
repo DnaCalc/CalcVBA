@@ -20,6 +20,11 @@ struct Editor {
 
 impl Editor {
     fn start(folder: Option<&Path>, backend: Backend) -> Editor {
+        Editor::start_watching(folder, backend, false)
+    }
+
+    /// An editor that says whether it watches files.
+    fn start_watching(folder: Option<&Path>, backend: Backend, watches: bool) -> Editor {
         let (server_in, to) = std::io::pipe().unwrap();
         let (from, server_out) = std::io::pipe().unwrap();
         let server = std::thread::spawn(move || serve(server_in, server_out, backend));
@@ -38,7 +43,10 @@ impl Editor {
             "initialize",
             json!({
                 "processId": null,
-                "capabilities": {"workspace": {"applyEdit": true}},
+                "capabilities": {"workspace": {
+                    "applyEdit": true,
+                    "didChangeWatchedFiles": {"dynamicRegistration": watches},
+                }},
                 "workspaceFolders": folders,
             }),
         );
@@ -571,4 +579,52 @@ fn two_editors_of_one_service_have_projects_of_one_name() {
     right.exit();
     std::fs::remove_dir_all(one).unwrap();
     std::fs::remove_dir_all(two).unwrap();
+}
+
+#[test]
+fn a_file_of_two_projects_stays_in_one_when_a_project_file_changes() {
+    for (first, second) in [("Alpha", "Beta"), ("VBAProject", "VBAProject")] {
+        let folder = folder();
+        let project = |file: &str, name: &str, module: &str, more: &str| {
+            std::fs::write(
+                folder.join(file),
+                format!("<Project><PropertyGroup><ProjectName>{name}</ProjectName><OutputType>Library</OutputType>{more}</PropertyGroup><ItemGroup><Module Include=\"Shared.bas\"/><Module Include=\"{module}\"/></ItemGroup></Project>"),
+            )
+            .unwrap();
+        };
+        // Each project has an Extra of its own, in another file.
+        for module in ["One", "Two"] {
+            std::fs::write(
+                folder.join(format!("{module}.bas")),
+                format!("Attribute VB_Name = \"{module}\"\r\nPublic Sub Extra()\r\nEnd Sub\r\n"),
+            )
+            .unwrap();
+        }
+        let shared =
+            "Attribute VB_Name = \"Shared\"\r\nPublic Sub Main()\r\n    Extra\r\nEnd Sub\r\n";
+        std::fs::write(folder.join("Shared.bas"), shared).unwrap();
+        project("A.basproj", first, "One.bas", "");
+        project("B.basproj", second, "Two.bas", "");
+
+        let mut editor = Editor::start_watching(Some(&folder), Backend::Private, true);
+        let uri = editor.open(&folder.join("Shared.bas"), shared);
+        let one = uri::from_path(&folder.join("One.bas"));
+        let definition = editor.request("textDocument/definition", at(&uri, 2, 6));
+        assert_eq!(definition["uri"], *one);
+        for (file, name, module) in [
+            ("A.basproj", first, "One.bas"),
+            ("B.basproj", second, "Two.bas"),
+            ("A.basproj", first, "One.bas"),
+        ] {
+            project(file, name, module, "<!-- changed -->");
+            editor.notify(
+                "workspace/didChangeWatchedFiles",
+                json!({"changes": [{"uri": uri::from_path(&folder.join(file)), "type": 2}]}),
+            );
+            let definition = editor.request("textDocument/definition", at(&uri, 2, 6));
+            assert_eq!(definition["uri"], *one, "after a change of {file}");
+        }
+        editor.exit();
+        std::fs::remove_dir_all(folder).unwrap();
+    }
 }

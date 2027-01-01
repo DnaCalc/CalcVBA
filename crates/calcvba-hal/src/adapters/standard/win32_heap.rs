@@ -38,6 +38,26 @@ impl Block {
     }
 }
 
+/// `size` bytes of zero, or `None` where there are not so many. Nothing writes the zeros: an Intel Mac
+/// promises more memory than it has, and ends a program that then uses it.
+fn zeroed(size: usize) -> Option<Box<[u8]>> {
+    /// No machine has as much. Windows refuses what its memory and page file cannot hold.
+    const MOST: usize = (1_u64 << 40) as usize;
+    if MOST != 0 && size > MOST {
+        return None;
+    }
+    let layout = std::alloc::Layout::array::<u8>(size)
+        .ok()
+        .filter(|layout| layout.size() > 0)?;
+    // SAFETY: the layout is not empty.
+    let start = unsafe { std::alloc::alloc_zeroed(layout) };
+    if start.is_null() {
+        return None;
+    }
+    // SAFETY: the allocator gave `size` bytes of zero for the layout that a boxed slice has.
+    Some(unsafe { Box::from_raw(std::ptr::slice_from_raw_parts_mut(start, size)) })
+}
+
 /// What GlobalUnlock answers.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Unlocked {
@@ -66,13 +86,9 @@ impl GlobalHeap {
         let size = if movable { size } else { size.max(1) };
         // The bytes are zero whether or not GMEM_ZEROINIT asks: without it Windows leaves them
         // as they were, which a program cannot rely on.
-        let mut bytes = Vec::new();
-        if bytes.try_reserve_exact(size.max(1)).is_err() {
-            return Err(ERROR_NOT_ENOUGH_MEMORY);
-        }
-        bytes.resize(size.max(1), 0u8);
+        let bytes = zeroed(size.max(1)).ok_or(ERROR_NOT_ENOUGH_MEMORY)?;
         let mut block = Block {
-            bytes: bytes.into_boxed_slice(),
+            bytes,
             size,
             ticket: movable.then(|| Box::new(0)),
             locks: 0,

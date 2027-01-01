@@ -313,6 +313,9 @@ true` in `initialize`. For another client the second open is
   found, whatever else of the name opens. When that one closes it is not
   found, though another of the name may be open, until a project of the
   name opens again: it then takes that one.
+- `project.set_references` is also `duplicate_project` when another open
+  project, which references this one, would come to see two projects of one
+  name. The message names that project, and its file.
 
 ## Symbols
 

@@ -69,6 +69,15 @@ pub enum WorkspaceError {
         project: String,
         name: String,
     },
+    /// References for `project` that `referrer`, an open project that
+    /// references it, would see two projects named `name` through.
+    SameNameInReferrer {
+        project: String,
+        name: String,
+        referrer: String,
+        /// The file `referrer` was read from.
+        file: Option<PathBuf>,
+    },
     DuplicateModule(String),
     UnknownModule,
     /// The project is not open (or was closed).
@@ -112,6 +121,21 @@ impl std::fmt::Display for WorkspaceError {
                 f,
                 "`{project}` and the projects it references must have different names: more than one is named `{name}`"
             ),
+            WorkspaceError::SameNameInReferrer {
+                project,
+                name,
+                referrer,
+                file,
+            } => {
+                write!(f, "`{project}` cannot have these references: `{referrer}`")?;
+                if let Some(file) = file {
+                    write!(f, ", open from `{}`,", file.display())?;
+                }
+                write!(
+                    f,
+                    " references `{project}` and would see more than one project named `{name}`"
+                )
+            }
             WorkspaceError::DuplicateModule(name) => {
                 write!(f, "the project already has a module named `{name}`")
             }
@@ -515,11 +539,19 @@ impl Solution {
         state.reference_origins = origins;
         next.bind_named_references(None);
         next.changed();
-        // What references this project sees its new references too. Another that saw two of one
+        next.check_reference_names(project)?;
+        // What references this project sees its new references too. One that saw two of one
         // name before is no reason to refuse this.
-        for seeing in self.projects() {
-            if seeing == project || self.check_reference_names(seeing).is_ok() {
-                next.check_reference_names(seeing)?;
+        for referrer in self.projects() {
+            if let Some(hidden) = next.hidden_references(referrer).first()
+                && self.hidden_references(referrer).is_empty()
+            {
+                return Err(WorkspaceError::SameNameInReferrer {
+                    project: next.project_name(project).to_string(),
+                    name: next.project_name(*hidden).to_string(),
+                    referrer: next.project_name(referrer).to_string(),
+                    file: next.project_origin(referrer).map(Path::to_path_buf),
+                });
             }
         }
         Ok(next)

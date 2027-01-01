@@ -575,3 +575,44 @@ fn a_project_made_in_memory_keeps_its_reference_when_another_client_opens_one() 
     );
     assert_eq!(ran["result"]["text"], json!("1"), "{ran}");
 }
+
+// App references Mid and One's Lib. Two's Lib for Mid would be App's second.
+#[test]
+fn references_refused_for_another_open_project_name_it_and_its_file() {
+    let dir = scratch("referrer");
+    let reference = |file: &str| format!("<ProjectReference Include=\"{file}\"/>");
+    book(&dir.join("One"), "Lib", &code(1), "");
+    book(&dir.join("Two"), "Lib", &code(2), "");
+    let mid = book(&dir.join("Mid"), "Mid", &code(3), "");
+    let app = book(
+        &dir.join("App"),
+        "App",
+        &code(4),
+        &format!(
+            "{}{}",
+            reference("../Mid/Book.basproj"),
+            reference("../One/Book.basproj")
+        ),
+    );
+    let mut service = Service::started();
+    service.clients.push(Client::default());
+    let other = service.clients.len() - 1;
+    service.ok(other, "initialize", json!({"same_project_names": true}));
+    service.open(other, &app);
+    let mid = service.open(NEW, &mid);
+    let set = json!({"project_id": mid,
+        "references": [{"kind": "project", "include": "../Two/Book.basproj"}]});
+    let refused = service.error(NEW, "project.set_references", set.clone());
+    assert_eq!(refused["code"], json!("duplicate_project"), "{refused}");
+    let message = refused["message"].as_str().unwrap();
+    let file = app.canonicalize().unwrap().display().to_string();
+    for part in ["`Mid`", "`App`", "`Lib`", &file] {
+        assert!(message.contains(part), "{part}: {message}");
+    }
+    // Nothing was opened or changed, and without App it is no conflict.
+    let status = service.ok(NEW, "workspace.status", json!({}));
+    assert_eq!(status["projects"].as_array().unwrap().len(), 3, "{status}");
+    service.ok(other, "workspace.close", json!({"project": "App"}));
+    service.ok(NEW, "project.set_references", set);
+    std::fs::remove_dir_all(dir).unwrap();
+}

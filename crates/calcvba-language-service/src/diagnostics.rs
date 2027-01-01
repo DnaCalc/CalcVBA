@@ -52,9 +52,10 @@ impl Solution {
     /// projects first, as [`Self::compile_diagnostics`] reports it, up to
     /// the first project that fails.
     pub fn closure_compile_diagnostics(&self, project: ProjectId) -> Vec<WorkspaceDiagnostic> {
+        let run = self.as_run(project);
         let mut out = Vec::new();
-        for unit in self.project_closure(project) {
-            let diagnostics = self.compile_diagnostics(unit);
+        for unit in run.project_closure(project) {
+            let diagnostics = run.compile_diagnostics(unit);
             let failed = diagnostics
                 .iter()
                 .any(|d| d.diagnostic.severity == calcvba_diagnostics::DiagnosticSeverity::Error);

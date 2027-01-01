@@ -469,3 +469,79 @@ fn vbacli_works_on_the_project_of_its_workspace() {
     assert_eq!(service.text(&first), code(1).replace("Total", "All"));
     assert_eq!(service.text(&second), summed);
 }
+
+/// A workbook whose project `name` has Module1 with `code`, and references the workbook
+/// `references` (project name, file name) beside it.
+fn workbook(file: &Path, name: &str, code: &str, references: Option<(&str, &str)>) {
+    use calcvba_office::{ModuleKind, OfficeFile, Reference, ReferenceKind};
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../calcvba-office/tests/fixtures/collection/workbook.xlsm");
+    let mut office = OfficeFile::open(fixture).unwrap();
+    office
+        .project
+        .modules
+        .retain(|module| module.kind == ModuleKind::Document);
+    office.project.references = references
+        .into_iter()
+        .map(|(name, file)| Reference {
+            name: name.into(),
+            kind: ReferenceKind::Project {
+                absolute: format!(r"*\CC:\original\{file}"),
+                relative: format!(r"*\C\{file}"),
+                major: 1,
+                minor: 0,
+            },
+        })
+        .collect();
+    office.project.properties.name = name.into();
+    office
+        .project
+        .put_module("Module1", ModuleKind::Standard, code)
+        .unwrap();
+    std::fs::write(file, office.to_bytes().unwrap()).unwrap();
+}
+
+// A (VBAProject) references B (Lib), which references C (VBAProject).
+#[test]
+fn a_client_opens_a_workbook_whatever_another_has_open() {
+    let dir = scratch("workbook-chain");
+    let [a, b, c] = ["A.xlsm", "B.xlsm", "C.xlsm"].map(|file| dir.join(file));
+    let function = |name: &str, value: &str| {
+        format!("Public Function {name}() As Long\r\n    {name} = {value}\r\nEnd Function\r\n")
+    };
+    workbook(
+        &a,
+        "VBAProject",
+        &function("Top", "Lib.Module1.Middle()"),
+        Some(("Lib", "B.xlsm")),
+    );
+    workbook(
+        &b,
+        "Lib",
+        &function("Middle", "Deepest()"),
+        Some(("VBAProject", "C.xlsm")),
+    );
+    workbook(&c, "VBAProject", &function("Deepest", "7"), None);
+    for (theirs, ours) in [(&a, &c), (&b, &a), (&c, &a)] {
+        let mut service = Service::started();
+        service.clients.push(Client::default());
+        let other = service.clients.len() - 1;
+        service.ok(other, "initialize", json!({"same_project_names": true}));
+        service.open(other, theirs);
+        service.open(NEW, ours);
+        service.open(other, &b);
+        let deepest = service.open(NEW, &c);
+        let lib = service.open(NEW, &b);
+        let compiled = service.ok(NEW, "compile", json!({"project_id": lib}));
+        assert_eq!(compiled["ok"], json!(true), "{compiled}");
+        let used = service.ok(
+            NEW,
+            "symbol.references",
+            json!({"project_id": deepest, "symbol_id": "function:vbaproject.module1.deepest"}),
+        );
+        let mut users = [deepest, lib];
+        users.sort();
+        assert_eq!(ids(&used["references"]), users, "{used}");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}

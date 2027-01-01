@@ -306,3 +306,123 @@ fn a_project_and_its_references_must_have_different_names() {
     );
     std::fs::remove_dir_all(folder).unwrap();
 }
+
+/// A workbook whose project `name` has Module1 with `code`, and references the workbooks
+/// `references` (project name, file name) beside it.
+fn workbook(file: &Path, name: &str, code: &str, references: &[(&str, &str)]) {
+    use calcvba_office::{ModuleKind as OfficeKind, OfficeFile, Reference, ReferenceKind};
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../calcvba-office/tests/fixtures/collection/workbook.xlsm");
+    let mut office = OfficeFile::open(fixture).unwrap();
+    office
+        .project
+        .modules
+        .retain(|module| module.kind == OfficeKind::Document);
+    office.project.references = references
+        .iter()
+        .map(|(name, file)| Reference {
+            name: (*name).into(),
+            kind: ReferenceKind::Project {
+                absolute: format!(r"*\CC:\original\{file}"),
+                relative: format!(r"*\C\{file}"),
+                major: 1,
+                minor: 0,
+            },
+        })
+        .collect();
+    office.project.properties.name = name.into();
+    office
+        .project
+        .put_module("Module1", OfficeKind::Standard, code)
+        .unwrap();
+    std::fs::write(file, office.to_bytes().unwrap()).unwrap();
+}
+
+/// Workbooks A (VBAProject), which references B (Lib), which references C (VBAProject).
+fn chained_workbooks(name: &str) -> (PathBuf, [PathBuf; 3]) {
+    let folder = files(name, &[("made", String::new())]);
+    let [a, b, c] = ["A.xlsm", "B.xlsm", "C.xlsm"].map(|file| folder.join(file));
+    workbook(
+        &a,
+        "VBAProject",
+        "Option Explicit\r\nPublic Sub Main()\r\n    Debug.Print Lib.Module1.Middle()\r\nEnd Sub\r\n",
+        &[("Lib", "B.xlsm")],
+    );
+    workbook(
+        &b,
+        "Lib",
+        "Option Explicit\r\nPublic Function Middle() As Long\r\n    Middle = Deepest()\r\nEnd Function\r\n",
+        &[("VBAProject", "C.xlsm")],
+    );
+    workbook(
+        &c,
+        "VBAProject",
+        "Option Explicit\r\nPublic Function Deepest() As Long\r\n    Deepest = 7\r\nEnd Function\r\n",
+        &[],
+    );
+    (folder, [a, b, c])
+}
+
+#[test]
+fn a_workbook_opens_whatever_the_open_ones_reference() {
+    let (folder, [a, b, c]) = chained_workbooks("workbook-chain");
+    for c_last in [true, false] {
+        let mut ws = Workspace::new();
+        ws.allow_same_project_names(true);
+        let (first, lib, third);
+        if c_last {
+            first = ws.load_office_file(&a).unwrap();
+            // C has A's name, so A's open leaves it out.
+            lib = ws.project_by_name("Lib").unwrap();
+            assert_eq!(ws.projects(), [first, lib]);
+            third = ws.load_office_file(&c).unwrap();
+        } else {
+            lib = ws.load_office_file(&b).unwrap();
+            third = ws.project_by_name("VBAProject").unwrap();
+            first = ws.load_office_file(&a).unwrap();
+        }
+        assert_eq!(ws.projects().len(), 3);
+        assert_eq!(ws.load_office_file(&b), Ok(lib));
+
+        // B has its reference, and C's code is no part of A.
+        assert_eq!(ws.project_closure(lib), [third, lib]);
+        assert_eq!(ws.diagnostics(lib), vec![]);
+        assert_eq!(ws.project_closure(first), [lib, first]);
+        assert_eq!(ws.diagnostics(first), vec![]);
+        let deepest = module_id(&ws, third, "Module1");
+        let uses = ws.references(deepest, at(&ws, deepest, "Deepest()"), true);
+        assert_eq!(projects_of(&ws, &uses), [lib, third]);
+
+        // B compiled on its own has C.
+        let own = ws.compiler_closure(lib);
+        assert_eq!(own.len(), 2);
+        assert_eq!(own[1].reference_projects[0].project_name, "VBAProject");
+
+        // A rename in C changes B, and leaves A.
+        let edits = ws
+            .rename(deepest, at(&ws, deepest, "Deepest()"), "Bottom")
+            .unwrap();
+        let after = ws.with_edits(&edits);
+        for (project, changed) in [(first, false), (lib, true), (third, true)] {
+            let module = module_id(&ws, project, "Module1");
+            let text = after.module_text(module).unwrap();
+            assert_eq!(text != ws.module_text(module).unwrap(), changed, "{text}");
+            assert_eq!(text.contains("Bottom"), changed, "{text}");
+            assert_eq!(after.diagnostics(project), vec![]);
+        }
+
+        // A's run has B without what B references, and compiling for the run says so.
+        let run = ws.compiler_closure(first);
+        assert_eq!(run.len(), 2);
+        assert!(run[0].reference_projects.is_empty());
+        let errors = ws.closure_compile_diagnostics(first);
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert_eq!(errors[0].module, Some(module_id(&ws, lib, "Module1")));
+        assert_eq!(ws.closure_compile_diagnostics(lib), vec![]);
+
+        // Other changes are not refused for what A sees.
+        let other = ws.add_project(project("Other", vec![], &[])).unwrap();
+        assert!(ws.with_references(other, vec![]).is_ok());
+    }
+    std::fs::remove_dir_all(folder).unwrap();
+}

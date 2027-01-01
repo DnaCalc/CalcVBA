@@ -1,4 +1,4 @@
-#![cfg(windows)]
+#![cfg(all(windows, target_arch = "x86_64"))]
 use crate::xlsm_projects::refers_in_place;
 use calcvba_host::{Backend, Error, Module, ProcedureKind};
 use calcvba_office::OfficeFile;

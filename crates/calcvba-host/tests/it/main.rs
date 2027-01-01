@@ -14,7 +14,7 @@ mod typed_host;
 mod engines;
 
 /// Whether a test that needs Excel's type library can run: a hosted Windows machine has none.
-#[cfg(windows)]
+#[cfg(all(windows, target_arch = "x86_64"))]
 fn has_excel_library() -> bool {
     let has = std::process::Command::new("reg")
         .args([

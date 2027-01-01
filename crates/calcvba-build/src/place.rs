@@ -100,11 +100,33 @@ fn in_file(project: &ClosureProject, module: &str, span: SourceSpan) -> Option<D
     Some(place)
 }
 
-/// The path as people write it: without the prefix a canonical path of a drive has on Windows.
+/// The path as people write it: without the prefix a canonical path has on Windows.
 fn plain(path: &Path) -> String {
     let text = path.display().to_string();
     match text.strip_prefix(r"\\?\") {
         Some(rest) if rest.as_bytes().get(1) == Some(&b':') => rest.to_owned(),
-        _ => text,
+        Some(rest) => match rest.strip_prefix(r"UNC\") {
+            Some(share) => format!(r"\\{share}"),
+            None => text,
+        },
+        None => text,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_path_is_shown_as_people_write_it() {
+        for (path, shown) in [
+            (r"\\?\C:\Code\Main.bas", r"C:\Code\Main.bas"),
+            (r"\\?\UNC\server\share\Main.bas", r"\\server\share\Main.bas"),
+            (r"\\server\share\Main.bas", r"\\server\share\Main.bas"),
+            (r"\\?\Volume{1}\Main.bas", r"\\?\Volume{1}\Main.bas"),
+            ("/home/code/Main.bas", "/home/code/Main.bas"),
+        ] {
+            assert_eq!(plain(Path::new(path)), shown);
+        }
     }
 }

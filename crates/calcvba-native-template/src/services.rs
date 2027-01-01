@@ -200,6 +200,14 @@ pub unsafe extern "C" fn cvb_iter_clear(context: *mut Context, key: usize) -> i3
     })
 }
 
+/// An object of this image, whose own pointer is its IDispatch: a class of the project, a
+/// Collection, or one the engine stands in for (MSForms's DataObject on a PC without Office).
+fn answers_itself(object: &calcvba_runtime::ObjectRef) -> bool {
+    object.is_project_instance()
+        || object.native_collection_snapshot().is_some()
+        || calcvba_hal::host_objects::answering(object).is_some()
+}
+
 pub(super) unsafe fn read(
     context: *mut Context,
     cell: *const u8,
@@ -237,9 +245,7 @@ pub(super) unsafe fn read(
                 return Ok(Variant::nothing());
             }
             let object = calcvba_runtime::ObjectRef::from_raw_iunknown_addref(data.punkVal.cast());
-            if let Some(object) = object.filter(|object| {
-                object.is_project_instance() || object.native_collection_snapshot().is_some()
-            }) {
+            if let Some(object) = object.filter(answers_itself) {
                 return Ok(Variant::from_object_ref(object));
             }
         }
@@ -427,9 +433,7 @@ pub(super) unsafe fn write(
     // SAFETY: emitted code supplies writable initialized exact result storage.
     unsafe {
         let mut native: VARIANT = std::mem::zeroed();
-        if let Some(object) = value.as_object_ref().filter(|object| {
-            object.is_project_instance() || object.native_collection_snapshot().is_some()
-        }) {
+        if let Some(object) = value.as_object_ref().filter(answers_itself) {
             let pointer = object.into_raw_iunknown();
             let result = super::values::copy(out, std::ptr::from_ref(&pointer).cast(), kind, 9);
             drop(calcvba_runtime::ObjectRef::from_raw_iunknown_owned(pointer));

@@ -112,6 +112,24 @@ pub(super) unsafe fn clear(cell: *mut u8, kind: u32) -> Result<(), i32> {
     Ok(())
 }
 
+/// The date in a text, as the engines read it.
+unsafe fn text_date(input: &VARIANT) -> Result<f64, i32> {
+    use calcvba_runtime::{VarType, Variant, coerce::coerce_to};
+    // SAFETY: the caller's Variant holds a BSTR, which stays as it is while it is read.
+    let text = unsafe {
+        let text = input.Anonymous.Anonymous.Anonymous.bstrVal;
+        if text.is_null() {
+            return Err(13);
+        }
+        Variant::from_utf16_units(std::slice::from_raw_parts(
+            text,
+            SysStringLen(text) as usize,
+        ))
+    };
+    let date = coerce_to(&text, VarType::Date).map_err(|_| 13)?;
+    date.as_date_f64().ok_or(13)
+}
+
 pub(super) unsafe fn copy(dst: *mut u8, src: *const u8, to: u32, from: u32) -> Result<(), i32> {
     // SAFETY: caller supplies live exact typed cells, permitting self-aliasing.
     unsafe {
@@ -177,7 +195,10 @@ pub(super) unsafe fn copy(dst: *mut u8, src: *const u8, to: u32, from: u32) -> R
             return Err(94);
         }
         let mut result = OwnedVariant::empty();
-        if to == 12 {
+        if to == 7 && input.Anonymous.Anonymous.vt == 8 {
+            // Automation reads a text only as a date; VBA takes one that is a number too.
+            result.0.Anonymous.Anonymous.Anonymous.dblVal = text_date(&input)?;
+        } else if to == 12 {
             status(VariantCopyInd(&mut result.0, &input))?;
         } else {
             status(VariantChangeType(

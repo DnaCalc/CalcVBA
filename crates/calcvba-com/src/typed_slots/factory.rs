@@ -111,6 +111,11 @@ impl WindowsComBridge {
         &self,
         object: calcvba_runtime::ObjectRef,
     ) -> Result<HostObject, String> {
+        // An object of this process that answers for itself needs no native view.
+        if let Some(own) = HostObject::from_object_ref(&object).filter(HostObject::answers_members)
+        {
+            return Ok(own);
+        }
         let dispatch = native_input(self, &object)?;
         let library = Rc::new(NativeLibrary {
             metadata: vec![],

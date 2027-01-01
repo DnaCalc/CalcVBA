@@ -319,6 +319,28 @@ fn native_byref_variants_have_the_type_of_an_element_or_field() {
     );
 }
 
+/// What a fixed-length string, element or field holds after a call that changes it through a
+/// ByRef Variant parameter, and one variable passed twice, as Excel 16.0.20729 answers.
+#[test]
+fn native_fixed_length_strings_change_through_a_byref_variant_as_in_excel() {
+    let directory = Directory::new("fixed-text");
+    let options = directory.project_modules(
+        "Exe",
+        "",
+        &[
+            ("Code.bas", include_str!("../support/fixed-text/Code.bas")),
+            (
+                "Setter.cls",
+                include_str!("../support/fixed-text/Setter.cls"),
+            ),
+        ],
+    );
+    let excel: Vec<_> = include_str!("../support/fixed-text/excel.tsv")
+        .lines()
+        .collect();
+    assert_eq!(executable_matches_the_engines(&options), excel);
+}
+
 /// Fixed-length strings in arrays and records: null characters at first, and the variable's length
 /// after a ByRef String parameter gave them a longer text.
 #[test]

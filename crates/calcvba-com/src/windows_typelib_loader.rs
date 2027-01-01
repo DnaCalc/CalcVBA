@@ -4773,6 +4773,8 @@ pub(crate) fn build_type_metadata(
     })
 }
 
+/// What `New` passes to `CreateObject` for each class of the library: its ProgID, or the class
+/// moniker of one that can be created and has none (MSForms's DataObject).
 #[cfg(target_os = "windows")]
 pub(crate) fn enumerate_typelib_coclass_prog_ids(ptlib: *mut c_void) -> Vec<(String, String)> {
     use windows_sys::Win32::System::Com::{CoTaskMemFree, ProgIDFromCLSID};
@@ -4797,18 +4799,23 @@ pub(crate) fn enumerate_typelib_coclass_prog_ids(ptlib: *mut c_void) -> Vec<(Str
             let mut attribute = null_mut();
             if ((*table).get_type_attr)(info, &mut attribute) == COM_S_OK && !attribute.is_null() {
                 let mut text = null_mut();
-                if ProgIDFromCLSID(&(*attribute).guid, &mut text) == COM_S_OK && !text.is_null() {
+                let activation = if ProgIDFromCLSID(&(*attribute).guid, &mut text) == COM_S_OK
+                    && !text.is_null()
+                {
                     let mut length = 0;
                     while *text.add(length) != 0 {
                         length += 1;
                     }
-                    if let Some(name) = typeinfo_name(info) {
-                        names.push((
-                            name,
-                            String::from_utf16_lossy(std::slice::from_raw_parts(text, length)),
-                        ));
-                    }
+                    let prog_id =
+                        String::from_utf16_lossy(std::slice::from_raw_parts(text, length));
                     CoTaskMemFree(text.cast());
+                    Some(prog_id)
+                } else {
+                    ((*attribute).wtypeflags & TYPEFLAG_FCANCREATE != 0)
+                        .then(|| format!("new:{}", guid_to_string(&(*attribute).guid)))
+                };
+                if let (Some(activation), Some(name)) = (activation, typeinfo_name(info)) {
+                    names.push((name, activation));
                 }
                 ((*table).release_type_attr)(info, attribute);
             }

@@ -2205,8 +2205,8 @@ impl<'a> Parser<'a> {
             SyntaxKind::KwOn if self.at_on_local_error() => self.parse_on_error_stmt(),
             SyntaxKind::KwOn => self.parse_on_computed_stmt(),
             SyntaxKind::KwError
-                if !self.peek_next_non_trivia_is(SyntaxKind::Eq)
-                    && !(self.peek_is_label_colon() && self.at_label_position()) =>
+                if !(self.peek_next_non_trivia_is(SyntaxKind::Eq)
+                    || self.peek_is_label_colon() && self.at_label_position()) =>
             {
                 self.parse_error_stmt()
             }

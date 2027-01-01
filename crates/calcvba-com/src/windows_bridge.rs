@@ -478,7 +478,8 @@ impl WindowsComBridge {
             return Err("an application object must not be Nothing".into());
         }
         match Self::app_object_class_key(class) {
-            Ok(key) => register_app_object_shared(&self.state, &key, dispatch),
+            // SAFETY: the one retained reference goes over to the registry.
+            Ok(key) => unsafe { register_app_object_shared(&self.state, &key, dispatch) },
             Err(message) => {
                 // SAFETY: the caller's one reference, not taken over.
                 unsafe { crate::release_dispatch(dispatch) };
@@ -500,7 +501,8 @@ impl WindowsComBridge {
         let clsid = crate::windows_client::parse_guid_canonical(&key)
             .ok_or_else(|| format!("invalid CLSID `{key}`"))?;
         let dispatch = crate::windows_client::activate_dispatch_by_clsid(&clsid, &key)?;
-        register_app_object_shared(&self.state, &key, dispatch)?;
+        // SAFETY: the one retained reference goes over to the registry.
+        unsafe { register_app_object_shared(&self.state, &key, dispatch) }?;
         app_object_shared(&self.state, &key)
     }
 
@@ -525,7 +527,10 @@ impl WindowsComBridge {
         if dispatch.is_null() {
             return Err("a document object must not be Nothing".into());
         }
-        register_app_object_shared(&self.state, &Self::document_object_key(module), dispatch)
+        // SAFETY: the one retained reference goes over to the registry.
+        unsafe {
+            register_app_object_shared(&self.state, &Self::document_object_key(module), dispatch)
+        }
     }
 
     /// The registered host object of document module `module`, if any.
@@ -564,7 +569,14 @@ impl WindowsComBridge {
         if !prog_id.trim().is_empty() {
             // SAFETY: the caller's live reference; this AddRef is the registry's.
             unsafe { crate::add_ref_dispatch(dispatch) };
-            register_app_object_shared(&self.state, &Self::prog_id_object_key(prog_id), dispatch)?;
+            // SAFETY: the one retained reference goes over to the registry.
+            unsafe {
+                register_app_object_shared(
+                    &self.state,
+                    &Self::prog_id_object_key(prog_id),
+                    dispatch,
+                )
+            }?;
         }
         Ok(object)
     }

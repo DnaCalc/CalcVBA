@@ -838,6 +838,16 @@ fn indexed_field(
     }))
 }
 
+fn dynamic_kind(kind: calcvba_com::TypeLibMemberInvokeKind) -> DynamicMemberKind {
+    use calcvba_com::TypeLibMemberInvokeKind as Kind;
+    match kind {
+        Kind::Method => DynamicMemberKind::Method,
+        Kind::PropertyGet => DynamicMemberKind::Get,
+        Kind::PropertyPut => DynamicMemberKind::Let,
+        Kind::PropertyPutRef => DynamicMemberKind::Set,
+    }
+}
+
 unsafe fn invoke(
     context: *mut Context,
     metadata: *const u8,
@@ -891,7 +901,9 @@ unsafe fn invoke(
             #[cfg(not(windows))]
             NativeMemberBinding::Early { .. } => return Err(fault(430)),
             #[cfg(windows)]
-            NativeMemberBinding::Early { member, interfaces } => {
+            NativeMemberBinding::Early { member, interfaces }
+                if calcvba_hal::host_objects::answering(&receiver).is_none() =>
+            {
                 let (parameters, _) =
                     calcvba_com::typed_slots::plan::visible_signature(member, values.len())
                         .ok_or_else(|| fault(450))?;
@@ -993,24 +1005,16 @@ unsafe fn invoke(
             }
             binding => {
                 let (name, kind, base) = match binding {
-                    NativeMemberBinding::Late { name, kind } => (
-                        name.clone(),
-                        match kind {
-                            calcvba_com::TypeLibMemberInvokeKind::Method => {
-                                DynamicMemberKind::Method
-                            }
-                            calcvba_com::TypeLibMemberInvokeKind::PropertyGet => {
-                                DynamicMemberKind::Get
-                            }
-                            calcvba_com::TypeLibMemberInvokeKind::PropertyPut => {
-                                DynamicMemberKind::Let
-                            }
-                            calcvba_com::TypeLibMemberInvokeKind::PropertyPutRef => {
-                                DynamicMemberKind::Set
-                            }
-                        },
+                    // The engine's own object in place of a class that can't be created here.
+                    #[cfg(windows)]
+                    NativeMemberBinding::Early { member, .. } => (
+                        Some(member.name.clone()),
+                        dynamic_kind(member.invoke_kind),
                         0,
                     ),
+                    NativeMemberBinding::Late { name, kind } => {
+                        (name.clone(), dynamic_kind(*kind), 0)
+                    }
                     NativeMemberBinding::CallByName => {
                         let name = calcvba_eval::arith::coerce_string(
                             values.first().ok_or_else(|| fault(5))?,
@@ -1035,6 +1039,7 @@ unsafe fn invoke(
                         };
                         (Some(name), kind, 2)
                     }
+                    #[cfg(not(windows))]
                     _ => unreachable!(),
                 };
                 let mut specs = specifications.split_off(base);

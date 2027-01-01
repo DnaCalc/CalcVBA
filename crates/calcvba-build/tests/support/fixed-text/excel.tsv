@@ -1,0 +1,23 @@
+inside: variable	String 8 4
+inside: element	String 8 4
+inside: field	String 8 4
+ByRef String: variable	[long]
+ByRef String: element	[long]
+ByRef String: field	[long]
+ByRef Variant: ordinary string	[longer]
+ByRef Variant: variable, longer text	[long]
+ByRef Variant: variable, shorter text	[x   ]
+ByRef Variant: variable, a number	[12  ]
+ByRef Variant: element	[long] [~~~~]
+ByRef Variant: field	[long] 7
+ByRef Variant: field of an element	[long]
+ByRef Variant: handed on	[long]
+ByRef Variant: late call	[long]
+ByRef String: late call	[long]
+module variable, seen inside the call	[ab  ] parameter [new]
+module variable, after the call	[new ]
+ByRef Variant: callee ends with an error	1000 [ab  ]
+ByRef Variant: variable, Null	94 [ab  ]
+twice: Long variable	3
+twice: Long element	3
+twice: Long field	3

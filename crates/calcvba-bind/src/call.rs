@@ -1130,7 +1130,7 @@ impl<'a> ProcLower<'a> {
             && !forced_by_val
             && !self.is_object_default_member_index_expr(expr)
             && let Ok((place, place_ty)) = self.bind_argument_place(expr)
-            && !self.byref_variant_takes_temporary(param, &place, &place_ty)
+            && !self.byref_object_takes_temporary(param, &place_ty)
             && !self.is_default_instance_of_another_type(param, &place, &place_ty)
             && !self.is_control_for_a_plain_value(param, &place, &place_ty)
             // `obj.field` reaches the field through the object's interface: passed ByRef it
@@ -1216,34 +1216,23 @@ impl<'a> ProcLower<'a> {
     /// Whether a ByRef argument is passed as a temporary copy. A typed variable passed to a
     /// ByRef `Variant` parameter is referred to, not copied: the callee gets a
     /// `VT_BYREF | vt` cell pointing at it, and its writes reach the variable (Excel: a Long
-    /// is `&H4003`, `"12"` written through it is 12). A fixed-length string is converted,
-    /// so it is a copy. An array element or UDT field is a reference too (`MakeRef`); a
-    /// typed class field is still a copy.
-    fn byref_variant_takes_temporary(
-        &self,
-        param: Option<&Param>,
-        place: &CorePlace,
-        actual: &VarTypeRef,
-    ) -> bool {
+    /// is `&H4003`, `"12"` written through it is 12). An array element or UDT field is a
+    /// reference too (`MakeRef`); a class's own variable is copied in and out. For a fixed-length
+    /// string the callee gets an ordinary String, which is stored at the variable's length when
+    /// the call returns, and not when it fails (Excel 16.0.20729).
+    fn byref_object_takes_temporary(&self, param: Option<&Param>, actual: &VarTypeRef) -> bool {
         let Some(param) = param else {
             return false;
         };
         let expected = canonical_byref_type(self.g.resolve_udt_type(param.ty.clone()));
-        let raw_actual = self.g.resolve_udt_type(actual.clone());
-        let actual = canonical_byref_type(raw_actual.clone());
+        let actual = canonical_byref_type(self.g.resolve_udt_type(actual.clone()));
         let generic_object = |ty: &VarTypeRef| matches!(ty, VarTypeRef::Object(name) if name.eq_ignore_ascii_case("Object"));
-        // A class field is still copied in and out (it has no reference form yet).
-        let class_field = matches!(place, CorePlace::Field { .. });
-        (matches!(expected, VarTypeRef::Variant)
-            && (matches!(raw_actual, VarTypeRef::FixedString(_))
-                || (class_field
-                    && matches!(raw_actual, VarTypeRef::Builtin(_) | VarTypeRef::Object(_)))))
-            // A class-typed object variable passed to a ByRef `As Object` parameter: the
-            // callee gets a temporary holding the same object (dc-tey4.4, VBA-Web's
-            // `CreateFromHttp ..., Me.Http`).
-            || (generic_object(&expected)
-                && matches!(&actual, VarTypeRef::Object(_))
-                && !generic_object(&actual))
+        // A class-typed object variable passed to a ByRef `As Object` parameter: the
+        // callee gets a temporary holding the same object (dc-tey4.4, VBA-Web's
+        // `CreateFromHttp ..., Me.Http`).
+        generic_object(&expected)
+            && matches!(&actual, VarTypeRef::Object(_))
+            && !generic_object(&actual)
     }
 
     /// Whether the argument is a class's default instance (`UserForm1`) and the

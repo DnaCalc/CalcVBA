@@ -889,7 +889,13 @@ pub fn insert_bound_object_binding_shared(
     Ok(unlocked(state, object))
 }
 
-pub fn register_app_object_shared(
+/// Registers `dispatch` under `class_key` ([`register_app_object`]).
+///
+/// # Safety
+///
+/// `dispatch` must carry one retained `IDispatch` reference, which this function takes over, also
+/// when it fails.
+pub unsafe fn register_app_object_shared(
     com_state: &Arc<Mutex<WindowsComClientState>>,
     class_key: &str,
     dispatch: *mut RawIDispatch,

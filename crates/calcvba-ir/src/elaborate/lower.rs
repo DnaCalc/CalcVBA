@@ -3763,7 +3763,15 @@ impl<'a> Lowerer<'a> {
             // type, as it does through a reference.
             let ty = match self.fixed_length(place) {
                 Some(_) => Some(CalcTy::Str),
-                None => self.byref_reference_ty(place),
+                None => match self.place_shape(place, true) {
+                    // A class's own variable has no reference form yet.
+                    Some(PlaceShape::Ty(ty))
+                        if matches!(place, coreir::CorePlace::Field { .. }) =>
+                    {
+                        Some(ty)
+                    }
+                    _ => self.byref_reference_ty(place),
+                },
             };
             let ty =
                 ty.filter(|ty| ty.is_byref_variant_reference() && !matches!(ty, CalcTy::Array(..)));
@@ -3774,7 +3782,7 @@ impl<'a> Lowerer<'a> {
 
     /// The length of the fixed-length string that `place` is.
     fn fixed_length(&self, place: &coreir::CorePlace) -> Option<u32> {
-        match self.place_shape(place, in_class_array(place))? {
+        match self.place_shape(place, true)? {
             PlaceShape::Ty(CalcTy::FixedStr(len)) => Some(len),
             PlaceShape::Field(ArrayElementType::FixedString(len)) => u32::try_from(len).ok(),
             _ => None,
@@ -3889,6 +3897,7 @@ impl<'a> Lowerer<'a> {
     ) -> Result<(Vec<CalcArg>, Vec<ArgWriteback>)> {
         let mut out = Vec::with_capacity(args.len());
         let mut writebacks = Vec::new();
+        let mut copied: Vec<(&coreir::CorePlace, CalcPlace)> = Vec::new();
         // A project procedure's arguments are worked out from the last to the first, as in Excel.
         let mut order: Vec<_> = args.iter().enumerate().collect();
         if callee.is_some() {
@@ -3927,9 +3936,22 @@ impl<'a> Lowerer<'a> {
                     by_ref: Some(place),
                     ..
                 } => {
-                    let (p, wb) = self.lower_byref_place(place)?;
-                    writebacks.extend(wb);
-                    CalcArg::ByRef(p)
+                    // One element or field passed twice is one variable (Excel 16.0.20729), so it
+                    // has one copy where a copy stands for it. A fixed-length string has two.
+                    let twice = copied.iter().find(|(other, _)| *other == place);
+                    if let Some((_, copy)) = twice {
+                        CalcArg::ByRef(*copy)
+                    } else {
+                        let (p, wb) = self.lower_byref_place(place)?;
+                        if matches!(wb, Some(ArgWriteback::Copy { .. }))
+                            && self.fixed_length(place).is_none()
+                            && !real::place_has_call(place)
+                        {
+                            copied.push((place, p));
+                        }
+                        writebacks.extend(wb);
+                        CalcArg::ByRef(p)
+                    }
                 }
                 CoreArg::Omitted => CalcArg::Omitted,
                 // A named argument to a project proc lowers to a positional value (the

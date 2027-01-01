@@ -341,7 +341,7 @@ pub(crate) unsafe fn keep_enough(state: *mut RawExecState) -> i32 {
     // SAFETY: the caller's contract; no borrow lasts across the wait.
     let left = unsafe { jit_exec_state_mut(state) }.and_then(|exec| exec.steps.limit());
     let Some(left) = left else { return ST_OK };
-    if left > ENOUGH && !(is_interrupted(left) && !wait::interrupted()) {
+    if left > ENOUGH && (!is_interrupted(left) || wait::interrupted()) {
         return ST_OK;
     }
     match out_of_steps(At::Other, left) {

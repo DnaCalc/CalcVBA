@@ -4,7 +4,7 @@
 //! The object answers for itself wherever it goes. On Windows it stands in for Microsoft's class,
 //! which comes with Office, where that is not installed.
 use std::cell::RefCell;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::sync::Arc;
 
 use calcvba_com::platform::portable::BuiltinProgId;
@@ -12,7 +12,7 @@ use calcvba_host_api::object::{
     DynamicArgument, DynamicMemberCall, DynamicMemberKind, EarlyMemberCall, HostObject,
     HostObjectServices, IDISPATCH,
 };
-use calcvba_host_api::{TypedContext, TypedFault};
+use calcvba_host_api::{InterfaceId, TypedContext, TypedFault};
 use calcvba_runtime::{
     VarType, Variant, coerce::coerce_to, default_error_message, variant_to_vba_string,
 };
@@ -161,22 +161,27 @@ fn refused(error: HalError) -> TypedFault {
 }
 
 struct DataObject {
+    own: Weak<DataObject>,
     clipboard: Clipboard,
     formats: RefCell<Formats>,
 }
 
 /// A new, empty object.
 pub(super) fn create(clipboard: Clipboard) -> Variant {
-    let object = Rc::new(DataObject {
+    let object = Rc::new_cyclic(|own| DataObject {
+        own: own.clone(),
         clipboard,
         formats: RefCell::default(),
     });
+    Variant::from_object_ref(table(object, IDISPATCH).object_ref())
+}
+
+fn table(object: Rc<DataObject>, interface: InterfaceId) -> HostObject {
     let identity = Rc::as_ptr(&object).cast::<()>();
     // SAFETY: the object is its own identity, and the table retains it for as long as it lives.
-    let table = unsafe {
-        HostObject::new_with_services(IDISPATCH, Vec::new(), object.clone(), identity, object)
-    };
-    Variant::from_object_ref(table.object_ref())
+    unsafe {
+        HostObject::new_with_services(interface, Vec::new(), object.clone(), identity, object)
+    }
 }
 
 impl HostObjectServices for DataObject {
@@ -196,6 +201,10 @@ impl HostObjectServices for DataObject {
     }
     fn changes_arguments(&self) -> bool {
         false
+    }
+    /// Code compiled against Microsoft's type library asks for the class's one interface.
+    fn resolve_interface(&self, wanted: InterfaceId) -> Result<HostObject, i32> {
+        Ok(table(self.own.upgrade().ok_or(91)?, wanted))
     }
     fn type_name(&self) -> Option<String> {
         Some("IDataAutoWrapper".into())

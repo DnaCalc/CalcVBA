@@ -347,3 +347,43 @@ End Sub
     );
     assert_eq!(lines, ["3", "<ab1>", "4", "<q123>", "4", "<w123>"]);
 }
+
+/// A class's own variables passed to a ByRef Variant parameter change as a module's do; through
+/// `Me.` a public one is a property, whose value is a copy.
+#[test]
+fn a_classes_own_variables_change_through_a_byref_variant() {
+    let lines = said(
+        "Sub Main()\nDim k As New Rec\nk.Go\nEnd Sub",
+        r#"Private n As Long, f As String * 4, s As String, o As Object, c As Collection, a(2) As Long
+Public p As Long
+Public Sub Go()
+    n = 1: SetTo n, "5": Say n, TypeName(n)
+    f = "ab": SetTo f, "longer": Say f
+    SetTo s, 12: Say s, TypeName(s)
+    SetTo a(1), 5: Say a(1)
+    Set o = New Collection: Drop o: Say o Is Nothing
+    Set c = New Collection: Drop c: Say c Is Nothing
+    SetTo p, 5: SetTo Me.p, 6: Say p
+    On Error Resume Next
+    SetTo n, "x": Say Err.Number, n
+End Sub
+Private Sub SetTo(ByRef v As Variant, ByVal value As Variant)
+    v = value
+End Sub
+Private Sub Drop(ByRef v As Variant)
+    Set v = Nothing
+End Sub
+"#,
+    );
+    let expected = [
+        "5 Long",
+        "long",
+        "12 String",
+        "5",
+        "True",
+        "True",
+        "5",
+        "13 5",
+    ];
+    assert_eq!(lines, expected);
+}

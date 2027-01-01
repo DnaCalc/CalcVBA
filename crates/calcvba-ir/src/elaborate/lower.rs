@@ -3761,11 +3761,23 @@ impl<'a> Lowerer<'a> {
         } else {
             // The copy has the place's type, so that the callee converts what it assigns to that
             // type, as it does through a reference.
-            let ty = self
-                .byref_reference_ty(place)
-                .filter(|ty| ty.is_byref_variant_reference() && !matches!(ty, CalcTy::Array(..)));
+            let ty = match self.fixed_length(place) {
+                Some(_) => Some(CalcTy::Str),
+                None => self.byref_reference_ty(place),
+            };
+            let ty =
+                ty.filter(|ty| ty.is_byref_variant_reference() && !matches!(ty, CalcTy::Array(..)));
             let (temp, writeback) = self.copy_in_place_as(place, ty)?;
             Ok((temp, Some(writeback)))
+        }
+    }
+
+    /// The length of the fixed-length string that `place` is.
+    fn fixed_length(&self, place: &coreir::CorePlace) -> Option<u32> {
+        match self.place_shape(place, in_class_array(place))? {
+            PlaceShape::Ty(CalcTy::FixedStr(len)) => Some(len),
+            PlaceShape::Field(ArrayElementType::FixedString(len)) => u32::try_from(len).ok(),
+            _ => None,
         }
     }
 
@@ -4049,7 +4061,17 @@ impl<'a> Lowerer<'a> {
                 },
                 store_blk,
             );
-            self.store_to_copy(&place, held, CalcOperand::Use(temp))?;
+            let mut value = CalcOperand::Use(temp);
+            if let Some(len) = self.fixed_length(&place) {
+                let fixed = self.new_temp(CalcTy::FixedStr(len));
+                self.emit(CalcInst::Coerce {
+                    dst: CalcPlace::Temp(fixed),
+                    src: value,
+                    target: crate::value::CalcCoerceTarget::FixedStr(len),
+                });
+                value = CalcOperand::temp(fixed);
+            }
+            self.store_to_copy(&place, held, value)?;
             self.finish_to(CalcTerminator::Jump(merge_blk), merge_blk);
         }
         Ok(())

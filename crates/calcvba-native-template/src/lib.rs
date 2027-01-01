@@ -21,6 +21,11 @@ mod errors;
     all(target_os = "linux", target_arch = "x86_64", target_env = "gnu")
 ))]
 mod execution;
+#[cfg(any(
+    all(windows, target_arch = "x86_64"),
+    all(target_os = "linux", target_arch = "x86_64", target_env = "gnu")
+))]
+mod fixed_strings;
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod foreign;
 #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]

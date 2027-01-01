@@ -23,7 +23,7 @@ Private Sub Count(v)
     For v = 1 To 3: Next
 End Sub
 Public Sub Main()
-    Dim p As R, q(2) As R, i As Integer, n(3) As Long, z() As Double, s As String
+    Dim p As R, q(2) As R, i As Integer, n(3) As Long, z() As Double
     p.S = "a"
     F p.X, "12": Debug.Print p.X
     F p.X, "zz": Debug.Print p.X
@@ -41,7 +41,7 @@ Public Sub Main()
     With q(2)
         F .D, 8: Debug.Print .D
     End With
-    s = "a": Count s: Debug.Print s
+    i = 9: Count i: Debug.Print i
     On Error Resume Next
     F p.A(9), 1
     Debug.Print Err.Number

@@ -322,3 +322,28 @@ End Sub
         ]
     );
 }
+
+/// An element or field of fixed length passed to a ByRef String parameter: the callee gets a String
+/// of any length, and what it leaves is stored at the element's length. VM3 stored the whole text
+/// in an array, and the JIT refused the call.
+#[test]
+fn a_fixed_length_element_keeps_its_length_after_a_call() {
+    let lines = said(
+        r#"Private Type Part
+    Code As String * 4
+End Type
+Sub Main()
+    Dim a(2) As String * 3, p As Part, q(1) As Part
+    a(1) = "ab": Longer a(1): Say "<" & a(1) & ">"
+    p.Code = "q": Longer p.Code: Say "<" & p.Code & ">"
+    q(1).Code = "w": Longer q(1).Code: Say "<" & q(1).Code & ">"
+End Sub
+Private Sub Longer(ByRef s As String)
+    Say Len(s)
+    s = RTrim$(s) & "12345"
+End Sub
+"#,
+        "",
+    );
+    assert_eq!(lines, ["3", "<ab1>", "4", "<q123>", "4", "<w123>"]);
+}

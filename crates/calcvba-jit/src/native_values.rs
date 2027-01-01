@@ -215,6 +215,7 @@ pub(super) const HELPERS: &[(&str, &[ir::Type])] = &[
         "cvb_fixed_string_get",
         &[types::I64, types::I64, types::I32, types::I32],
     ),
+    ("cvb_fixed_string_array_fill", &[types::I64, types::I32]),
     (
         "cvb_fixed_string_set",
         &[types::I64, types::I32, types::I64, types::I32],
@@ -927,6 +928,19 @@ impl Values<'_> {
         let from = b.ins().iconst(types::I32, i64::from(from));
         self.call(module, b, "cvb_value_copy", &[dst, src, to, from]);
     }
+    /// An element of an array of fixed-length strings has its length from the start.
+    fn fill_fixed_strings(
+        &self,
+        module: &mut impl Module,
+        b: &mut FunctionBuilder<'_>,
+        array: Value,
+        element: &calcvba_bundle::ArrayElementType,
+    ) {
+        if let calcvba_bundle::ArrayElementType::FixedString(len) = element {
+            let len = b.ins().iconst(types::I32, *len as i64);
+            self.call(module, b, "cvb_fixed_string_array_fill", &[array, len]);
+        }
+    }
     pub fn copy_record(
         &self,
         module: &mut impl Module,
@@ -1581,7 +1595,7 @@ impl Values<'_> {
                 );
                 return true;
             }
-            CalcInst::ArrayErase { array, .. } => {
+            CalcInst::ArrayErase { array, element } => {
                 let slot = layout.slot(*array).unwrap();
                 let cell = self.address(b, slot);
                 let kind = b.ins().iconst(types::I32, i64::from(self.slot_kind(slot)));
@@ -1591,6 +1605,9 @@ impl Values<'_> {
                     "cvb_array_erase",
                     &[self.lower.runtime, cell, kind],
                 );
+                if layout.slots[slot] != ScalarType::Variant {
+                    self.fill_fixed_strings(module, b, cell, element);
+                }
                 return true;
             }
             CalcInst::ArrayGet {
@@ -1831,6 +1848,7 @@ impl Values<'_> {
                         self.lower.runtime,
                     ],
                 );
+                self.fill_fixed_strings(module, b, array, element);
                 return true;
             }
             CalcInst::NewRecord { dst, .. } => {

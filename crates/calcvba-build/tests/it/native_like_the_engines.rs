@@ -319,6 +319,25 @@ fn native_byref_variants_have_the_type_of_an_element_or_field() {
     );
 }
 
+/// Fixed-length strings in arrays and records: null characters at first, and the variable's length
+/// after a ByRef String parameter gave them a longer text.
+#[test]
+fn native_fixed_length_strings_keep_their_length() {
+    let directory = Directory::new("fixed-strings");
+    let options = directory.project_modules(
+        "Exe",
+        "",
+        &[(
+            "Code.bas",
+            include_str!("../support/native_fixed_strings.bas"),
+        )],
+    );
+    let printed = executable_matches_the_engines(&options);
+    for line in ["[ab xyz]", "<ab >", "<q   >", "3  4  4", "2  0", "<k > 2"] {
+        assert!(printed.contains(&line.to_string()), "{line}: {printed:?}");
+    }
+}
+
 /// Texts, numbers and other values assigned to a variable of each type: the value or the error.
 #[test]
 fn native_assignments_convert_as_the_engines_do() {

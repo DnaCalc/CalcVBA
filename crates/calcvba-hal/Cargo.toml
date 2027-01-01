@@ -47,7 +47,6 @@ libc.workspace = true
 
 [target.'cfg(target_os = "wasi")'.dependencies]
 libc.workspace = true
-jiff = { version = "1", default-features = false, features = ["std", "tzdb-bundle-always"] }
 
 [dev-dependencies]
 proptest.workspace = true

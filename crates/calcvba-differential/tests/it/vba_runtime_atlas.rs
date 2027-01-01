@@ -335,7 +335,11 @@ fn check(executor: Executor) {
     let (mut wrong, mut fixed, mut compared) = (Vec::new(), Vec::new(), 0usize);
     for set in sets() {
         let Some(excel) = &set.excel else { continue };
-        let ours = answers(executor, &set);
+        // A date without a year is one of 2026, when Excel answered.
+        let ours = calcvba_runtime::date::with_date_clock(
+            || calcvba_runtime::date::DETERMINISTIC_DATE_SERIAL,
+            || answers(executor, &set),
+        );
         for row in &set.rows {
             let want = excel.get(&row.id).map(String::as_str);
             let have = ours.get(&row.id).map_or("<missing>", String::as_str);

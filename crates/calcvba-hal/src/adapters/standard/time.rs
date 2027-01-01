@@ -1,12 +1,12 @@
 use crate::{error::HalResult, model::CapabilityId, traits::TimeLocaleHal};
-#[cfg(any(windows, unix))]
-use calcvba_runtime::ymd_to_serial;
+pub(super) use calcvba_runtime::local_time::system_time_to_local_vba_serial;
+#[cfg(test)]
+use calcvba_runtime::local_time::utc_system_time_to_vba_serial;
 use calcvba_runtime::{Variant, date::DETERMINISTIC_DATE_SERIAL};
 
 use super::StandardHostServices;
 
 const DETERMINISTIC_SECONDS: f64 = 45_296.0;
-const VBA_EPOCH_OFFSET_DAYS: f64 = 25_569.0;
 
 fn deterministic_date_variant() -> Variant {
     Variant::from_date_f64(DETERMINISTIC_DATE_SERIAL)
@@ -26,13 +26,6 @@ struct ClockComponents {
     seconds_today: f64,
 }
 
-fn utc_system_time_to_vba_serial(time: std::time::SystemTime) -> f64 {
-    match time.duration_since(std::time::UNIX_EPOCH) {
-        Ok(d) => d.as_secs_f64() / 86_400.0 + VBA_EPOCH_OFFSET_DAYS,
-        Err(e) => VBA_EPOCH_OFFSET_DAYS - e.duration().as_secs_f64() / 86_400.0,
-    }
-}
-
 fn clock_components_from_vba_serial(serial: f64) -> ClockComponents {
     let date_serial = serial.floor();
     ClockComponents {
@@ -44,114 +37,6 @@ fn clock_components_from_vba_serial(serial: f64) -> ClockComponents {
 #[cfg(test)]
 fn utc_clock_components() -> ClockComponents {
     clock_components_from_vba_serial(utc_system_time_to_vba_serial(std::time::SystemTime::now()))
-}
-
-#[cfg(target_os = "windows")]
-pub(super) fn system_time_to_local_vba_serial(time: std::time::SystemTime) -> f64 {
-    use windows_sys::Win32::Foundation::{FILETIME, SYSTEMTIME};
-    use windows_sys::Win32::Storage::FileSystem::FileTimeToLocalFileTime;
-    use windows_sys::Win32::System::Time::FileTimeToSystemTime;
-
-    const WINDOWS_TICKS_FROM_UNIX_EPOCH: i128 = 11_644_473_600_i128 * 10_000_000;
-
-    let unix_relative_ticks = match time.duration_since(std::time::UNIX_EPOCH) {
-        Ok(duration) => {
-            duration.as_secs() as i128 * 10_000_000 + i128::from(duration.subsec_nanos() / 100)
-        }
-        Err(err) => {
-            let duration = err.duration();
-            -(duration.as_secs() as i128 * 10_000_000 + i128::from(duration.subsec_nanos() / 100))
-        }
-    };
-    let ticks = WINDOWS_TICKS_FROM_UNIX_EPOCH + unix_relative_ticks;
-    let Ok(ticks) = u64::try_from(ticks) else {
-        return utc_system_time_to_vba_serial(time);
-    };
-    let utc_filetime = FILETIME {
-        dwLowDateTime: ticks as u32,
-        dwHighDateTime: (ticks >> 32) as u32,
-    };
-    let mut local_filetime = FILETIME {
-        dwLowDateTime: 0,
-        dwHighDateTime: 0,
-    };
-    // SAFETY: Both pointers refer to live FILETIME values for the duration of
-    // the call; the API only reads the UTC input and writes the local output.
-    let local_ok = unsafe { FileTimeToLocalFileTime(&utc_filetime, &mut local_filetime) };
-    if local_ok == 0 {
-        return utc_system_time_to_vba_serial(time);
-    }
-    let mut local = SYSTEMTIME {
-        wYear: 0,
-        wMonth: 0,
-        wDayOfWeek: 0,
-        wDay: 0,
-        wHour: 0,
-        wMinute: 0,
-        wSecond: 0,
-        wMilliseconds: 0,
-    };
-    // SAFETY: Both pointers refer to live initialized structs for the duration
-    // of the call; the API only reads the FILETIME and writes the SYSTEMTIME.
-    let system_ok = unsafe { FileTimeToSystemTime(&local_filetime, &mut local) };
-    if system_ok == 0 {
-        return utc_system_time_to_vba_serial(time);
-    }
-    ymd_to_serial(
-        i64::from(local.wYear),
-        i64::from(local.wMonth),
-        i64::from(local.wDay),
-    ) + (f64::from(local.wHour) * 3_600.0
-        + f64::from(local.wMinute) * 60.0
-        + f64::from(local.wSecond)
-        + f64::from(local.wMilliseconds) / 1_000.0)
-        / 86_400.0
-}
-
-#[cfg(unix)]
-pub(super) fn system_time_to_local_vba_serial(time: std::time::SystemTime) -> f64 {
-    let Ok(duration) = time.duration_since(std::time::UNIX_EPOCH) else {
-        return utc_system_time_to_vba_serial(time);
-    };
-    let seconds = duration.as_secs() as libc::time_t;
-    let mut local = std::mem::MaybeUninit::<libc::tm>::uninit();
-    // SAFETY: both pointers remain live for the call; a non-null result means
-    // localtime_r initialized the complete tm output before assume_init reads it.
-    let local = unsafe {
-        if libc::localtime_r(&seconds, local.as_mut_ptr()).is_null() {
-            return utc_system_time_to_vba_serial(time);
-        }
-        local.assume_init()
-    };
-    ymd_to_serial(
-        i64::from(local.tm_year + 1900),
-        i64::from(local.tm_mon + 1),
-        i64::from(local.tm_mday),
-    ) + (f64::from(local.tm_hour) * 3_600.0
-        + f64::from(local.tm_min) * 60.0
-        + f64::from(local.tm_sec)
-        + f64::from(duration.subsec_nanos()) / 1_000_000_000.0)
-        / 86_400.0
-}
-
-#[cfg(target_os = "wasi")]
-pub(super) fn system_time_to_local_vba_serial(time: std::time::SystemTime) -> f64 {
-    let minutes = std::env::var("CALCVBA_WASI_UTC_OFFSET_MINUTES")
-        .ok()
-        .and_then(|value| value.parse::<i32>().ok())
-        .filter(|minutes| (-1439..=1439).contains(minutes));
-    let seconds = minutes.map(|minutes| minutes * 60).or_else(|| {
-        let name = std::env::var("TZ").ok()?;
-        let zone = jiff::tz::TimeZone::get(&name).ok()?;
-        let timestamp = jiff::Timestamp::try_from(time).ok()?;
-        Some(zone.to_offset(timestamp).seconds())
-    });
-    utc_system_time_to_vba_serial(time) + f64::from(seconds.unwrap_or_default()) / 86_400.0
-}
-
-#[cfg(not(any(windows, unix, target_os = "wasi")))]
-pub(super) fn system_time_to_local_vba_serial(time: std::time::SystemTime) -> f64 {
-    utc_system_time_to_vba_serial(time)
 }
 
 /// A file time as VBA reads it: FileDateTime and the FileSystemObject's dates carry whole

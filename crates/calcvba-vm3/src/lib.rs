@@ -7662,6 +7662,9 @@ impl<'h> Vm3<'h> {
                     &place_value
                 }
                 CalcArg::ByRef(place) => {
+                    if let Some(formal) = formal {
+                        self.require_byref_type(place, formal)?;
+                    }
                     let loc = self.resolve(place);
                     match self.byref_reference(place, formal.map(|local| &local.ty))? {
                         Some(reference) => frame.slots[li] = reference,
@@ -8115,12 +8118,6 @@ impl<'h> Vm3<'h> {
             .into_iter()
             .map(|arg| arg.unwrap_or(CalcArg::Omitted))
             .collect();
-        let hidden = calcvba_rt_abi::hidden_me_receiver_param_count(callee);
-        for (arg, formal) in ordered.iter().zip(callee.locals.iter().skip(hidden)) {
-            if let CalcArg::ByRef(place) = arg {
-                self.require_byref_type(place, formal)?;
-            }
-        }
         Ok((ordered, rest))
     }
 
@@ -9644,7 +9641,7 @@ impl<'h> Vm3<'h> {
             if !native_callback::is_synchronous(self.exec.host.policy(), descriptor, index) {
                 // A missing callback contract is a call error even on WebAssembly,
                 // where no native thunk can be installed.
-                if native_callback::LINUX_THUNKS || cfg!(target_family = "wasm") {
+                if native_callback::TYPED_THUNKS || cfg!(target_family = "wasm") {
                     return Err(Vm3Error::Fault(Fault::internal(
                         "AddressOf needs a synchronous native callback contract",
                     )));
@@ -9653,7 +9650,7 @@ impl<'h> Vm3<'h> {
                     what: "AddressOf proc passed to a non-synchronous Declare callback parameter",
                 });
             }
-            let signature = if native_callback::LINUX_THUNKS {
+            let signature = if native_callback::TYPED_THUNKS {
                 Some(
                     self.exec
                         .programs

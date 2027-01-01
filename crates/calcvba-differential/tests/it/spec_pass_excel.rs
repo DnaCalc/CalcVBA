@@ -218,9 +218,15 @@ fn compare(executor: Executor) -> (Vec<String>, Vec<String>) {
 
 fn check(executor: Executor) {
     // The Excel answers were measured under en-ZA regional settings (yyyy/MM/dd short date).
-    let (wrong, fixed) = calcvba_runtime::regional::with_settings(
-        calcvba_runtime::regional::RegionalSettings::en_za(),
-        || compare(executor),
+    // `Date` is the fixed day of the test host, so a date without a year takes its year from there too.
+    let (wrong, fixed) = calcvba_runtime::date::with_date_clock(
+        || calcvba_runtime::date::DETERMINISTIC_DATE_SERIAL,
+        || {
+            calcvba_runtime::regional::with_settings(
+                calcvba_runtime::regional::RegionalSettings::en_za(),
+                || compare(executor),
+            )
+        },
     );
     assert!(
         wrong.is_empty() && fixed.is_empty(),

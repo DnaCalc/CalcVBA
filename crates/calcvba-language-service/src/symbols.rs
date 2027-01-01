@@ -21,7 +21,7 @@ use crate::navigate::{Location, NameKind};
 use crate::resolve::{Resolver, is_name, is_proc_decl, walk_with_path};
 use crate::syntax::name_text;
 use crate::text::TextRange;
-use crate::workspace::{ModuleId, Solution};
+use crate::workspace::{ModuleId, ProjectId, Solution};
 
 /// A declared thing that names refer to.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -29,6 +29,10 @@ pub struct Symbol {
     /// `<kind>:<qualified name>`, stable across edits that keep the
     /// declaration's name, kind and place.
     pub id: String,
+    /// The open project that declares it, or that it is; `None` for a
+    /// library's symbol. An id names a project by its name alone, so the
+    /// two together name the symbol among projects of one name.
+    pub project: Option<ProjectId>,
     /// The name as declared.
     pub name: String,
     pub kind: NameKind,
@@ -109,7 +113,7 @@ impl Solution {
     /// The name at `offset` (its range) and the symbol it refers to.
     pub fn symbol_at(&self, module: ModuleId, offset: u32) -> Option<(TextRange, Symbol)> {
         let bound = self.bound_at(module, offset)?;
-        Some((bound.range, self.symbol_of(&bound.symbol)))
+        Some((bound.range, self.symbol_of(bound.project, &bound.symbol)))
     }
 
     /// Every declaration in `module`, in text order: its procedures,
@@ -139,7 +143,10 @@ impl Solution {
             })
             .collect();
         declared.sort_by_key(|s| s.declaration.as_ref().map(|d| d.span.start));
-        declared.into_iter().map(|s| self.symbol_of(s)).collect()
+        declared
+            .into_iter()
+            .map(|s| self.symbol_of(project, s))
+            .collect()
     }
 
     /// The declarations named `name` in every open project, in project and
@@ -174,12 +181,44 @@ impl Solution {
     /// name binds to here is made from its id.
     pub fn symbol_by_id(&self, id: &str) -> Option<Symbol> {
         let key = key_of_id(id);
-        if let Some((_, symbol)) = self.bound_symbol(&key) {
-            return Some(self.symbol_of(&symbol));
+        if let Some((project, symbol)) = self.bound_symbol(&key) {
+            return Some(self.symbol_of(project, &symbol));
         }
+        self.unbound_symbol(id, &key, |name| self.project_by_name(name))
+    }
+
+    /// The symbol with id `id` as `project` means it: the names of projects
+    /// in ids are those of `project` and the projects it references, directly
+    /// or not.
+    pub fn symbol_by_id_in(&self, project: ProjectId, id: &str) -> Option<Symbol> {
+        let key = key_of_id(id);
+        let owner = self.visible_project(project, key.split('.').next()?);
+        for project in std::iter::once(project).chain(owner) {
+            if let Some(symbol) = self.bound_symbol_in(project, &key) {
+                return Some(self.symbol_of(project, &symbol));
+            }
+        }
+        self.unbound_symbol(id, &key, |name| self.visible_project(project, name))
+    }
+
+    /// The open projects that the project name `id` starts with can mean:
+    /// none for a library's symbol, several when their names are equal.
+    pub fn symbol_id_projects(&self, id: &str) -> Vec<ProjectId> {
+        let key = key_of_id(id);
+        self.projects_by_name(key.split('.').next().unwrap_or_default())
+    }
+
+    /// The project, module or library member with id `id` and key `key`,
+    /// which no project's model has.
+    fn unbound_symbol(
+        &self,
+        id: &str,
+        key: &str,
+        project_named: impl Fn(&str) -> Option<ProjectId>,
+    ) -> Option<Symbol> {
         let mut parts = key.split('.');
         let first = parts.next()?;
-        if let Some(project) = self.project_by_name(first) {
+        if let Some(project) = project_named(first) {
             let Some(module_name) = parts.next() else {
                 return Some(self.project_symbol(project));
             };
@@ -208,6 +247,7 @@ impl Solution {
             };
             Symbol {
                 id: format!("{}:{key}", kind.as_str()),
+                project: None,
                 name,
                 kind,
                 container,
@@ -218,12 +258,23 @@ impl Solution {
         })
     }
 
-    /// Every use of `symbol` in the workspace, in module and text order; with
-    /// `include_declaration`, its declaration too.
+    /// Every use of `symbol`, in module and text order: in the project that
+    /// declares it and those that reference that project, or for a library's
+    /// symbol in every open project. With `include_declaration`, its
+    /// declaration too.
     pub fn symbol_references(&self, symbol: &Symbol, include_declaration: bool) -> Vec<Location> {
         let key = key_of_id(&symbol.id);
-        let mut out = match self.bound_symbol(&key) {
-            Some((_, bound)) => self.bound_references(&bound.key),
+        let bound = match symbol.project {
+            // Not in the owner's analysis alone: a project is a symbol only
+            // where a name is qualified by it.
+            Some(owner) => self.projects().into_iter().find_map(|project| {
+                let bound = self.bound_symbol_in(project, &key)?;
+                (self.key_owner(project, &bound.key) == Some(owner)).then_some((project, bound))
+            }),
+            None => self.bound_symbol(&key),
+        };
+        let mut out = match bound {
+            Some((project, bound)) => self.bound_references(project, &bound.key),
             None => Vec::new(),
         };
         if let Some(declaration) = symbol.declaration {
@@ -237,10 +288,11 @@ impl Solution {
         out
     }
 
-    fn project_symbol(&self, project: crate::workspace::ProjectId) -> Symbol {
+    fn project_symbol(&self, project: ProjectId) -> Symbol {
         let name = self.project_name(project).to_string();
         Symbol {
             id: format!("project:{}", fold_identifier(&name)),
+            project: Some(project),
             name,
             kind: NameKind::Project,
             container: None,
@@ -266,6 +318,7 @@ impl Solution {
                 fold_identifier(self.project_name(project)),
                 fold_identifier(&name)
             ),
+            project: Some(project),
             name,
             kind,
             container: Some(self.project_name(project).to_string()),
@@ -275,10 +328,10 @@ impl Solution {
         })
     }
 
-    /// The language service's view of a symbol of the binder's model.
-    pub(crate) fn symbol_of(&self, symbol: &SemanticSymbol) -> Symbol {
-        let kind = self.bound_kind(symbol);
-        let declaration = self.bound_declaration(symbol);
+    /// The language service's view of a symbol of `project`'s model.
+    pub(crate) fn symbol_of(&self, project: ProjectId, symbol: &SemanticSymbol) -> Symbol {
+        let kind = self.bound_kind(project, symbol);
+        let declaration = self.bound_declaration(project, symbol);
         if let Some(Location { module, range }) = declaration
             && range.is_empty()
             && let Some(module_symbol) = self.module_symbol(module)
@@ -325,6 +378,7 @@ impl Solution {
         };
         Symbol {
             id: symbol_id(kind, &symbol.key),
+            project: self.key_owner(project, &symbol.key),
             name: symbol.name.clone(),
             kind,
             container,

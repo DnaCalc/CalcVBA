@@ -267,6 +267,10 @@ pub struct RawIConnectionPoint {
 
 #[cfg(target_os = "windows")]
 pub fn activate_dispatch_by_prog_id(prog_id: &str) -> Result<*mut RawIDispatch, String> {
+    // `CreateObject` takes a class moniker too, which needs no ProgID: `new:{CLSID}`.
+    if (prog_id.get(..4)).is_some_and(|scheme| scheme.eq_ignore_ascii_case("new:")) {
+        return bind_dispatch_by_path(prog_id);
+    }
     let clsid = crate::windows_typelib_loader::registered_clsid_from_prog_id(prog_id)?;
     activate_dispatch_by_clsid(&clsid, prog_id)
 }

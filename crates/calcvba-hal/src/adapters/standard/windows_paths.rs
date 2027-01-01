@@ -226,7 +226,7 @@ pub(super) fn matching_entry(
         }
         Err(error) => return Err(error),
     };
-    let folded = name.to_lowercase();
+    let folded = super::disk_names::whole_text(name).to_lowercase();
     let mut existing: Option<std::ffi::OsString> = None;
     for candidate in &names {
         if candidate.to_string_lossy().to_lowercase() == folded {
@@ -732,10 +732,10 @@ impl StandardHostServices {
     }
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 mod tests {
     use super::*;
-    use crate::model::HalProfileId;
+    use crate::model::native_host_profile;
 
     #[test]
     fn reversed_environment_paths_skip_shadowed_directories() {
@@ -749,7 +749,7 @@ mod tests {
             .with_windows_drive_root('C', &private_drive)
             .with_windows_drive_mount(r"C:\Temp", &mounted, WindowsMountAccess::ReadWrite)
             .unwrap();
-        let host = StandardHostServices::new(HalProfileId::Linux, policy);
+        let host = StandardHostServices::new(native_host_profile(), policy);
         let from_shadowed = host.windows_path_for_host(&shadowed);
         let from_mounted = host.windows_path_for_host(&mounted);
         fs::remove_dir_all(root).unwrap();
@@ -774,7 +774,7 @@ mod tests {
             .with_windows_drive_root('C', &drive)
             .with_windows_drive_mount(r"C:\Shared", &read_only, WindowsMountAccess::Read)
             .unwrap();
-        let host = StandardHostServices::new(HalProfileId::Linux, policy);
+        let host = StandardHostServices::new(native_host_profile(), policy);
         let make = |path: &str| host.declare_make_sure_directory_path(Some(path)).is_ok();
         let answers = [
             make(r"Z:\out.txt"),

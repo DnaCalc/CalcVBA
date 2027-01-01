@@ -601,7 +601,7 @@ impl IdAllocator {
     }
 }
 
-fn normalize_declared_type(env: &ResolutionEnvironment, ty: VarTypeRef) -> VarTypeRef {
+pub(crate) fn normalize_declared_type(env: &ResolutionEnvironment, ty: VarTypeRef) -> VarTypeRef {
     match ty {
         VarTypeRef::Object(name) | VarTypeRef::Udt(name) if env.is_udt(&name) => {
             VarTypeRef::Udt(env.canonical_udt_name(&name).unwrap_or(&name).to_string())

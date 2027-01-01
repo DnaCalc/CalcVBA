@@ -281,9 +281,10 @@ calls use dynamic dispatch. Shared native helpers preserve aliases and copyback.
 Owning sessions wire document/WithEvents handlers from compiler metadata.
 The host supplies document identities and lifecycle timing. Supported native
 callbacks enter synchronously on the owning thread, including tested Boolean
-ByRef cancellation. On Linux an AddressOf argument is admitted only where
+ByRef cancellation. On Linux and macOS an AddressOf argument is admitted only where
 `HostPolicy::synchronous_native_callbacks` names the library path, export and
-parameter; its thunk lives for that Declare call alone. As in Excel, an
+parameter; the path is that of the file the Declare's name finds, so a Windows
+name works too. `HostPolicy::any_native_callback` admits every function instead. The thunk lives for that Declare call alone. As in Excel, an
 unhandled callback error stops further callback entries, leaves the Declare's
 result unassigned and is raised in the caller. Idle native events require the host's STA message pump.
 Handlers share canonical globals and Err state. General structural/custom event

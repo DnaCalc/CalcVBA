@@ -158,6 +158,12 @@ impl Library {
         self.enumerations.iter().copied().flatten()
     }
 
+    /// Whether Windows itself lacks the library, which Office installs, while the engine's class
+    /// works there as elsewhere.
+    pub(crate) fn comes_with_office(&self) -> bool {
+        self.name == "MSForms"
+    }
+
     /// Whether the engine serves every type of the library.
     pub(crate) fn is_complete(&self) -> bool {
         self.refused_types.is_empty()

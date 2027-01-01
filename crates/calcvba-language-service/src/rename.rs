@@ -18,7 +18,7 @@ use calcvba_symbol::model::fold_identifier;
 use crate::diagnostics::WorkspaceDiagnostic;
 use crate::navigate::Location;
 use crate::text::TextRange;
-use crate::workspace::{ModuleId, Solution};
+use crate::workspace::{ModuleId, ProjectId, Solution};
 
 /// A replacement of `range` in `module` by `new_text`.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -86,7 +86,7 @@ impl Solution {
         let bound = self
             .bound_at(module, offset)
             .ok_or(RenameError::NotRenamable)?;
-        match self.bound_declaration(&bound.symbol) {
+        match self.bound_declaration(bound.project, &bound.symbol) {
             Some(declaration) if !declaration.range.is_empty() => Ok(Location {
                 module,
                 range: bound.range,
@@ -117,17 +117,32 @@ impl Solution {
         let bound = self
             .bound_at(module, offset)
             .ok_or(RenameError::NotRenamable)?;
-        self.plan_rename(&bound.symbol, new_name)
+        self.plan_rename(bound.project, &bound.symbol, new_name)
     }
 
     /// The checked rename of the symbol whose key is `key` to `new_name`.
     pub fn rename_symbol(&self, key: &str, new_name: &str) -> Result<RenamePlan, RenameError> {
-        let (_, symbol) = self.bound_symbol(key).ok_or(RenameError::NotRenamable)?;
-        self.plan_rename(&symbol, new_name)
+        let (project, symbol) = self.bound_symbol(key).ok_or(RenameError::NotRenamable)?;
+        self.plan_rename(project, &symbol, new_name)
+    }
+
+    /// The checked rename of the symbol whose key is `key` in `project`'s
+    /// analysis to `new_name`.
+    pub fn rename_symbol_in(
+        &self,
+        project: ProjectId,
+        key: &str,
+        new_name: &str,
+    ) -> Result<RenamePlan, RenameError> {
+        let symbol = self
+            .bound_symbol_in(project, key)
+            .ok_or(RenameError::NotRenamable)?;
+        self.plan_rename(project, &symbol, new_name)
     }
 
     fn plan_rename(
         &self,
+        project: ProjectId,
         symbol: &SemanticSymbol,
         new_name: &str,
     ) -> Result<RenamePlan, RenameError> {
@@ -138,12 +153,17 @@ impl Solution {
         // A module (its declaration is the empty range at its start) is
         // renamed through the workspace's module operation.
         let declaration = self
-            .bound_declaration(symbol)
+            .bound_declaration(project, symbol)
             .filter(|d| !d.range.is_empty())
             .ok_or(RenameError::NotRenamable)?;
+        let owner = self
+            .module_project(declaration.module)
+            .ok_or(RenameError::NotRenamable)?;
         let key = symbol.key.as_str().to_string();
-        let mut sites: BTreeSet<Location> =
-            self.bound_references(&symbol.key).into_iter().collect();
+        let mut sites: BTreeSet<Location> = self
+            .bound_references(project, &symbol.key)
+            .into_iter()
+            .collect();
         sites.insert(declaration);
         let mut ranges: BTreeSet<(ModuleId, TextRange)> = sites
             .iter()
@@ -182,9 +202,9 @@ impl Solution {
             // The same name, spelled another way.
             return Ok(plan);
         }
-        if let Some((_, existing)) = self.bound_symbol(&plan.new_key) {
+        if let Some(existing) = self.bound_symbol_in(owner, &plan.new_key) {
             let at = self
-                .bound_declaration(&existing)
+                .bound_declaration(owner, &existing)
                 .filter(|d| !d.range.is_empty())
                 .map(|d| self.place(d.module, d.range.start))
                 .unwrap_or_else(|| "a library".to_string());
@@ -192,7 +212,7 @@ impl Solution {
                 "`{new_name}` is already declared in this scope ({at})"
             )));
         }
-        self.check_rename(&plan, new_name)?;
+        self.check_rename(owner, &plan, new_name)?;
         Ok(plan)
     }
 
@@ -299,7 +319,7 @@ impl Solution {
                         .location
                         .project
                         .eq_ignore_ascii_case(self.project_name(project))
-                    && let Some(location) = self.location_of(&reference.location)
+                    && let Some(location) = self.location_of(project, &reference.location)
                 {
                     out.push(location);
                 }
@@ -311,8 +331,8 @@ impl Solution {
     }
 
     /// Every name the binder bound in the workspace's own modules: the
-    /// symbol key at each name's start.
-    fn bound_names(&self) -> BTreeMap<(ModuleId, u32), String> {
+    /// symbol at each name's start.
+    fn bound_names(&self) -> BTreeMap<(ModuleId, u32), BoundName> {
         let mut out = BTreeMap::new();
         for project in self.projects() {
             let model = self.semantic_model(project);
@@ -321,11 +341,14 @@ impl Solution {
                     .location
                     .project
                     .eq_ignore_ascii_case(self.project_name(project))
-                    && let Some(location) = self.location_of(&reference.location)
+                    && let Some(location) = self.location_of(project, &reference.location)
                 {
                     out.insert(
                         (location.module, reference.location.span.start),
-                        reference.symbol.as_str().to_string(),
+                        BoundName {
+                            owner: self.key_owner(project, &reference.symbol),
+                            key: reference.symbol.as_str().to_string(),
+                        },
                     );
                 }
             }
@@ -347,7 +370,12 @@ impl Solution {
 
     /// The renamed workspace, bound again: refuse when a name no longer
     /// parses, a compile error is added or any name binds to something else.
-    fn check_rename(&self, plan: &RenamePlan, new_name: &str) -> Result<(), RenameError> {
+    fn check_rename(
+        &self,
+        owner: ProjectId,
+        plan: &RenamePlan,
+        new_name: &str,
+    ) -> Result<(), RenameError> {
         let edits = &plan.edits;
         let fork = self.with_edits(edits);
         let edited: BTreeSet<ModuleId> = edits.iter().map(|e| e.module).collect();
@@ -403,39 +431,50 @@ impl Solution {
             (i64::from(offset) + shift) as u32
         };
         let names_after = fork.bound_names();
-        let expected: BTreeMap<(ModuleId, u32), String> = self
+        let expected: BTreeMap<(ModuleId, u32), BoundName> = self
             .bound_names()
             .into_iter()
-            .map(|((module, offset), key)| {
-                (
-                    (module, moved(module, offset)),
-                    renamed_key(&key, &plan.key, &plan.new_key),
-                )
+            .map(|((module, offset), mut name)| {
+                // Another project of the owner's name keeps its names.
+                if name.owner == Some(owner) {
+                    name.key = renamed_key(&name.key, &plan.key, &plan.new_key);
+                }
+                ((module, moved(module, offset)), name)
             })
             .collect();
-        for ((module, offset), key) in &expected {
+        for ((module, offset), name) in &expected {
             match names_after.get(&(*module, *offset)) {
-                Some(found) if found == key => {}
+                Some(found) if found == name => {}
                 found => {
                     return Err(RenameError::Conflict(format!(
-                        "`{new_name}` at {} would bind to {} instead of {key}",
+                        "`{new_name}` at {} would bind to {} instead of {}",
                         fork.place(*module, *offset),
-                        found.map_or("nothing", String::as_str)
+                        found.map_or("nothing", |found| found.key.as_str()),
+                        name.key
                     )));
                 }
             }
         }
-        if let Some(((module, offset), key)) = names_after
+        if let Some(((module, offset), name)) = names_after
             .iter()
             .find(|(at, _)| !expected.contains_key(at))
         {
             return Err(RenameError::Conflict(format!(
-                "a name at {} would start binding to {key}",
-                fork.place(*module, *offset)
+                "a name at {} would start binding to {}",
+                fork.place(*module, *offset),
+                name.key
             )));
         }
         Ok(())
     }
+}
+
+/// What a name of the code binds to.
+#[derive(PartialEq, Eq)]
+struct BoundName {
+    /// The open project that declares it; `None` for a library's name.
+    owner: Option<ProjectId>,
+    key: String,
 }
 
 /// A key after the rename: the renamed symbol's own key and the keys under

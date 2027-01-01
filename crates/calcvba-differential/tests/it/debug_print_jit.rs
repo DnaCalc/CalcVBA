@@ -215,7 +215,7 @@ End Sub
     assert!(comparison.differences().is_empty(), "{comparison:?}");
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn compares_exact_scratch_file_contents() {
     let programs = [compile(

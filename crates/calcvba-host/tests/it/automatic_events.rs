@@ -128,6 +128,9 @@ impl api::object::HostObjectServices for IdleServices {
 }
 #[test]
 fn idle_document_callbacks_enter_private_handlers_reset_and_drop_cleanly() {
+    if !crate::has_excel_library() {
+        return;
+    }
     let mut project = api::Project::module(
         "Api",
         r#"
@@ -347,6 +350,9 @@ fn pump_until_finished(worker: &std::thread::JoinHandle<()>) {
 }
 #[test]
 fn compiler_retains_document_and_withevents_routes_and_rejects_wrong_handlers() {
+    if !crate::has_excel_library() {
+        return;
+    }
     let module = provider().compile(&project()).unwrap();
     assert_eq!(module.event_routes().len(), 3);
     assert_eq!(

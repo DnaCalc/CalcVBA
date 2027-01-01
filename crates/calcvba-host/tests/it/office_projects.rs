@@ -1,4 +1,4 @@
-#![cfg(windows)]
+#![cfg(all(windows, target_arch = "x86_64"))]
 use crate::xlsm_projects::refers_in_place;
 use calcvba_host::{Backend, Error, Module, ProcedureKind};
 use calcvba_office::OfficeFile;
@@ -6,6 +6,9 @@ use std::path::Path;
 
 #[test]
 fn every_saved_workbook_compiles_and_binds_on_vm3_and_jit() {
+    if !crate::has_excel_library() {
+        return;
+    }
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../calcvba-office/tests/fixtures");
     let mut count = 0;
     let mut variant_entry_only = std::collections::BTreeSet::new();

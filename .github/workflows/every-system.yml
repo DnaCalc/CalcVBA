@@ -1,0 +1,67 @@
+# All tests of CalcVBA on Windows, Linux and the Mac, each on Intel or AMD and on ARM, on GitHub's hosted machines, which are free
+# for this public repository (Govert, 2026-12-28). Started by hand; how to read it: DnaCalc's docs/maintenance/EVERY_SYSTEM.md.
+#
+# Only the standard machines, never the larger ones, which cost money. No secrets, nothing is published, and it never runs for a
+# pull request. There is no Excel on these machines. The four tests that register type libraries stay out, as in scripts/check.ps1.
+name: every-system
+on:
+  workflow_dispatch:
+    inputs:
+      machines:
+        description: "On which machines, as a list"
+        type: string
+        default: '["windows-2025", "windows-11-arm", "ubuntu-24.04", "ubuntu-24.04-arm", "macos-26", "macos-26-intel"]'
+      only:
+        description: "Only these packages, with spaces between them"
+        type: string
+        default: ""
+permissions:
+  contents: read
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+jobs:
+  tests:
+    name: tests, ${{ matrix.machine }}
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: ${{ fromJSON(inputs.machines) }}
+    runs-on: ${{ matrix.machine }}
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # DNA Calc's own version of Rust.
+      - run: rustup toolchain install 1.94.1 --profile minimal && rustup default 1.94.1
+      - name: The tests
+        shell: bash
+        env:
+          ONLY: ${{ inputs.only }}
+        run: |
+          set -o pipefail
+          mkdir -p target/result
+          packages=(--workspace)
+          if [ -n "$ONLY" ]; then packages=(); for one in $ONLY; do packages+=(-p "$one"); done; fi
+          cargo test --no-fail-fast "${packages[@]}" -- --skip windows_vtable::tests::record_safearray_parameter_lowers_with_record_element_vartype --skip windows_vtable::tests::descriptor_backed_empty_record_safearray_parameter_lowers_with_record_element_vartype --skip windows_vtable::tests::record_return_allocates_descriptor_backed_record_cell --skip windows_vtable::tests::typed_byref_record_safearray_returns_record_writeback 2>&1 | tee target/result/tests.log
+      - name: What failed
+        if: always()
+        shell: bash
+        run: |
+          log=target/result/tests.log
+          passed=$(grep -hoE '^test result: .* [0-9]+ passed' "$log" | grep -oE '[0-9]+ passed' | awk '{ n += $1 } END { print n + 0 }')
+          failed=$(grep -hoE '[0-9]+ failed;' "$log" | awk '{ n += $1 } END { print n + 0 }')
+          {
+            echo '```text'
+            echo "TESTS RESULT ${{ matrix.machine }}: $passed passed, $failed failed"
+            grep -hE '^test .* FAILED$|^error(\[|:)|process didn.t exit successfully' "$log" | cut -c1-400 | head -100 || true
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+      - if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: tests-${{ matrix.machine }}
+          path: target/result

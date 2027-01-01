@@ -1,4 +1,4 @@
-#![cfg(target_os = "linux")]
+#![cfg(any(target_os = "linux", target_os = "macos"))]
 //! Excel's answers to the Declare probes (vbe2: Excel 16.0.20625 64-bit, Windows 11, South Africa
 //! Standard Time, 2026-12-09; `excel-answers-declare.tsv`) against CalcVBA's portable entry
 //! points in windows-faithful mode, on both backends (dc-8svfs.7).
@@ -56,7 +56,7 @@ fn run(case: &str, source: &str, backend: &str, env: &[(&str, &str)]) -> String 
             "--backend",
             backend,
             "--profile",
-            "linux-stdio",
+            crate::PROFILE,
             "--portability-mode",
             "windows-faithful",
             "Probe.bas",

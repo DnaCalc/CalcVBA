@@ -2,10 +2,10 @@
 //! 16.0.20625) on Linux in windows-faithful mode, with `C:` and the administrative share
 //! `\\localhost\C$` mounted on the same scratch folder, as they are one drive on Windows. The
 //! whole answer line is compared with Excel's row in `excel-answers.tsv`.
-#![cfg(target_os = "linux")]
+#![cfg(any(target_os = "linux", target_os = "macos"))]
 
 use calcvba_differential::{Canon, Executor, run_with_engine_setup};
-use calcvba_hal::{HalProfileId, HostPolicy};
+use calcvba_hal::{HostPolicy, model::native_host_profile};
 
 fn excel_answer(probe: &str) -> &'static str {
     include_str!("../../../../conformance/excel-measurements/portable-host-ww33/excel-answers.tsv")
@@ -33,7 +33,7 @@ fn unc_paths_on_a_mounted_share_match_excel_ww33_unc1() {
         ));
         std::fs::create_dir_all(root.join("Work/DnaCalc/codex-runs/ww33/scratch/fso")).unwrap();
         let outcome = run_with_engine_setup(executor, &source, &|engine| {
-            engine.set_hal_profile(HalProfileId::Linux);
+            engine.set_hal_profile(native_host_profile());
             engine.set_host_policy(HostPolicy::native());
             engine.set_portability_mode(calcvba_symbol::portability::Mode::WindowsFaithful);
             let policy = engine

@@ -229,6 +229,7 @@ impl Server {
                 if matches(&symbol.name) {
                     found.push(json!({
                         "project": project_name,
+                        "project_id": project.to_string(),
                         "container": symbol.container,
                         "name": symbol.name,
                         "kind": symbol.kind.as_str(),

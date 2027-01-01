@@ -137,6 +137,12 @@ thread_local! {
     static DATE_CLOCK: std::cell::Cell<Option<fn() -> f64>> = const { std::cell::Cell::new(None) };
 }
 
+/// The clock of this thread for conversions that omit a year, from now on: for a host that gives `Now`
+/// a clock of its own, or runs where there is none (the browser).
+pub fn set_date_clock(clock: fn() -> f64) {
+    DATE_CLOCK.set(Some(clock));
+}
+
 /// Use the owning host's local date for conversions that omit a year.
 pub fn with_date_clock<T>(clock: fn() -> f64, run: impl FnOnce() -> T) -> T {
     struct RestoreClock(Option<fn() -> f64>);
@@ -162,10 +168,7 @@ fn default_date_serial() -> f64 {
 
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 fn default_date_serial() -> f64 {
-    let seconds = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |duration| duration.as_secs() as i64);
-    crate::ymd_to_serial(1970, 1, 1) + seconds.div_euclid(86_400) as f64
+    crate::local_time::system_time_to_local_vba_serial(std::time::SystemTime::now()).floor()
 }
 
 fn current_year() -> i32 {

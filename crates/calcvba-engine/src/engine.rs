@@ -169,7 +169,9 @@ fn deferred_compile_diagnostic(message: String) -> PhaseDiagnostic {
 fn jit_runtime_diagnostic(err: JitError) -> PhaseDiagnostic {
     let (code, message) = match err {
         JitError::BudgetExceeded => ("RUN-E-BUDGET", "execution budget exhausted".into()),
-        JitError::Unsupported(what) => ("RUN-E-JIT-UNSUPPORTED", what),
+        JitError::Unsupported(what) | JitError::UnsupportedIn { what, .. } => {
+            ("RUN-E-JIT-UNSUPPORTED", what)
+        }
         JitError::Compile(msg) => ("RUN-E-JIT-COMPILE", msg),
         JitError::VbaCompile(msg) => return deferred_compile_diagnostic(msg),
         JitError::Runtime(msg) => ("RUN-E-JIT-RUNTIME", msg),

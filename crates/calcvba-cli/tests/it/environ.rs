@@ -1,4 +1,4 @@
-#![cfg(target_os = "linux")]
+#![cfg(any(target_os = "linux", target_os = "macos"))]
 use std::{fs, process::Command};
 
 #[test]
@@ -45,7 +45,7 @@ End Sub
                 "--backend",
                 backend,
                 "--profile",
-                "linux-stdio",
+                crate::PROFILE,
                 "--portability-mode",
                 "windows-faithful",
                 "--pass-env",
@@ -133,7 +133,7 @@ End Sub
                 "--backend",
                 backend,
                 "--profile",
-                "linux-stdio",
+                crate::PROFILE,
                 "--portability-mode",
                 "windows-faithful",
                 "--pass-env",
@@ -185,7 +185,7 @@ End Sub
                 "--backend",
                 backend,
                 "--profile",
-                "linux-stdio",
+                crate::PROFILE,
                 "--portability-mode",
                 "windows-faithful",
             ]);
@@ -247,7 +247,7 @@ fn run_ww33_probe_with(name: &str, source: &str, envs: &[(&str, &str)]) -> Vec<S
                 "--backend",
                 backend,
                 "--profile",
-                "linux-stdio",
+                crate::PROFILE,
                 "--portability-mode",
                 "windows-faithful",
             ])

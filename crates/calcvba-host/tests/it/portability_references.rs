@@ -39,7 +39,7 @@ fn dormant_unknown_references_are_visible_in_the_project_report() {
 }
 
 #[test]
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn faithful_session_refuses_only_procedures_that_name_an_unknown_library() {
     use calcvba_host::portability::Mode;
     use calcvba_host_api::RuntimeProvider;
@@ -81,7 +81,7 @@ End Sub
 }
 
 #[test]
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn faithful_session_refuses_unqualified_types_and_reads_of_affected_globals() {
     use calcvba_host::portability::Mode;
     use calcvba_host_api::RuntimeProvider;
@@ -142,7 +142,7 @@ End Sub
 }
 
 #[test]
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn faithful_session_refuses_a_resolved_class_field_with_an_unknown_type() {
     use calcvba_host::portability::Mode;
     use calcvba_host_api::RuntimeProvider;
@@ -193,7 +193,7 @@ End Sub
 /// registered type library, its classes are the engine's RegExp, as `CreateObject
 /// ("VBScript.RegExp")` already is, so early-bound code compiles and runs.
 #[test]
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn early_bound_vbscript_regexp_runs_on_the_engine_regexp() {
     use calcvba_host::portability::Mode;
     use calcvba_host_api::RuntimeProvider;
@@ -237,7 +237,7 @@ End Function
 /// `RegExp` without its library's name is still the referenced VBScript_RegExp_55 class when the
 /// project also references a library this host lacks or serves only in part.
 #[test]
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn an_unqualified_regexp_resolves_beside_an_unavailable_library() {
     use calcvba_host::portability::Mode;
     use calcvba_host_api::RuntimeProvider;
@@ -288,7 +288,7 @@ End Function
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod types_only {
     use super::*;
     use calcvba_com::{

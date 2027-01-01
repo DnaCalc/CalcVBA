@@ -1,7 +1,7 @@
 use std::{fs, process::Command};
 
 #[test]
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn faithful_mode_runs_unrelated_procedures_and_delivers_conditional_faults() {
     let path = std::env::temp_dir().join(format!(
         "calcvba-portability-optional-{}.bas",
@@ -32,7 +32,7 @@ End Sub
                 "--backend",
                 backend,
                 "--profile",
-                "linux-stdio",
+                crate::PROFILE,
                 "--portability-mode",
                 "windows-faithful",
             ])
@@ -52,7 +52,7 @@ End Sub
 }
 
 #[test]
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn faithful_mode_reports_an_absent_class_when_activation_is_reached() {
     let path = std::env::temp_dir().join(format!(
         "calcvba-portability-absent-class-{}.bas",
@@ -80,7 +80,7 @@ End Sub
                 "--backend",
                 backend,
                 "--profile",
-                "linux-stdio",
+                crate::PROFILE,
                 "--portability-mode",
                 "windows-faithful",
             ])
@@ -121,7 +121,7 @@ fn strict_refuses_dormant_declarations_and_faithful_runs_on_both_backends() {
                     "--backend",
                     backend,
                     "--profile",
-                    "linux-stdio",
+                    crate::PROFILE,
                     "--portability-mode",
                     mode,
                     "--diagnostic-format",
@@ -142,7 +142,7 @@ fn strict_refuses_dormant_declarations_and_faithful_runs_on_both_backends() {
             "Declare",
             "kernel32",
             "\"line\": 1",
-            "linux",
+            std::env::consts::OS,
         ] {
             assert!(
                 stderr.contains(expected),
@@ -158,7 +158,7 @@ fn strict_refuses_dormant_declarations_and_faithful_runs_on_both_backends() {
 }
 
 #[test]
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn faithful_mode_executes_supported_kernel32_declares() {
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -171,7 +171,7 @@ fn faithful_mode_executes_supported_kernel32_declares() {
                 "--backend",
                 backend,
                 "--profile",
-                "linux-stdio",
+                crate::PROFILE,
                 "--portability-mode",
                 "windows-faithful",
                 path,
@@ -189,7 +189,7 @@ fn faithful_mode_executes_supported_kernel32_declares() {
 }
 
 #[test]
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn faithful_declare_decodes_multibyte_buffers_and_reports_dll_errors() {
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -202,7 +202,7 @@ fn faithful_declare_decodes_multibyte_buffers_and_reports_dll_errors() {
                 "--backend",
                 backend,
                 "--profile",
-                "linux-stdio",
+                crate::PROFILE,
                 "--portability-mode",
                 "windows-faithful",
                 path,
@@ -231,7 +231,7 @@ fn faithful_declare_decodes_multibyte_buffers_and_reports_dll_errors() {
 }
 
 #[test]
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn faithful_declare_encodes_wide_buffers_and_reports_dll_errors() {
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -244,7 +244,7 @@ fn faithful_declare_encodes_wide_buffers_and_reports_dll_errors() {
                 "--backend",
                 backend,
                 "--profile",
-                "linux-stdio",
+                crate::PROFILE,
                 "--portability-mode",
                 "windows-faithful",
                 path,
@@ -272,7 +272,7 @@ fn faithful_declare_encodes_wide_buffers_and_reports_dll_errors() {
 }
 
 #[test]
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn faithful_declares_write_windows_identity_buffers_and_counts() {
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -285,7 +285,7 @@ fn faithful_declares_write_windows_identity_buffers_and_counts() {
                 "--backend",
                 backend,
                 "--profile",
-                "linux-stdio",
+                crate::PROFILE,
                 "--portability-mode",
                 "windows-faithful",
                 path,
@@ -315,7 +315,7 @@ fn faithful_declares_write_windows_identity_buffers_and_counts() {
 }
 
 #[test]
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn faithful_declare_get_temp_path_writes_the_mapped_utf16_path() {
     let root = std::env::temp_dir().join(format!("calcvba-declare-temp-{}", std::process::id()));
     let temp = root.join("Témp");
@@ -349,7 +349,7 @@ End Sub
                 "--backend",
                 backend,
                 "--profile",
-                "linux-stdio",
+                crate::PROFILE,
                 "--portability-mode",
                 "windows-faithful",
             ])
@@ -372,7 +372,7 @@ End Sub
 }
 
 #[test]
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn faithful_declare_get_temp_path_leaves_excel_last_dll_error_126() {
     // Excel 20625 reads LastDllError 126 after every GetTempPathW call (size query, short
     // buffer, full buffer), whatever the error was before.
@@ -405,7 +405,7 @@ End Sub
                 "--backend",
                 backend,
                 "--profile",
-                "linux-stdio",
+                crate::PROFILE,
                 "--portability-mode",
                 "windows-faithful",
             ])
@@ -424,7 +424,7 @@ End Sub
 }
 
 #[test]
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn faithful_mode_refuses_known_entry_with_wrong_signature() {
     let path = std::env::temp_dir().join(format!(
         "calcvba-portability-abi-{}.bas",
@@ -439,7 +439,7 @@ fn faithful_mode_refuses_known_entry_with_wrong_signature() {
         .args([
             "run",
             "--profile",
-            "linux-stdio",
+            crate::PROFILE,
             "--portability-mode",
             "windows-faithful",
         ])
@@ -467,7 +467,7 @@ fn strict_reports_host_values_and_native_preserves_source_execution() {
         .args([
             "run",
             "--profile",
-            "linux-stdio",
+            crate::PROFILE,
             "--portability-mode",
             "strict",
             "--dump-values",
@@ -480,7 +480,7 @@ fn strict_reports_host_values_and_native_preserves_source_execution() {
         .args([
             "run",
             "--profile",
-            "linux-stdio",
+            crate::PROFILE,
             "--portability-mode",
             "native",
             "--dump-values",
@@ -520,7 +520,7 @@ End Sub
         .args([
             "run",
             "--profile",
-            "linux-stdio",
+            crate::PROFILE,
             "--portability-mode",
             "windows-faithful",
         ])
@@ -534,7 +534,7 @@ End Sub
 }
 
 #[test]
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn basproj_dialect_selects_conditional_constants_on_both_backends() {
     let root = std::env::temp_dir().join(format!("calcvba-dialect-{}", std::process::id()));
     fs::create_dir_all(&root).unwrap();
@@ -596,7 +596,7 @@ End Sub
                     "--backend",
                     backend,
                     "--profile",
-                    "linux-stdio",
+                    crate::PROFILE,
                 ])
                 .arg(&project)
                 .output()
@@ -614,7 +614,7 @@ End Sub
 }
 
 #[test]
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn run_image_enforces_portability_modes_without_source_on_both_backends() {
     let root = std::env::temp_dir().join(format!("calcvba-oxi-portability-{}", std::process::id()));
     let out_dir = root.join("out");
@@ -687,7 +687,7 @@ fn run_image_enforces_portability_modes_without_source_on_both_backends() {
                     "--backend",
                     backend,
                     "--profile",
-                    "linux-stdio",
+                    crate::PROFILE,
                     "--portability-mode",
                     mode,
                     "--diagnostic-format",
@@ -723,7 +723,7 @@ fn run_image_enforces_portability_modes_without_source_on_both_backends() {
             "--backend",
             "vm3",
             "--profile",
-            "linux-stdio",
+            crate::PROFILE,
             "--portability-mode",
             "native",
         ])
@@ -737,7 +737,7 @@ fn run_image_enforces_portability_modes_without_source_on_both_backends() {
 }
 
 #[test]
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn faithful_mac_project_uses_posix_paths_on_both_backends() {
     let root = std::env::temp_dir().join(format!("calcvba-mac-dialect-{}", std::process::id()));
     fs::create_dir(&root).unwrap();
@@ -792,7 +792,7 @@ End Sub
                     "--backend",
                     backend,
                     "--profile",
-                    "linux-stdio",
+                    crate::PROFILE,
                     "--portability-mode",
                     mode,
                     "--entry",
@@ -827,7 +827,7 @@ End Sub
 /// A Mac project in the faithful mode finds none of Windows: its environment is POSIX's, under
 /// names in their own case, and kernel32 is a missing library.
 #[test]
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn faithful_mac_project_has_no_windows_environment_or_libraries() {
     let root = std::env::temp_dir().join(format!("calcvba-mac-host-{}", std::process::id()));
     fs::create_dir(&root).unwrap();
@@ -857,7 +857,7 @@ End Sub
                 "--backend",
                 backend,
                 "--profile",
-                "linux-stdio",
+                crate::PROFILE,
             ])
             .args(["--portability-mode", "windows-faithful"])
             .args(["--entry", "Entry.Main"])
@@ -880,7 +880,7 @@ End Sub
 
 /// A compiled image runs as its project does: in the project's dialect and code page.
 #[test]
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn run_image_keeps_the_projects_dialect_and_code_page() {
     let root = std::env::temp_dir().join(format!("calcvba-oxi-dialect-{}", std::process::id()));
     let _ = fs::remove_dir_all(&root);
@@ -928,7 +928,7 @@ End Sub
         for backend in ["vm3", "jit"] {
             for (command, file) in [("run-project", "basproj"), ("run-image", "oxi")] {
                 let output = Command::new(env!("CARGO_BIN_EXE_calcvba-cli"))
-                    .args([command, "--backend", backend, "--profile", "linux-stdio"])
+                    .args([command, "--backend", backend, "--profile", crate::PROFILE])
                     .args(["--portability-mode", "windows-faithful"])
                     .arg(root.join(format!("{dialect}.{file}")))
                     .output()
@@ -948,7 +948,7 @@ End Sub
 
 /// VBA for Mac's own functions, and its version constant, exist in a Mac project only.
 #[test]
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn mac_functions_exist_only_in_the_mac_dialect() {
     let root = std::env::temp_dir().join(format!("calcvba-mac-only-{}", std::process::id()));
     fs::create_dir(&root).unwrap();
@@ -991,7 +991,7 @@ End Sub
                 "--backend",
                 backend,
                 "--profile",
-                "linux-stdio",
+                crate::PROFILE,
             ])
             .args(["--entry", "Entry.Main"])
             .arg(&project)
@@ -1019,7 +1019,7 @@ End Sub
 }
 
 #[test]
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn faithful_declare_get_current_thread_id_is_stable_and_nonzero() {
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -1032,7 +1032,7 @@ fn faithful_declare_get_current_thread_id_is_stable_and_nonzero() {
                 "--backend",
                 backend,
                 "--profile",
-                "linux-stdio",
+                crate::PROFILE,
                 "--portability-mode",
                 "windows-faithful",
                 path,
@@ -1051,7 +1051,7 @@ fn faithful_declare_get_current_thread_id_is_stable_and_nonzero() {
 /// `UTC = local + bias`). The ambiguous and skipped local hours and the invalid dates are
 /// CalcVBA's reading and await Excel's answer (shm1 RUN-ON-WINDOWS).
 #[test]
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn faithful_declare_time_zone_family_converts_with_the_supplied_and_host_rules() {
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -1101,7 +1101,7 @@ fn faithful_declare_time_zone_family_converts_with_the_supplied_and_host_rules()
                     "--backend",
                     backend,
                     "--profile",
-                    "linux-stdio",
+                    crate::PROFILE,
                     "--portability-mode",
                     "windows-faithful",
                     path,
@@ -1131,7 +1131,7 @@ fn faithful_declare_time_zone_family_converts_with_the_supplied_and_host_rules()
 /// ANSI copy VBA passes for a String (dc-8svfs.7; documented contracts: a version 4 GUID with
 /// the RFC 4122 variant, S_OK).
 #[test]
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn faithful_declare_zero_memory_guid_and_ansi_length() {
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -1144,7 +1144,7 @@ fn faithful_declare_zero_memory_guid_and_ansi_length() {
                 "--backend",
                 backend,
                 "--profile",
-                "linux-stdio",
+                crate::PROFILE,
                 "--portability-mode",
                 "windows-faithful",
                 path,
@@ -1165,7 +1165,7 @@ fn faithful_declare_zero_memory_guid_and_ansi_length() {
 /// qualified and ending with a backslash; its length, or the size needed when the buffer is too
 /// small (dc-8svfs.7).
 #[test]
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn faithful_declare_temp_path_reads_tmp_with_a_trailing_backslash() {
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -1178,7 +1178,7 @@ fn faithful_declare_temp_path_reads_tmp_with_a_trailing_backslash() {
                 "--backend",
                 backend,
                 "--profile",
-                "linux-stdio",
+                crate::PROFILE,
                 "--portability-mode",
                 "windows-faithful",
                 path,
@@ -1200,7 +1200,7 @@ fn faithful_declare_temp_path_reads_tmp_with_a_trailing_backslash() {
 /// time from 0x8000000000000000 up, or a date that does not exist, returns 0 with LastDllError
 /// 87 (Excel 16.0.20625, vbe2, time1.bas; dc-8svfs.7).
 #[test]
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn faithful_declare_file_time_converts_to_and_from_system_time() {
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -1213,7 +1213,7 @@ fn faithful_declare_file_time_converts_to_and_from_system_time() {
                 "--backend",
                 backend,
                 "--profile",
-                "linux-stdio",
+                crate::PROFILE,
                 "--portability-mode",
                 "windows-faithful",
                 path,
@@ -1243,7 +1243,7 @@ fn faithful_declare_file_time_converts_to_and_from_system_time() {
 /// winmm timeGetTime: milliseconds since the system started (Win32 reference), the clock
 /// GetTickCount reads (dc-8svfs.7).
 #[test]
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn faithful_declare_time_get_time_counts_milliseconds_since_start() {
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -1256,7 +1256,7 @@ fn faithful_declare_time_get_time_counts_milliseconds_since_start() {
                 "--backend",
                 backend,
                 "--profile",
-                "linux-stdio",
+                crate::PROFILE,
                 "--portability-mode",
                 "windows-faithful",
                 path,
@@ -1272,7 +1272,7 @@ fn faithful_declare_time_get_time_counts_milliseconds_since_start() {
 /// RtlFillMemory fills Length bytes at Destination with the Fill byte (Win32 reference,
 /// FillMemory); a zero length writes nothing (dc-8svfs.7).
 #[test]
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn faithful_declare_fill_memory_fills_bytes() {
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -1285,7 +1285,7 @@ fn faithful_declare_fill_memory_fills_bytes() {
                 "--backend",
                 backend,
                 "--profile",
-                "linux-stdio",
+                crate::PROFILE,
                 "--portability-mode",
                 "windows-faithful",
                 path,
@@ -1303,7 +1303,7 @@ fn faithful_declare_fill_memory_fills_bytes() {
 }
 
 #[test]
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn faithful_declare_lstrcpy_copies_terminated_strings() {
     // Win32 reference: lstrcpy copies a string, its terminating null included, to a buffer and
     // returns a pointer to the buffer; lstrcpyA copies bytes, lstrcpyW UTF-16 units. VBA copies
@@ -1319,7 +1319,7 @@ fn faithful_declare_lstrcpy_copies_terminated_strings() {
                 "--backend",
                 backend,
                 "--profile",
-                "linux-stdio",
+                crate::PROFILE,
                 "--portability-mode",
                 "windows-faithful",
                 path,
@@ -1337,7 +1337,7 @@ fn faithful_declare_lstrcpy_copies_terminated_strings() {
 }
 
 #[test]
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn faithful_declare_get_environment_variable_reads_the_session_environment() {
     // Win32 reference: GetEnvironmentVariableW returns the characters stored, not counting the
     // terminating null; with a buffer too small, the size needed including it; 0 with
@@ -1354,7 +1354,7 @@ fn faithful_declare_get_environment_variable_reads_the_session_environment() {
                 "--backend",
                 backend,
                 "--profile",
-                "linux-stdio",
+                crate::PROFILE,
                 "--portability-mode",
                 "windows-faithful",
                 path,
@@ -1368,7 +1368,7 @@ fn faithful_declare_get_environment_variable_reads_the_session_environment() {
 }
 
 #[test]
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn faithful_declare_bstr_functions_share_the_string_allocator() {
     // OLE Automation reference: SysAllocString copies a string into a new BSTR (NULL for a NULL
     // pointer, a zero-length BSTR for ""), SysStringLen counts its characters (0 for NULL),
@@ -1386,7 +1386,7 @@ fn faithful_declare_bstr_functions_share_the_string_allocator() {
                 "--backend",
                 backend,
                 "--profile",
-                "linux-stdio",
+                crate::PROFILE,
                 "--portability-mode",
                 "windows-faithful",
                 path,
@@ -1404,7 +1404,7 @@ fn faithful_declare_bstr_functions_share_the_string_allocator() {
 }
 
 #[test]
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn faithful_declare_global_heap_allocates_locks_and_frees() {
     // The Win32 reference: GlobalAlloc gives a handle, which GlobalLock turns into an address
     // (a fixed object is its own address); a movable object counts its locks, and
@@ -1423,7 +1423,7 @@ fn faithful_declare_global_heap_allocates_locks_and_frees() {
                 "--backend",
                 backend,
                 "--profile",
-                "linux-stdio",
+                crate::PROFILE,
                 "--portability-mode",
                 "windows-faithful",
                 path,
@@ -1442,7 +1442,7 @@ fn faithful_declare_global_heap_allocates_locks_and_frees() {
 }
 
 #[test]
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn faithful_declare_guid_strings_parse_to_guid_records() {
     // COM reference: IIDFromString and CLSIDFromString turn "{XXXXXXXX-XXXX-XXXX-XXXX-
     // XXXXXXXXXXXX}" into a GUID and return S_OK. Excel 16.0.20625 (vbe2, decl3.bas):
@@ -1459,7 +1459,7 @@ fn faithful_declare_guid_strings_parse_to_guid_records() {
                 "--backend",
                 backend,
                 "--profile",
-                "linux-stdio",
+                crate::PROFILE,
                 "--portability-mode",
                 "windows-faithful",
                 path,
@@ -1477,7 +1477,7 @@ fn faithful_declare_guid_strings_parse_to_guid_records() {
 }
 
 #[test]
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn faithful_declare_set_last_error_sets_last_dll_error() {
     // Win32 reference: SetLastError "sets the last-error code for the calling thread"; the VBA
     // reference: LastDllError is filled after each DLL call from that code (dc-8svfs.7).
@@ -1492,7 +1492,7 @@ fn faithful_declare_set_last_error_sets_last_dll_error() {
                 "--backend",
                 backend,
                 "--profile",
-                "linux-stdio",
+                crate::PROFILE,
                 "--portability-mode",
                 "windows-faithful",
                 path,
@@ -1506,7 +1506,7 @@ fn faithful_declare_set_last_error_sets_last_dll_error() {
 }
 
 #[test]
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn faithful_declare_crypt_base64_round_trips() {
     // Win32 reference, CryptBinaryToStringW/CryptStringToBinaryW with CRYPT_STRING_BASE64: a NULL
     // output asks for the size (the string's including its NUL, the bytes needed); a written
@@ -1527,7 +1527,7 @@ fn faithful_declare_crypt_base64_round_trips() {
                 "--backend",
                 backend,
                 "--profile",
-                "linux-stdio",
+                crate::PROFILE,
                 "--portability-mode",
                 "windows-faithful",
                 path,

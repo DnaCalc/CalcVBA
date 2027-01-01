@@ -34,6 +34,9 @@ pub(crate) fn refers_in_place(why: &str) -> bool {
 
 #[test]
 fn saved_macro_fixtures_admit_unchanged_bodies_on_both_backends() {
+    if !crate::has_excel_library() {
+        return;
+    }
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support/xlsm");
     let cases: serde_json::Value =
         serde_json::from_str(include_str!("../support/xlsm/cases.json")).unwrap();

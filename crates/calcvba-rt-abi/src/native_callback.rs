@@ -7,29 +7,39 @@ use calcvba_runtime::{
     CallbackExecutor, CallbackRegistration, CallbackSignature, CallbackThunkError, CallbackType,
     Variant, register_callback_with_signature,
 };
-use std::path::Path;
 use std::ptr::NonNull;
 
-pub const LINUX_THUNKS: bool = cfg!(all(target_os = "linux", target_arch = "x86_64"));
+/// Whether callbacks have the native types of their procedure, and a contract of the host for each.
+pub const TYPED_THUNKS: bool = cfg!(any(
+    all(target_os = "linux", target_arch = "x86_64"),
+    target_os = "macos"
+));
 
 pub fn is_synchronous(
     policy: &HostPolicy,
     descriptor: &ExternalCallDescriptor,
     parameter: usize,
 ) -> bool {
+    if TYPED_THUNKS && policy.any_native_callback {
+        return true;
+    }
     if descriptor.ordinal_alias {
         return false;
     }
-    if LINUX_THUNKS {
-        let declared_path = Path::new(&descriptor.library);
-        return declared_path.is_absolute()
-            && policy
-                .synchronous_native_callbacks
-                .iter()
-                .any(|(path, name, index)| {
-                    path == declared_path && name == &descriptor.alias && *index == parameter
-                });
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    if TYPED_THUNKS {
+        let Some(library) = policy.native_library(&descriptor.library) else {
+            return false;
+        };
+        return library.is_absolute()
+            && policy.synchronous_native_callbacks.contains(&(
+                library,
+                descriptor.alias.clone(),
+                parameter,
+            ));
     }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    let _ = policy;
     parameter == 0
         && (descriptor.library.eq_ignore_ascii_case("user32")
             || descriptor.library.eq_ignore_ascii_case("user32.dll"))

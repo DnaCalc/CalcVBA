@@ -592,68 +592,78 @@ impl OwnedLibrary {
         Ok(Self(handle as usize))
     }
 
-    /// Load the library a `Declare` names. A name without a path is looked for in `directories`,
-    /// in order, as `name.so` and `libname.so` (`.dylib` on a Mac), with or without `.dll`.
-    /// A name that already has the ending of this system goes to the system first.
+    /// Load the library a `Declare` names, looking for a name without a path in `directories`
+    /// ([`declared_library_file`]). A name that already has the ending of this system goes to the
+    /// system first.
     pub fn load_declared(
         name: &str,
         directories: &[std::path::PathBuf],
     ) -> Result<Self, LibraryFault> {
-        use std::path::Path;
-
-        let lower = name.to_ascii_lowercase();
-        let versioned_so = lower.rsplit_once(".so.").is_some_and(|(_, version)| {
-            version
-                .split('.')
-                .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
-        });
-        let has_path = name.contains('/');
-        let candidates =
-            if has_path || lower.ends_with(".so") || versioned_so || lower.ends_with(".dylib") {
-                match Self::load_exact(name.as_ref()) {
-                    Ok(library) => return Ok(library),
-                    Err(message) if has_path => {
-                        return Err(if Path::new(name).is_file() {
-                            LibraryFault::Unloadable(message)
-                        } else {
-                            LibraryFault::Missing
-                        });
-                    }
-                    Err(_) => vec![name.to_owned()],
-                }
+        let path = declared_library_file(name, directories).ok_or(LibraryFault::Missing)?;
+        // A path containing a slash prevents dlopen from consulting the library path.
+        let message = match Self::load_exact(path.as_os_str()) {
+            Ok(library) => return Ok(library),
+            Err(message) => message,
+        };
+        if path
+            .parent()
+            .is_some_and(|folder| folder != std::path::Path::new(""))
+        {
+            return Err(if path.is_file() {
+                LibraryFault::Unloadable(message)
             } else {
-                let stem = match lower.rsplit_once('.') {
-                    Some((_, "dll")) => &name[..name.len() - 4],
-                    Some(_) => return Err(LibraryFault::Missing),
-                    None => name,
-                };
-                if stem.is_empty() || stem.contains(['\\', ':']) {
-                    return Err(LibraryFault::Missing);
-                }
-                let extension = std::env::consts::DLL_EXTENSION;
-                vec![
-                    format!("{stem}.{extension}"),
-                    format!("lib{stem}.{extension}"),
-                ]
-            };
-        for directory in directories {
-            for candidate in &candidates {
-                let path = directory.join(candidate);
-                if path.is_file() {
-                    // A path containing a slash prevents dlopen from consulting the library path.
-                    return std::path::absolute(path)
-                        .map_err(|error| error.to_string())
-                        .and_then(|path| Self::load_exact(path.as_os_str()))
-                        .map_err(LibraryFault::Unloadable);
-                }
-            }
+                LibraryFault::Missing
+            });
         }
-        Err(LibraryFault::Missing)
+        let found = directories.iter().map(|folder| folder.join(name));
+        let path = (found.into_iter().find(|path| path.is_file())).ok_or(LibraryFault::Missing)?;
+        std::path::absolute(path)
+            .map_err(|error| error.to_string())
+            .and_then(|path| Self::load_exact(path.as_os_str()))
+            .map_err(LibraryFault::Unloadable)
     }
 
     pub fn handle(&self) -> usize {
         self.0
     }
+}
+
+/// The file that a `Declare`'s library name stands for on Linux and macOS: a path or a name with the
+/// system's own ending as it is, else the first match in `directories`, as `name.so` or `libname.so`
+/// (`.dylib` on a Mac), with or without `.dll`.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub fn declared_library_file(
+    name: &str,
+    directories: &[std::path::PathBuf],
+) -> Option<std::path::PathBuf> {
+    let lower = name.to_ascii_lowercase();
+    let versioned_so = lower.rsplit_once(".so.").is_some_and(|(_, version)| {
+        version
+            .split('.')
+            .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
+    });
+    if name.contains('/') || lower.ends_with(".so") || versioned_so || lower.ends_with(".dylib") {
+        return Some(name.into());
+    }
+    let stem = match lower.rsplit_once('.') {
+        Some((_, "dll")) => &name[..name.len() - 4],
+        Some(_) => return None,
+        None => name,
+    };
+    if stem.is_empty() || stem.contains(['\\', ':']) {
+        return None;
+    }
+    let extension = std::env::consts::DLL_EXTENSION;
+    directories
+        .iter()
+        .flat_map(|directory| {
+            [
+                directory.join(format!("{stem}.{extension}")),
+                directory.join(format!("lib{stem}.{extension}")),
+            ]
+        })
+        .find(|path| path.is_file())
+        .and_then(|path| std::path::absolute(path).ok())
 }
 
 /// Why a `Declare`'s library didn't load.
@@ -1263,8 +1273,13 @@ mod tests {
     #[test]
     fn repeated_loads_of_one_library_reuse_one_handle() {
         // Review row 105 (refuted): the Unix loader caches its dlopen handle by name.
-        let first = load_library("libc.so.6").expect("libc");
-        let second = load_library("LIBC.so.6").expect("libc again");
+        let (name, other_case) = if cfg!(target_os = "macos") {
+            ("libSystem.dylib", "LIBSYSTEM.dylib")
+        } else {
+            ("libc.so.6", "LIBC.so.6")
+        };
+        let first = load_library(name).expect("libc");
+        let second = load_library(other_case).expect("libc again");
         assert_eq!(first, second);
     }
 

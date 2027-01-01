@@ -454,7 +454,8 @@ End Sub
     }
 }
 
-#[cfg(feature = "jit")]
+// Code is stored for x86-64 alone.
+#[cfg(all(feature = "jit", target_arch = "x86_64"))]
 #[test]
 fn final_code_names_a_typed_entry_within_its_project() {
     let library = project(
@@ -512,7 +513,8 @@ fn final_code_rejects_ambiguous_project_names() {
     );
 }
 
-#[cfg(feature = "jit")]
+// Code is stored for x86-64 alone.
+#[cfg(all(feature = "jit", target_arch = "x86_64"))]
 #[test]
 fn stored_code_moves_with_the_library_and_mixes_with_new_code() {
     use std::sync::Arc;
@@ -581,7 +583,8 @@ fn stored_code_moves_with_the_library_and_mixes_with_new_code() {
     }
 }
 
-#[cfg(feature = "jit")]
+// Code is stored for x86-64 alone.
+#[cfg(all(feature = "jit", target_arch = "x86_64"))]
 #[test]
 fn stored_code_checks_the_image_and_runs_in_a_project_with_typed_entries() {
     let source = "Public Function Product(ByVal X As Double) As Double\n Product = X * X + 0.25\nEnd Function\n";

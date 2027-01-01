@@ -11,7 +11,8 @@ use serde_json::{Value, json};
 use crate::backend::Service;
 use crate::convert::{self, TOKEN_TYPES};
 use crate::documents::{
-    Document, ModuleName, apply_changes, edit_between, line_lengths, offset_at, utf16_len,
+    Document, ModuleName, ProjectName, apply_changes, edit_between, line_lengths, offset_at,
+    utf16_len,
 };
 use crate::{Incoming, framing, uri};
 
@@ -73,10 +74,10 @@ pub(crate) struct Server {
     /// Every module of the open projects, by [`ModuleName::key`].
     modules: HashMap<String, Module>,
     /// The project files opened or tried, with the project each gave.
-    project_files: HashMap<PathBuf, Option<String>>,
+    project_files: HashMap<PathBuf, Option<ProjectName>>,
     /// Modules whose text another client changed and no file has.
     changed_elsewhere: HashSet<String>,
-    /// Diagnostics by project, then by document.
+    /// Diagnostics by [`ProjectName::key`], then by document.
     diagnostics: HashMap<String, HashMap<String, Vec<Value>>>,
 }
 
@@ -296,6 +297,7 @@ impl Server {
                 "client": {"name": "calcvba-lsp", "version": env!("CARGO_PKG_VERSION")},
                 "position_encoding": "utf-16",
                 "events": ["diagnostics", "module_text"],
+                "same_project_names": true,
             }),
         )?;
         self.initialized = true;
@@ -420,12 +422,11 @@ impl Server {
         match self.call("workspace.open", json!({"path": file.to_string_lossy()})) {
             Ok(data) => {
                 self.learn_projects(&data);
-                let name = data["projects"]
+                let project = data["projects"]
                     .as_array()
                     .and_then(|all| all.last())
-                    .and_then(|project| project["name"].as_str());
-                self.project_files
-                    .insert(file.to_path_buf(), name.map(str::to_string));
+                    .and_then(|project| ProjectName::of(project, "name"));
+                self.project_files.insert(file.to_path_buf(), project);
             }
             Err(error) => {
                 self.warn(&format!(
@@ -448,13 +449,8 @@ impl Server {
     /// Note a `ModuleInfo`; `document` names the document of a module that has
     /// no file.
     fn learn_module(&mut self, info: &Value, document: Option<&str>) {
-        let (Some(project), Some(module)) = (info["project"].as_str(), info["name"].as_str())
-        else {
+        let Some(name) = ModuleName::of(info, "name") else {
             return;
-        };
-        let name = ModuleName {
-            project: project.to_string(),
-            module: module.to_string(),
         };
         let document = document
             .map(str::to_string)
@@ -463,7 +459,7 @@ impl Server {
     }
 
     /// The module a document is. A file two projects include is a module of
-    /// each: the first by name, so the answer does not change.
+    /// each: the first by its key, so the answer does not change.
     fn module_of(&self, key: &str) -> Option<ModuleName> {
         self.modules
             .values()
@@ -474,10 +470,7 @@ impl Server {
 
     /// The document of a module, by the project and module a result names.
     fn document_of(&self, at: &Value) -> Option<String> {
-        let name = ModuleName {
-            project: at["project"].as_str()?.to_string(),
-            module: at["module"].as_str()?.to_string(),
-        };
+        let name = ModuleName::of(at, "module")?;
         self.modules.get(&name.key())?.document.clone()
     }
 
@@ -537,7 +530,7 @@ impl Server {
             .unwrap_or("Module1")
             .to_string();
         self.next_id += 1;
-        // The shared service has one project of a name.
+        // No other program's project has this name.
         let project = format!("File_{}_{}", std::process::id(), self.next_id);
         let opened = self.call(
             "workspace.open_inline",
@@ -546,22 +539,21 @@ impl Server {
                 "modules": [{"name": name, "kind": kind, "text": text}],
             }}),
         );
-        match opened {
+        let mut args = match opened {
             Ok(data) => {
                 self.learn_module(&data["projects"][0]["modules"][0], Some(key));
+                ProjectName::of(&data["projects"][0], "name")?.args()
             }
             Err(error) => {
                 self.warn(&format!("Cannot read this file: {}", error.message));
                 return None;
             }
-        }
-        let excel = self.call(
-            "project.set_references",
-            json!({"project": project, "references": [
-                {"kind": "type_library", "include": "Excel", "guid": "00020813-0000-0000-C000-000000000046"},
-                {"kind": "type_library", "include": "Office", "guid": "2DF8D04C-5BFA-101B-BDE5-00AA0044DE52"},
-            ]}),
-        );
+        };
+        args["references"] = json!([
+            {"kind": "type_library", "include": "Excel", "guid": "00020813-0000-0000-C000-000000000046"},
+            {"kind": "type_library", "include": "Office", "guid": "2DF8D04C-5BFA-101B-BDE5-00AA0044DE52"},
+        ]);
+        let excel = self.call("project.set_references", args);
         if let Err(error) = excel {
             eprintln!(
                 "calcvba-cli lsp: no Excel object model: {}: {}",
@@ -571,9 +563,10 @@ impl Server {
         self.module_of(key)
     }
 
-    fn forget_project(&mut self, project: &str) {
-        self.modules
-            .retain(|_, m| !m.name.project.eq_ignore_ascii_case(project));
+    fn close_project(&mut self, project: &ProjectName) {
+        let _ = self.call("workspace.close", project.args());
+        let key = project.key();
+        self.modules.retain(|_, m| m.name.project.key() != key);
     }
 
     // ---- Documents ---------------------------------------------------------
@@ -606,7 +599,7 @@ impl Server {
         // The events of the project's opening say whose text the service has.
         self.take_service_events();
         let current = self
-            .call("module.text", json!({"module": module.qualified()}))
+            .call("module.text", module.args())
             .ok()
             .and_then(|data| data["text"].as_str().map(str::to_string));
         let Some(current) = current else {
@@ -636,16 +629,15 @@ impl Server {
             return;
         };
         if let Some(project) = open.own_project {
-            let _ = self.call("workspace.close", json!({"project": project}));
-            self.forget_project(&project);
+            self.close_project(&project);
         } else if let Some(module) = open.module
             && open.revert != open.text
         {
             // Closed without saving: its edits are gone.
-            let _ = self.call(
-                "module.set_text",
-                json!({"module": module.qualified(), "text": open.revert, "linked": true}),
-            );
+            let mut args = module.args();
+            args["text"] = json!(open.revert);
+            args["linked"] = json!(true);
+            let _ = self.call("module.set_text", args);
         }
     }
 
@@ -662,12 +654,10 @@ impl Server {
                 continue;
             }
             open.sent.clone_from(&open.text);
-            let args = json!({
-                "module": module.qualified(),
-                "text": open.text,
-                "version": open.version,
-                "linked": true,
-            });
+            let mut args = module.args();
+            args["text"] = json!(open.text);
+            args["version"] = json!(open.version);
+            args["linked"] = json!(true);
             match self.call_with_snapshot("module.set_text", args) {
                 Ok((_, snapshot)) => {
                     if let Some(open) = self.documents.get_mut(&key) {
@@ -709,8 +699,7 @@ impl Server {
                 return;
             };
             if let Some(project) = known {
-                let _ = self.call("workspace.close", json!({"project": project}));
-                self.forget_project(&project);
+                self.close_project(&project);
             }
             if path.exists() {
                 self.open_project(path);
@@ -730,10 +719,10 @@ impl Server {
             return;
         }
         if let Ok(text) = std::fs::read_to_string(path) {
-            let _ = self.call(
-                "module.set_text",
-                json!({"module": module.qualified(), "text": text, "linked": true}),
-            );
+            let mut args = module.args();
+            args["text"] = json!(text);
+            args["linked"] = json!(true);
+            let _ = self.call("module.set_text", args);
         }
     }
 
@@ -746,7 +735,7 @@ impl Server {
                 continue;
             };
             let current = self
-                .call("module.text", json!({"module": module.qualified()}))
+                .call("module.text", module.args())
                 .ok()
                 .and_then(|data| data["text"].as_str().map(str::to_string));
             let Some(open) = self.documents.get_mut(&key) else {
@@ -759,8 +748,7 @@ impl Server {
                 self.unsent.insert(key);
             }
             if let Some(project) = alone {
-                let _ = self.call("workspace.close", json!({"project": project}));
-                self.forget_project(&project);
+                self.close_project(&project);
             }
         }
     }
@@ -795,13 +783,8 @@ impl Server {
 
     /// Another client changed a module.
     fn text_changed(&mut self, data: &Value, snapshot: u64) {
-        let (Some(project), Some(module)) = (data["project"].as_str(), data["module"].as_str())
-        else {
+        let Some(name) = ModuleName::of(data, "module") else {
             return;
-        };
-        let name = ModuleName {
-            project: project.to_string(),
-            module: module.to_string(),
         };
         if data["removed"] == true {
             self.modules.remove(&name.key());
@@ -810,7 +793,7 @@ impl Server {
         }
         if let Some(previous) = data["previous_module"].as_str() {
             let old = ModuleName {
-                project: project.to_string(),
+                project: name.project.clone(),
                 module: previous.to_string(),
             };
             if let Some(mut known) = self.modules.remove(&old.key()) {
@@ -831,7 +814,7 @@ impl Server {
                     .into_iter()
                     .flatten()
                     .flat_map(|p| p["modules"].as_array().into_iter().flatten())
-                    .find(|m| m["project"] == data["project"] && m["name"] == data["module"]);
+                    .find(|m| ModuleName::of(m, "name").as_ref() == Some(&name));
                 if let Some(added) = added {
                     self.learn_module(added, None);
                 }
@@ -865,7 +848,7 @@ impl Server {
     }
 
     fn take_diagnostics(&mut self, data: &Value) {
-        let Some(project) = data["project"].as_str() else {
+        let Some(project) = ProjectName::of(data, "project") else {
             return;
         };
         let mut found: HashMap<String, Vec<Value>> = HashMap::new();
@@ -886,7 +869,7 @@ impl Server {
             }));
         }
         let mut changed: BTreeSet<String> = found.keys().cloned().collect();
-        let before = self.diagnostics.insert(project.to_lowercase(), found);
+        let before = self.diagnostics.insert(project.key(), found);
         changed.extend(before.into_iter().flat_map(HashMap::into_keys));
         for document in changed {
             self.publish(&document);
@@ -957,8 +940,8 @@ impl Server {
         }
     }
 
-    /// The request's document.
-    fn open_document(&self, params: &Value) -> Result<(&Document, String), Failure> {
+    /// The request's document, and what names its module to the service.
+    fn open_document(&self, params: &Value) -> Result<(&Document, Value), Failure> {
         let uri = params["textDocument"]["uri"].as_str().unwrap_or("");
         let open = self
             .documents
@@ -968,14 +951,14 @@ impl Server {
             .module
             .as_ref()
             .ok_or_else(|| failed(format!("{uri} is not a VBA module")))?;
-        Ok((open, module.qualified()))
+        Ok((open, module.args()))
     }
 
-    /// `module` and `position` for the service.
+    /// The module and `position` for the service.
     fn place(&self, params: &Value) -> Result<Value, Failure> {
-        let (open, module) = self.open_document(params)?;
-        let position = service_position(&open.text, &params["position"]);
-        Ok(json!({"module": module, "position": position}))
+        let (open, mut args) = self.open_document(params)?;
+        args["position"] = service_position(&open.text, &params["position"]);
+        Ok(args)
     }
 
     fn completion(&mut self, params: &Value) -> Answer {
@@ -1093,7 +1076,7 @@ impl Server {
                 .collect()
         }
         let (_, module) = self.open_document(params)?;
-        let data = self.call("outline", json!({"module": module}))?;
+        let data = self.call("outline", module)?;
         Ok(json!(symbols(&data["items"])))
     }
 
@@ -1103,7 +1086,7 @@ impl Server {
         modules.sort_by_key(ModuleName::key);
         let mut found: Vec<Value> = Vec::new();
         for module in modules {
-            let data = self.call("symbol.declared", json!({"module": module.qualified()}))?;
+            let data = self.call("symbol.declared", module.args())?;
             for symbol in data["symbols"].as_array().into_iter().flatten() {
                 let name = symbol["name"].as_str().unwrap_or("");
                 let kind = symbol["kind"].as_str().unwrap_or("");
@@ -1169,8 +1152,7 @@ impl Server {
 
     /// The listing the VBE gives a line; `range` is LSP's.
     fn format(&mut self, params: &Value, range: Option<(Value, Value)>) -> Answer {
-        let (open, module) = self.open_document(params)?;
-        let mut args = json!({"module": module});
+        let (open, mut args) = self.open_document(params)?;
         if let Some((start, end)) = range {
             args["range"] = json!({
                 "start": service_position(&open.text, &start),
@@ -1192,7 +1174,7 @@ impl Server {
     fn semantic_tokens(&mut self, params: &Value) -> Answer {
         let (open, module) = self.open_document(params)?;
         let lengths = line_lengths(&open.text);
-        let data = self.call("syntax.classify", json!({"module": module}))?;
+        let data = self.call("syntax.classify", module)?;
         let spans = data["spans"].as_array().map_or(&[][..], Vec::as_slice);
         Ok(json!({"data": convert::semantic_tokens(spans, &lengths)}))
     }

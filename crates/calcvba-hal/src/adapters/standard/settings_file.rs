@@ -1,6 +1,6 @@
 //! File storage for native VBA settings.
 use super::process::{SettingEntry, SettingsState};
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use std::os::unix::fs::OpenOptionsExt;
 use std::{
     fs::{self, File, OpenOptions},
@@ -29,7 +29,7 @@ pub(super) fn settings_path() -> io::Result<PathBuf> {
         })
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(super) fn lock(path: &Path, write: bool) -> io::Result<Option<File>> {
     let lock_path = path.with_extension("lock");
     let lock = if write {
@@ -136,7 +136,7 @@ pub(super) fn read(path: &Path) -> io::Result<SettingsState> {
 
 pub(super) fn write(path: &Path, state: &SettingsState) -> io::Result<()> {
     static ID: AtomicUsize = AtomicUsize::new(0);
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     let writer = std::process::id();
     #[cfg(target_os = "wasi")]
     let writer = {
@@ -154,7 +154,7 @@ pub(super) fn write(path: &Path, state: &SettingsState) -> io::Result<()> {
         let temporary = path.with_file_name(name);
         let mut options = OpenOptions::new();
         options.write(true).create_new(true);
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         options.mode(0o600);
         match options.open(&temporary) {
             Ok(file) => break (temporary, file),
@@ -175,7 +175,7 @@ pub(super) fn write(path: &Path, state: &SettingsState) -> io::Result<()> {
     result
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 mod tests {
     use super::*;
 

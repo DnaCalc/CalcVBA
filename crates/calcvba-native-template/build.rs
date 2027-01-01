@@ -1,6 +1,7 @@
 fn main() {
     let os = std::env::var("CARGO_CFG_TARGET_OS").unwrap();
-    let windows = os == "windows";
+    let windows =
+        os == "windows" && std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("x86_64");
     let linux = os == "linux"
         && std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("x86_64")
         && std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("gnu");

@@ -67,6 +67,35 @@ fn workbook_folder_workbook_preserves_all_sources_references_and_properties() {
     }
 }
 #[test]
+fn a_project_is_exported_to_a_new_or_empty_folder_and_never_over_files() {
+    let path =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/strings/workbook.xlsm");
+    let project = OfficeFile::open(path).unwrap().project;
+    let scratch = Scratch::new();
+    let new = project.export_folder(scratch.0.join("new")).unwrap();
+
+    let empty = scratch.0.join("empty");
+    std::fs::create_dir(&empty).unwrap();
+    let exported = project.export_folder(&empty).unwrap();
+    assert_eq!(
+        std::fs::read(new).unwrap(),
+        std::fs::read(exported).unwrap()
+    );
+
+    let used = scratch.0.join("used");
+    std::fs::create_dir(&used).unwrap();
+    std::fs::write(used.join("notes.txt"), "mine").unwrap();
+    let file = scratch.0.join("file");
+    std::fs::write(&file, "mine").unwrap();
+    // The export just made is not written over either.
+    for folder in [&used, &file, &empty] {
+        let error = project.export_folder(folder).unwrap_err().to_string();
+        assert!(error.contains("is not an empty folder"), "{error}");
+    }
+    assert_eq!(std::fs::read_dir(&used).unwrap().count(), 1);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "mine");
+}
+#[test]
 fn utf8_disk_text_is_checked_against_the_project_codepage_at_write_back() {
     let path =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/strings/workbook.xlsm");

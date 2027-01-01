@@ -1,11 +1,17 @@
-#![cfg(target_os = "linux")]
+#![cfg(any(target_os = "linux", target_os = "macos"))]
 use std::{fs, path::Path, process::Command};
+
+const PROFILE: &str = if cfg!(target_os = "macos") {
+    "macos-headless"
+} else {
+    "linux-stdio"
+};
 
 fn run(root: &Path, body: &str, backend: &str) -> String {
     let source = root.join("main.bas");
     fs::write(&source, format!("Sub Main()\n{body}\nEnd Sub\n")).unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_calcvba-cli"))
-        .args(["run", "--backend", backend, "--profile", "linux-stdio"])
+        .args(["run", "--backend", backend, "--profile", PROFILE])
         .arg(&source)
         .env("XDG_CONFIG_HOME", root)
         .output()
@@ -249,7 +255,7 @@ fn settings1_matches_excel_and_leaves_no_probe_setting() {
         )
         .unwrap();
         let output = Command::new(env!("CARGO_BIN_EXE_calcvba-cli"))
-            .args(["run", "--backend", backend, "--profile", "linux-stdio"])
+            .args(["run", "--backend", backend, "--profile", PROFILE])
             .args(["--portability-mode", "windows-faithful"])
             .arg(&path)
             .env("XDG_CONFIG_HOME", &root)

@@ -1,7 +1,7 @@
 //! The portable COM classes against Excel's answers to the same probes: each probe in
 //! `conformance/excel-measurements/portable-host-shm1` runs off Windows on both engines and
 //! every field of its line must read as Excel's does (`excel-answers.json`, dc-8svfs.8).
-#![cfg(target_os = "linux")]
+#![cfg(any(target_os = "linux", target_os = "macos"))]
 
 use std::{fs, process::Command};
 
@@ -73,7 +73,7 @@ fn assert_matches_excel(case: &str, own: &[&str]) {
         let path = root.join("Probe.bas");
         fs::write(&path, &source).unwrap();
         let output = Command::new(env!("CARGO_BIN_EXE_calcvba-cli"))
-            .args(["run", "--backend", backend, "--profile", "linux-stdio"])
+            .args(["run", "--backend", backend, "--profile", crate::PROFILE])
             .args(["--portability-mode", "windows-faithful"])
             .arg(&path)
             .current_dir(&root)
@@ -233,7 +233,7 @@ fn assert_probe_matches_excel(
             command.arg("run").arg(&path);
         }
         let output = command
-            .args(["--backend", backend, "--profile", "linux-stdio"])
+            .args(["--backend", backend, "--profile", crate::PROFILE])
             .args(["--portability-mode", "windows-faithful"])
             // The answers have the dates of the United States.
             .env("CALCVBA_LOCALE", "en-US")

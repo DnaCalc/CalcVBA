@@ -48,6 +48,26 @@ pub(super) struct SettingsState {
     pub(super) next_seq: u64,
 }
 
+/// What the system calls this computer. A Mac's name ends in `.local` or in the domain that the network gave it; the
+/// computer's name on Windows has no domain.
+#[cfg(target_os = "macos")]
+fn computer_name() -> Option<String> {
+    let mut name = [0u8; 256];
+    // SAFETY: name is live storage of the length given, and its last byte stays 0.
+    if unsafe { libc::gethostname(name.as_mut_ptr().cast(), name.len() - 1) } != 0 {
+        return None;
+    }
+    let name = std::ffi::CStr::from_bytes_until_nul(&name).ok()?;
+    let name = name.to_str().ok()?.split('.').next()?;
+    (!name.is_empty()).then(|| name.to_owned())
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+fn computer_name() -> Option<String> {
+    let name = std::fs::read_to_string("/proc/sys/kernel/hostname").ok()?;
+    Some(name.trim_end().to_owned())
+}
+
 impl SettingsState {
     pub(super) fn create_section(&mut self, app: String, section: &str) -> &mut SectionValues {
         let sections = self.apps.entry(app).or_default();
@@ -834,7 +854,7 @@ impl StandardHostServices {
     ) -> HalResult<T> {
         let _ = write;
         let capability = CapabilityId::ProcessEnv;
-        #[cfg(any(target_os = "linux", target_os = "wasi"))]
+        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "wasi"))]
         if self.native_process_enabled() || self.wasi_native() {
             use super::settings_file;
             let fault = |error: std::io::Error| {
@@ -919,9 +939,7 @@ impl StandardHostServices {
             if cfg!(target_os = "wasi") || self.files.is_virtual() {
                 return None;
             }
-            std::fs::read_to_string("/proc/sys/kernel/hostname")
-                .ok()
-                .map(|name| name.trim_end().into())
+            computer_name().map(Into::into)
         });
         // Windows gives a computer's name in capitals (Excel, portable-host-shm1 wshnet).
         let hostname = hostname.map(|name| name.to_ascii_uppercase());

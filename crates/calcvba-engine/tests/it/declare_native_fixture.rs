@@ -96,7 +96,6 @@ fn faithful_policy() -> HostPolicy {
     }
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn callback_policy(library: &Path) -> HostPolicy {
     let mut policy = faithful_policy();
     for (name, parameter) in [
@@ -283,7 +282,6 @@ fn a_library_that_cannot_be_loaded_is_error_48() {
     }
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[test]
 fn native_callbacks_sort_enumerate_and_keep_the_caller_error() {
     let fixture = Fixture::new();
@@ -298,7 +296,66 @@ fn native_callbacks_sort_enumerate_and_keep_the_caller_error() {
     );
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+/// A contract holds for the file that the Declare's Windows name finds, and for no other of that name.
+#[test]
+fn a_callback_contract_follows_the_library_that_a_windows_name_finds() {
+    let fixture = Fixture::new();
+    let library = fixture.compile("native_callbacks.c", "configured", "nat1_callbacks", 0);
+    let source = include_str!("../support/native_callbacks.bas")
+        .replace("NAT1_LIBRARY", "nat1_callbacks.dll");
+    let mut policy = HostPolicy {
+        native_library_dirs: vec![fixture.0.join("configured")],
+        ..callback_policy(&library)
+    };
+    assert_result(
+        &source,
+        policy.clone(),
+        PolicyMode::Full,
+        "-2,1,4,4|3:-2:4294967303;-1:4294967303;0:4294967303;|17|55:17:-2;-1;",
+    );
+    fixture.compile("native_callbacks.c", "first", "nat1_callbacks", 0);
+    policy
+        .native_library_dirs
+        .insert(0, fixture.0.join("first"));
+    let probe = r#"Private Declare PtrSafe Function CallProbe Lib "nat1_callbacks.dll" Alias "ProbeFault" (ByVal visit As LongPtr) As Long
+Public result As String
+
+Private Function VisitItem(ByVal item As Long, ByVal context As LongPtr) As Long
+    VisitItem = item
+End Function
+
+Public Sub Main()
+    Dim value As Long
+    value = 55
+    On Error Resume Next
+    value = CallProbe(AddressOf VisitItem)
+    result = CStr(Err.Number) & ":" & CStr(value)
+End Sub
+"#;
+    assert_result(probe, policy, PolicyMode::Full, "5:55");
+}
+
+/// A host can admit every function, as Excel does.
+#[test]
+fn a_host_can_let_every_function_take_address_of() {
+    let fixture = Fixture::new();
+    let library = fixture.compile("native_callbacks.c", "callbacks", "nat1_callbacks", 0);
+    let source = include_str!("../support/native_callbacks.bas").replace(
+        "NAT1_LIBRARY",
+        library.to_str().expect("UTF-8 fixture path"),
+    );
+    let policy = HostPolicy {
+        any_native_callback: true,
+        ..faithful_policy()
+    };
+    assert_result(
+        &source,
+        policy,
+        PolicyMode::Full,
+        "-2,1,4,4|3:-2:4294967303;-1:4294967303;0:4294967303;|17|55:17:-2;-1;",
+    );
+}
+
 #[test]
 fn address_of_requires_a_synchronous_native_contract() {
     let fixture = Fixture::new();
@@ -328,7 +385,6 @@ End Sub
     );
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[test]
 fn nested_linked_callbacks_keep_their_own_signature() {
     use calcvba_symbol::manifest as sym;
@@ -409,7 +465,6 @@ End Sub
     }
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[test]
 fn native_callback_on_another_thread_cannot_enter_vba() {
     let fixture = Fixture::new();

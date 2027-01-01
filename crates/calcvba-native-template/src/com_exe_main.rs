@@ -1,10 +1,10 @@
 //! Out-of-process COM startup. All VBA entries are already compiled in this
 //! image; this binary contains no source loader, interpreter or JIT.
-#[cfg(windows)]
+#[cfg(all(windows, target_arch = "x86_64"))]
 mod registration;
-#[cfg(windows)]
+#[cfg(all(windows, target_arch = "x86_64"))]
 mod server;
-#[cfg(windows)]
+#[cfg(all(windows, target_arch = "x86_64"))]
 fn main() -> std::process::ExitCode {
     calcvba_native_template::retain_native_helpers();
     match server::run() {
@@ -15,7 +15,7 @@ fn main() -> std::process::ExitCode {
         }
     }
 }
-#[cfg(not(windows))]
+#[cfg(not(all(windows, target_arch = "x86_64")))]
 fn main() {
     eprintln!("CalcVBA COM executable templates require Windows");
     std::process::exit(1);

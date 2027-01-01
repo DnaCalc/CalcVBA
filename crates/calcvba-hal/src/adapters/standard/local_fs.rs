@@ -1,4 +1,7 @@
-use super::virtual_fs::VirtualFileSystem;
+use super::{
+    disk_names::{whole_name, whole_path},
+    virtual_fs::VirtualFileSystem,
+};
 use std::{
     cell::RefCell,
     ffi::OsString,
@@ -118,7 +121,7 @@ impl LocalFileSystem {
             }
             return Err(io::ErrorKind::NotFound.into());
         }
-        fs::canonicalize(path)
+        fs::canonicalize(path).map(whole_path)
     }
 
     pub(super) fn names(&self, path: &Path) -> io::Result<Vec<OsString>> {
@@ -126,7 +129,7 @@ impl LocalFileSystem {
             return tree.borrow().names(path);
         }
         fs::read_dir(path)?
-            .map(|entry| entry.map(|entry| entry.file_name()))
+            .map(|entry| entry.map(|entry| whole_name(path, entry.file_name())))
             .collect()
     }
 

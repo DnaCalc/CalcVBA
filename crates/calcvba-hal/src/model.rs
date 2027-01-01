@@ -169,14 +169,18 @@ pub struct HostPolicy {
     /// Directories searched for a Declare library name without a path on Linux and macOS.
     /// The host puts the workbook directory before any additional configured directories.
     pub native_library_dirs: Vec<std::path::PathBuf>,
-    /// Linux native callback contracts, keyed by absolute library path, exported name and
+    /// Native callback contracts of Linux and macOS, keyed by absolute library path, exported name and
     /// zero-based parameter index. The function must finish using the callback before returning.
+    /// The path is that of the file [`HostPolicy::native_library`] finds for the Declare.
     pub synchronous_native_callbacks:
         std::collections::BTreeSet<(std::path::PathBuf, String, usize)>,
     /// `FileSystemObject.GetStandardStream` gives this process's own streams off Windows, as
     /// Microsoft's class does there. For a program with a command line of its own: a server or
     /// an editor's helper may speak a protocol on them.
     pub standard_streams: bool,
+    /// Every function that a Declare may call on Linux and macOS may take `AddressOf`, as in Excel, without a
+    /// contract of its own. The address still ends with the call: a function that uses it later ends the process.
+    pub any_native_callback: bool,
     pub allow_com_activation: bool,
     pub deterministic_mode: bool,
     pub ui_virtualization: UiVirtualizationMode,
@@ -206,6 +210,13 @@ pub struct WindowsDriveMount {
 }
 
 impl HostPolicy {
+    /// The file that a Declare's library name stands for on Linux and macOS: a path or a name with the
+    /// system's own ending as it is, else the first match for a Windows name in `native_library_dirs`.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub fn native_library(&self, name: &str) -> Option<std::path::PathBuf> {
+        calcvba_com::windows_ffi_bridge::declared_library_file(name, &self.native_library_dirs)
+    }
+
     /// Enable the native host services for ordinary Office-style execution.
     pub fn native() -> Self {
         Self {
@@ -227,6 +238,7 @@ impl HostPolicy {
             native_library_dirs: Vec::new(),
             synchronous_native_callbacks: Default::default(),
             standard_streams: false,
+            any_native_callback: false,
             allow_com_activation: true,
             deterministic_mode: false,
             ui_virtualization: UiVirtualizationMode::Disabled,
@@ -374,6 +386,7 @@ impl Default for HostPolicy {
             native_library_dirs: Vec::new(),
             synchronous_native_callbacks: Default::default(),
             standard_streams: false,
+            any_native_callback: false,
             allow_com_activation: true,
             deterministic_mode: true,
             ui_virtualization: UiVirtualizationMode::ScriptedResponses,
@@ -478,18 +491,20 @@ mod tests {
         let macos = host_backed_profile_matches_host(HalProfileId::MacOs);
         let wasm = host_backed_profile_matches_host(HalProfileId::Wasm);
         let null = host_backed_profile_matches_host(HalProfileId::Null);
-        assert!(!macos);
         assert!(!wasm);
         assert!(!null);
         if cfg!(target_os = "windows") {
             assert!(windows);
             assert!(!linux);
+            assert!(!macos);
         } else if cfg!(target_os = "linux") {
             assert!(!windows);
             assert!(linux);
+            assert!(!macos);
         } else {
             assert!(!windows);
             assert!(!linux);
+            assert_eq!(macos, cfg!(target_os = "macos"));
         }
     }
 }

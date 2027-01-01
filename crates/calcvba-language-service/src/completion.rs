@@ -283,7 +283,8 @@ fn key_id(
     key: &SymbolKey,
     library: bool,
 ) -> Option<String> {
-    (library || resolver.ws.has_bound_symbol(key)).then(|| symbol_id(kind, key))
+    (library || resolver.ws.has_bound_symbol(resolver.analysis.project, key))
+        .then(|| symbol_id(kind, key))
 }
 
 fn symbol_label(resolver: &Resolver<'_>, symbol: SymbolId) -> Option<String> {
@@ -373,7 +374,7 @@ fn scope_items(
                     let id = resolver
                         .ws
                         .bound_at(view.module, crate::syntax::token_range(token).start)
-                        .map(|bound| resolver.ws.symbol_of(&bound.symbol).id);
+                        .map(|bound| resolver.ws.symbol_of(bound.project, &bound.symbol).id);
                     add(items, name, NameKind::Variable, id);
                 }
             }

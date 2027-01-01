@@ -24,6 +24,7 @@ pub use calcvba_automation::extended;
 pub mod events;
 pub use calcvba_automation::live_counters;
 mod listener;
+pub mod local_time;
 pub mod object_owner;
 pub mod object_ref;
 pub use calcvba_automation::oleaut;

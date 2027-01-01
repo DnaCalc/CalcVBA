@@ -3,10 +3,13 @@
 
 use std::collections::{HashMap, HashSet};
 
-use calcvba_bundle::ProcedureKind;
-use calcvba_bundle::coreir::{CoreClass, CoreLocal, CoreParam, CoreProc, CoreStmt, LocalId};
+use calcvba_bundle::coreir::{
+    CoreClass, CoreClassMethod, CoreLocal, CoreParam, CorePlace, CoreProc, CoreStmt, CoreValue,
+    LocalId, ProcId,
+};
+use calcvba_bundle::{AssignmentIntent, AssignmentTargetKind, ProcedureKind, ProjectMemberKind};
 use calcvba_symbol::manifest::ModuleKind;
-use calcvba_symbol::model::{ScopeKind, SymbolImpl, SymbolKind, fold_identifier};
+use calcvba_symbol::model::{ScopeKind, SymbolImpl, SymbolKind, Visibility, fold_identifier};
 use calcvba_symbol::signature::VarTypeRef;
 use calcvba_syntax::{SyntaxKind, SyntaxNode};
 
@@ -217,6 +220,85 @@ impl<'a> Lower<'a> {
         Ok(())
     }
 
+    /// Give each `Public WithEvents` variable of a class the accessors that a late-bound caller
+    /// finds it by: `Form.TextBox1` where `Form` is an Object. Its value is kept beside the
+    /// instance's fields, with the event routes, so it can't be a field that is read directly.
+    pub(crate) fn attach_event_variable_accessors(
+        &self,
+        classes: &mut [CoreClass],
+        procs: &mut Vec<CoreProc>,
+    ) -> Result<(), BindError> {
+        for module in self.env.modules() {
+            let Some(class) = crate::ids::class_name_for(self.manifest, module.module_name)
+                .and_then(|name| self.ids.class_of.get(&fold_identifier(&name)).copied())
+                .and_then(|id| classes.get_mut(id.0))
+            else {
+                continue;
+            };
+            let symbols = &self.env.symbols;
+            for id in symbols.symbols_in_scope(module.module_scope)? {
+                let (Some(symbol), Some(&binding)) =
+                    (symbols.symbol(id), self.ids.withevents_binding_of.get(&id))
+                else {
+                    continue;
+                };
+                if symbol.visibility != Some(Visibility::Public) {
+                    continue;
+                }
+                let name = symbols
+                    .name(symbol.name)
+                    .map(|name| name.first_spelling.clone())
+                    .unwrap_or_default();
+                let ty = match &symbol.imp {
+                    SymbolImpl::DeclaredType(ty) => {
+                        crate::ids::normalize_declared_type(self.env, ty.clone())
+                    }
+                    _ => VarTypeRef::Variant,
+                };
+                let dispid = class
+                    .methods
+                    .iter()
+                    .filter_map(|method| method.dispid)
+                    .chain(class.fields.iter().filter_map(|field| field.dispid))
+                    .fold(0x6003_0000, |next, own| next.max(own.saturating_add(1)));
+                let slot = class
+                    .methods
+                    .iter()
+                    .filter_map(|method| method.vtable_slot)
+                    .chain(class.fields.iter().flat_map(|field| {
+                        [
+                            field.get_vtable_slot,
+                            field.put_vtable_slot,
+                            field.putref_vtable_slot,
+                        ]
+                        .into_iter()
+                        .flatten()
+                    }))
+                    .fold(7, |next: u16, own| next.max(own.saturating_add(1)));
+                for (at, kind) in [
+                    ProjectMemberKind::PropertyGet,
+                    ProjectMemberKind::PropertySet,
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    class.methods.push(CoreClassMethod {
+                        externally_visible: true,
+                        name: name.clone(),
+                        kind,
+                        proc: ProcId(procs.len()),
+                        dispid: Some(dispid),
+                        vtable_slot: Some(slot.saturating_add(at as u16)),
+                        is_default_member: false,
+                        is_enumerator_member: false,
+                    });
+                    procs.push(event_variable_accessor(&name, &ty, binding, kind));
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn synthetic_class_initialize_proc(
         &'a self,
         module_scope: calcvba_symbol::model::ScopeId,
@@ -254,6 +336,69 @@ impl<'a> Lower<'a> {
             label_lines: Vec::new(),
             body,
         }))
+    }
+}
+
+/// The procedure that reads, or sets, the `WithEvents` variable `name` of its instance.
+fn event_variable_accessor(
+    name: &str,
+    ty: &VarTypeRef,
+    binding: i32,
+    kind: ProjectMemberKind,
+) -> CoreProc {
+    let param = |name: &str, ty: VarTypeRef| CoreParam {
+        default: None,
+        name: name.to_string(),
+        ty,
+        optional: false,
+        by_ref: false,
+        variadic: false,
+    };
+    let variable = CorePlace::WithEvents {
+        owner: Box::new(CoreValue::Load(CorePlace::Local(LocalId(0)))),
+        binding,
+    };
+    let other = CorePlace::Local(LocalId(1));
+    let reads = kind == ProjectMemberKind::PropertyGet;
+    let (place, value) = if reads {
+        (other, CoreValue::Load(variable))
+    } else {
+        (variable, CoreValue::Load(other))
+    };
+    let mut params = vec![param("Me", VarTypeRef::Variant)];
+    let mut locals = Vec::new();
+    if reads {
+        locals.push(CoreLocal {
+            name: name.to_string(),
+            ty: ty.clone(),
+            array_element: None,
+        });
+    } else {
+        params.push(param("Value", ty.clone()));
+    }
+    CoreProc {
+        module: String::new(),
+        name: name.to_string(),
+        kind: if reads {
+            ProcedureKind::PropertyGet
+        } else {
+            ProcedureKind::PropertySet
+        },
+        params,
+        locals,
+        return_local: reads.then_some(LocalId(1)),
+        label_lines: Vec::new(),
+        body: vec![CoreStmt::Assign {
+            place,
+            value,
+            intent: AssignmentIntent::Set,
+            target_kind: AssignmentTargetKind::Object,
+            target_name: name.to_string(),
+            target_type_name: match ty {
+                VarTypeRef::Object(class) => class.clone(),
+                _ => "Object".to_string(),
+            },
+        }],
     }
 }
 

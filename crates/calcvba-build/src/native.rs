@@ -234,6 +234,83 @@ fn native_body_imports(
     })
 }
 
+/// The line of `source`, from 1, that declares the procedure `name`. Comments and texts declare nothing.
+fn declaration_line(source: &str, name: &str) -> Option<usize> {
+    use calcvba_syntax::SyntaxKind;
+    let (mut line, mut start) = (1, 1);
+    let mut words: Vec<&str> = Vec::new();
+    for (kind, text) in calcvba_syntax::lexer::tokenize(source) {
+        match kind {
+            SyntaxKind::Whitespace | SyntaxKind::Comment | SyntaxKind::LineContinuation => {}
+            SyntaxKind::Newline => words.clear(),
+            _ => {
+                let is = |back: usize, wanted: &[&str]| {
+                    let word = words.len().checked_sub(back).map(|at| words[at]);
+                    word.is_some_and(|word| wanted.iter().any(|w| word.eq_ignore_ascii_case(w)))
+                };
+                if text.eq_ignore_ascii_case(name)
+                    && (is(1, &["Sub", "Function"])
+                        || is(1, &["Get", "Let", "Set"]) && is(2, &["Property"]))
+                {
+                    return Some(start);
+                }
+                if words.is_empty() {
+                    start = line;
+                }
+                words.push(text);
+            }
+        }
+        line += text.matches('\n').count();
+    }
+    None
+}
+
+/// What to add to `message` when the refused procedure uses the objects of the application
+/// around it, as `Range` and `ActiveSheet` do without an object before them, and what is
+/// refused is a call to a COM object. The native compiler names only the call's signature.
+fn needs_host(program: &calcvba_ir::CalcProgram, message: &str) -> Option<String> {
+    use calcvba_ir::{CalcCallArg, CalcConst, CalcInst, CalcNativeCallee, CalcOperand};
+    if !message.contains("typed COM") && !message.contains("typed host") {
+        return None;
+    }
+    let class = program
+        .funcs
+        .iter()
+        .filter(|function| message.contains(&format!("procedure {}:", function.name)))
+        .flat_map(|function| &function.blocks)
+        .flat_map(|block| &block.instrs)
+        .find_map(|instruction| match instruction {
+            CalcInst::CallNative {
+                callee: CalcNativeCallee::Builtin(calcvba_bundle::NativeImplId::AppObject),
+                args,
+                ..
+            } => match args.first() {
+                Some(CalcCallArg::Operand(CalcOperand::Const(CalcConst::Str(class)))) => {
+                    Some(class.to_ascii_uppercase())
+                }
+                _ => None,
+            },
+            _ => None,
+        })?;
+    // The class is the CLSID of the library's `Global`.
+    let host = match class.as_str() {
+        "{00020812-0000-0000-C000-000000000046}" => "Excel",
+        "{000209B9-0000-0000-C000-000000000046}" => "Word",
+        _ => {
+            return Some(
+                "This code uses the own objects of the application it was written for, which are \
+                 there only when it runs in that application"
+                    .to_owned(),
+            );
+        }
+    };
+    Some(format!(
+        "This code uses {host}'s own objects, which are there only when it runs in {host}: a \
+         built program starts {host} with CreateObject(\"{host}.Application\") and works on the \
+         object that returns"
+    ))
+}
+
 /// Compile procedure bodies without publishing a DLL. The conformance census
 /// uses exactly the same compiler and runtime imports as NativeLibrary builds.
 pub fn check_native_program(
@@ -474,19 +551,7 @@ fn build_native_artifact(
                 } else {
                     "optional signature"
                 };
-                let line = module
-                    .source
-                    .lines()
-                    .position(|line| {
-                        line.split_whitespace().any(|word| {
-                            word.eq_ignore_ascii_case("Function")
-                                || word.eq_ignore_ascii_case("Sub")
-                        }) && line
-                            .to_ascii_lowercase()
-                            .contains(&selected.procedure_name.to_ascii_lowercase())
-                    })
-                    .unwrap_or(0)
-                    + 1;
+                let line = declaration_line(&module.source, &selected.procedure_name).unwrap_or(1);
                 return Err(native_error(format!(
                     "{}:{line}:1: native export procedure {}: {kind} requires a fixed foreign ABI",
                     module.module_name, func.name
@@ -543,36 +608,21 @@ fn build_native_artifact(
         &foreign_states,
     )
     .map_err(|error| {
-        let message = error.to_string();
-        for source in &loaded.manifest.modules {
-            for (index, line) in source.source.lines().enumerate() {
-                let words: Vec<_> = line
-                    .split(|c: char| !c.is_alphanumeric() && c != '_')
-                    .filter(|w| !w.is_empty())
-                    .collect();
-                for triple in words.windows(3) {
-                    if triple[0].eq_ignore_ascii_case("Property")
-                        && message.contains(&format!("procedure {}:", triple[2]))
-                    {
-                        return native_error(format!(
-                            "{}:{}:1: {message}",
-                            source.module_name,
-                            index + 1
-                        ));
-                    }
-                }
-                for pair in words.windows(2) {
-                    if (pair[0].eq_ignore_ascii_case("Function")
-                        || pair[0].eq_ignore_ascii_case("Sub"))
-                        && message.contains(&format!("procedure {}:", pair[1]))
-                    {
-                        return native_error(format!(
-                            "{}:{}:1: {message}",
-                            source.module_name,
-                            index + 1
-                        ));
-                    }
-                }
+        let mut message = error.to_string();
+        if let Some(why) = needs_host(program, &message) {
+            message = format!("{message}. {why}");
+        }
+        if let calcvba_jit::JitError::UnsupportedIn { procedure, .. } = &error {
+            let calcvba_jit::ProcedureName { module, name } = &**procedure;
+            // The loader's own module that starts the program has a `Sub Main` too.
+            let mut modules = loaded.manifest.modules.iter().filter(|unit| {
+                !unit.module_name.starts_with("__OxVba")
+                    && (module.is_empty() || unit.module_name.eq_ignore_ascii_case(module))
+            });
+            if let Some((unit, line)) =
+                modules.find_map(|unit| Some((unit, declaration_line(&unit.source, name)?)))
+            {
+                return native_error(format!("{}:{line}:1: {message}", unit.module_name));
             }
         }
         let origin = loaded

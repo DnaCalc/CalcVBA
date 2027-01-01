@@ -196,6 +196,17 @@ fn calls_in_place(place: &coreir::CorePlace) -> Vec<&CoreValue> {
     found
 }
 
+/// The array indexes and objects in `place` that a call may change: all but constants.
+fn changing_in_place(place: &coreir::CorePlace) -> Vec<&CoreValue> {
+    let mut found = Vec::new();
+    each_part_of_place(place, &mut |part| {
+        if !matches!(part, CoreValue::Const(_)) {
+            found.push(part);
+        }
+    });
+    found
+}
+
 /// Whether evaluating `value` calls something other than the runtime itself.
 pub(super) fn has_call(value: &CoreValue) -> bool {
     if let CoreValue::Call { callee, .. } = value
@@ -342,21 +353,44 @@ impl<'a> Lowerer<'a> {
         self.hold(&calls_in_place(place))
     }
 
-    /// What [`Self::hold_place`] found for `place`, to be used for a copy of it.
-    pub(super) fn held_in(&self, place: &coreir::CorePlace) -> Vec<(CalcOperand, CalcTy)> {
-        (calls_in_place(place).into_iter())
-            .filter_map(|part| self.ready.get(&std::ptr::from_ref(part)).cloned())
-            .collect()
+    /// Fix where `place` is for a call that gets a copy of it: what the callee does to an index
+    /// or object variable must not send the copy back to another place. Answers the parts for
+    /// [`Self::store_to_copy`].
+    pub(super) fn hold_argument_place(
+        &mut self,
+        place: &coreir::CorePlace,
+    ) -> Result<Vec<(CalcOperand, CalcTy)>> {
+        self.hold_place(place)?;
+        let mut held = Vec::new();
+        for part in changing_in_place(place) {
+            let key = std::ptr::from_ref(part);
+            let (value, ty) = match self.ready.get(&key) {
+                Some(ready) => ready.clone(),
+                None => self.lower_value_to(part, NumericCoerceTarget::Long)?,
+            };
+            // Reading a variable gives the variable.
+            let value = match value {
+                CalcOperand::Use(CalcPlace::Local(_) | CalcPlace::Global(_)) => {
+                    let copy = CalcPlace::Temp(self.new_temp(ty.clone()));
+                    self.emit(CalcInst::Assign { dst: copy, value });
+                    CalcOperand::Use(copy)
+                }
+                other => other,
+            };
+            self.ready.insert(key, (value.clone(), ty.clone()));
+            held.push((value, ty));
+        }
+        Ok(held)
     }
 
-    /// Store in `place`, a copy of the one that `held` is from.
+    /// Store in `place`, a copy of the one whose parts [`Self::hold_argument_place`] answered.
     pub(super) fn store_to_copy(
         &mut self,
         place: &coreir::CorePlace,
         held: Vec<(CalcOperand, CalcTy)>,
         value: CalcOperand,
     ) -> Result<()> {
-        let parts: Vec<_> = calls_in_place(place)
+        let parts: Vec<_> = changing_in_place(place)
             .into_iter()
             .map(std::ptr::from_ref)
             .collect();

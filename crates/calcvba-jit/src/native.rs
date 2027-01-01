@@ -177,7 +177,13 @@ fn passes_other_byref_type(
 }
 
 fn problem(func: &CalcFunc, detail: impl std::fmt::Display) -> JitError {
-    JitError::unsupported(format!("native export procedure {}: {detail}", func.name))
+    JitError::UnsupportedIn {
+        procedure: Box::new(crate::error::ProcedureName {
+            module: func.lines.module.clone(),
+            name: func.name.clone(),
+        }),
+        what: format!("native export procedure {}: {detail}", func.name),
+    }
 }
 fn numeric(ty: ScalarType) -> bool {
     basic_numeric(ty) || extended_numeric(ty)

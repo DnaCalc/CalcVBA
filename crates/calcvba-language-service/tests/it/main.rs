@@ -17,6 +17,7 @@ mod pretty;
 mod projects;
 mod rename;
 mod robustness;
+mod same_names;
 mod signature;
 mod snapshots;
 mod symbols;

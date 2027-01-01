@@ -3759,7 +3759,12 @@ impl<'a> Lowerer<'a> {
                 Some(ArgWriteback::Release(CalcPlace::Temp(t))),
             ))
         } else {
-            let (temp, writeback) = self.copy_in_place(place)?;
+            // The copy has the place's type, so that the callee converts what it assigns to that
+            // type, as it does through a reference.
+            let ty = self
+                .byref_reference_ty(place)
+                .filter(|ty| ty.is_byref_variant_reference() && !matches!(ty, CalcTy::Array(..)));
+            let (temp, writeback) = self.copy_in_place_as(place, ty)?;
             Ok((temp, Some(writeback)))
         }
     }

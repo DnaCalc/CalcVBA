@@ -170,7 +170,10 @@ fn passes_other_byref_type(
             let declared = match place {
                 CalcPlace::Local(id) => &caller.locals[id.0].ty,
                 CalcPlace::Global(id) => &program.globals[id.0].ty,
-                CalcPlace::Temp(_) => return false,
+                // A copy of an element or field has that one's type; one of a Variant may
+                // stand for any value.
+                CalcPlace::Temp(id) if caller.temps[id.0] == CalcTy::Variant => return false,
+                CalcPlace::Temp(id) => &caller.temps[id.0],
             };
             calcvba_rt_abi::require_byref_type(parameter, declared, None).is_err()
         })

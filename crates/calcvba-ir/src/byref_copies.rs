@@ -258,6 +258,14 @@ fn access(inst: &CalcInst, parameter: CalcPlace, ty: &CalcTy) -> Access {
         {
             Access::Direct
         }
+        // The end test of a For loop compares the counter with Variants.
+        CalcInst::Compare {
+            coercion: calcvba_bundle::ComparisonCoercion::Strict,
+            ..
+        } => Access::Temporary {
+            fill: true,
+            store: writes,
+        },
         // A long text is not copied to be read.
         CalcInst::Concat { .. }
         | CalcInst::Compare { .. }

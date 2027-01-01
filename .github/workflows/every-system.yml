@@ -57,7 +57,7 @@ jobs:
           {
             echo '```text'
             echo "TESTS RESULT ${{ matrix.machine }}: $passed passed, $failed failed"
-            grep -hE '^test .* FAILED$|^error(\[|:)|process didn.t exit successfully' "$log" | cut -c1-400 | head -100
+            grep -hE '^test .* FAILED$|^error(\[|:)|process didn.t exit successfully' "$log" | cut -c1-400 | head -100 || true
             echo '```'
           } | tee -a "$GITHUB_STEP_SUMMARY"
       - if: always()

@@ -168,6 +168,26 @@ fn an_error_with_a_referenced_project_is_in_the_file_of_the_project_that_has_it(
     }
 }
 
+// The error comes before the build makes or registers anything.
+#[test]
+fn a_com_servers_compile_error_has_its_file_and_line() {
+    let class = "VERSION 1.0 CLASS\r\nBEGIN\r\n  MultiUse = -1  'True\r\nEND\r\nAttribute VB_Name = \"Counter\"\r\nOption Explicit\r\nPublic Sub Add()\r\n    total = 1\r\nEnd Sub\r\n";
+    let project = Project::new("com-server", "", &[("Counter.cls", class)]);
+    fs::write(
+        project.0.join("P.basproj"),
+        "<Project Sdk=\"CalcVBA.Sdk\"><PropertyGroup><OutputType>ComServer</OutputType>\
+         <ProjectName>P</ProjectName></PropertyGroup>\
+         <ItemGroup><ClassModule Include=\"Counter.cls\"/></ItemGroup></Project>",
+    )
+    .unwrap();
+    let error = project.error("ComServer");
+    assert_eq!(
+        error["message"],
+        "WrappedComServer build failed: Variable not defined: total"
+    );
+    assert_place(&error, &project.0.join("Counter.cls"), 8, 5);
+}
+
 #[test]
 fn an_error_about_no_place_has_none() {
     let main = "Attribute VB_Name = \"Main\"\r\nSub Other()\r\nEnd Sub\r\n";

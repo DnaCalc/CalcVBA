@@ -611,7 +611,7 @@ fn run_build(args: Vec<String>) {
     }
 
     match calcvba_build::build_wrapped_com_server(&calcvba_build::WrappedComServerBuildOptions {
-        project_path: parsed.project_path,
+        project_path: parsed.project_path.clone(),
         out_dir: parsed.out_dir,
         compile_dll: true,
         comhost_dll_path: None,
@@ -627,11 +627,9 @@ fn run_build(args: Vec<String>) {
             println!("TLB_TARGET:{}", output.tlb_target_path.display());
         }
         Err(err) => {
-            let diagnostic = Diagnostic::error(
-                "BUILD-E-WRAPPED-COM-SERVER",
-                DiagnosticPhase::Host,
-                format!("WrappedComServer build failed: {err}"),
-            );
+            let mut diagnostic =
+                build_diagnostic("BUILD-E-WRAPPED-COM-SERVER", &parsed.project_path, &err);
+            diagnostic.message = format!("WrappedComServer build failed: {err}");
             emit_diagnostic("calcvba-cli build", &diagnostic, parsed.diagnostic_format);
             std::process::exit(1);
         }

@@ -304,7 +304,18 @@ true` in `initialize`. For another client the second open is
   `duplicate_project`. An Office file opens all the same when a workbook it
   references has the name of one already there; that reference is then not
   found.
+- What other open projects reference is no reason to refuse an open, whoever
+  opened them. A project opened this way can have the name of one that
+  another project already sees through its references: for that other one
+  the reference is not found, and for the project that has it, it is.
 - A reference with a file is found by that file, not by its name.
+- A reference without one (`workspace.open_inline`) keeps the project it
+  found, whatever else of the name opens. When that one closes it is not
+  found, though another of the name may be open, until a project of the
+  name opens again: it then takes that one.
+- `project.set_references` is also `duplicate_project` when another open
+  project, which references this one, would come to see two projects of one
+  name. The message names that project, and its file.
 
 ## Symbols
 

@@ -25,17 +25,14 @@ environment variable `CALCVBA_SERVICE`).
 - **A single file** that no project includes: it is checked by itself, with
   Excel's and Office's object models.
 
-**Two workbooks at a time.** Most workbooks call their project `VBAProject`, and
-the shared service takes only one open project of a name. The editor then says
-`Cannot open …: a project named VBAProject is already open`, and checks each
-file of the second folder by itself, so names from the other modules show as
-errors. There are two ways round it:
-
-- Give the second project another name before you open it: change
-  `<ProjectName>` in its `.basproj` file. The workbook you write from it has
-  that name too, and code that spells out `VBAProject.` needs the new one.
-- Start the second editor with `CALCVBA_SERVICE=off`. The name stays, and that
-  editor shares its text with no other program.
+**Two workbooks at a time.** Most workbooks call their project `VBAProject`.
+Projects of one name can be open side by side, in one editor or in several, and
+each keeps its own modules. Only a project that references another of its own
+name, or two of one name, directly or not, is not opened: its code could not
+tell them apart. The editor then says `Cannot open …`, and checks each file of
+that folder by itself. Give one of the projects another name: change
+`<ProjectName>` in its `.basproj` file, and any code that spells the old name
+out.
 
 Source files are UTF-8.
 
@@ -123,4 +120,7 @@ Set `CALCVBA_SERVICE=off` to keep an editor's text to itself.
 - There is no completion after `Worksheets(1).`, which Excel declares as
   `Object`; a variable declared `As Worksheet` has it.
 - Files changed by another program are read again only if the editor reports
-  them (LSP's `workspace/didChangeWatchedFiles`).
+  them (LSP's `workspace/didChangeWatchedFiles`). A project file is also read
+  again without that, as in Neovim on Linux: at your next edit, or the next
+  thing the editor asks. So is a new one, for the files you have open that are
+  in no project yet.

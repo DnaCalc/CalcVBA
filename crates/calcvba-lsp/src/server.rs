@@ -5,6 +5,7 @@ use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError};
+use std::time::{Duration, Instant, SystemTime};
 
 use serde_json::{Value, json};
 
@@ -25,6 +26,8 @@ const REQUEST_FAILED: i64 = -32803;
 /// How far above a file its project file is looked for, when the editor has no
 /// folder open.
 const PARENTS: usize = 4;
+/// How long to wait before looking again for a project file that is new.
+const LOOK_AGAIN: Duration = Duration::from_secs(1);
 /// The most names a search over the workspace answers.
 const SYMBOL_LIMIT: usize = 500;
 
@@ -66,6 +69,10 @@ pub(crate) struct Server {
     service_gone: bool,
     can_apply_edits: bool,
     can_watch_files: bool,
+    /// The folders whose changed files the editor reports.
+    watched: Vec<PathBuf>,
+    /// When the folders of the files in no project were last looked through.
+    looked: Option<Instant>,
     folders: Vec<PathBuf>,
     /// The documents the editor has open.
     documents: HashMap<String, Document>,
@@ -73,8 +80,14 @@ pub(crate) struct Server {
     unsent: BTreeSet<String>,
     /// Every module of the open projects, by [`ModuleName::key`].
     modules: HashMap<String, Module>,
+    /// The projects made for one file each ([`Self::open_alone`]), by [`ProjectName::key`].
+    alone: HashSet<String>,
+    /// The file each open project was read from, by [`ProjectName::key`].
+    project_paths: HashMap<String, String>,
     /// The project files opened or tried, with the project each gave.
     project_files: HashMap<PathBuf, Option<ProjectName>>,
+    /// Each of those files as it was when it was read.
+    project_stamps: HashMap<PathBuf, Option<Stamp>>,
     /// Modules whose text another client changed and no file has.
     changed_elsewhere: HashSet<String>,
     /// Diagnostics by [`ProjectName::key`], then by document.
@@ -93,6 +106,14 @@ fn document_key(uri: &str) -> String {
 fn path_key(path: &Path) -> String {
     let real = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     real.to_string_lossy().into_owned()
+}
+
+/// When a file was last written, and its length.
+type Stamp = (SystemTime, u64);
+
+fn stamp(path: &Path) -> Option<Stamp> {
+    let file = std::fs::metadata(path).ok()?;
+    Some((file.modified().ok()?, file.len()))
 }
 
 fn is_project_file(path: &Path) -> bool {
@@ -117,11 +138,16 @@ impl Server {
             service_gone: false,
             can_apply_edits: false,
             can_watch_files: false,
+            watched: Vec::new(),
+            looked: None,
             folders: Vec::new(),
             documents: HashMap::new(),
             unsent: BTreeSet::new(),
             modules: HashMap::new(),
+            alone: HashSet::new(),
+            project_paths: HashMap::new(),
             project_files: HashMap::new(),
+            project_stamps: HashMap::new(),
             changed_elsewhere: HashSet::new(),
             diagnostics: HashMap::new(),
         }
@@ -275,6 +301,7 @@ impl Server {
                 Ok(Value::Null)
             }
             _ => {
+                self.look_at_project_files();
                 self.send_edits();
                 self.request(method, params)
             }
@@ -316,6 +343,9 @@ impl Server {
             .filter_map(uri::to_path)
             .collect();
         self.folders.dedup();
+        if self.can_watch_files {
+            self.watched = self.folders.iter().map(|f| real_path(f)).collect();
+        }
         Ok(json!({
             "serverInfo": {"name": "calcvba-lsp", "version": env!("CARGO_PKG_VERSION")},
             "capabilities": {
@@ -344,6 +374,9 @@ impl Server {
     fn notification(&mut self, method: &str, params: &Value) {
         let document = &params["textDocument"];
         let key = document["uri"].as_str().map(document_key);
+        if key.is_some() {
+            self.look_at_project_files();
+        }
         match (method, key) {
             ("initialized", _) => self.start_workspace(),
             ("textDocument/didOpen", Some(key)) => self.did_open(&key, document),
@@ -402,7 +435,7 @@ impl Server {
 
     /// Open the project files in `folder` that were not tried before.
     fn open_projects_in(&mut self, folder: &Path) {
-        let Ok(entries) = std::fs::read_dir(folder) else {
+        let Ok(entries) = std::fs::read_dir(real_path(folder)) else {
             return;
         };
         let mut files: Vec<PathBuf> = entries
@@ -419,6 +452,7 @@ impl Server {
 
     fn open_project(&mut self, file: &Path) {
         self.project_files.insert(file.to_path_buf(), None);
+        self.project_stamps.insert(file.to_path_buf(), stamp(file));
         match self.call("workspace.open", json!({"path": file.to_string_lossy()})) {
             Ok(data) => {
                 self.learn_projects(&data);
@@ -429,17 +463,20 @@ impl Server {
                 self.project_files.insert(file.to_path_buf(), project);
             }
             Err(error) => {
-                self.warn(&format!(
-                    "Cannot open {}: {}",
-                    file.display(),
-                    error.message
-                ));
+                let file = file.display().to_string();
+                let file = file.replace(r"\\?\UNC\", r"\\").replace(r"\\?\", "");
+                self.warn(&format!("Cannot open {file}: {}", error.message));
             }
         }
     }
 
     fn learn_projects(&mut self, data: &Value) {
         for project in data["projects"].as_array().into_iter().flatten() {
+            if let (Some(name), Some(path)) =
+                (ProjectName::of(project, "name"), project["path"].as_str())
+            {
+                self.project_paths.insert(name.key(), path.to_string());
+            }
             for info in project["modules"].as_array().into_iter().flatten() {
                 self.learn_module(info, None);
             }
@@ -459,12 +496,19 @@ impl Server {
     }
 
     /// The module a document is. A file two projects include is a module of
-    /// each: the first by its key, so the answer does not change.
+    /// each: the first by its name, then by its project's file. Both stay when
+    /// a project is read again; its id does not. A project made for the file
+    /// alone comes after any that includes it.
     fn module_of(&self, key: &str) -> Option<ModuleName> {
         self.modules
             .values()
             .filter(|m| m.document.as_deref() == Some(key))
-            .min_by_key(|m| m.name.key())
+            .min_by_key(|m| {
+                let project = m.name.project.key();
+                let path = self.project_paths.get(&project);
+                let alone = self.alone.contains(&project);
+                (alone, m.name.qualified().to_lowercase(), path, project)
+            })
             .map(|m| m.name.clone())
     }
 
@@ -483,10 +527,17 @@ impl Server {
         }
     }
 
+    /// The module of a file in a project that includes it, not one made for
+    /// the file alone.
+    fn included_module(&self, key: &str) -> Option<ModuleName> {
+        self.module_of(key)
+            .filter(|module| !self.alone.contains(&module.project.key()))
+    }
+
     /// Find the module of a file: in the open projects, or in a project file
     /// beside it or above it.
     fn find_module(&mut self, key: &str) -> Option<ModuleName> {
-        if let Some(module) = self.module_of(key) {
+        if let Some(module) = self.included_module(key) {
             return Some(module);
         }
         let path = Path::new(key);
@@ -500,7 +551,7 @@ impl Server {
                 break;
             }
             self.open_projects_in(folder);
-            if let Some(module) = self.module_of(key) {
+            if let Some(module) = self.included_module(key) {
                 return Some(module);
             }
             if top.is_some_and(|top| folder == top) {
@@ -542,7 +593,9 @@ impl Server {
         let mut args = match opened {
             Ok(data) => {
                 self.learn_module(&data["projects"][0]["modules"][0], Some(key));
-                ProjectName::of(&data["projects"][0], "name")?.args()
+                let project = ProjectName::of(&data["projects"][0], "name")?;
+                self.alone.insert(project.key());
+                project.args()
             }
             Err(error) => {
                 self.warn(&format!("Cannot read this file: {}", error.message));
@@ -567,6 +620,8 @@ impl Server {
         let _ = self.call("workspace.close", project.args());
         let key = project.key();
         self.modules.retain(|_, m| m.name.project.key() != key);
+        self.project_paths.remove(&key);
+        self.alone.remove(&key);
     }
 
     // ---- Documents ---------------------------------------------------------
@@ -692,17 +747,73 @@ impl Server {
         self.request_editor("workspace/applyEdit", edit);
     }
 
+    /// An editor that does not watch files (Neovim on Linux) does not say that
+    /// a project file changed, not even when it saved the file itself: it has
+    /// no language for it. Nor does one that does, of a file outside the
+    /// folders it has open. So look before each thing it asks or tells.
+    fn look_at_project_files(&mut self) {
+        let mut changed: Vec<PathBuf> = self
+            .project_files
+            .keys()
+            .filter(|file| !self.is_watched(file))
+            .filter(|file| self.project_stamps.get(*file) != Some(&stamp(file)))
+            .cloned()
+            .collect();
+        changed.sort();
+        for file in changed {
+            self.file_changed(&file);
+        }
+        if self.looked.is_none_or(|at| at.elapsed() >= LOOK_AGAIN)
+            && self
+                .documents
+                .iter()
+                .any(|(key, open)| open.own_project.is_some() && !self.is_watched(Path::new(key)))
+        {
+            self.look_for_new_projects();
+            self.looked = Some(Instant::now());
+        }
+    }
+
+    fn is_watched(&self, file: &Path) -> bool {
+        self.watched.iter().any(|folder| file.starts_with(folder))
+    }
+
+    /// Look for a new project file that includes an open file of no project,
+    /// where opening the file looked.
+    fn look_for_new_projects(&mut self) {
+        let mut alone: Vec<String> = self
+            .documents
+            .iter()
+            .filter(|(_, open)| open.own_project.is_some())
+            .map(|(key, _)| key.clone())
+            .collect();
+        alone.sort();
+        let mut found = false;
+        for key in alone {
+            found |= self.find_module(&key).is_some();
+        }
+        if found {
+            self.find_modules_again();
+        }
+    }
+
     /// A file changed on disk, by a program other than the editor.
     fn file_changed(&mut self, path: &Path) {
         if is_project_file(path) {
-            let Some(known) = self.project_files.remove(path) else {
+            // As `open_projects_in` names it, also when it is gone.
+            let path = match (path.parent(), path.file_name()) {
+                (Some(folder), Some(name)) => real_path(folder).join(name),
+                _ => path.to_path_buf(),
+            };
+            let Some(known) = self.project_files.remove(&path) else {
+                self.look_for_new_projects();
                 return;
             };
             if let Some(project) = known {
                 self.close_project(&project);
             }
             if path.exists() {
-                self.open_project(path);
+                self.open_project(&path);
             }
             self.find_modules_again();
             return;
@@ -731,25 +842,49 @@ impl Server {
     fn find_modules_again(&mut self) {
         let keys: Vec<String> = self.documents.keys().cloned().collect();
         for key in keys {
-            let Some(module) = self.module_of(&key) else {
-                continue;
-            };
-            let current = self
-                .call("module.text", module.args())
-                .ok()
-                .and_then(|data| data["text"].as_str().map(str::to_string));
-            let Some(open) = self.documents.get_mut(&key) else {
-                continue;
-            };
-            let alone = open.own_project.take_if(|own| *own != module.project);
-            open.module = Some(module);
-            if let Some(current) = current {
-                open.sent = current;
-                self.unsent.insert(key);
-            }
-            if let Some(project) = alone {
-                self.close_project(&project);
-            }
+            self.find_module_again(key);
+        }
+    }
+
+    fn find_module_again(&mut self, key: String) {
+        let Some(module) = self.module_of(&key) else {
+            self.leave_project(&key);
+            return;
+        };
+        let current = self
+            .call("module.text", module.args())
+            .ok()
+            .and_then(|data| data["text"].as_str().map(str::to_string));
+        let Some(open) = self.documents.get_mut(&key) else {
+            return;
+        };
+        let alone = open.own_project.take_if(|own| *own != module.project);
+        open.module = Some(module);
+        if let Some(current) = current {
+            open.sent = current;
+            self.unsent.insert(key);
+        }
+        if let Some(project) = alone {
+            self.close_project(&project);
+        }
+    }
+
+    /// An open document whose project no longer includes it, or is gone, is
+    /// checked by itself, as one opened then is.
+    fn leave_project(&mut self, key: &str) {
+        let Some(text) = self
+            .documents
+            .get(key)
+            .filter(|open| open.module.is_some())
+            .map(|open| open.text.clone())
+        else {
+            return;
+        };
+        let module = self.open_alone(key, &text);
+        if let Some(open) = self.documents.get_mut(key) {
+            open.own_project = module.as_ref().map(|m| m.project.clone());
+            open.module = module;
+            open.sent = text;
         }
     }
 
@@ -789,6 +924,14 @@ impl Server {
         if data["removed"] == true {
             self.modules.remove(&name.key());
             self.changed_elsewhere.remove(&name.key());
+            let open = self
+                .documents
+                .iter()
+                .find(|(_, open)| open.module.as_ref() == Some(&name))
+                .map(|(key, _)| key.clone());
+            if let Some(key) = open {
+                self.find_module_again(key);
+            }
             return;
         }
         if let Some(previous) = data["previous_module"].as_str() {

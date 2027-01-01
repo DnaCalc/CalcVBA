@@ -31,8 +31,9 @@ pub fn error_place(project_path: &Path, error: &BuildError) -> Option<Diagnostic
             })
         }
         BuildError::NativeExport(message) => {
-            // `Module:line:1: message`, with the line in the text the compiler read. Line 1 is
-            // the module's attribute, and stands for "somewhere in the project".
+            // `Module:line:1: message`, or `Project.Module:…` for a referenced project, with the
+            // line in the text the compiler read. Line 1 is the module's attribute, and stands
+            // for "somewhere in the project".
             let mut parts = message.splitn(4, ':');
             let (module, line) = (parts.next()?, parts.next()?.parse::<usize>().ok()?);
             parts.next()?.parse::<u32>().ok()?;
@@ -40,7 +41,15 @@ pub fn error_place(project_path: &Path, error: &BuildError) -> Option<Diagnostic
                 return None;
             }
             let closure = calcvba_project::load_project_closure_files(project_path).ok()?;
-            let project = closure.last()?;
+            let (project, module) = match module.rsplit_once('.') {
+                Some((name, module)) => (
+                    closure
+                        .iter()
+                        .find(|project| project.manifest.project_name.eq_ignore_ascii_case(name))?,
+                    module,
+                ),
+                None => (closure.last()?, module),
+            };
             let source = &compiled(project, module)?.source;
             let start: usize = source
                 .split_inclusive('\n')
@@ -91,11 +100,33 @@ fn in_file(project: &ClosureProject, module: &str, span: SourceSpan) -> Option<D
     Some(place)
 }
 
-/// The path as people write it: without the prefix a canonical path of a drive has on Windows.
+/// The path as people write it: without the prefix a canonical path has on Windows.
 fn plain(path: &Path) -> String {
     let text = path.display().to_string();
     match text.strip_prefix(r"\\?\") {
         Some(rest) if rest.as_bytes().get(1) == Some(&b':') => rest.to_owned(),
-        _ => text,
+        Some(rest) => match rest.strip_prefix(r"UNC\") {
+            Some(share) => format!(r"\\{share}"),
+            None => text,
+        },
+        None => text,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_path_is_shown_as_people_write_it() {
+        for (path, shown) in [
+            (r"\\?\C:\Code\Main.bas", r"C:\Code\Main.bas"),
+            (r"\\?\UNC\server\share\Main.bas", r"\\server\share\Main.bas"),
+            (r"\\server\share\Main.bas", r"\\server\share\Main.bas"),
+            (r"\\?\Volume{1}\Main.bas", r"\\?\Volume{1}\Main.bas"),
+            ("/home/code/Main.bas", "/home/code/Main.bas"),
+        ] {
+            assert_eq!(plain(Path::new(path)), shown);
+        }
     }
 }

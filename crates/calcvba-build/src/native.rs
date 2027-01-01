@@ -268,7 +268,11 @@ fn declaration_line(source: &str, name: &str) -> Option<usize> {
 /// What to add to `message` when the refused procedure uses the objects of the application
 /// around it, as `Range` and `ActiveSheet` do without an object before them, and what is
 /// refused is a call to a COM object. The native compiler names only the call's signature.
-fn needs_host(program: &calcvba_ir::CalcProgram, message: &str) -> Option<String> {
+fn needs_host(
+    program: &calcvba_ir::CalcProgram,
+    refused: &calcvba_jit::ProcedureName,
+    message: &str,
+) -> Option<String> {
     use calcvba_ir::{CalcCallArg, CalcConst, CalcInst, CalcNativeCallee, CalcOperand};
     if !message.contains("typed COM") && !message.contains("typed host") {
         return None;
@@ -276,7 +280,7 @@ fn needs_host(program: &calcvba_ir::CalcProgram, message: &str) -> Option<String
     let class = program
         .funcs
         .iter()
-        .filter(|function| message.contains(&format!("procedure {}:", function.name)))
+        .filter(|function| function.name == refused.name && function.lines.module == refused.module)
         .flat_map(|function| &function.blocks)
         .flat_map(|block| &block.instrs)
         .find_map(|instruction| match instruction {
@@ -609,27 +613,46 @@ fn build_native_artifact(
     )
     .map_err(|error| {
         let mut message = error.to_string();
-        if let Some(why) = needs_host(program, &message) {
-            message = format!("{message}. {why}");
-        }
         if let calcvba_jit::JitError::UnsupportedIn { procedure, .. } = &error {
+            if let Some(why) = needs_host(program, procedure, &message) {
+                message = format!("{message}. {why}");
+            }
             let calcvba_jit::ProcedureName { module, name } = &**procedure;
-            // The loader's own module that starts the program has a `Sub Main` too.
-            let mut modules = loaded.manifest.modules.iter().filter(|unit| {
-                !unit.module_name.starts_with("__OxVba")
-                    && (module.is_empty() || unit.module_name.eq_ignore_ascii_case(module))
-            });
-            if let Some((unit, line)) =
-                modules.find_map(|unit| Some((unit, declaration_line(&unit.source, name)?)))
-            {
-                return native_error(format!("{}:{line}:1: {message}", unit.module_name));
+            // Linked with the projects it references, a procedure is `Project::Name`.
+            let (project, name) = name
+                .split_once("::")
+                .unwrap_or((loaded.manifest.project_name.as_str(), name.as_str()));
+            let line_of = |unit: &str, source: &str| {
+                // The loader's own module that starts the program has a `Sub Main` too.
+                (!unit.starts_with("__OxVba")
+                    && (module.is_empty() || unit.eq_ignore_ascii_case(module)))
+                .then(|| declaration_line(source, name))?
+            };
+            let place = if project.eq_ignore_ascii_case(&loaded.manifest.project_name) {
+                loaded.manifest.modules.iter().find_map(|unit| {
+                    let line = line_of(&unit.module_name, &unit.source)?;
+                    Some(format!("{}:{line}", unit.module_name))
+                })
+            } else {
+                closure
+                    .iter()
+                    .filter(|unit| unit.project_name.eq_ignore_ascii_case(project))
+                    .flat_map(|unit| &unit.modules)
+                    .find_map(|unit| {
+                        let line = line_of(&unit.module_name, &unit.source)?;
+                        Some(format!("{project}.{}:{line}", unit.module_name))
+                    })
+            };
+            if let Some(place) = place {
+                return native_error(format!("{place}:1: {message}"));
             }
         }
         let origin = loaded
             .manifest
             .modules
-            .first()
+            .iter()
             .map(|source| source.module_name.as_str())
+            .find(|name| !name.starts_with("__OxVba"))
             .unwrap_or("project");
         native_error(format!("{origin}:1:1: {message}"))
     })?;
@@ -977,4 +1000,54 @@ pub fn write_native_template(path: &Path) -> Result<(), BuildError> {
             include_bytes!("../../../assets/native/calcvba-native-x64.dll")
         },
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_hint_about_excel_is_for_the_refused_procedure_alone() {
+        let folder =
+            std::env::temp_dir().join(format!("calcvba-build-needs-host-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        for (module, code) in [("Plain", "x = 1"), ("Sheet", "Range(\"A1\").Value = 1")] {
+            fs::write(
+                folder.join(format!("{module}.bas")),
+                format!(
+                    "Attribute VB_Name = \"{module}\"\r\nPrivate Sub Fill()\r\n    {code}\r\nEnd Sub\r\n"
+                ),
+            )
+            .unwrap();
+        }
+        let project = folder.join("P.basproj");
+        fs::write(
+            &project,
+            "<Project Sdk=\"CalcVBA.Sdk\"><PropertyGroup><OutputType>Library</OutputType>\
+             <ProjectName>P</ProjectName></PropertyGroup><ItemGroup>\
+             <Module Include=\"Plain.bas\"/><Module Include=\"Sheet.bas\"/>\
+             <COMReference Include=\"Excel\"><Guid>00020813-0000-0000-C000-000000000046</Guid>\
+             <Intrinsic>true</Intrinsic></COMReference></ItemGroup></Project>",
+        )
+        .unwrap();
+        let image = build_artifacts(
+            &calcvba_project::load_project_closure(&project).unwrap(),
+            calcvba_symbol::DictionarySource::platform_default(),
+            &calcvba_ir::elaborate::ElaborateOptions {
+                byref_references: false,
+            },
+        )
+        .unwrap();
+        let hint = |module: &str| {
+            let refused = calcvba_jit::ProcedureName {
+                module: module.into(),
+                name: "Fill".into(),
+            };
+            let message = "native export procedure Fill: unsupported native typed COM signature";
+            needs_host(&image.programs[0], &refused, message)
+        };
+        assert_eq!(hint("Plain"), None);
+        assert!(hint("Sheet").unwrap().contains("Excel's own objects"));
+        fs::remove_dir_all(folder).unwrap();
+    }
 }

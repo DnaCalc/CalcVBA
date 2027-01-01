@@ -32,7 +32,7 @@ use calcvba_runtime::ObjectRefExt;
 use calcvba_runtime::{ObjectRef, VarType, Variant, variant_to_vba_string};
 use std::sync::Arc;
 
-use super::StandardHostServices;
+use super::{StandardHostServices, data_object};
 
 use calcvba_com::route::{Route, note_route};
 
@@ -565,8 +565,15 @@ impl ComHal for StandardHostServices {
                     try_bind_projection_object_metadata(self, object.clone(), prog_id_name)?;
                     return Ok(Variant::from_object_ref(object));
                 }
+                // Office installs MSForms, so a PC without it has no such class.
+                Err(_err) if data_object::is_class(prog_id_name) => {}
                 Err(err) => return Err(err),
             }
+        }
+        #[cfg(target_os = "windows")]
+        if data_object::is_class(prog_id_name) {
+            note_route(Route::PortableClass);
+            return Ok(data_object::create(self.data_clipboard()));
         }
         if known_typelib_identity_for_prog_id_name(prog_id_name).is_none() {
             return Err(absent());
@@ -758,10 +765,8 @@ impl ComHal for StandardHostServices {
         }
 
         // `GetObject("New:{...}")` makes a new object of a class.
-        #[cfg(not(windows))]
         if let (Some(path), None) = (path_text.as_deref(), class_name.as_deref())
-            && calcvba_com::platform::portable::BuiltinProgId::resolve(path)
-                == Some(calcvba_com::platform::portable::BuiltinProgId::DataObject)
+            && data_object::is_class(path)
         {
             return self.create_object_variant(pathname);
         }

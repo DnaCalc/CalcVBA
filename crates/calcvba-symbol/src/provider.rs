@@ -1082,39 +1082,43 @@ fn imported_libraries(
         used_type_names,
     );
     // VBScript_RegExp_55 and the libraries of the portable classes, with no registered type
-    // library and where the engine serves the classes, are the engine's.
+    // library and where the engine serves the classes, are the engine's. MSForms comes with Office,
+    // so the engine serves its class on a Windows PC without that too.
     let mut regexp_libraries = Vec::new();
     let mut portable_libraries = Vec::new();
-    if typelibs.dictionary_source() == DictionarySource::Engine {
-        for reference in &manifest.references {
-            let ProjectReference::TypeLibrary {
-                name,
-                guid,
-                version_major,
-                ..
-            } = reference
-            else {
-                continue;
-            };
-            if !unavailable_type_libraries
-                .iter()
-                .any(|missing| missing.eq_ignore_ascii_case(name))
-            {
-                continue;
-            }
-            let guid = guid.as_deref();
-            if guid.map_or_else(
+    let engine_serves = typelibs.dictionary_source() == DictionarySource::Engine;
+    for reference in &manifest.references {
+        let ProjectReference::TypeLibrary {
+            name,
+            guid,
+            version_major,
+            ..
+        } = reference
+        else {
+            continue;
+        };
+        if !unavailable_type_libraries
+            .iter()
+            .any(|missing| missing.eq_ignore_ascii_case(name))
+        {
+            continue;
+        }
+        let guid = guid.as_deref();
+        if engine_serves
+            && guid.map_or_else(
                 || name.eq_ignore_ascii_case("VBScript_RegExp_55"),
                 |guid| {
                     guid.trim()
                         .trim_matches(['{', '}'])
                         .eq_ignore_ascii_case(VBSCRIPT_REGEXP_LIBRARY)
                 },
-            ) {
-                regexp_libraries.push(name.clone());
-            } else if let Some(library) = portable_library::find(name, guid, *version_major) {
-                portable_libraries.push((library, name.clone()));
-            }
+            )
+        {
+            regexp_libraries.push(name.clone());
+        } else if let Some(library) = portable_library::find(name, guid, *version_major)
+            && (engine_serves || library.comes_with_office())
+        {
+            portable_libraries.push((library, name.clone()));
         }
     }
     // A library the engine serves part of is still unavailable to code that names the rest.

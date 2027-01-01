@@ -1,5 +1,4 @@
 mod ado_stream;
-mod data_object;
 mod dotnet;
 mod drive;
 mod fso;
@@ -25,7 +24,6 @@ use crate::{
     Capability, HalError, HalResult, capability::authorize_host_operation, model::CapabilityId,
 };
 use ado_stream::AdoStream;
-pub(super) use data_object::Formats as Clipboard;
 use dotnet::DotNet;
 use text_stream::TextStream;
 use xml::XmlObject;
@@ -57,8 +55,6 @@ pub(super) enum BuiltinObject {
     /// A DOMDocument, or a node, list or parse error of one.
     Xml(XmlObject),
     DotNet(DotNet),
-    /// MSForms's DataObject.
-    DataObject(RefCell<data_object::Formats>),
 }
 
 impl BuiltinObject {
@@ -79,7 +75,6 @@ impl BuiltinObject {
             Self::ScriptletTypeLib(_) => "IGenScriptletTLib",
             Self::Xml(object) => object.name(),
             Self::DotNet(object) => object.name(),
-            Self::DataObject(_) => "IDataAutoWrapper",
         }
     }
 
@@ -121,7 +116,9 @@ impl BuiltinObject {
             Some(BuiltinProgId::XmlDocument) => Self::Xml(XmlObject::document(false)),
             Some(BuiltinProgId::XmlDocument60) => Self::Xml(XmlObject::document(true)),
             Some(BuiltinProgId::DotNet(class)) => Self::DotNet(DotNet::new(host, class)?),
-            Some(BuiltinProgId::DataObject) => Self::DataObject(RefCell::default()),
+            Some(BuiltinProgId::DataObject) => {
+                return Ok(Some(super::data_object::create(host.data_clipboard())));
+            }
             _ => return Ok(None),
         };
         object.retain(host).map(Some)
@@ -363,9 +360,6 @@ impl BuiltinObject {
                 Ok(Variant::from_bool(found))
             }
             Self::Xml(object) => object.call(host, member, put, args),
-            Self::DataObject(formats) if !put => {
-                data_object::call(host, &mut formats.borrow_mut(), member, args)
-            }
             _ => Err(fault(host, 438)),
         }
     }
@@ -419,31 +413,11 @@ fn ordered_arguments<'a, const N: usize>(
     args: &'a [DynamicCallArg],
     parameters: [&str; N],
 ) -> HalResult<[Option<&'a Variant>; N]> {
-    let mut values = [None; N];
-    let mut supplied = [false; N];
-    let mut next = 0;
-    for argument in args {
-        let index = if let Some(name) = &argument.name {
-            parameters
-                .iter()
-                .position(|parameter| name.eq_ignore_ascii_case(parameter))
-                .ok_or_else(|| fault(host, 448))?
-        } else {
-            while next < N && supplied[next] {
-                next += 1;
-            }
-            if next == N {
-                return Err(fault(host, 450));
-            }
-            next
-        };
-        if supplied[index] {
-            return Err(fault(host, 450));
-        }
-        supplied[index] = true;
-        values[index] = argument.value.as_ref().map(|value| value.variant());
-    }
-    Ok(values)
+    let args = (args.iter()).map(|argument| {
+        let value = argument.value.as_ref().map(|value| value.variant());
+        (argument.name.as_deref(), value)
+    });
+    super::arguments::ordered(args, parameters).map_err(|number| fault(host, number))
 }
 
 /// The bytes of a Byte array.

@@ -18,12 +18,14 @@ macro_rules! hal_contract_assert {
     };
 }
 
+mod arguments;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod base64;
 #[cfg(not(windows))]
 mod builtin_com;
 mod com;
 mod console;
+mod data_object;
 #[cfg(not(target_arch = "wasm32"))]
 mod declare;
 mod descriptor;
@@ -54,6 +56,8 @@ mod win32_profile;
 mod win32_time;
 #[cfg(any(target_os = "linux", target_os = "wasi"))]
 mod windows_attributes;
+#[cfg(windows)]
+mod windows_clipboard;
 mod windows_paths;
 
 use console::ConsoleState;
@@ -174,8 +178,7 @@ pub(crate) struct StandardHostServices {
     audit: crate::AuditHandle,
     callbacks: Option<Arc<dyn crate::callbacks::HostCallbacks>>,
     /// What the engine's own clipboard holds, for a host with none (shared across clones).
-    #[cfg(not(windows))]
-    clipboard: Rc<RefCell<builtin_com::Clipboard>>,
+    clipboard: Rc<RefCell<data_object::Formats>>,
 }
 
 impl Drop for StandardHostServices {
@@ -441,7 +444,6 @@ impl StandardHostServices {
             portable_objects: None,
             audit: crate::AuditHandle::default(),
             callbacks: None,
-            #[cfg(not(windows))]
             clipboard: Rc::default(),
         }
     }
@@ -696,6 +698,18 @@ impl StandardHostServices {
 
     fn native_com_enabled(&self) -> bool {
         self.native_mode_enabled() && self.profile == HalProfileId::Windows
+    }
+
+    /// The clipboard a DataObject takes from and gives to.
+    fn data_clipboard(&self) -> data_object::Clipboard {
+        if let Some(callbacks) = self.callbacks.as_ref().filter(|host| host.has_clipboard()) {
+            return data_object::Clipboard::Host(callbacks.clone());
+        }
+        #[cfg(windows)]
+        if self.native_com_enabled() {
+            return data_object::Clipboard::System;
+        }
+        data_object::Clipboard::Own(self.clipboard.clone())
     }
 
     fn windows_typelib_supported(&self) -> bool {

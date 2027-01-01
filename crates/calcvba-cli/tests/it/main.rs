@@ -20,6 +20,7 @@ mod portable_com;
 mod portable_com_excel;
 mod settings;
 mod text_ansi;
+mod windows_data_object;
 mod windows_paths;
 
 /// The runtime profile of the system that runs the tests, for `--profile`.

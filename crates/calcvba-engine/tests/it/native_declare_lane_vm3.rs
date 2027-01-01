@@ -16,6 +16,8 @@ fn engine() -> Engine {
     engine
 }
 
+// A native callback of VBA code is made for x64 alone on Windows.
+#[cfg(not(all(windows, target_arch = "aarch64")))]
 #[test]
 fn vm3_invokes_address_of_native_callback_shape() {
     // Riff-style code passes `AddressOf` as a `LongPtr` callback pointer. `CallWindowProcW`

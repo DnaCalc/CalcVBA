@@ -4,8 +4,11 @@ macro_rules! on_each_engine {
         mod interpreter {
             $(#[test] fn $name() { super::$name(calcvba_host::Backend::Interpreter); })*
         }
-        // Under WASI nothing can park a JIT run.
-        #[cfg(all(feature = "jit", not(target_os = "wasi")))]
+        // Under WASI and on Windows on ARM nothing can park a JIT run.
+        #[cfg(all(
+            feature = "jit",
+            not(any(target_os = "wasi", all(windows, target_arch = "aarch64")))
+        ))]
         mod jit {
             $(#[test] fn $name() { super::$name(calcvba_host::Backend::Jit); })*
         }

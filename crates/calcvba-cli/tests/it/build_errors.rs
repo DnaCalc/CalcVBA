@@ -18,6 +18,7 @@ impl Project {
         ));
         fs::create_dir(&root).unwrap();
         for (file, text) in files {
+            fs::create_dir_all(root.join(file).parent().unwrap()).unwrap();
             fs::write(root.join(file), text).unwrap();
         }
         fs::write(
@@ -105,6 +106,66 @@ fn a_compile_error_has_its_file_and_line_in_modules_and_classes() {
     )
     .unwrap();
     assert_place(&project.error("Exe"), &project.0.join("Main.bas"), 5, 5);
+}
+
+/// A Lib.basproj with Lib/Sheets.bas and `items`.
+fn library(items: &str) -> String {
+    format!(
+        "<Project Sdk=\"CalcVBA.Sdk\"><PropertyGroup><OutputType>Library</OutputType>\
+         <ProjectName>Lib</ProjectName></PropertyGroup><ItemGroup>\
+         <Module Include=\"Lib/Sheets.bas\"/>{items}</ItemGroup></Project>"
+    )
+}
+
+// Both projects have a module Sheets with a procedure Fill.
+#[test]
+fn an_error_with_a_referenced_project_is_in_the_file_of_the_project_that_has_it() {
+    let excel = "<COMReference Include=\"Excel\"><Guid>00020813-0000-0000-C000-000000000046</Guid>\
+        <Intrinsic>true</Intrinsic></COMReference>";
+    let items = format!(
+        "<Module Include=\"Main.bas\"/><Module Include=\"Sheets.bas\"/>\
+         <ProjectReference Include=\"Lib.basproj\"/>{excel}"
+    );
+    let main = "Attribute VB_Name = \"Main\"\r\nSub Main()\r\n    P.Sheets.Show\r\n    Lib.Sheets.Show\r\nEnd Sub\r\n";
+    let sheets = |comment: &str, fill: &str| {
+        format!(
+            "Attribute VB_Name = \"Sheets\"\r\nOption Explicit\r\n{comment}Public Sub Show()\r\n    Fill\r\nEnd Sub\r\n\
+             Private Sub Fill()\r\n    {fill}\r\nEnd Sub\r\n"
+        )
+    };
+    let fine = "Dim x As Long: x = 1";
+    let needs_excel = "Range(\"A1\").Value = 1";
+    for (name, own, referenced, bad, line) in [
+        ("referenced", fine, needs_excel, "Lib/Sheets.bas", 7),
+        ("referring", needs_excel, fine, "Sheets.bas", 6),
+    ] {
+        let project = Project::new(
+            name,
+            &items,
+            &[
+                ("Main.bas", main),
+                ("Sheets.bas", &sheets("", own)),
+                ("Lib/Sheets.bas", &sheets("' Shown last.\r\n", referenced)),
+                ("Lib.basproj", &library(excel)),
+            ],
+        );
+        let error = project.error("Exe");
+        let message = error["message"].as_str().unwrap();
+        assert!(message.contains("uses Excel's own objects"), "{message}");
+        assert!(!message.contains("__OxVba"), "{message}");
+        assert_place(&error, &project.0.join(bad), line, 1);
+
+        fs::write(
+            project.0.join("Lib/Sheets.bas"),
+            sheets("' Shown last.\r\n", "total = 1"),
+        )
+        .unwrap();
+        for target in ["Exe", "OxImage"] {
+            let error = project.error(target);
+            assert_eq!(error["message"], "Variable not defined: total");
+            assert_place(&error, &project.0.join("Lib/Sheets.bas"), 8, 5);
+        }
+    }
 }
 
 #[test]

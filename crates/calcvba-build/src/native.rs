@@ -614,22 +614,41 @@ fn build_native_artifact(
         }
         if let calcvba_jit::JitError::UnsupportedIn { procedure, .. } = &error {
             let calcvba_jit::ProcedureName { module, name } = &**procedure;
-            // The loader's own module that starts the program has a `Sub Main` too.
-            let mut modules = loaded.manifest.modules.iter().filter(|unit| {
-                !unit.module_name.starts_with("__OxVba")
-                    && (module.is_empty() || unit.module_name.eq_ignore_ascii_case(module))
-            });
-            if let Some((unit, line)) =
-                modules.find_map(|unit| Some((unit, declaration_line(&unit.source, name)?)))
-            {
-                return native_error(format!("{}:{line}:1: {message}", unit.module_name));
+            // Linked with the projects it references, a procedure is `Project::Name`.
+            let (project, name) = name
+                .split_once("::")
+                .unwrap_or((loaded.manifest.project_name.as_str(), name.as_str()));
+            let line_of = |unit: &str, source: &str| {
+                // The loader's own module that starts the program has a `Sub Main` too.
+                (!unit.starts_with("__OxVba")
+                    && (module.is_empty() || unit.eq_ignore_ascii_case(module)))
+                .then(|| declaration_line(source, name))?
+            };
+            let place = if project.eq_ignore_ascii_case(&loaded.manifest.project_name) {
+                loaded.manifest.modules.iter().find_map(|unit| {
+                    let line = line_of(&unit.module_name, &unit.source)?;
+                    Some(format!("{}:{line}", unit.module_name))
+                })
+            } else {
+                closure
+                    .iter()
+                    .filter(|unit| unit.project_name.eq_ignore_ascii_case(project))
+                    .flat_map(|unit| &unit.modules)
+                    .find_map(|unit| {
+                        let line = line_of(&unit.module_name, &unit.source)?;
+                        Some(format!("{project}.{}:{line}", unit.module_name))
+                    })
+            };
+            if let Some(place) = place {
+                return native_error(format!("{place}:1: {message}"));
             }
         }
         let origin = loaded
             .manifest
             .modules
-            .first()
+            .iter()
             .map(|source| source.module_name.as_str())
+            .find(|name| !name.starts_with("__OxVba"))
             .unwrap_or("project");
         native_error(format!("{origin}:1:1: {message}"))
     })?;

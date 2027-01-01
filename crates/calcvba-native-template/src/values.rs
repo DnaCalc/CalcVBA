@@ -112,22 +112,30 @@ pub(super) unsafe fn clear(cell: *mut u8, kind: u32) -> Result<(), i32> {
     Ok(())
 }
 
-/// The date in a text, as the engines read it.
-unsafe fn text_date(input: &VARIANT) -> Result<f64, i32> {
-    use calcvba_runtime::{VarType, Variant, coerce::coerce_to};
-    // SAFETY: the caller's Variant holds a BSTR, which stays as it is while it is read.
-    let text = unsafe {
+/// What VBA makes of a text in a cell of another type. Automation reads `"12"` as no date,
+/// `"1d3"` as no number and `"&H10"` as no Currency.
+unsafe fn text_as(input: &VARIANT, to: u32) -> Result<OwnedVariant, i32> {
+    // SAFETY: the caller's Variant holds a BSTR, which stays as it is while it is read. A
+    // converted number or date has the layout of a VARIANT and owns nothing.
+    unsafe {
         let text = input.Anonymous.Anonymous.Anonymous.bstrVal;
-        if text.is_null() {
-            return Err(13);
-        }
-        Variant::from_utf16_units(std::slice::from_raw_parts(
-            text,
-            SysStringLen(text) as usize,
-        ))
-    };
-    let date = coerce_to(&text, VarType::Date).map_err(|_| 13)?;
-    date.as_date_f64().ok_or(13)
+        let units = if text.is_null() {
+            &[]
+        } else {
+            std::slice::from_raw_parts(text, SysStringLen(text) as usize)
+        };
+        let text = calcvba_runtime::Variant::from_utf16_units(units);
+        let value = calcvba_eval::arith::coerce_for_byref_target(&text, to as u16)
+            .map_err(|error| error.code)?;
+        let bytes = value.to_wire_bytes();
+        let mut result = OwnedVariant::empty();
+        ptr::copy_nonoverlapping(
+            bytes.as_ptr(),
+            ptr::from_mut(&mut result.0).cast(),
+            bytes.len().min(std::mem::size_of::<VARIANT>()),
+        );
+        Ok(result)
+    }
 }
 
 pub(super) unsafe fn copy(dst: *mut u8, src: *const u8, to: u32, from: u32) -> Result<(), i32> {
@@ -195,9 +203,10 @@ pub(super) unsafe fn copy(dst: *mut u8, src: *const u8, to: u32, from: u32) -> R
             return Err(94);
         }
         let mut result = OwnedVariant::empty();
-        if to == 7 && input.Anonymous.Anonymous.vt == 8 {
-            // Automation reads a text only as a date; VBA takes one that is a number too.
-            result.0.Anonymous.Anonymous.Anonymous.dblVal = text_date(&input)?;
+        if input.Anonymous.Anonymous.vt == 8
+            && matches!(to, 2 | 3 | 4 | 5 | 6 | 7 | 11 | 14 | 17 | 20)
+        {
+            result = text_as(&input, to)?;
         } else if to == 12 {
             status(VariantCopyInd(&mut result.0, &input))?;
         } else {

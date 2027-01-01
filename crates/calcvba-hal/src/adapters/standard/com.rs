@@ -993,6 +993,10 @@ impl ComHal for StandardHostServices {
     fn prepare_dynamic_object(&self, object: ObjectRef) -> HalResult<calcvba_host_api::HostObject> {
         let capability = CapabilityId::ComActivationDispatch;
         let operation = "prepare_dynamic_object";
+        // An object of this process that answers for itself needs no native view.
+        if let Some(own) = crate::host_objects::answering(&object) {
+            return Ok(own);
+        }
         if !self.supports(capability) {
             return Err(self.unsupported(capability, operation));
         }

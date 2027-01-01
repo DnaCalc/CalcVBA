@@ -35,7 +35,9 @@ fn run_with(
         references: Vec::new(),
         reference_projects: Vec::new(),
         conditional_constants: Default::default(),
-        conditional_compilation_target: Default::default(),
+        // VBA-Web's classes use Scripting.Dictionary, which Excel for Mac does not have.
+        conditional_compilation_target:
+            calcvba_symbol::cond_comp::ConditionalCompilationTarget::windows_64_vba7(),
         codepage: None,
     };
     Engine::new(config)

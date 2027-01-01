@@ -426,3 +426,56 @@ fn a_workbook_opens_whatever_the_open_ones_reference() {
     }
     std::fs::remove_dir_all(folder).unwrap();
 }
+
+#[test]
+fn a_reference_without_a_file_keeps_the_project_it_found() {
+    let lib = |factor| {
+        project(
+            "Lib",
+            vec![module("Helpers", ModuleKind::Procedural, &helpers(factor))],
+            &[],
+        )
+    };
+    let app = || {
+        project(
+            "App",
+            vec![module("Code", ModuleKind::Procedural, &caller())],
+            &["Lib"],
+        )
+    };
+    let mut ws = Workspace::new();
+    ws.allow_same_project_names(true);
+    let first = ws.add_project(lib(2)).unwrap();
+    let user = ws.add_project(app()).unwrap();
+    let second = ws.add_project(lib(3)).unwrap();
+    assert_eq!(ws.project_closure(user), [first, user]);
+    assert_eq!(ws.diagnostics(user), vec![]);
+
+    // The other closes and opens: nothing changes.
+    ws.close_project(second).unwrap();
+    let second = ws.add_project(lib(3)).unwrap();
+    assert_eq!(ws.project_closure(user), [first, user]);
+
+    // Its own closes: it does not take the other's, open all along. The next that opens it
+    // does take, and keeps when the other closes.
+    ws.close_project(first).unwrap();
+    assert_eq!(ws.projects(), [user, second]);
+    assert_eq!(ws.project_closure(user), [user]);
+    assert!(!ws.diagnostics(user).is_empty());
+    let again = ws.add_project(lib(2)).unwrap();
+    assert_eq!(ws.projects(), [user, second, again]);
+    assert_eq!(ws.project_closure(user), [again, user]);
+    assert_eq!(ws.diagnostics(user), vec![]);
+    ws.close_project(second).unwrap();
+    assert_eq!(ws.project_closure(user), [again, user]);
+
+    // Made beside two, it takes neither, until one is left.
+    let mut ws = Workspace::new();
+    ws.allow_same_project_names(true);
+    let first = ws.add_project(lib(2)).unwrap();
+    let second = ws.add_project(lib(3)).unwrap();
+    let user = ws.add_project(app()).unwrap();
+    assert_eq!(ws.project_closure(user), [user]);
+    ws.close_project(first).unwrap();
+    assert_eq!(ws.project_closure(user), [second, user]);
+}

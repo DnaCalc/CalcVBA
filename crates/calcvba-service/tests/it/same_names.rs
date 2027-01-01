@@ -545,3 +545,33 @@ fn a_client_opens_a_workbook_whatever_another_has_open() {
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn a_project_made_in_memory_keeps_its_reference_when_another_client_opens_one() {
+    let mut service = Service::started();
+    service.clients.push(Client::default());
+    let other = service.clients.len() - 1;
+    service.ok(other, "initialize", json!({"same_project_names": true}));
+    let lib = |factor| {
+        json!({"project": {"name": "Lib",
+            "modules": [{"name": "Module1", "kind": "standard", "text": code(factor)}]}})
+    };
+    service.ok(NEW, "workspace.open_inline", lib(1));
+    let app = service.ok(
+        NEW,
+        "workspace.open_inline",
+        json!({"project": {"name": "App", "references": ["Lib"],
+            "modules": [{"name": "Uses", "kind": "standard",
+                "text": "Option Explicit\r\nPublic Function Asked() As Long\r\n    Asked = Lib.Module1.Total()\r\nEnd Function\r\n"}]}}),
+    );
+    let app = app["projects"][0]["project_id"].clone();
+    service.ok(other, "workspace.open_inline", lib(2));
+    let found = service.ok(NEW, "diagnostics", json!({"project_id": app}));
+    assert_eq!(found["diagnostics"], json!([]), "{found}");
+    let ran = service.ok(
+        NEW,
+        "run",
+        json!({"project_id": app, "module": "Uses", "procedure": "Asked"}),
+    );
+    assert_eq!(ran["result"]["text"], json!("1"), "{ran}");
+}

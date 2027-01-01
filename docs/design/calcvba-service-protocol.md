@@ -309,6 +309,10 @@ true` in `initialize`. For another client the second open is
   another project already sees through its references: for that other one
   the reference is not found, and for the project that has it, it is.
 - A reference with a file is found by that file, not by its name.
+- A reference without one (`workspace.open_inline`) keeps the project it
+  found, whatever else of the name opens. When that one closes it is not
+  found, though another of the name may be open, until a project of the
+  name opens again: it then takes that one.
 
 ## Symbols
 

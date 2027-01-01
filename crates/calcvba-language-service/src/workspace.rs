@@ -166,6 +166,10 @@ pub(crate) struct ProjectState {
     /// Each saved project reference (folded name) and its file; `None` when the saved
     /// path could not be resolved, so the reference binds nothing.
     pub(crate) reference_origins: Vec<(String, Option<PathBuf>)>,
+    /// Each project reference made without a file (folded name) that has
+    /// found a project, and that project. It keeps to it while that is open,
+    /// whatever else of the name opens ([`Solution::bind_named_references`]).
+    pub(crate) named_references: Vec<(String, ProjectId)>,
     /// The startup procedure its project file resolves to, `Module.Procedure`.
     pub(crate) entry_point: Option<String>,
 }
@@ -509,6 +513,7 @@ impl Solution {
         state.manifest.references = bound;
         state.manifest.reference_projects.clear();
         state.reference_origins = origins;
+        next.bind_named_references(None);
         next.changed();
         // What references this project sees its new references too. Another that saw two of one
         // name before is no reason to refuse this.
@@ -593,19 +598,65 @@ impl Solution {
             closed: false,
             origin,
             reference_origins,
+            named_references: Vec::new(),
             entry_point: None,
         }));
         for unit in units {
             let document = documents.remove(&fold_identifier(&unit.module_name));
             self.add_module_unit(id, unit, document)?;
         }
+        self.bind_named_references(Some(id));
         self.changed();
         Ok(id)
     }
 
+    /// Bind the references made without a file, after `opened` opened or
+    /// another change. One that has found no project yet takes the only open
+    /// one of its name. One whose project was closed does not take another
+    /// that was open beside it, perhaps another client's: it waits for the
+    /// next of the name to open, as the same project opened again does, and
+    /// takes that one.
+    fn bind_named_references(&mut self, opened: Option<ProjectId>) {
+        for project in self.projects() {
+            let state = &self.projects[project.0 as usize];
+            let own = fold_identifier(&state.manifest.project_name);
+            let mut bound: Vec<(String, ProjectId)> = Vec::new();
+            for name in referenced_names(&state.manifest) {
+                let folded = fold_identifier(name);
+                let has = |all: &[(String, ProjectId)]| all.iter().any(|(n, _)| *n == folded);
+                if folded == own
+                    || has(&bound)
+                    || state.reference_origins.iter().any(|(n, _)| *n == folded)
+                {
+                    continue;
+                }
+                let before = state.named_references.iter().find(|(n, _)| *n == folded);
+                let found = match before {
+                    Some((_, kept)) if !self.projects[kept.0 as usize].closed => Some(*kept),
+                    Some((_, closed)) => opened
+                        .filter(|new| fold_identifier(self.project_name(*new)) == folded)
+                        .or(Some(*closed)),
+                    None => self.only_project_named(name),
+                };
+                bound.extend(found.map(|found| (folded, found)));
+            }
+            if bound != state.named_references {
+                Arc::make_mut(&mut self.projects[project.0 as usize]).named_references = bound;
+            }
+        }
+    }
+
+    fn only_project_named(&self, name: &str) -> Option<ProjectId> {
+        match self.projects_by_name(name).as_slice() {
+            [only] => Some(*only),
+            _ => None,
+        }
+    }
+
     /// The open project a reference of `project` named `name` binds: the
     /// open project read from the file the reference names, or for a
-    /// reference made without a file the only open project of that name. A
+    /// reference made without a file the project of that name it found
+    /// first ([`Self::bind_named_references`]). A
     /// reference whose file is closed finds nothing, though another file's
     /// project has the name; so does one to a project of `project`'s own
     /// name, which its code could not tell from itself.
@@ -614,7 +665,12 @@ impl Solution {
         if fold_identifier(&state.manifest.project_name) == fold_identifier(name) {
             return None;
         }
-        self.reference_target(&state.reference_origins, name)
+        let folded = fold_identifier(name);
+        if state.reference_origins.iter().any(|(n, _)| *n == folded) {
+            return self.reference_target(&state.reference_origins, name);
+        }
+        let (_, bound) = state.named_references.iter().find(|(n, _)| *n == folded)?;
+        Some(*bound).filter(|bound| !self.projects[bound.0 as usize].closed)
     }
 
     /// The projects `project` sees: itself, those it references, and theirs
@@ -710,10 +766,7 @@ impl Solution {
                 .filter(|open| fold_identifier(self.project_name(*open)) == folded),
             // A saved reference whose path was refused binds no open project of its name.
             Some((_, None)) => None,
-            None => match self.projects_by_name(name).as_slice() {
-                [only] => Some(*only),
-                _ => None,
-            },
+            None => self.only_project_named(name),
         }
     }
 
@@ -862,6 +915,7 @@ impl Solution {
         for module in std::mem::take(&mut state.modules) {
             self.modules[module.0 as usize] = None;
         }
+        self.bind_named_references(None);
         self.changed();
         Ok(())
     }
